@@ -1,13 +1,13 @@
 //! Durable, best-effort delivery of daemon attention events.
 
-use crate::alerts::{deliver_desktop, NetworkNoticePolicy, SyncAlert};
+use crate::alerts::{deliver_desktop, SyncAlert};
+use crate::problems::{NoticeKind, PendingNotice, ProblemTracker, SEEDED_SUFFIX};
 use crate::registry::{
     DaemonCommandNotificationConfig, DaemonConfig, DaemonNotificationConfig,
     DaemonTelegramBotConfig, DaemonWebhookFormat, DaemonWebhookNotificationConfig,
     NetworkNotificationMode, NotificationEvent, WikiId, WikiRegistry,
 };
 use crate::shutdown::ShutdownSignal;
-use crate::supervisor::SyncSupervisor;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
@@ -22,7 +22,7 @@ use std::io::Write;
 struct RemoteAlertPayload<'a> {
     #[serde(flatten)]
     alert: &'a SyncAlert,
-    title: &'static str,
+    title: String,
     body: String,
 }
 
@@ -30,7 +30,7 @@ impl<'a> RemoteAlertPayload<'a> {
     fn new(alert: &'a SyncAlert) -> Self {
         Self {
             alert,
-            title: alert.desktop_title(),
+            title: alert.desktop_title().to_string(),
             body: alert.desktop_body(),
         }
     }
@@ -158,11 +158,31 @@ enum DeliveryEvent {
 }
 
 impl DeliveryEvent {
-    /// The ledger key: the sync job, or the route run's operation.
+    /// The ledger key: the notice id (or, in records older daemons kept,
+    /// the sync job), or the route run's operation.
     fn key(&self) -> String {
         match self {
-            Self::Sync(alert) => alert.job_id.clone(),
+            Self::Sync(alert) => alert
+                .notice
+                .notice_id
+                .clone()
+                .unwrap_or_else(|| alert.job_id.clone()),
             Self::Route(event) => format!("route-{}", event.operation_id),
+        }
+    }
+
+    fn notice_id(&self) -> Option<String> {
+        match self {
+            Self::Sync(alert) => alert.notice.notice_id.clone(),
+            Self::Route(_) => None,
+        }
+    }
+
+    /// The latest job of a sync notice, or the key of a route run.
+    fn job_id(&self) -> String {
+        match self {
+            Self::Sync(alert) => alert.job_id.clone(),
+            Self::Route(_) => self.key(),
         }
     }
 
@@ -233,6 +253,10 @@ use vulcan_core::{
 /// ledgers still load.
 const LEDGER_VERSION: u32 = 2;
 const LEDGER_FILE: &str = "alert-delivery.json";
+/// Sync notices, keyed by notice id. Route events and the sync records
+/// older daemons wrote stay in [`LEDGER_FILE`], which an older binary
+/// after a rollback still reads.
+const NOTICES_FILE: &str = "notices.json";
 const MAX_LEDGER_BYTES: u64 = 1024 * 1024;
 const MAX_RECORDS: usize = 512;
 const MAX_TARGETS_PER_RECORD: usize = 17;
@@ -240,6 +264,9 @@ const RETRY_BASE_MS: u64 = 30_000;
 const RETRY_MAX_MS: u64 = 3_600_000;
 const DELIVERY_TIMEOUT: Duration = Duration::from_secs(10);
 const WORKER_POLL: Duration = Duration::from_secs(30);
+/// How often best-effort desktop delivery, which holds no queue end that
+/// disconnects at shutdown, checks the stop signal.
+const STOP_POLL: Duration = Duration::from_millis(250);
 
 #[derive(Debug)]
 pub enum AlertDeliveryError {
@@ -272,72 +299,100 @@ impl From<serde_json::Error> for AlertDeliveryError {
     }
 }
 
+/// The problems the sync executors and the delivery worker share.
+pub type SharedProblems = Arc<Mutex<ProblemTracker>>;
+
 #[derive(Debug, Clone)]
 pub struct AlertDeliverySender {
     sender: mpsc::SyncSender<SyncAlert>,
+    /// The notices ledger; `None` for best-effort desktop delivery.
     ledger: Option<Arc<Mutex<DeliveryLedger>>>,
     sink_ids: Vec<String>,
-    policy: Arc<Mutex<NetworkNoticePolicy>>,
 }
 
 impl AlertDeliverySender {
-    /// Records the alert for the selected durable sinks before waking delivery.
-    pub fn enqueue(&self, alert: SyncAlert) -> Result<(), AlertDeliveryError> {
-        self.enqueue_targets(alert, &self.sink_ids)
+    /// Records one notice for the sync sinks (a fixed notice only for the
+    /// sinks that received the opening) before waking delivery. `Ok(true)`
+    /// once it is recorded, which is when its problem may count as
+    /// notified.
+    pub fn record_notice(&self, notice: &PendingNotice) -> Result<bool, AlertDeliveryError> {
+        record_notice_in(
+            self.ledger.as_ref(),
+            &self.sink_ids,
+            Some(&self.sender),
+            notice,
+        )
     }
+}
 
-    /// Passes a finished job's notice to every sink once the network
-    /// notice policy says it is news.
-    pub fn observe_job(
-        &self,
-        job: &vulcan_sync::SyncJob,
-        reported: Option<&SyncAlert>,
-    ) -> Result<(), AlertDeliveryError> {
-        let selected = self
-            .policy
+/// Logs `notices` and records each for delivery, marking a problem notified
+/// only once its notice is in the ledger (ledger first, then
+/// `problems.json`).
+pub fn record_notices(
+    tracker: &mut ProblemTracker,
+    notices: Vec<PendingNotice>,
+    sender: Option<&AlertDeliverySender>,
+    now_ms: u64,
+) {
+    for notice in notices {
+        eprintln!("{}", notice.alert.log_line());
+        let Some(sender) = sender else {
+            continue;
+        };
+        match sender.record_notice(&notice) {
+            Ok(true) => tracker.commit(&notice, now_ms),
+            Ok(false) => {}
+            Err(error) => eprintln!(
+                "level=warning event=notification_delivery_failed sink=dispatcher reason=enqueue_error; {error}"
+            ),
+        }
+    }
+    protect_openings(sender.and_then(|sender| sender.ledger.as_ref()), tracker);
+}
+
+fn protect_openings(ledger: Option<&Arc<Mutex<DeliveryLedger>>>, tracker: &ProblemTracker) {
+    if let Some(Ok(mut ledger)) = ledger.map(|ledger| ledger.lock()) {
+        ledger.protected = tracker.protected_ids();
+    }
+}
+
+fn record_notice_in(
+    ledger: Option<&Arc<Mutex<DeliveryLedger>>>,
+    sink_ids: &[String],
+    queue: Option<&mpsc::SyncSender<SyncAlert>>,
+    notice: &PendingNotice,
+) -> Result<bool, AlertDeliveryError> {
+    if sink_ids.is_empty() {
+        return Ok(false);
+    }
+    let recorded = match ledger {
+        Some(ledger) => ledger
             .lock()
             .map_err(|_| {
-                AlertDeliveryError::InvalidState("notification policy lock is poisoned".to_string())
-            })?
-            .observe(job, reported);
-        selected.map_or(Ok(()), |alert| {
-            let result = self.enqueue_targets(alert.clone(), &self.sink_ids);
-            if result.is_err() {
-                if let Ok(mut policy) = self.policy.lock() {
-                    policy.rearm(&alert);
-                }
-            }
-            result
-        })
-    }
-
-    fn enqueue_targets(
-        &self,
-        alert: SyncAlert,
-        sink_ids: &[String],
-    ) -> Result<(), AlertDeliveryError> {
-        if sink_ids.is_empty() {
-            return Ok(());
-        }
-        let ledger_result = if let Some(ledger) = &self.ledger {
-            match ledger.lock() {
-                Ok(mut ledger) => ledger.record(DeliveryEvent::Sync(alert.clone()), sink_ids),
-                Err(_) => Err(AlertDeliveryError::InvalidState(
+                AlertDeliveryError::InvalidState(
                     "alert delivery ledger lock is poisoned".to_string(),
-                )),
-            }
-        } else {
-            Ok(())
-        };
-        let queue_result = self.sender.try_send(alert).map_err(|error| {
-            let reason = match error {
-                mpsc::TrySendError::Full(_) => "alert delivery queue is full",
-                mpsc::TrySendError::Disconnected(_) => "alert delivery worker is unavailable",
-            };
-            AlertDeliveryError::InvalidState(reason.to_string())
-        });
-        ledger_result.and(queue_result)
+                )
+            })?
+            .record_notice(notice, sink_ids)?,
+        None => true,
+    };
+    if !recorded {
+        return Ok(false);
     }
+    if let Some(queue) = queue {
+        if let Err(error) = queue.try_send(notice.alert.clone()) {
+            // The ledger worker polls anyway; only best-effort desktop
+            // delivery depends on the queue.
+            if ledger.is_none() {
+                let reason = match error {
+                    mpsc::TrySendError::Full(_) => "alert delivery queue is full",
+                    mpsc::TrySendError::Disconnected(_) => "alert delivery worker is unavailable",
+                };
+                return Err(AlertDeliveryError::InvalidState(reason.to_string()));
+            }
+        }
+    }
+    Ok(true)
 }
 
 #[derive(Debug)]
@@ -365,6 +420,11 @@ pub const RECENT_ALERT_EVENTS: usize = 10;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RecentAlertEvent {
     pub key: String,
+    /// For a sync notice: its id, and the latest job's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notice_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<String>,
     pub wiki_id: String,
     pub event: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -395,6 +455,11 @@ pub struct AlertSinkStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PendingAlertDelivery {
+    /// The notice id of a sync notice; absent for route events and records
+    /// older daemons kept.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notice_id: Option<String>,
+    /// The latest job of a sync notice, or the route run's ledger key.
     pub job_id: String,
     pub wiki_id: String,
     pub event: String,
@@ -411,11 +476,15 @@ pub fn alert_delivery_status(
     state_root: &Path,
 ) -> Result<AlertDeliveryStatus, AlertDeliveryError> {
     let sinks = configured_sinks(config, telegram);
-    let path = state_root.join("daemon").join(LEDGER_FILE);
-    let ledger = DeliveryLedger::load(path)?;
-    let pending_deliveries = ledger
+    let legacy = DeliveryLedger::load(state_root.join("daemon").join(LEDGER_FILE))?;
+    let notices = DeliveryLedger::load_notices(state_root.join("daemon").join(NOTICES_FILE))?;
+    let records = legacy
         .state
         .records
+        .iter()
+        .chain(&notices.state.records)
+        .collect::<Vec<_>>();
+    let pending_deliveries = records
         .iter()
         .flat_map(|record| {
             record
@@ -423,7 +492,8 @@ pub fn alert_delivery_status(
                 .iter()
                 .filter(|target| !target.delivered)
                 .map(move |target| PendingAlertDelivery {
-                    job_id: record.event.key(),
+                    notice_id: record.event.notice_id(),
+                    job_id: record.event.job_id(),
                     wiki_id: record.event.wiki_id().to_string(),
                     event: record.event.name().to_string(),
                     sink: target.sink_id.clone(),
@@ -433,6 +503,11 @@ pub fn alert_delivery_status(
                 })
         })
         .collect();
+    let mut recent = records.clone();
+    // Newest first; records older ledgers kept without a time sort last,
+    // in file order.
+    recent.reverse();
+    recent.sort_by_key(|record| std::cmp::Reverse(record.recorded_unix_ms.unwrap_or_default()));
     Ok(AlertDeliveryStatus {
         version: LEDGER_VERSION,
         desktop: config.desktop,
@@ -466,16 +541,16 @@ pub fn alert_delivery_status(
                 }),
             })
             .collect(),
-        retained_events: ledger.state.records.len(),
+        retained_events: records.len(),
         pending_deliveries,
-        recent_events: ledger
-            .state
-            .records
-            .iter()
-            .rev()
+        recent_events: recent
+            .into_iter()
             .take(RECENT_ALERT_EVENTS)
             .map(|record| RecentAlertEvent {
                 key: record.event.key(),
+                notice_id: record.event.notice_id(),
+                job_id: matches!(record.event, DeliveryEvent::Sync(_))
+                    .then(|| record.event.job_id()),
                 wiki_id: record.event.wiki_id().to_string(),
                 event: record.event.name().to_string(),
                 recorded_unix_ms: record.recorded_unix_ms,
@@ -507,46 +582,49 @@ impl AlertDeliveryWorker {
 /// be repaired; this fallback deliberately cannot acknowledge retained work.
 #[must_use]
 pub fn spawn_best_effort_desktop_delivery(
-    config: DaemonNotificationConfig,
+    tracker: SharedProblems,
+    registry: WikiRegistry,
+    stop: Arc<ShutdownSignal>,
 ) -> (AlertDeliverySender, AlertDeliveryWorker) {
-    let policy = Arc::new(Mutex::new(NetworkNoticePolicy::new(config)));
-    let worker_policy = Arc::clone(&policy);
     let (sender, receiver) = mpsc::sync_channel(32);
+    let sink_ids = vec!["desktop".to_string()];
+    let worker_sinks = sink_ids.clone();
     let handle = thread::spawn(move || loop {
-        let alert = match receiver.recv_timeout(WORKER_POLL) {
+        let alert = match receiver.recv_timeout(WORKER_POLL.min(STOP_POLL)) {
             Ok(alert) => Some(alert),
             Err(mpsc::RecvTimeoutError::Timeout) => None,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         };
-        let due = worker_policy
-            .lock()
-            .map_or_else(|_| Vec::new(), |mut policy| policy.due());
-        for alert in alert.into_iter().chain(due) {
+        if stop.is_cancelled() {
+            break;
+        }
+        if let Some(alert) = alert {
             if let Err(error) = deliver_desktop(&alert) {
                 log_delivery_failure("desktop", delivery_io_reason(&error), 1);
             }
         }
+        tick(&tracker, None, &worker_sinks, &registry);
     });
     (
         AlertDeliverySender {
             sender,
             ledger: None,
-            sink_ids: vec!["desktop".to_string()],
-            policy,
+            sink_ids,
         },
         AlertDeliveryWorker { handle },
     )
 }
 
-/// Creates the delivery boundary. Retained terminal jobs are reconciled into
-/// the durable ledger before the worker starts, closing the crash window
-/// between supervisor completion and alert enqueue.
+/// Creates the delivery boundary. Openings recorded in `problems.json` in
+/// the last ten minutes that the notices ledger lacks are recorded again
+/// before the worker starts, closing the crash window between the ledger
+/// write and `notified`.
 pub fn spawn_alert_delivery(
     config: &DaemonNotificationConfig,
     telegram: Option<&DaemonTelegramBotConfig>,
     state_root: &Path,
     registry: WikiRegistry,
-    supervisor: &SyncSupervisor,
+    tracker: SharedProblems,
     stop: Arc<ShutdownSignal>,
 ) -> Result<Option<(AlertDeliverySender, AlertDeliveryWorker)>, AlertDeliveryError> {
     let sinks = configured_sinks(config, telegram);
@@ -555,27 +633,25 @@ pub fn spawn_alert_delivery(
     }
     let all_sink_ids = sinks.iter().map(DeliverySink::id).collect::<Vec<_>>();
     let sink_ids = sink_ids_for(&sinks, NotificationEvent::Sync);
-    let retained = supervisor
-        .list()
-        .map_err(|error| AlertDeliveryError::InvalidState(error.to_string()))?;
-    let mut policy = NetworkNoticePolicy::new(config.clone());
-    policy.prime(&retained);
-    let mut ledger = DeliveryLedger::load(state_root.join("daemon").join(LEDGER_FILE))?;
-    ledger.retire_missing_sinks(&all_sink_ids)?;
-    for record in &ledger.state.records {
-        if let DeliveryEvent::Sync(alert) = &record.event {
-            policy.acknowledge_existing(alert);
-        }
-    }
+    let mut legacy = DeliveryLedger::load(state_root.join("daemon").join(LEDGER_FILE))?;
+    legacy.retire_missing_sinks(&all_sink_ids)?;
+    let mut notices = DeliveryLedger::load_notices(state_root.join("daemon").join(NOTICES_FILE))?;
+    notices.retire_missing_sinks(&all_sink_ids)?;
     if config.network_mode == NetworkNotificationMode::Ignore {
-        ledger.retire_ignored_network()?;
+        legacy.retire_ignored_network()?;
+        notices.retire_ignored_network()?;
     }
-    reconcile_retained_jobs(&mut ledger, &retained, &sink_ids, &policy)?;
-    let policy = Arc::new(Mutex::new(policy));
-    let worker_policy = Arc::clone(&policy);
-    let ledger = Some(Arc::new(Mutex::new(ledger)));
+    {
+        let tracker = tracker.lock().map_err(|_| {
+            AlertDeliveryError::InvalidState("sync problem state is poisoned".to_string())
+        })?;
+        reenqueue_unrecorded_openings(&tracker, &mut notices, &sink_ids)?;
+    }
+    let legacy = Some(Arc::new(Mutex::new(legacy)));
+    let notices = Some(Arc::new(Mutex::new(notices)));
     let (sender, receiver) = mpsc::sync_channel(32);
-    let worker_ledger = ledger.clone();
+    let worker_legacy = legacy.clone();
+    let worker_notices = notices.clone();
     let due_sink_ids = sink_ids.clone();
     let handle = thread::spawn(move || {
         let client = reqwest::blocking::Client::builder()
@@ -583,14 +659,16 @@ pub fn spawn_alert_delivery(
             .connect_timeout(DELIVERY_TIMEOUT)
             .timeout(DELIVERY_TIMEOUT)
             .build();
-        collect_route_events(worker_ledger.as_ref(), &sinks, &registry);
-        process_pending(
-            worker_ledger.as_ref(),
-            &sinks,
-            &registry,
-            client.as_ref().ok(),
-            &stop,
-        );
+        collect_route_events(worker_legacy.as_ref(), &sinks, &registry);
+        for ledger in [&worker_legacy, &worker_notices] {
+            process_pending(
+                ledger.as_ref(),
+                &sinks,
+                &registry,
+                client.as_ref().ok(),
+                &stop,
+            );
+        }
         loop {
             if matches!(
                 receiver.recv_timeout(WORKER_POLL),
@@ -598,71 +676,88 @@ pub fn spawn_alert_delivery(
             ) {
                 break;
             }
-            record_due(worker_ledger.as_ref(), &worker_policy, &due_sink_ids);
-            collect_route_events(worker_ledger.as_ref(), &sinks, &registry);
-            process_pending(
-                worker_ledger.as_ref(),
-                &sinks,
-                &registry,
-                client.as_ref().ok(),
-                &stop,
-            );
+            tick(&tracker, worker_notices.as_ref(), &due_sink_ids, &registry);
+            collect_route_events(worker_legacy.as_ref(), &sinks, &registry);
+            for ledger in [&worker_legacy, &worker_notices] {
+                process_pending(
+                    ledger.as_ref(),
+                    &sinks,
+                    &registry,
+                    client.as_ref().ok(),
+                    &stop,
+                );
+            }
         }
     });
     Ok(Some((
         AlertDeliverySender {
             sender,
-            ledger,
+            ledger: notices,
             sink_ids,
-            policy,
         },
         AlertDeliveryWorker { handle },
     )))
 }
 
-fn record_due(
+/// Records the notices whose time came without a job (network durations,
+/// expired problems, the network group batch), after dropping the problems
+/// of wikis no longer registered.
+fn tick(
+    tracker: &SharedProblems,
     ledger: Option<&Arc<Mutex<DeliveryLedger>>>,
-    policy: &Arc<Mutex<NetworkNoticePolicy>>,
     sink_ids: &[String],
+    registry: &WikiRegistry,
 ) {
-    let due = policy
-        .lock()
-        .map_or_else(|_| Vec::new(), |mut policy| policy.due());
-    for alert in due {
-        if let Some(ledger) = ledger {
-            if ledger.lock().map_or(true, |mut ledger| {
-                ledger
-                    .record(DeliveryEvent::Sync(alert.clone()), sink_ids)
-                    .is_err()
-            }) {
-                if let Ok(mut policy) = policy.lock() {
-                    policy.rearm(&alert);
-                }
-                log_delivery_failure("dispatcher", "ledger_write", 1);
-            }
+    let now = unix_time_ms().unwrap_or_default();
+    let Ok(mut tracker) = tracker.lock() else {
+        log_delivery_failure("dispatcher", "problems_lock_poisoned", 1);
+        return;
+    };
+    if let Ok(config) = registry.load() {
+        let registered = config
+            .vaults
+            .iter()
+            .map(|registration| registration.id.to_string())
+            .collect();
+        tracker.prune(&registered);
+    }
+    for notice in tracker.due(now) {
+        eprintln!("{}", notice.alert.log_line());
+        let recorded = if ledger.is_some() {
+            record_notice_in(ledger, sink_ids, None, &notice)
+        } else {
+            // Best-effort desktop delivery has no ledger to wait in.
+            deliver_desktop(&notice.alert)
+                .map(|()| true)
+                .map_err(AlertDeliveryError::Io)
+        };
+        match recorded {
+            Ok(true) => tracker.commit(&notice, now),
+            Ok(false) => {}
+            Err(_) => log_delivery_failure("dispatcher", "ledger_write", 1),
         }
     }
+    protect_openings(ledger, &tracker);
 }
 
-fn reconcile_retained_jobs(
+/// Records again the openings `problems.json` holds as notified in the last
+/// ten minutes that the ledger lacks: a crash between the two writes.
+fn reenqueue_unrecorded_openings(
+    tracker: &ProblemTracker,
     ledger: &mut DeliveryLedger,
-    jobs: &[crate::supervisor::SupervisedSyncJob],
     sink_ids: &[String],
-    policy: &NetworkNoticePolicy,
 ) -> Result<(), AlertDeliveryError> {
-    let mut latest = BTreeMap::new();
-    for job in jobs {
-        if let Some(wiki) = job.job.wiki_id.clone() {
-            latest.insert(wiki, &job.job);
-        }
+    let now = unix_time_ms()?;
+    let recorded = ledger
+        .state
+        .records
+        .iter()
+        .map(|record| record.event.key())
+        .collect::<BTreeSet<_>>();
+    for notice in tracker.unrecorded_openings(now, |id| recorded.contains(id)) {
+        ledger.record_notice(&notice, sink_ids)?;
     }
-    for job in latest.into_values() {
-        if let Some(alert) = SyncAlert::from_job(job) {
-            if !sink_ids.is_empty() && policy.reconcile(&alert) {
-                ledger.record(DeliveryEvent::Sync(alert), sink_ids)?;
-            }
-        }
-    }
+    ledger.protected = tracker.protected_ids();
     Ok(())
 }
 
@@ -983,7 +1078,10 @@ fn deliver_webhook(
     client: &reqwest::blocking::Client,
 ) -> Result<(), &'static str> {
     let idempotency = match event {
-        DeliveryEvent::Sync(alert) => format!("vulcan-sync-alert-{}", alert.job_id),
+        DeliveryEvent::Sync(alert) => alert.notice.notice_id.as_ref().map_or_else(
+            || format!("vulcan-sync-alert-{}", alert.job_id),
+            |id| format!("vulcan-sync-notice-{id}"),
+        ),
         DeliveryEvent::Route(route) => format!("vulcan-route-run-{}", route.operation_id),
     };
     let mut request = client
@@ -1015,7 +1113,11 @@ fn deliver_webhook(
             };
             request = request
                 .header("Title", event.title())
-                .header("X-Sequence-ID", format!("vulcan-{}", event.key()))
+                // ntfy sequence ids allow letters, digits, `-` and `_`.
+                .header(
+                    "X-Sequence-ID",
+                    format!("vulcan-{}", event.key().replace(':', "_")),
+                )
                 .header("Priority", if event.urgent() { "high" } else { "default" })
                 .header("Tags", tags);
             event.body().into_bytes()
@@ -1140,6 +1242,8 @@ struct DeliveryTarget {
 struct DeliveryLedger {
     path: PathBuf,
     state: DeliveryLedgerState,
+    /// Notice ids never trimmed: the openings of problems still open.
+    protected: BTreeSet<String>,
 }
 
 impl DeliveryLedger {
@@ -1178,7 +1282,92 @@ impl DeliveryLedger {
             }
             Err(error) => return Err(error.into()),
         };
-        Ok(Self { path, state })
+        Ok(Self {
+            path,
+            state,
+            protected: BTreeSet::new(),
+        })
+    }
+
+    /// Loads the notices ledger, keyed by notice id; the format is the
+    /// same as [`LEDGER_FILE`]'s.
+    fn load_notices(path: PathBuf) -> Result<Self, AlertDeliveryError> {
+        Self::load(path)
+    }
+
+    /// Records a sync notice. An opening or a reminder goes to every sink in
+    /// `sink_ids`. A fixed notice first retires, per sink, what its problems
+    /// still owe that sink (an opening, reminders), then goes only to the
+    /// sinks that received the opening, or to every sink when the opening
+    /// predates this ledger (seeded or recorded by an older daemon).
+    /// `Ok(false)` when no sink is left to receive it.
+    fn record_notice(
+        &mut self,
+        notice: &PendingNotice,
+        sink_ids: &[String],
+    ) -> Result<bool, AlertDeliveryError> {
+        if notice.kind != NoticeKind::Fixed {
+            self.record(DeliveryEvent::Sync(notice.alert.clone()), sink_ids)?;
+            return Ok(true);
+        }
+        let previous = self.state.clone();
+        let mut reached = BTreeSet::new();
+        let mut everywhere = false;
+        for member in &notice.members {
+            let prefix = format!("{}:", member.problem_id);
+            let opening = member.opening.as_deref();
+            let mut found = false;
+            for record in &mut self.state.records {
+                let key = record.event.key();
+                if !key.starts_with(&prefix) || key.ends_with(":fixed") {
+                    continue;
+                }
+                if Some(key.as_str()) == opening {
+                    found = true;
+                    reached.extend(
+                        record
+                            .targets
+                            .iter()
+                            .filter(|target| target.delivered)
+                            .map(|target| target.sink_id.clone()),
+                    );
+                }
+                record.targets.retain(|target| target.delivered);
+            }
+            let grouped = opening.is_some_and(|id| !id.starts_with(&prefix));
+            if grouped {
+                if let Some(record) = self
+                    .state
+                    .records
+                    .iter_mut()
+                    .find(|record| Some(record.event.key().as_str()) == opening)
+                {
+                    found = true;
+                    reached.extend(
+                        record
+                            .targets
+                            .iter()
+                            .filter(|target| target.delivered)
+                            .map(|target| target.sink_id.clone()),
+                    );
+                    record.targets.retain(|target| target.delivered);
+                }
+            }
+            if !found || opening.is_none_or(|id| id.ends_with(SEEDED_SUFFIX)) {
+                everywhere = true;
+            }
+        }
+        self.save_or_restore(previous)?;
+        let targets = sink_ids
+            .iter()
+            .filter(|sink| everywhere || reached.contains(*sink))
+            .cloned()
+            .collect::<Vec<_>>();
+        if targets.is_empty() {
+            return Ok(false);
+        }
+        self.record(DeliveryEvent::Sync(notice.alert.clone()), &targets)?;
+        Ok(true)
     }
 
     /// Records the finished runs of `wiki_id` newer than its cursor for
@@ -1267,7 +1456,7 @@ impl DeliveryLedger {
             return self.save_or_restore(previous);
         }
         let previous = self.state.clone();
-        trim_completed_records(&mut self.state.records);
+        trim_completed_records(&mut self.state.records, &self.protected);
         if self.state.records.len() >= MAX_RECORDS {
             self.state = previous;
             return Err(AlertDeliveryError::InvalidState(
@@ -1445,6 +1634,13 @@ fn validate_ledger_state(
                 .job_id
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
+        let valid_notice = alert.notice.notice_id.as_ref().is_none_or(|id| {
+            !id.is_empty()
+                && id.len() <= 64
+                && id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b':' || byte == b'-')
+        });
         let valid_event = matches!(
             (alert.event.as_str(), alert.state, alert.severity),
             (
@@ -1469,6 +1665,21 @@ fn validate_ledger_state(
                     | "sync_device_identity_shared"
                     | "sync_branch_deferred"
             ) && alert.severity == crate::alerts::AlertSeverity::Warning
+        ) || (
+            // Problem notices carry the severity of their class, in any
+            // finished state.
+            alert.notice.notice_id.is_some()
+                && (matches!(
+                    alert.event.as_str(),
+                    "sync_failed"
+                        | "sync_conflicted"
+                        | "sync_paused"
+                        | "sync_branch_paused"
+                        | "sync_mirror_behind"
+                        | "sync_device_identity_shared"
+                        | "sync_branch_deferred"
+                ) || alert.event == crate::alerts::SYNC_REMINDER)
+                && alert.severity != crate::alerts::AlertSeverity::Info
         ) || (alert.event == crate::alerts::SYNC_RECOVERED
             && alert.state == vulcan_sync::SyncJobState::Succeeded
             && alert.severity == crate::alerts::AlertSeverity::Info);
@@ -1476,9 +1687,10 @@ fn validate_ledger_state(
             alert.wiki_id == "<unregistered>" || WikiId::parse(alert.wiki_id.clone()).is_ok();
         if alert.version != 1
             || !valid_job
+            || !valid_notice
             || !valid_event
             || !valid_wiki
-            || !jobs.insert(alert.job_id.clone())
+            || !jobs.insert(record.event.key())
             || record.targets.len() > MAX_TARGETS_PER_RECORD
         {
             return Err(invalid_ledger(path));
@@ -1546,12 +1758,12 @@ fn invalid_ledger(path: &Path) -> AlertDeliveryError {
     ))
 }
 
-fn trim_completed_records(records: &mut Vec<DeliveryRecord>) {
+fn trim_completed_records(records: &mut Vec<DeliveryRecord>, protected: &BTreeSet<String>) {
     while records.len() >= MAX_RECORDS {
-        let Some(index) = records
-            .iter()
-            .position(|record| record.targets.iter().all(|target| target.delivered))
-        else {
+        let Some(index) = records.iter().position(|record| {
+            record.targets.iter().all(|target| target.delivered)
+                && !protected.contains(&record.event.key())
+        }) else {
             break;
         };
         records.remove(index);
@@ -1803,82 +2015,255 @@ mod tests {
         assert!(pending.is_empty(), "{pending:?}");
     }
 
-    #[test]
-    fn the_network_threshold_holds_back_every_sink_until_a_failure_persists() {
-        use vulcan_sync::{SyncError, SyncJob, SyncJobTrigger, SYNC_CONTRACT_VERSION};
-
-        let temporary = tempdir().expect("temporary directory");
-        let ledger = Arc::new(Mutex::new(
-            DeliveryLedger::load(temporary.path().join("alerts.json")).expect("ledger"),
-        ));
-        let config = DaemonNotificationConfig {
-            desktop: true,
-            network_mode: NetworkNotificationMode::Count,
-            network_failure_count: 2,
-            ..DaemonNotificationConfig::default()
-        };
-        let (queue, _receiver) = mpsc::sync_channel(8);
-        let sender = AlertDeliverySender {
-            sender: queue,
-            ledger: Some(Arc::clone(&ledger)),
-            sink_ids: vec!["desktop".to_string(), "webhook:primary".to_string()],
-            policy: Arc::new(Mutex::new(NetworkNoticePolicy::new(config))),
-        };
-        let job = |id: &str| SyncJob {
-            version: SYNC_CONTRACT_VERSION,
+    fn failed_job(
+        wiki: &str,
+        id: &str,
+        category: SyncErrorCategory,
+        retryable: bool,
+    ) -> vulcan_sync::SyncJob {
+        vulcan_sync::SyncJob {
+            version: vulcan_sync::SYNC_CONTRACT_VERSION,
             id: id.to_string(),
-            wiki_id: Some("alpha".to_string()),
+            wiki_id: Some(wiki.to_string()),
             backend: "git".to_string(),
-            vault: temporary.path().to_path_buf(),
-            trigger: SyncJobTrigger::Poll,
+            vault: std::path::PathBuf::from("/vault"),
+            trigger: vulcan_sync::SyncJobTrigger::Poll,
             state: SyncJobState::Failed,
             status: None,
-            error: Some(SyncError::new(SyncErrorCategory::Network, "offline", true)),
-        };
-        let first = job("job-1");
+            error: Some(vulcan_sync::SyncError::new(
+                category,
+                "it failed",
+                retryable,
+            )),
+        }
+    }
+
+    fn succeeded_job(wiki: &str, id: &str) -> vulcan_sync::SyncJob {
+        vulcan_sync::SyncJob {
+            state: SyncJobState::Succeeded,
+            error: None,
+            ..failed_job(wiki, id, SyncErrorCategory::Network, true)
+        }
+    }
+
+    fn notices_sender(
+        path: &Path,
+        sinks: &[&str],
+    ) -> (AlertDeliverySender, mpsc::Receiver<SyncAlert>) {
+        let (queue, receiver) = mpsc::sync_channel(8);
+        (
+            AlertDeliverySender {
+                sender: queue,
+                ledger: Some(Arc::new(Mutex::new(
+                    DeliveryLedger::load_notices(path.to_path_buf()).expect("ledger"),
+                ))),
+                sink_ids: sinks.iter().map(ToString::to_string).collect(),
+            },
+            receiver,
+        )
+    }
+
+    fn ledger_of(sender: &AlertDeliverySender) -> std::sync::MutexGuard<'_, DeliveryLedger> {
         sender
-            .observe_job(&first, SyncAlert::from_job(&first).as_ref())
-            .expect("first failure");
-        assert!(
-            ledger.lock().expect("ledger").pending(u64::MAX).is_empty(),
-            "one network failure reaches no sink"
-        );
-        let second = job("job-2");
-        sender.observe_job(&second, None).expect("second failure");
-        let due = sender
-            .policy
-            .lock()
-            .expect("policy")
-            .due_at(std::time::Instant::now() + crate::alerts::NETWORK_GROUP_WINDOW);
-        assert_eq!(due.len(), 1);
-        assert_eq!(due[0].job_id, "job-2");
-        ledger
+            .ledger
+            .as_ref()
+            .expect("ledger")
             .lock()
             .expect("ledger")
-            .record(DeliveryEvent::Sync(due[0].clone()), &sender.sink_ids)
-            .expect("record");
-        let pending = ledger.lock().expect("ledger").pending(u64::MAX);
-        assert_eq!(pending.len(), 2, "every sink hears of it: {pending:?}");
+    }
+
+    fn tracker() -> ProblemTracker {
+        ProblemTracker::in_memory(crate::problems::NoticePolicy::default(), "enterprise")
     }
 
     #[test]
-    fn ledger_failure_does_not_suppress_local_delivery_queue() {
+    fn a_notice_is_recorded_before_its_problem_counts_as_notified() {
         let temporary = tempdir().expect("temporary directory");
-        let path = temporary.path().join("alerts.json");
-        let ledger = DeliveryLedger::load(path.clone()).expect("ledger");
+        let (sender, _receiver) = notices_sender(
+            &temporary.path().join(NOTICES_FILE),
+            &["desktop", "webhook:primary"],
+        );
+        let mut problems = tracker();
+        let job = failed_job("alpha", "job-1", SyncErrorCategory::Authentication, false);
+        let notices = problems.observe_job(&job, None, false, None, 0);
+        assert_eq!(notices.len(), 1);
+        let id = notices[0].id().to_string();
+        record_notices(&mut problems, notices, Some(&sender), 0);
+        assert_eq!(
+            problems.problems()[0].notified.as_deref(),
+            Some(id.as_str())
+        );
+        let pending = ledger_of(&sender).pending(u64::MAX);
+        assert_eq!(pending.len(), 2, "every sync sink: {pending:?}");
+        assert!(pending.iter().all(|(key, _, _)| key == &id));
+        assert!(ledger_of(&sender).protected.contains(&id));
+    }
+
+    #[test]
+    fn a_ledger_write_failure_leaves_the_problem_unnotified_to_try_again() {
+        let temporary = tempdir().expect("temporary directory");
+        let path = temporary.path().join(NOTICES_FILE);
+        let (sender, _receiver) = notices_sender(&path, &["webhook:primary"]);
         // A directory cannot be replaced by the ledger's atomic file persist on any host.
-        fs::create_dir(path).expect("blocking directory");
-        let (sender, receiver) = mpsc::sync_channel(1);
-        let delivery = AlertDeliverySender {
-            sender,
-            ledger: Some(Arc::new(Mutex::new(ledger))),
-            sink_ids: vec!["webhook:primary".to_string()],
-            policy: Arc::new(Mutex::new(NetworkNoticePolicy::new(
-                DaemonNotificationConfig::default(),
-            ))),
+        fs::create_dir(&path).expect("blocking directory");
+        let mut problems = tracker();
+        let job = failed_job("alpha", "job-1", SyncErrorCategory::Authentication, false);
+        let notices = problems.observe_job(&job, None, false, None, 0);
+        record_notices(&mut problems, notices, Some(&sender), 0);
+        assert!(problems.problems()[0].notified.is_none());
+        fs::remove_dir(&path).expect("unblock");
+        let again = failed_job("alpha", "job-2", SyncErrorCategory::Authentication, false);
+        let notices = problems.observe_job(&again, None, false, None, 1_000);
+        assert_eq!(notices.len(), 1, "the next job tries again");
+    }
+
+    #[test]
+    fn a_problem_fixed_while_a_sink_was_down_retires_its_opening_there() {
+        let temporary = tempdir().expect("temporary directory");
+        let (sender, _receiver) = notices_sender(
+            &temporary.path().join(NOTICES_FILE),
+            &["desktop", "webhook:primary"],
+        );
+        let mut problems = tracker();
+        let job = failed_job("alpha", "job-1", SyncErrorCategory::Authentication, false);
+        let notices = problems.observe_job(&job, None, false, None, 0);
+        let opening = notices[0].id().to_string();
+        record_notices(&mut problems, notices, Some(&sender), 0);
+        ledger_of(&sender)
+            .mark_delivered(&opening, "desktop")
+            .expect("desktop got it");
+        let fixed =
+            problems.observe_job(&succeeded_job("alpha", "job-2"), None, false, None, 60_000);
+        assert_eq!(fixed.len(), 1);
+        let fixed_id = fixed[0].id().to_string();
+        record_notices(&mut problems, fixed, Some(&sender), 60_000);
+        let pending = ledger_of(&sender).pending(u64::MAX);
+        assert_eq!(
+            pending
+                .iter()
+                .map(|(key, sink, _)| (key.as_str(), sink.as_str()))
+                .collect::<Vec<_>>(),
+            [(fixed_id.as_str(), "desktop")],
+            "the webhook, down all along, hears neither"
+        );
+        assert!(ledger_of(&sender).protected.is_empty());
+    }
+
+    #[test]
+    fn a_job_can_open_one_problem_and_fix_another_in_the_ledger() {
+        use vulcan_sync::{GitMirrorConfigIssue, GitMirrorConfigProblem, GitRemote};
+
+        let temporary = tempdir().expect("temporary directory");
+        let (sender, _receiver) =
+            notices_sender(&temporary.path().join(NOTICES_FILE), &["desktop"]);
+        let mut problems = tracker();
+        let crucible = GitRemote::parse("crucible").expect("remote");
+        let missing = vulcan_app::sync::MirrorConfigCheck {
+            configured: vec![crucible.clone()],
+            issues: vec![GitMirrorConfigIssue {
+                remote: crucible.clone(),
+                problem: GitMirrorConfigProblem::MissingRemote,
+            }],
         };
-        assert!(delivery.enqueue(alert("job-1")).is_err());
-        assert_eq!(receiver.try_recv().expect("queued alert"), alert("job-1"));
+        let notices = problems.observe_job(
+            &succeeded_job("alpha", "job-1"),
+            None,
+            false,
+            Some(&missing),
+            0,
+        );
+        let opening = notices[0].id().to_string();
+        record_notices(&mut problems, notices, Some(&sender), 0);
+        ledger_of(&sender)
+            .mark_delivered(&opening, "desktop")
+            .expect("delivered");
+        let configured = vulcan_app::sync::MirrorConfigCheck {
+            configured: vec![crucible],
+            issues: Vec::new(),
+        };
+        let both = problems.observe_job(
+            &failed_job("alpha", "job-2", SyncErrorCategory::Authentication, false),
+            None,
+            false,
+            Some(&configured),
+            1_000,
+        );
+        assert_eq!(both.len(), 2, "{both:?}");
+        record_notices(&mut problems, both, Some(&sender), 1_000);
+        let ledger = ledger_of(&sender);
+        let keys = ledger
+            .state
+            .records
+            .iter()
+            .map(|record| record.event.key())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(keys.len(), 3, "both notices of job-2 are kept: {keys:?}");
+        assert_eq!(ledger.pending(u64::MAX).len(), 2);
+    }
+
+    #[test]
+    fn an_opening_lost_between_the_ledger_and_problems_is_recorded_again_once() {
+        let temporary = tempdir().expect("temporary directory");
+        let mut problems = tracker();
+        let job = failed_job("alpha", "job-1", SyncErrorCategory::Authentication, false);
+        let notices = problems.observe_job(&job, None, false, None, unix_time_ms().expect("now"));
+        // `notified` written, the ledger record lost.
+        problems.commit(&notices[0], unix_time_ms().expect("now"));
+        let mut ledger =
+            DeliveryLedger::load_notices(temporary.path().join(NOTICES_FILE)).expect("ledger");
+        let sinks = ["webhook:primary".to_string()];
+        reenqueue_unrecorded_openings(&problems, &mut ledger, &sinks).expect("reenqueue");
+        reenqueue_unrecorded_openings(&problems, &mut ledger, &sinks).expect("again");
+        assert_eq!(ledger.state.records.len(), 1);
+        assert_eq!(ledger.state.records[0].event.key(), notices[0].id());
+    }
+
+    #[test]
+    fn notices_get_their_own_ledger_that_an_older_daemon_never_reads() {
+        let temporary = tempdir().expect("temporary directory");
+        let legacy_path = temporary.path().join(LEDGER_FILE);
+        let mut legacy = DeliveryLedger::load(legacy_path.clone()).expect("legacy");
+        legacy
+            .record(sync("job-0"), &["desktop".to_string()])
+            .expect("an old record");
+        let before = fs::read(&legacy_path).expect("legacy bytes");
+        let (sender, _receiver) =
+            notices_sender(&temporary.path().join(NOTICES_FILE), &["desktop"]);
+        let mut problems = tracker();
+        let job = failed_job("alpha", "job-1", SyncErrorCategory::Authentication, false);
+        let notices = problems.observe_job(&job, None, false, None, 0);
+        record_notices(&mut problems, notices, Some(&sender), 0);
+        assert_eq!(fs::read(&legacy_path).expect("legacy bytes"), before);
+        let reloaded =
+            DeliveryLedger::load_notices(temporary.path().join(NOTICES_FILE)).expect("reload");
+        assert_eq!(reloaded.state.records.len(), 1);
+        // A rolled-back daemon still loads and delivers the old ledger.
+        assert_eq!(
+            DeliveryLedger::load(legacy_path)
+                .expect("old ledger")
+                .pending(u64::MAX)
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn webhook_idempotency_keys_are_per_notice() {
+        let mut problems = tracker();
+        let job = failed_job("alpha", "job-1", SyncErrorCategory::Authentication, false);
+        let notice = problems.observe_job(&job, None, false, None, 0).remove(0);
+        let request = capture_webhook(
+            DaemonWebhookFormat::Json,
+            None,
+            &DeliveryEvent::Sync(notice.alert.clone()),
+        );
+        assert!(
+            request.to_ascii_lowercase().contains(
+                &format!("idempotency-key: vulcan-sync-notice-{}", notice.id())
+                    .to_ascii_lowercase()
+            ),
+            "{request}"
+        );
     }
 
     #[test]
@@ -1894,44 +2279,6 @@ mod tests {
         assert_eq!(retry_delay_ms(1), 30_000);
         assert_eq!(retry_delay_ms(2), 60_000);
         assert_eq!(retry_delay_ms(100), RETRY_MAX_MS);
-    }
-
-    #[test]
-    fn startup_reconciliation_closes_the_post_completion_enqueue_window() {
-        use vulcan_sync::{SyncError, SyncJobTrigger};
-
-        let temporary = tempdir().expect("temporary directory");
-        let supervisor =
-            SyncSupervisor::at(temporary.path().join("jobs.json")).expect("supervisor");
-        let queued = supervisor
-            .enqueue("alpha", temporary.path(), SyncJobTrigger::Poll)
-            .expect("enqueue");
-        supervisor.claim_next().expect("claim").expect("job");
-        supervisor
-            .complete(
-                &queued.job.job.id,
-                SyncJobState::Failed,
-                None,
-                Some(SyncError::new(SyncErrorCategory::Network, "offline", true)),
-            )
-            .expect("complete");
-
-        let mut ledger =
-            DeliveryLedger::load(temporary.path().join("alerts.json")).expect("ledger");
-        let jobs = supervisor.list().expect("retained jobs");
-        reconcile_retained_jobs(
-            &mut ledger,
-            &jobs,
-            &["webhook:primary".to_string()],
-            // `immediate`, so the one network failure is due at once.
-            &NetworkNoticePolicy::new(DaemonNotificationConfig {
-                network_mode: NetworkNotificationMode::Immediate,
-                ..DaemonNotificationConfig::default()
-            }),
-        )
-        .expect("reconcile");
-        assert_eq!(ledger.pending(u64::MAX).len(), 1);
-        assert_eq!(ledger.state.records[0].event.key(), queued.job.job.id);
     }
 
     #[test]

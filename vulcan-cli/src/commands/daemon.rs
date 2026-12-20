@@ -369,8 +369,11 @@ fn print_alert_delivery_status(
     println!("Retained alert events: {}", status.retained_events);
     println!("Pending deliveries: {}", status.pending_deliveries.len());
     for pending in &status.pending_deliveries {
+        let notice = pending.notice_id.as_ref().map_or(String::new(), |id| {
+            format!(" [notice {id}, job {}]", pending.job_id)
+        });
         println!(
-            "  {} {} -> {} (attempts {}, next retry {}{})",
+            "  {} {}{notice} -> {} (attempts {}, next retry {}{})",
             pending.event,
             pending.wiki_id,
             pending.sink,
@@ -390,6 +393,9 @@ fn print_alert_delivery_status(
                 .recorded_unix_ms
                 .map_or_else(|| "earlier".to_string(), format_age);
             println!("  {age}  {}  {}", event.wiki_id, event.title);
+            if let (Some(notice), Some(job)) = (&event.notice_id, &event.job_id) {
+                println!("    notice {notice}, job {job}");
+            }
             println!("    {}", event.body);
             let outcomes = if event.targets.is_empty() {
                 "no sink took it".to_string()

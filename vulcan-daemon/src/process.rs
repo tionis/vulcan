@@ -1,9 +1,9 @@
 //! Long-running synchronization daemon process lifecycle.
 
+use crate::alert_delivery::SharedProblems;
 use crate::alert_delivery::{
     spawn_alert_delivery, spawn_best_effort_desktop_delivery, AlertDeliverySender,
 };
-use crate::alerts::SyncAlertTracker;
 use crate::companion::{CompanionResolutionAgent, CompanionSemanticAgent};
 use crate::conflict_worker::run_conflict_worker;
 use crate::credentials::{CompanionCredential, CompanionCredentialStore, CredentialError};
@@ -19,6 +19,7 @@ use crate::host::{
 };
 use crate::http::CompanionHttpState;
 use crate::mutation_scheduler::{MutationScheduler, MutationSchedulerConfig};
+use crate::problems::{NoticePolicy, ProblemTracker};
 #[cfg(feature = "web")]
 use crate::registry::DaemonAgentConfig;
 use crate::registry::{RegistryError, WikiRegistrationStatus, WikiRegistry};
@@ -535,6 +536,7 @@ fn daemon_worker_registrations(
         || !config.notifications.commands.is_empty()
         || telegram_alerts.is_some();
     let alert_sender = Arc::new(Mutex::new(None::<AlertDeliverySender>));
+    let problems = load_problems(config, &context.state_root, supervisor)?;
     let mut registrations = Vec::new();
 
     let alert_definition = worker_definition(
@@ -547,7 +549,7 @@ fn daemon_worker_registrations(
     let alert_config = config.notifications.clone();
     let alert_state_root = context.state_root.clone();
     let alert_registry = context.registry.clone();
-    let alert_supervisor = Arc::clone(supervisor);
+    let alert_problems = Arc::clone(&problems);
     let alert_slot = Arc::clone(&alert_sender);
     registrations.push(ServiceRegistration::new(
         alert_definition,
@@ -557,7 +559,7 @@ fn daemon_worker_registrations(
                 telegram_alerts.as_ref(),
                 &alert_state_root,
                 alert_registry.clone(),
-                &alert_supervisor,
+                Arc::clone(&alert_problems),
                 Arc::clone(service.stop()),
             ) {
                 Ok(Some(delivery)) => delivery,
@@ -570,7 +572,11 @@ fn daemon_worker_registrations(
                     eprintln!(
                         "level=warning event=notification_delivery_failed sink=ledger reason=startup_error; {error}"
                     );
-                    spawn_best_effort_desktop_delivery(alert_config.clone())
+                    spawn_best_effort_desktop_delivery(
+                        Arc::clone(&alert_problems),
+                        alert_registry.clone(),
+                        Arc::clone(service.stop()),
+                    )
                 }
                 Err(error) => return Err(error.to_string()),
             };
@@ -608,7 +614,7 @@ fn daemon_worker_registrations(
     let failure_log = vulcan_app::sync_failures::SyncFailureLog::in_state_root(&context.state_root);
     registrations.push(ServiceRegistration::new(sync_definition, move |service| {
         service.ready()?;
-        let shared = SyncWorkerShared::new(&sync_supervisor).map_err(|error| error.to_string())?;
+        let shared = SyncWorkerShared::new(Arc::clone(&problems), !alert_enabled);
         // Several executors, so one vault whose sync hangs (a Git process or
         // lock that never returns) holds up only itself: the supervisor never
         // runs two jobs of one vault at once.
@@ -1109,20 +1115,81 @@ async fn wait_for_termination_signal() {
 /// Sync jobs that run at once, each for a different vault.
 const SYNC_EXECUTORS: usize = 3;
 
-/// What the sync executors share, so alerts and branch diagnostics stay
+/// Loads `problems.json` (or seeds it from the retained jobs), dropping
+/// the problems of wikis no longer registered.
+fn load_problems(
+    config: &crate::registry::DaemonConfig,
+    state_root: &Path,
+    supervisor: &SyncSupervisor,
+) -> Result<SharedProblems, DaemonProcessError> {
+    let retained = supervisor.list()?;
+    let registered = config
+        .vaults
+        .iter()
+        .map(|registration| registration.id.to_string())
+        .collect();
+    Ok(Arc::new(Mutex::new(ProblemTracker::load(
+        state_root,
+        NoticePolicy::from_config(&config.notifications),
+        vulcan_app::hub::local_device_name(),
+        &retained,
+        Some(&registered),
+        unix_now_ms(),
+    ))))
+}
+
+fn unix_now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+        })
+}
+
+/// What the sync executors share, so problems and branch diagnostics stay
 /// per vault whichever executor ran its last job.
 struct SyncWorkerShared {
-    alerts: Mutex<SyncAlertTracker>,
+    problems: SharedProblems,
+    /// With no sink configured, a notice is only logged, and counts as
+    /// given so it is logged once.
+    log_only: bool,
     branch_diagnostics: Mutex<BTreeMap<String, String>>,
 }
 
 impl SyncWorkerShared {
-    fn new(supervisor: &SyncSupervisor) -> Result<Self, DaemonProcessError> {
-        let retained = supervisor.list()?;
-        Ok(Self {
-            alerts: Mutex::new(SyncAlertTracker::from_retained_jobs(&retained)),
+    fn new(problems: SharedProblems, log_only: bool) -> Self {
+        Self {
+            problems,
+            log_only,
             branch_diagnostics: Mutex::new(BTreeMap::new()),
-        })
+        }
+    }
+
+    /// Takes one finished job into the problems and records the notices it
+    /// makes due.
+    fn observe(
+        &self,
+        execution: &crate::sync::DaemonSyncExecution,
+        alert_sender: &Mutex<Option<AlertDeliverySender>>,
+    ) -> Result<(), DaemonProcessError> {
+        let mirrors = vulcan_app::sync::check_mirror_config(&vulcan_core::VaultPaths::new(
+            &execution.job.job.vault,
+        ));
+        let now = unix_now_ms();
+        let mut problems = self.problems.lock().map_err(|_| {
+            DaemonProcessError::Configuration("sync problem state is poisoned".into())
+        })?;
+        let notices = problems.observe(execution, mirrors.as_ref(), now);
+        let sender = alert_sender.lock().ok().and_then(|sender| sender.clone());
+        if self.log_only {
+            for notice in notices {
+                eprintln!("{}", notice.alert.log_line());
+                problems.commit(&notice, now);
+            }
+        } else {
+            crate::alert_delivery::record_notices(&mut problems, notices, sender.as_ref(), now);
+        }
+        Ok(())
     }
 }
 
@@ -1151,10 +1218,13 @@ fn run_job_worker(
                     eprintln!("{}", format_sync_execution(&execution));
                 }
                 if enqueue_busy_recovery(supervisor, &execution)? {
+                    // The retried busy failure counts as a cycle, but cannot
+                    // meet the time rule by itself.
+                    shared.observe(&execution, alert_sender)?;
                     continue;
                 }
                 // Every job needing attention is logged with its error text,
-                // including repeats the alert tracker does not report again.
+                // including repeats that make no new notice.
                 if crate::alerts::SyncAlert::from_execution(&execution).is_some() {
                     if let Err(error) =
                         failure_log.record(&crate::alerts::failure_record(&execution.job.job))
@@ -1165,24 +1235,7 @@ fn run_job_worker(
                         );
                     }
                 }
-                let reported = shared
-                    .alerts
-                    .lock()
-                    .map_err(|_| {
-                        DaemonProcessError::Configuration("sync alert state is poisoned".into())
-                    })?
-                    .observe(&execution);
-                if let Some(alert) = &reported {
-                    eprintln!("{}", alert.log_line());
-                }
-                let sender = alert_sender.lock().ok().and_then(|sender| sender.clone());
-                if let Some(sender) = sender {
-                    if let Err(error) = sender.observe_job(&execution.job.job, reported.as_ref()) {
-                        eprintln!(
-                            "level=warning event=notification_delivery_failed sink=dispatcher reason=enqueue_error; {error}",
-                        );
-                    }
-                }
+                shared.observe(&execution, alert_sender)?;
                 if let Some(line) = next_branch_diagnostic(
                     execution.job.job.wiki_id.as_deref(),
                     execution
