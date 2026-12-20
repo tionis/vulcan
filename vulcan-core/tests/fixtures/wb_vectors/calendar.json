@@ -212,6 +212,84 @@
           "days": 185
         }
       ]
+    },
+    "sturm": {
+      "model": "table",
+      "year_zero": true,
+      "format_positive": "{y} n. S.",
+      "format_negative": "{y} v. S.",
+      "format_zero": "0 S.",
+      "approx_prefix": "ca. ",
+      "year_lengths": [
+        {
+          "year": 1,
+          "days": 400
+        },
+        {
+          "year": 2,
+          "days": 380.5
+        },
+        {
+          "year": 3,
+          "days": 410
+        }
+      ],
+      "predicted_length": 395,
+      "predicted_pm": 15
+    },
+    "sturm_fest": {
+      "model": "table",
+      "year_lengths": [
+        {
+          "year": 1,
+          "days": 400
+        }
+      ],
+      "predicted_length": 395
+    },
+    "sturm_leer": {
+      "model": "table",
+      "year_lengths": [
+        {
+          "year": 1,
+          "days": 400
+        }
+      ]
+    },
+    "zeitalter": {
+      "model": "era_prefixed",
+      "epochs": [
+        {
+          "prefix": "ZA2",
+          "start": 1000
+        },
+        {
+          "prefix": "ZA1",
+          "start": 0
+        },
+        {
+          "prefix": "ZA3",
+          "start": 1412
+        }
+      ],
+      "approx_prefix": "ca. ",
+      "max_prefixes": [
+        "bis "
+      ]
+    },
+    "zeitalter0": {
+      "model": "era_prefixed",
+      "year_zero": true,
+      "epochs": [
+        {
+          "prefix": "Ä",
+          "start": 100
+        },
+        {
+          "prefix": "Äon",
+          "start": 500
+        }
+      ]
     }
   },
   "cases": [
@@ -1124,6 +1202,319 @@
       }
     },
     {
+      "name": "parse sturm: 2 n. S.",
+      "op": "parse",
+      "calendar": "sturm",
+      "display": "2 n. S.",
+      "expect": {
+        "kind": "exact",
+        "t": 2,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse sturm: 1. Tag 2 n. S.",
+      "op": "parse",
+      "calendar": "sturm",
+      "display": "1. Tag 2 n. S.",
+      "expect": {
+        "kind": "exact",
+        "t": 2,
+        "precision": "d"
+      }
+    },
+    {
+      "name": "parse sturm: 381. Tag 2 n. S.",
+      "op": "parse",
+      "calendar": "sturm",
+      "display": "381. Tag 2 n. S.",
+      "expect": {
+        "kind": "exact",
+        "t": 2.9986859395532193,
+        "precision": "d"
+      }
+    },
+    {
+      "name": "parse sturm: 382. Tag 2 n. S.",
+      "op": "parse",
+      "calendar": "sturm",
+      "display": "382. Tag 2 n. S.",
+      "expect": {
+        "error": "calendar.range"
+      }
+    },
+    {
+      "name": "parse sturm: 401. Tag 1 n. S.",
+      "op": "parse",
+      "calendar": "sturm",
+      "display": "401. Tag 1 n. S.",
+      "expect": {
+        "error": "calendar.range"
+      }
+    },
+    {
+      "name": "parse sturm: 0. Tag 1 n. S.",
+      "op": "parse",
+      "calendar": "sturm",
+      "display": "0. Tag 1 n. S.",
+      "expect": {
+        "error": "calendar.range"
+      }
+    },
+    {
+      "name": "parse sturm: 100. Tag 7 n. S.",
+      "op": "parse",
+      "calendar": "sturm",
+      "display": "100. Tag 7 n. S.",
+      "expect": {
+        "kind": "range",
+        "min": 7.241463414634146,
+        "max": 7.260526315789473,
+        "precision": "d"
+      }
+    },
+    {
+      "name": "parse sturm: 1. Tag 7 n. S.",
+      "op": "parse",
+      "calendar": "sturm",
+      "display": "1. Tag 7 n. S.",
+      "expect": {
+        "kind": "exact",
+        "t": 7,
+        "precision": "d"
+      }
+    },
+    {
+      "name": "parse sturm: ca. 100. Tag 3 n. S.",
+      "op": "parse",
+      "calendar": "sturm",
+      "display": "ca. 100. Tag 3 n. S.",
+      "expect": {
+        "kind": "approx",
+        "t": 3.241463414634146,
+        "precision": "d"
+      }
+    },
+    {
+      "name": "parse sturm: 1. Tag 1 n. S. – 100. Tag 3 n. S.",
+      "op": "parse",
+      "calendar": "sturm",
+      "display": "1. Tag 1 n. S. – 100. Tag 3 n. S.",
+      "expect": {
+        "kind": "range",
+        "min": 1,
+        "max": 3.241463414634146,
+        "precision": "d"
+      }
+    },
+    {
+      "name": "parse sturm_fest: 100. Tag 7",
+      "op": "parse",
+      "calendar": "sturm_fest",
+      "display": "100. Tag 7",
+      "expect": {
+        "kind": "exact",
+        "t": 7.250632911392405,
+        "precision": "d"
+      }
+    },
+    {
+      "name": "parse sturm_leer: 100. Tag 7",
+      "op": "parse",
+      "calendar": "sturm_leer",
+      "display": "100. Tag 7",
+      "expect": {
+        "error": "calendar.notConvertible"
+      }
+    },
+    {
+      "name": "parse sturm_leer: 7",
+      "op": "parse",
+      "calendar": "sturm_leer",
+      "display": "7",
+      "expect": {
+        "kind": "exact",
+        "t": 7,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse zeitalter: ZA1 1",
+      "op": "parse",
+      "calendar": "zeitalter",
+      "display": "ZA1 1",
+      "expect": {
+        "kind": "exact",
+        "t": 0,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse zeitalter: ZA1 1000",
+      "op": "parse",
+      "calendar": "zeitalter",
+      "display": "ZA1 1000",
+      "expect": {
+        "kind": "exact",
+        "t": 999,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse zeitalter: ZA1 1001",
+      "op": "parse",
+      "calendar": "zeitalter",
+      "display": "ZA1 1001",
+      "expect": {
+        "error": "calendar.range"
+      }
+    },
+    {
+      "name": "parse zeitalter: ZA2 1",
+      "op": "parse",
+      "calendar": "zeitalter",
+      "display": "ZA2 1",
+      "expect": {
+        "kind": "exact",
+        "t": 1000,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse zeitalter: ZA2 412",
+      "op": "parse",
+      "calendar": "zeitalter",
+      "display": "ZA2 412",
+      "expect": {
+        "kind": "exact",
+        "t": 1411,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse zeitalter: ZA2 413",
+      "op": "parse",
+      "calendar": "zeitalter",
+      "display": "ZA2 413",
+      "expect": {
+        "error": "calendar.range"
+      }
+    },
+    {
+      "name": "parse zeitalter: ZA3 5000",
+      "op": "parse",
+      "calendar": "zeitalter",
+      "display": "ZA3 5000",
+      "expect": {
+        "kind": "exact",
+        "t": 6411,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse zeitalter: ZA3 0",
+      "op": "parse",
+      "calendar": "zeitalter",
+      "display": "ZA3 0",
+      "expect": {
+        "error": "calendar.range"
+      }
+    },
+    {
+      "name": "parse zeitalter: ZA4 1",
+      "op": "parse",
+      "calendar": "zeitalter",
+      "display": "ZA4 1",
+      "expect": {
+        "error": "calendar.syntax"
+      }
+    },
+    {
+      "name": "parse zeitalter: ZA2 12a",
+      "op": "parse",
+      "calendar": "zeitalter",
+      "display": "ZA2 12a",
+      "expect": {
+        "error": "calendar.syntax"
+      }
+    },
+    {
+      "name": "parse zeitalter: ca. ZA2 300",
+      "op": "parse",
+      "calendar": "zeitalter",
+      "display": "ca. ZA2 300",
+      "expect": {
+        "kind": "approx",
+        "t": 1299,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse zeitalter: bis ZA3 10",
+      "op": "parse",
+      "calendar": "zeitalter",
+      "display": "bis ZA3 10",
+      "expect": {
+        "kind": "range",
+        "max": 1421,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse zeitalter: ZA1 900 – ZA2 10",
+      "op": "parse",
+      "calendar": "zeitalter",
+      "display": "ZA1 900 – ZA2 10",
+      "expect": {
+        "kind": "range",
+        "min": 899,
+        "max": 1009,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse zeitalter0: Äon 0",
+      "op": "parse",
+      "calendar": "zeitalter0",
+      "display": "Äon 0",
+      "expect": {
+        "kind": "exact",
+        "t": 500,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse zeitalter0: Ä 0",
+      "op": "parse",
+      "calendar": "zeitalter0",
+      "display": "Ä 0",
+      "expect": {
+        "kind": "exact",
+        "t": 100,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse zeitalter0: Ä 399",
+      "op": "parse",
+      "calendar": "zeitalter0",
+      "display": "Ä 399",
+      "expect": {
+        "kind": "exact",
+        "t": 499,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse zeitalter0: Ä 400",
+      "op": "parse",
+      "calendar": "zeitalter0",
+      "display": "Ä 400",
+      "expect": {
+        "error": "calendar.range"
+      }
+    },
+    {
       "name": "format greg: {kind:exact,t:2075.5,precision:d}",
       "op": "format",
       "calendar": "greg",
@@ -1614,6 +2005,197 @@
         "precision": "d"
       },
       "expect": "Ernte 2, Jahr 1 v. G."
+    },
+    {
+      "name": "format sturm: {kind:exact,t:2.9986859395532193,precision:d}",
+      "op": "format",
+      "calendar": "sturm",
+      "value": {
+        "kind": "exact",
+        "t": 2.9986859395532193,
+        "precision": "d"
+      },
+      "expect": "381. Tag 2 n. S."
+    },
+    {
+      "name": "format sturm: {kind:exact,t:3,precision:d}",
+      "op": "format",
+      "calendar": "sturm",
+      "value": {
+        "kind": "exact",
+        "t": 3,
+        "precision": "d"
+      },
+      "expect": "1. Tag 3 n. S."
+    },
+    {
+      "name": "format sturm: {kind:exact,t:2.5,precision:d}",
+      "op": "format",
+      "calendar": "sturm",
+      "value": {
+        "kind": "exact",
+        "t": 2.5,
+        "precision": "d"
+      },
+      "expect": "191. Tag 2 n. S."
+    },
+    {
+      "name": "format sturm: {kind:exact,t:2.999999999999,precision:d}",
+      "op": "format",
+      "calendar": "sturm",
+      "value": {
+        "kind": "exact",
+        "t": 2.999999999999,
+        "precision": "d"
+      },
+      "expect": "1. Tag 3 n. S."
+    },
+    {
+      "name": "format sturm: {kind:exact,t:7.25,precision:d}",
+      "op": "format",
+      "calendar": "sturm",
+      "value": {
+        "kind": "exact",
+        "t": 7.25,
+        "precision": "d"
+      },
+      "expect": null
+    },
+    {
+      "name": "format sturm: {kind:exact,t:7.25}",
+      "op": "format",
+      "calendar": "sturm",
+      "value": {
+        "kind": "exact",
+        "t": 7.25
+      },
+      "expect": null
+    },
+    {
+      "name": "format sturm: {kind:exact,t:7.25,precision:a}",
+      "op": "format",
+      "calendar": "sturm",
+      "value": {
+        "kind": "exact",
+        "t": 7.25,
+        "precision": "a"
+      },
+      "expect": "7 n. S."
+    },
+    {
+      "name": "format sturm_fest: {kind:exact,t:7.5,precision:d}",
+      "op": "format",
+      "calendar": "sturm_fest",
+      "value": {
+        "kind": "exact",
+        "t": 7.5,
+        "precision": "d"
+      },
+      "expect": "198. Tag 7"
+    },
+    {
+      "name": "format sturm: {kind:approx,t:2.5,precision:d}",
+      "op": "format",
+      "calendar": "sturm",
+      "value": {
+        "kind": "approx",
+        "t": 2.5,
+        "precision": "d"
+      },
+      "expect": "ca. 191. Tag 2 n. S."
+    },
+    {
+      "name": "format zeitalter: {kind:exact,t:0}",
+      "op": "format",
+      "calendar": "zeitalter",
+      "value": {
+        "kind": "exact",
+        "t": 0
+      },
+      "expect": "ZA1 1"
+    },
+    {
+      "name": "format zeitalter: {kind:exact,t:1411.5}",
+      "op": "format",
+      "calendar": "zeitalter",
+      "value": {
+        "kind": "exact",
+        "t": 1411.5
+      },
+      "expect": "ZA2 412"
+    },
+    {
+      "name": "format zeitalter: {kind:exact,t:1412}",
+      "op": "format",
+      "calendar": "zeitalter",
+      "value": {
+        "kind": "exact",
+        "t": 1412
+      },
+      "expect": "ZA3 1"
+    },
+    {
+      "name": "format zeitalter: {kind:exact,t:-3}",
+      "op": "format",
+      "calendar": "zeitalter",
+      "value": {
+        "kind": "exact",
+        "t": -3
+      },
+      "expect": null
+    },
+    {
+      "name": "format zeitalter: {kind:exact,t:1500,precision:d}",
+      "op": "format",
+      "calendar": "zeitalter",
+      "value": {
+        "kind": "exact",
+        "t": 1500,
+        "precision": "d"
+      },
+      "expect": null
+    },
+    {
+      "name": "format zeitalter: {kind:range,min:900,max:1010}",
+      "op": "format",
+      "calendar": "zeitalter",
+      "value": {
+        "kind": "range",
+        "min": 900,
+        "max": 1010
+      },
+      "expect": "ZA1 901 – ZA2 11"
+    },
+    {
+      "name": "format zeitalter: {kind:range,max:1421,approx:true}",
+      "op": "format",
+      "calendar": "zeitalter",
+      "value": {
+        "kind": "range",
+        "max": 1421,
+        "approx": true
+      },
+      "expect": "bis ca. ZA3 10"
+    },
+    {
+      "name": "format zeitalter0: {kind:exact,t:100}",
+      "op": "format",
+      "calendar": "zeitalter0",
+      "value": {
+        "kind": "exact",
+        "t": 100
+      },
+      "expect": "Ä 0"
+    },
+    {
+      "name": "format zeitalter0: {kind:exact,t:499.9}",
+      "op": "format",
+      "calendar": "zeitalter0",
+      "value": {
+        "kind": "exact",
+        "t": 499.9
+      },
+      "expect": "Ä 399"
     }
   ]
 }

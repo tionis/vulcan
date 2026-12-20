@@ -5,6 +5,7 @@ use super::js;
 
 mod branch;
 mod cycle;
+mod table;
 pub(crate) use branch::Line;
 pub use branch::{Branch, BranchOverride, Existence};
 pub use cycle::{Intercalary, LeapRule, Month};
@@ -14,6 +15,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::LazyLock;
+pub use table::{Epoch, YearLength};
 
 /// A precision code (A.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
@@ -234,8 +236,10 @@ pub struct Calendar {
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approx_prefix: Option<String>,
-    #[serde(default)]
-    pub year_zero: YearZero,
+    /// Absent reads as `true` for linear years (`year_zero()`); an
+    /// `era_prefixed` calendar counts from 0 only when it is `true` (C54).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub year_zero: Option<YearZero>,
     #[serde(default)]
     pub epoch: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -276,6 +280,18 @@ pub struct Calendar {
     pub format_intercalary: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format_intercalary_day: Option<String>,
+    /// `table`: the lengths of listed years (A.2.6).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub year_lengths: Vec<YearLength>,
+    /// `table`: the length of a year not listed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub predicted_length: Option<f64>,
+    /// `table`: the uncertainty of a predicted length.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub predicted_pm: Option<f64>,
+    /// `era_prefixed`: the eras (A.2.7).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub epochs: Vec<Epoch>,
 }
 
 /// Which bound a bound prefix gives (C16).
@@ -352,7 +368,7 @@ impl Calendar {
     pub fn parse(&self, display: &str) -> Result<TimeValue, CalendarError> {
         match self.model.as_str() {
             "none" => return Err(CalendarError::NotConvertible),
-            "gregorian" | "linear" | "cycle" => {}
+            "gregorian" | "linear" | "cycle" | "table" | "era_prefixed" => {}
             _ => return Err(CalendarError::UnsupportedModel),
         }
         // A bound prefix, then an approximate prefix (A.2.1, C16).
@@ -451,6 +467,8 @@ impl Calendar {
                 Ok(point_value(false, t, precision))
             }
             "cycle" => self.parse_cycle(body),
+            "table" => self.parse_table(body),
+            "era_prefixed" => self.parse_era_prefixed(body),
             _ => self.parse_linear(false, body),
         }
     }
@@ -488,8 +506,8 @@ impl Calendar {
     #[must_use]
     pub fn format(&self, value: &TimeValue) -> Option<String> {
         let default_precision = match self.model.as_str() {
-            "gregorian" | "cycle" => Precision::D,
-            "linear" => Precision::A,
+            "gregorian" | "cycle" | "table" => Precision::D,
+            "linear" | "era_prefixed" => Precision::A,
             _ => return None,
         };
         let prefix = self.approx_prefix.as_deref().unwrap_or("");
@@ -539,8 +557,16 @@ impl Calendar {
             "gregorian" => gregorian::format(t, precision),
             "linear" => self.format_linear(t, precision),
             "cycle" => self.format_cycle(t, precision),
+            "table" => self.format_table(t, precision),
+            "era_prefixed" => self.format_era_prefixed(t, precision),
             _ => None,
         }
+    }
+
+    /// `year_zero` of the linear years: `true` when absent.
+    #[must_use]
+    pub fn year_zero(&self) -> YearZero {
+        self.year_zero.unwrap_or_default()
     }
 
     fn positive_format(&self) -> &str {
@@ -552,7 +578,7 @@ impl Calendar {
     }
 
     fn zero_format(&self) -> Option<String> {
-        match (&self.format_zero, self.year_zero) {
+        match (&self.format_zero, self.year_zero()) {
             (Some(zero), _) => Some(zero.clone()),
             (None, YearZero::No) => None,
             (None, _) => Some(self.positive_format().replacen("{y}", "0", 1)),
@@ -561,7 +587,7 @@ impl Calendar {
 
     fn parse_linear(&self, approx: bool, body: &str) -> Result<TimeValue, CalendarError> {
         let epoch = self.epoch;
-        let zero = || match self.year_zero {
+        let zero = || match self.year_zero() {
             YearZero::No => Err(CalendarError::Range),
             YearZero::Yes | YearZero::Unknown => Ok(point_value(approx, epoch, Precision::A)),
         };
@@ -579,7 +605,7 @@ impl Calendar {
                 return Err(CalendarError::Range);
             }
             let n = year_number(n);
-            return Ok(match self.year_zero {
+            return Ok(match self.year_zero() {
                 YearZero::Yes => point_value(approx, epoch - n, Precision::A),
                 YearZero::No => point_value(approx, epoch - n + 1.0, Precision::A),
                 YearZero::Unknown => TimeValue::Range {
@@ -604,12 +630,12 @@ impl Calendar {
         Some(if k > 0.0 {
             write(self.positive_format(), k)
         } else if k == 0.0 {
-            match (self.year_zero, self.zero_format()) {
+            match (self.year_zero(), self.zero_format()) {
                 (YearZero::No, _) => write(self.negative_format(), 1.0),
                 (_, Some(zero)) => zero,
                 (_, None) => write(self.positive_format(), 0.0),
             }
-        } else if self.year_zero == YearZero::No {
+        } else if self.year_zero() == YearZero::No {
             write(self.negative_format(), 1.0 - k)
         } else {
             write(self.negative_format(), -k)
@@ -1570,6 +1596,14 @@ impl TimeContext<'_> {
                         return next;
                     }
                 }
+                "table" => {
+                    if let Some(next) = calendar.table_next_start(t, precision) {
+                        return next;
+                    }
+                }
+                "era_prefixed" if precision == Precision::A => {
+                    return calendar.era_prefixed_next_start(t);
+                }
                 _ => {}
             }
         }
@@ -1784,7 +1818,9 @@ mod tests {
     fn year_zero_accepts_booleans_and_unknown() {
         let calendar: Calendar =
             serde_json::from_str(r#"{"model":"linear","year_zero":"unknown"}"#).expect("calendar");
-        assert_eq!(calendar.year_zero, YearZero::Unknown);
+        assert_eq!(calendar.year_zero(), YearZero::Unknown);
+        let plain: Calendar = serde_json::from_str(r#"{"model":"linear"}"#).expect("calendar");
+        assert_eq!((plain.year_zero, plain.year_zero()), (None, YearZero::Yes));
         assert!(
             serde_json::from_str::<Calendar>(r#"{"model":"linear","year_zero":"maybe"}"#).is_err()
         );
@@ -1793,7 +1829,7 @@ mod tests {
     #[test]
     fn unsupported_models_are_reported() {
         let calendar = Calendar {
-            model: "table".to_string(),
+            model: "lunisolar".to_string(),
             ..Calendar::default()
         };
         assert_eq!(calendar.parse("x"), Err(CalendarError::UnsupportedModel));

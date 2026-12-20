@@ -562,7 +562,9 @@ impl<'a> World<'a> {
 
     /// Checks on a calendar note's rules.
     fn calendar_rules(note: &Note<'_>, found: &mut Vec<WbDiagnostic>) {
-        if note.base_type() != "calendar" || note.string("model") != Some("cycle") {
+        if note.base_type() != "calendar"
+            || !matches!(note.string("model"), Some("cycle" | "era_prefixed"))
+        {
             return;
         }
         let Ok(calendar) = serde_json::from_value::<crate::worldbuilding::time::Calendar>(
@@ -576,6 +578,14 @@ impl<'a> World<'a> {
                 "calendar.daysPerYear",
                 "days_per_year",
                 format!("`days_per_year` is {declared}, but a common year has {length} days"),
+            ));
+        }
+        if calendar.epochs_collide() {
+            found.push(diagnostic(
+                note,
+                "calendar.epochs",
+                "epochs",
+                "two epochs share a `prefix` or a `start`".to_string(),
             ));
         }
     }
@@ -1105,6 +1115,7 @@ fn diagnostic(note: &Note<'_>, code: &str, at: &str, message: String) -> WbDiagn
         | "key.unknown"
         | "link_ambiguous_basename"
         | "calendar.daysPerYear"
+        | "calendar.epochs"
         | "time.timelineDisagrees"
         | "time.eraOutsideSpan"
         | "time.staleSortDerived"

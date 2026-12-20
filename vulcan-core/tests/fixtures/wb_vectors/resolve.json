@@ -139,6 +139,84 @@
           "unless_every": 400
         }
       ]
+    },
+    "sturm": {
+      "model": "table",
+      "year_zero": true,
+      "format_positive": "{y} n. S.",
+      "format_negative": "{y} v. S.",
+      "format_zero": "0 S.",
+      "approx_prefix": "ca. ",
+      "year_lengths": [
+        {
+          "year": 1,
+          "days": 400
+        },
+        {
+          "year": 2,
+          "days": 380.5
+        },
+        {
+          "year": 3,
+          "days": 410
+        }
+      ],
+      "predicted_length": 395,
+      "predicted_pm": 15
+    },
+    "sturm_fest": {
+      "model": "table",
+      "year_lengths": [
+        {
+          "year": 1,
+          "days": 400
+        }
+      ],
+      "predicted_length": 395
+    },
+    "sturm_leer": {
+      "model": "table",
+      "year_lengths": [
+        {
+          "year": 1,
+          "days": 400
+        }
+      ]
+    },
+    "zeitalter": {
+      "model": "era_prefixed",
+      "epochs": [
+        {
+          "prefix": "ZA2",
+          "start": 1000
+        },
+        {
+          "prefix": "ZA1",
+          "start": 0
+        },
+        {
+          "prefix": "ZA3",
+          "start": 1412
+        }
+      ],
+      "approx_prefix": "ca. ",
+      "max_prefixes": [
+        "bis "
+      ]
+    },
+    "zeitalter0": {
+      "model": "era_prefixed",
+      "year_zero": true,
+      "epochs": [
+        {
+          "prefix": "Ä",
+          "start": 100
+        },
+        {
+          "prefix": "Äon",
+          "start": 500
+        }
+      ]
     }
   },
   "eras": {
@@ -927,6 +1005,91 @@
         "hi": 290.1226158038147,
         "core": 280.11989100817436,
         "approximate": true,
+        "open": false
+      }
+    },
+    {
+      "name": "plain: {kind:exact,t:2.9986859395532193,precision:d,calendar:sturm}",
+      "timeline": "plain",
+      "value": {
+        "kind": "exact",
+        "t": 2.9986859395532193,
+        "precision": "d",
+        "calendar": "sturm"
+      },
+      "expect": {
+        "lo": 2.9986859395532193,
+        "hi": 3,
+        "core": 2.9986859395532193,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "plain: {kind:exact,t:7,precision:d,calendar:sturm}",
+      "timeline": "plain",
+      "value": {
+        "kind": "exact",
+        "t": 7,
+        "precision": "d",
+        "calendar": "sturm"
+      },
+      "expect": {
+        "lo": 7,
+        "hi": 7.002631578947368,
+        "core": 7,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "plain: {kind:exact,t:2,precision:a,calendar:sturm}",
+      "timeline": "plain",
+      "value": {
+        "kind": "exact",
+        "t": 2,
+        "precision": "a",
+        "calendar": "sturm"
+      },
+      "expect": {
+        "lo": 2,
+        "hi": 3,
+        "core": 2,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "plain: {kind:exact,t:1411,precision:a,calendar:zeitalter}",
+      "timeline": "plain",
+      "value": {
+        "kind": "exact",
+        "t": 1411,
+        "precision": "a",
+        "calendar": "zeitalter"
+      },
+      "expect": {
+        "lo": 1411,
+        "hi": 1412,
+        "core": 1411,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "plain: {kind:exact,t:1411.5,precision:a,calendar:zeitalter}",
+      "timeline": "plain",
+      "value": {
+        "kind": "exact",
+        "t": 1411.5,
+        "precision": "a",
+        "calendar": "zeitalter"
+      },
+      "expect": {
+        "lo": 1411.5,
+        "hi": 1412,
+        "core": 1411.5,
+        "approximate": false,
         "open": false
       }
     }

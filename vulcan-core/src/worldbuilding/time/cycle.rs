@@ -382,7 +382,11 @@ impl Calendar {
 
 /// Matches `body` against a template with one name substituted; the day
 /// (if the template has `{d}`) and the year text.
-fn match_template(template: &str, name: &str, body: &str) -> Option<(Option<i64>, String)> {
+pub(super) fn match_template(
+    template: &str,
+    name: &str,
+    body: &str,
+) -> Option<(Option<i64>, String)> {
     let mut pattern = String::from("^");
     let mut rest = template;
     let mut has_day = false;
@@ -457,7 +461,7 @@ mod tests {
                 name: None,
                 days: 365,
             }],
-            year_zero: YearZero::Yes,
+            year_zero: Some(YearZero::Yes),
             ..Calendar::default()
         };
         assert_eq!(calendar.cycle_days_per_year_mismatch(), Some((366, 365)));

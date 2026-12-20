@@ -189,6 +189,10 @@ fn each_rule_reports_its_code() {
             "x/Mond.md",
             "---\ntype: calendar\nschema: 1\ncanon: table\nuniverse: Chronicles\nmodel: cycle\ntimeline: \"[[Yggdrasil – Zeitlinie]]\"\ndays_per_year: 360\nmonths:\n  - code: m1\n    days: 365\n---\n".to_string(),
         ),
+        (
+            "x/Zeitalter.md",
+            "---\ntype: calendar\nschema: 1\ncanon: table\nuniverse: Chronicles\nmodel: era_prefixed\ntimeline: \"[[Yggdrasil – Zeitlinie]]\"\nepochs:\n  - {prefix: ZA1, start: 0}\n  - {prefix: ZA1, start: 1000}\n---\n".to_string(),
+        ),
         ("x/Late.md", npc("world: \"[[Yggdrasil]]\"\nspan:\n  from: {kind: exact, t: 500}\n  to: {kind: exact, t: 400}\n")),
         (
             "x/Leer – Zeitlinie.md",
@@ -310,6 +314,7 @@ fn each_rule_reports_its_code() {
             "x/Mond.md",
             "days_per_year",
         ),
+        key(Warning, "calendar.epochs", "x/Zeitalter.md", "epochs"),
         key(Error, "name.duplicate", "x/Ref.md", "species"),
         key(Error, "time.fromAfterTo", "x/Late.md", "span"),
         key(
