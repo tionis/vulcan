@@ -566,21 +566,7 @@ impl ProblemTracker {
             .iter()
             .map(|failing| failing.cause.key())
             .collect::<BTreeSet<_>>();
-        let mut index = 0;
-        while index < self.problems.len() {
-            let problem = &self.problems[index];
-            if problem.wiki_id == wiki
-                && !failing_keys.contains(&problem.cause)
-                && resolves(&problem.cause(), job, lane, mirrors)
-            {
-                let mut problem = self.problems.remove(index);
-                problem.latest_job_id.clone_from(&job.id);
-                problem.state = job.state;
-                notices.extend(self.resolve(problem, now_ms));
-            } else {
-                index += 1;
-            }
-        }
+        notices.extend(self.settle_absent(&wiki, &failing_keys, job, lane, mirrors, now_ms));
         for failing in failing {
             let key = failing.cause.key();
             let position = if let Some(position) = self.position(&wiki, &key) {
@@ -622,6 +608,60 @@ impl ProblemTracker {
             }
         }
         self.persist();
+        notices
+    }
+
+    /// Resolves, or breaks the streak of, the open problems of `wiki` that
+    /// `job` does not show.
+    fn settle_absent(
+        &mut self,
+        wiki: &str,
+        failing_keys: &BTreeSet<String>,
+        job: &SyncJob,
+        lane: Option<&GitBranchSync>,
+        mirrors: Option<&MirrorConfigCheck>,
+        now_ms: u64,
+    ) -> Vec<PendingNotice> {
+        let mut notices = Vec::new();
+        // A job that got past a cause's stage is evidence against it, also
+        // when it ends in another failure or a pause: a job with a report
+        // ran its whole cycle (past capture and the remote), and a network
+        // failure got past capture.
+        let reported = job.status.is_some();
+        let past_capture = reported
+            || job
+                .error
+                .as_ref()
+                .is_some_and(|error| error.category == SyncErrorCategory::Network);
+        let mut index = 0;
+        while index < self.problems.len() {
+            let problem = &self.problems[index];
+            if problem.wiki_id != *wiki || failing_keys.contains(&problem.cause) {
+                index += 1;
+                continue;
+            }
+            let cause = problem.cause();
+            let evidence_against = problem.class == ProblemClass::Persisting
+                && cause.resolved_by_success()
+                && (reported || (cause == Cause::CaptureBusy && past_capture));
+            if resolves(&cause, job, lane, mirrors) || (cause == Cause::Network && reported) {
+                let mut problem = self.problems.remove(index);
+                problem.latest_job_id.clone_from(&job.id);
+                problem.state = job.state;
+                notices.extend(self.resolve(problem, now_ms));
+            } else if evidence_against && problem.notified.is_none() {
+                // Its streak is broken before anyone heard of it.
+                let problem = self.problems.remove(index);
+                notices.extend(self.resolve(problem, now_ms));
+            } else if evidence_against {
+                // Told about, it stays open until sync works again; only
+                // its streak starts over.
+                self.problems[index].failing_cycles = 0;
+                index += 1;
+            } else {
+                index += 1;
+            }
+        }
         notices
     }
 
@@ -2275,5 +2315,81 @@ mod tests {
             2 * MIN,
         );
         assert!(causes(&deferral).is_empty(), "{:?}", causes(&deferral));
+    }
+
+    #[test]
+    fn a_network_blip_before_cycles_that_end_paused_reaches_nobody() {
+        let mut tracker = fresh();
+        assert!(tracker
+            .observe_job(&network("alpha", "1"), None, false, None, 0)
+            .is_empty());
+        for (index, minute) in [5_u64, 15, 25, 35].into_iter().enumerate() {
+            let notices = tracker.observe_job(
+                &paused(
+                    &format!("p{index}"),
+                    GitSyncPauseReason::OperationInProgress,
+                    None,
+                ),
+                None,
+                false,
+                None,
+                minute * MIN,
+            );
+            assert!(
+                notices
+                    .iter()
+                    .all(|notice| notice.alert.notice.cause.as_deref() != Some("network")),
+                "{notices:?}"
+            );
+        }
+        let due = tracker.due(40 * MIN);
+        assert!(
+            due.iter()
+                .all(|notice| notice.alert.notice.cause.as_deref() != Some("network")),
+            "a cycle that reached the remote ends the network streak: {due:?}"
+        );
+        assert!(tracker
+            .problems()
+            .iter()
+            .all(|problem| problem.cause != "network"));
+    }
+
+    #[test]
+    fn a_network_outage_between_two_busy_cycles_breaks_the_busy_streak() {
+        let mut tracker = fresh();
+        assert!(tracker
+            .observe_job(&busy("1"), None, false, None, 0)
+            .is_empty());
+        tracker.observe_job(&network("alpha", "2"), None, false, None, 5 * MIN);
+        tracker.observe_job(&network("alpha", "3"), None, false, None, 10 * MIN);
+        let notices = tracker.observe_job(&busy("4"), None, false, None, 21 * MIN);
+        assert!(notices.is_empty(), "{notices:?}");
+        let busy_problem = tracker
+            .problems()
+            .iter()
+            .find(|problem| problem.cause == "capture-busy")
+            .expect("a new busy streak");
+        assert_eq!(busy_problem.failing_cycles, 1);
+        assert_eq!(busy_problem.opened_unix_ms, 21 * MIN);
+    }
+
+    #[test]
+    fn busy_and_repository_failures_in_turn_still_surface() {
+        let mut tracker = fresh();
+        let mut opened = Vec::new();
+        for step in 0_u64..8 {
+            let job = if step % 2 == 0 {
+                busy(&format!("b{step}"))
+            } else {
+                failed(&format!("r{step}"), SyncErrorCategory::Repository, true)
+            };
+            opened.extend(tracker.observe_job(&job, None, false, None, step * 5 * MIN));
+        }
+        let causes = opened
+            .iter()
+            .filter_map(|notice| notice.alert.notice.cause.clone())
+            .collect::<BTreeSet<_>>();
+        assert!(causes.contains("capture-busy"), "{causes:?}");
+        assert!(causes.contains("failure:repository"), "{causes:?}");
     }
 }
