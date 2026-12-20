@@ -138,13 +138,13 @@ fn print_inbox_threads(threads: &vulcan_app::hub::InboxThreads) {
     }
     println!("{} unread", threads.unread_items);
     for entry in &threads.threads {
-        let place = entry.thread.topic.as_deref().map_or_else(
-            || entry.thread.started_for.clone(),
-            |topic| format!("topic:{topic}"),
-        );
         println!(
-            "{} {} ({place}): {} unread, last from {}",
-            entry.thread.id, entry.thread.title, entry.unread, entry.last_sender.display
+            "{} {} ({}): {} unread, last from {}",
+            entry.thread.id,
+            entry.thread.title,
+            entry.thread.header(),
+            entry.unread,
+            entry.last_sender.display
         );
         if let Some(question) = &entry.question {
             println!("  waiting on you: {}", first_line(&question.body));
@@ -218,40 +218,7 @@ pub(crate) fn handle_hub_command(
             crate::commands::hub_asks::run(cli, paths, &config, command)
         }
         HubCommand::Scheduled { .. } => run_scheduled(cli, paths, &config, command),
-        HubCommand::Thread {
-            actor,
-            target,
-            id,
-            tail: None,
-            topic,
-            state,
-            after,
-            before,
-            limit,
-        } => {
-            let client = hub_client(cli, paths, &config, actor, target)?;
-            if let Some(id) = id {
-                let page = client.thread(id, *after, *limit).map_err(hub_error)?;
-                if cli.output == OutputFormat::Json {
-                    return print_json(&page);
-                }
-                print_thread(&page);
-                return Ok(());
-            }
-            let state = match state.as_str() {
-                "resolved" => ThreadStateFilter::Resolved,
-                "all" => ThreadStateFilter::All,
-                _ => ThreadStateFilter::Open,
-            };
-            let list = client
-                .threads(topic.as_deref(), state, *before, *limit)
-                .map_err(hub_error)?;
-            if cli.output == OutputFormat::Json {
-                return print_json(&list);
-            }
-            print_threads(&list);
-            Ok(())
-        }
+        HubCommand::Thread { tail: None, .. } => run_thread(cli, paths, &config, command),
         HubCommand::Subscribe { .. } => run_subscribe(cli, paths, &config, command),
         HubCommand::Rebuild => {
             let hub = Hub::open(paths, &config).map_err(hub_error)?;
@@ -266,6 +233,86 @@ pub(crate) fn handle_hub_command(
             Ok(())
         }
         HubCommand::Channel { .. } => unreachable!("served above"),
+    }
+}
+
+/// `vulcan hub thread`: read one, change one (`--set`) or list threads.
+fn run_thread(
+    cli: &Cli,
+    paths: &VaultPaths,
+    config: &vulcan_core::HubConfig,
+    command: &HubCommand,
+) -> Result<(), CliError> {
+    match command {
+        HubCommand::Thread {
+            actor,
+            target,
+            id: Some(id),
+            set,
+            dry_run,
+            ..
+        } if !set.is_empty() => {
+            let fields = parse_thread_set(set)?;
+            let client = hub_client(cli, paths, config, actor, target)?;
+            let outcome = client
+                .set_thread_meta(id, &fields, *dry_run)
+                .map_err(hub_error)?;
+            if cli.output == OutputFormat::Json {
+                return print_json(&outcome);
+            }
+            print_thread_meta(&outcome);
+            Ok(())
+        }
+        HubCommand::Thread {
+            actor,
+            target,
+            id,
+            tail: None,
+            topic,
+            state,
+            after,
+            before,
+            limit,
+            project,
+            archived,
+            ..
+        } => {
+            let client = hub_client(cli, paths, config, actor, target)?;
+            if let Some(id) = id {
+                let page = client.thread(id, *after, *limit).map_err(hub_error)?;
+                if cli.output == OutputFormat::Json {
+                    return print_json(&page);
+                }
+                print_thread(&page);
+                return Ok(());
+            }
+            let state = match state.as_str() {
+                "resolved" => ThreadStateFilter::Resolved,
+                "all" => ThreadStateFilter::All,
+                _ => ThreadStateFilter::Open,
+            };
+            let archived = match archived.as_deref() {
+                Some("only") => vulcan_app::hub::ArchivedFilter::Only,
+                Some("include") => vulcan_app::hub::ArchivedFilter::Include,
+                _ => vulcan_app::hub::ArchivedFilter::Exclude,
+            };
+            let list = client
+                .thread_rows(&vulcan_app::hub::ThreadQuery {
+                    topic: topic.clone(),
+                    state,
+                    before: *before,
+                    limit: *limit,
+                    project: project.clone(),
+                    archived,
+                })
+                .map_err(hub_error)?;
+            if cli.output == OutputFormat::Json {
+                return print_json(&list);
+            }
+            print_threads(&list);
+            Ok(())
+        }
+        _ => unreachable!("run_thread serves `hub thread`"),
     }
 }
 
@@ -444,6 +491,8 @@ fn run_post(
         idempotency_key,
         not_before,
         task,
+        project,
+        thread_type,
         file,
         dry_run,
         body,
@@ -494,6 +543,8 @@ fn run_post(
         idempotency_key: idempotency_key.clone(),
         not_before: not_before.clone(),
         task: task.clone(),
+        project: project.clone(),
+        thread_type: thread_type.clone(),
         ..PostRequest::default()
     };
     if *dry_run {
@@ -503,18 +554,7 @@ fn run_post(
                 &serde_json::json!({"dry_run": true, "post": plan, "attachments": files.len()}),
             );
         }
-        if plan.replay {
-            println!("Would return the earlier post with this idempotency key");
-        } else if plan.starts_thread {
-            println!(
-                "Would start thread {} ({}) for {}",
-                plan.thread,
-                plan.kind,
-                plan.participants.join(", ")
-            );
-        } else {
-            println!("Would reply in thread {} ({})", plan.thread, plan.kind);
-        }
+        print_plan(&plan);
         return Ok(());
     }
     let outcome = client.post(&request).map_err(hub_error)?;
@@ -522,6 +562,7 @@ fn run_post(
         return print_json(&outcome);
     }
     print_posted(&outcome);
+    print_hints(&outcome.hints);
     Ok(())
 }
 
@@ -597,6 +638,93 @@ fn run_scheduled(
         outcome.thread.title,
     );
     Ok(())
+}
+
+fn print_plan(plan: &vulcan_app::hub::PostPlan) {
+    if plan.replay {
+        println!("Would return the earlier post with this idempotency key");
+    } else if plan.starts_thread {
+        println!(
+            "Would start thread {} ({}) for {}",
+            plan.thread,
+            plan.kind,
+            plan.participants.join(", ")
+        );
+    } else {
+        println!("Would reply in thread {} ({})", plan.thread, plan.kind);
+    }
+    print_hints(&plan.hints);
+}
+
+/// The hub's advice on a post, ask or change, such as valid projects.
+pub(crate) fn print_hints(hints: &[String]) {
+    for hint in hints {
+        println!("Hint: {hint}");
+    }
+}
+
+/// `--set key=value` pairs as thread fields; `null` clears a key.
+fn parse_thread_set(pairs: &[String]) -> Result<vulcan_app::hub::ThreadMetaFields, CliError> {
+    let mut fields = vulcan_app::hub::ThreadMetaFields::default();
+    for pair in pairs {
+        let (key, value) = pair.split_once('=').ok_or_else(|| {
+            CliError::operation(format!(
+                "--set `{pair}`: give `key=value` (`key=null` clears)"
+            ))
+        })?;
+        let text = || (value != "null").then(|| value.to_string());
+        let flag = || match value {
+            "true" => Ok(true),
+            "false" | "null" => Ok(false),
+            _ => Err(CliError::operation(format!(
+                "--set {key}: give true or false, not `{value}`"
+            ))),
+        };
+        match key.trim() {
+            "project" => fields.project = Some(text()),
+            "type" => fields.thread_type = Some(text()),
+            "title" => fields.title = Some(text()),
+            "archived" => fields.archived = Some(flag()?),
+            "pinned" => fields.pinned = Some(flag()?),
+            other => {
+                return Err(CliError::operation(format!(
+                    "--set: unknown key `{other}`; use project, type, title, archived or pinned"
+                )))
+            }
+        }
+    }
+    Ok(fields)
+}
+
+fn print_thread_meta(outcome: &vulcan_app::hub::ThreadMetaOutcome) {
+    let verb = if outcome.dry_run {
+        "Would change"
+    } else {
+        "Changed"
+    };
+    if outcome.changes.is_empty() {
+        println!("Nothing to change in thread {}", outcome.thread.id);
+    } else {
+        let changes: Vec<String> = outcome
+            .changes
+            .iter()
+            .map(|(key, value)| match value {
+                serde_json::Value::Null => format!("{key} cleared"),
+                serde_json::Value::String(text) => format!("{key} = {text}"),
+                other => format!("{key} = {other}"),
+            })
+            .collect();
+        println!(
+            "{verb} thread {}: {}",
+            outcome.thread.id,
+            changes.join(", ")
+        );
+    }
+    for skipped in &outcome.skipped {
+        println!("Skipped {}: {}", skipped.key, skipped.reason);
+    }
+    print_hints(&outcome.hints);
+    print_thread_line(&outcome.thread);
 }
 
 fn print_posted(outcome: &vulcan_app::hub::PostOutcome) {
@@ -732,10 +860,6 @@ pub(crate) fn hub_error(error: HubError) -> CliError {
     CliError::operation(error.to_string())
 }
 
-fn where_label(topic: Option<&str>) -> String {
-    topic.map_or_else(|| "direct".to_string(), |topic| format!("topic:{topic}"))
-}
-
 fn print_body(body: &str) {
     for line in body.lines() {
         println!("    {line}");
@@ -793,7 +917,7 @@ fn print_inbox(page: &InboxPage) {
         println!(
             "#{} {} \"{}\" ({}): {} [{}{ask}]",
             post.position,
-            where_label(item.topic.as_deref()),
+            item.header(),
             item.thread_title,
             post.thread,
             post.sender.display,
@@ -827,15 +951,25 @@ fn print_choices(post: &vulcan_app::hub::PostView) {
 }
 
 pub(crate) fn print_thread_line(thread: &ThreadView) {
+    let marks = [(thread.pinned, ", pinned"), (thread.archived, ", archived")]
+        .iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, mark)| *mark)
+        .collect::<String>();
     println!(
-        "{} {} [{}] \"{}\" ({} posts, last at {})",
+        "{} {} [{}{marks}] \"{}\" ({} posts, last at {})",
         thread.id,
-        where_label(thread.topic.as_deref()),
+        thread.header(),
         thread.state,
         thread.title,
         thread.posts,
         thread.updated_at
     );
+    if let Some(waiting) = &thread.waiting_on {
+        println!("  Waiting on: {waiting}");
+    } else if thread.no_owner {
+        println!("  No owner");
+    }
     if let Some(task) = &thread.task {
         println!("  Task: {}", task.label());
     }

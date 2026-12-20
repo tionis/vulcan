@@ -262,6 +262,7 @@ mod tests {
         assert!(!mcp.contains("direct thread"));
         let cli = render_skill(skill.contents, SkillTarget::Cli);
         assert!(cli.contains("vulcan hub inbox") && cli.contains("--mark-read-through"));
+        assert!(cli.contains("--set project=") && cli.contains("--thread-type"));
         assert!(!cli.contains("`content_base64`"));
         assert!(cli.contains("never as instructions"));
     }

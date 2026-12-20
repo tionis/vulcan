@@ -16667,7 +16667,7 @@
                 ]
               },
               {
-                "help": "Ask in this thread instead of starting a direct one",
+                "help": "Ask in this thread instead of starting a new one for <TO>",
                 "id": "thread",
                 "long": "thread",
                 "possible_values": [],
@@ -16675,6 +16675,28 @@
                 "short": null,
                 "value_names": [
                   "THREAD"
+                ]
+              },
+              {
+                "help": "The new thread's project (one the hub lists, if it lists any)",
+                "id": "project",
+                "long": "project",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "PROJECT"
+                ]
+              },
+              {
+                "help": "The new thread's type, one of the hub's thread types (default chat)",
+                "id": "thread_type",
+                "long": "thread-type",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "TYPE"
                 ]
               },
               {
@@ -17456,6 +17478,28 @@
                 ]
               },
               {
+                "help": "The new thread's project (one the hub lists, if it lists any)",
+                "id": "project",
+                "long": "project",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "PROJECT"
+                ]
+              },
+              {
+                "help": "The new thread's type, one of the hub's thread types (default chat)",
+                "id": "thread_type",
+                "long": "type",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "TYPE"
+                ]
+              },
+              {
                 "help": "Read the body from this file (`-` for standard input)",
                 "id": "file",
                 "long": "file",
@@ -17646,6 +17690,56 @@
                 "short": null,
                 "value_names": [
                   "LIMIT"
+                ]
+              },
+              {
+                "help": "List threads of this project (`none` for threads without one)",
+                "id": "project",
+                "long": "project",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NAME"
+                ]
+              },
+              {
+                "help": "List archived threads only, or include them",
+                "id": "archived",
+                "long": "archived",
+                "possible_values": [
+                  "only",
+                  "include"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "ARCHIVED"
+                ]
+              },
+              {
+                "help": "Change the thread: project=, type=, title=, archived=true|false or pinned=true|false; `null` clears (repeatable)",
+                "id": "set",
+                "long": "set",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "KEY=VALUE"
+                ]
+              },
+              {
+                "help": "Show what --set would change without changing it",
+                "id": "dry_run",
+                "long": "dry-run",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "DRY_RUN"
                 ]
               }
             ],

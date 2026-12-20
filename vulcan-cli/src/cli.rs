@@ -6453,8 +6453,24 @@ pub enum HubCommand {
         deadline: Option<String>,
         #[arg(long, help = "Another address woken when the ask settles")]
         notify: Option<String>,
-        #[arg(long, help = "Ask in this thread instead of starting a direct one")]
+        #[arg(
+            long,
+            help = "Ask in this thread instead of starting a new one for <TO>"
+        )]
         thread: Option<String>,
+        #[arg(
+            long,
+            conflicts_with = "thread",
+            help = "The new thread's project (one the hub lists, if it lists any)"
+        )]
+        project: Option<String>,
+        #[arg(
+            long = "thread-type",
+            value_name = "TYPE",
+            conflicts_with = "thread",
+            help = "The new thread's type, one of the hub's thread types (default chat)"
+        )]
+        thread_type: Option<String>,
         #[arg(long, value_parser = ["normal", "high", "urgent"], help = "Urgency")]
         priority: Option<String>,
         #[arg(
@@ -6589,6 +6605,19 @@ pub enum HubCommand {
         task: Option<String>,
         #[arg(
             long,
+            conflicts_with = "thread",
+            help = "The new thread's project (one the hub lists, if it lists any)"
+        )]
+        project: Option<String>,
+        #[arg(
+            long = "type",
+            value_name = "TYPE",
+            conflicts_with = "thread",
+            help = "The new thread's type, one of the hub's thread types (default chat)"
+        )]
+        thread_type: Option<String>,
+        #[arg(
+            long,
             conflicts_with = "body",
             help = "Read the body from this file (`-` for standard input)"
         )]
@@ -6639,6 +6668,29 @@ pub enum HubCommand {
             help = "Most posts or threads to show (1 to 100)"
         )]
         limit: usize,
+        #[arg(
+            long,
+            conflicts_with = "id",
+            value_name = "NAME",
+            help = "List threads of this project (`none` for threads without one)"
+        )]
+        project: Option<String>,
+        #[arg(long, conflicts_with = "id", value_parser = ["only", "include"], help = "List archived threads only, or include them")]
+        archived: Option<String>,
+        #[arg(
+            long = "set",
+            value_name = "KEY=VALUE",
+            requires = "id",
+            conflicts_with_all = ["tail", "after"],
+            help = "Change the thread: project=, type=, title=, archived=true|false or pinned=true|false; `null` clears (repeatable)"
+        )]
+        set: Vec<String>,
+        #[arg(
+            long,
+            requires = "set",
+            help = "Show what --set would change without changing it"
+        )]
+        dry_run: bool,
     },
     #[command(
         about = "List your delayed posts not yet delivered, or call one off",

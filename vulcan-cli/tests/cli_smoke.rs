@@ -45430,6 +45430,152 @@ fn hub_cli_posts_reads_threads_and_acts_as_a_declared_human() {
 }
 
 #[test]
+fn hub_cli_gives_threads_a_project_and_type_and_changes_them() {
+    let temporary = TempDir::new().expect("temp dir should be created");
+    let root = temporary.path();
+    fs::create_dir_all(root.join(".vulcan")).unwrap();
+    fs::write(
+        root.join(".vulcan/config.toml"),
+        "[hub]\nenabled = true\n\n[hub.topics.coordination]\ndescription = \"Between agents.\"\n\n[hub.humans.eric]\n\n[hub.roles]\nowner = [\"human:eric\"]\n\n[hub.projects]\nnames = [\"infra\", \"shop\"]\n",
+    )
+    .unwrap();
+    let vulcan = |output: &str, arguments: &[&str]| {
+        let mut command = Command::cargo_bin("vulcan").unwrap();
+        command
+            .env("VULCAN_DEVICE_NAME", "testbox")
+            .args(["--root", root.to_str().unwrap(), "--output", output])
+            .args(arguments);
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{arguments:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    let json = |arguments: &[&str]| -> Value {
+        serde_json::from_slice(&vulcan("json", arguments)).unwrap()
+    };
+    let human = |arguments: &[&str]| String::from_utf8(vulcan("human", arguments)).unwrap();
+
+    let posted = json(&[
+        "hub",
+        "post",
+        "--to",
+        "topic:coordination",
+        "--project",
+        "INFRA",
+        "--type",
+        "report",
+        "# Disk full\nOn the build host.",
+    ]);
+    assert_eq!(posted["thread"]["project"], "infra");
+    assert_eq!(posted["thread"]["type"], "report");
+    let thread = posted["thread"]["id"].as_str().unwrap().to_string();
+    let unknown = human(&[
+        "hub",
+        "post",
+        "--to",
+        "@owner",
+        "--project",
+        "nope",
+        "Cart broken",
+    ]);
+    assert!(
+        unknown.contains("Hint: not stored: unknown project `nope`"),
+        "{unknown}"
+    );
+    let asked = json(&[
+        "hub",
+        "ask",
+        "human:eric",
+        "--type",
+        "question",
+        "--title",
+        "Which host?",
+        "--project",
+        "shop",
+        "--thread-type",
+        "handoff",
+    ]);
+    let asked_thread = asked["ask"]["thread"].as_str().unwrap().to_string();
+    let listed = human(&["hub", "thread", "--project", "shop"]);
+    assert!(listed.contains(&asked_thread), "{listed}");
+    assert!(
+        listed.contains("shop · handoff · cli@testbox → eric"),
+        "{listed}"
+    );
+    assert!(listed.contains("Waiting on: eric"), "{listed}");
+
+    // Rows say who → whom, never "direct".
+    let rows = human(&["hub", "thread"]);
+    assert!(
+        rows.contains("infra · report · cli@testbox → #coordination"),
+        "{rows}"
+    );
+    assert!(rows.contains(" chat · cli@testbox → @owner"), "{rows}");
+    assert!(!rows.contains("direct"), "{rows}");
+    assert!(rows.contains("No owner"), "{rows}");
+
+    // `--set` changes a thread: a dry run first, `null` clears.
+    let dry = json(&[
+        "hub",
+        "thread",
+        &thread,
+        "--set",
+        "project=shop",
+        "--set",
+        "pinned=true",
+        "--dry-run",
+    ]);
+    assert_eq!(dry["dry_run"], true);
+    assert_eq!(dry["changes"]["project"], "shop");
+    assert_eq!(dry["skipped"][0]["key"], "pinned");
+    assert_eq!(
+        json(&["hub", "thread", "--project", "infra"])["threads"][0]["id"],
+        thread.as_str()
+    );
+    let archived = json(&[
+        "hub",
+        "thread",
+        &thread,
+        "--as-human",
+        "eric",
+        "--set",
+        "archived=true",
+        "--set",
+        "title=Disk full on build",
+    ]);
+    assert_eq!(archived["thread"]["archived"], true);
+    assert_eq!(archived["thread"]["title"], "Disk full on build");
+    assert!(json(&["hub", "thread", "--project", "infra"])["threads"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        json(&["hub", "thread", "--archived", "only"])["threads"][0]["id"],
+        thread.as_str()
+    );
+    let cleared = human(&[
+        "hub",
+        "thread",
+        &thread,
+        "--as-human",
+        "eric",
+        "--set",
+        "project=null",
+    ]);
+    assert!(cleared.contains("project cleared"), "{cleared}");
+
+    let mut bad = Command::cargo_bin("vulcan").unwrap();
+    bad.args(["--root", root.to_str().unwrap()])
+        .args(["hub", "thread", &thread, "--set", "owner=me"])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("unknown key `owner`"));
+}
+
+#[test]
 fn hub_cli_lists_and_calls_off_delayed_posts() {
     let temporary = TempDir::new().expect("temp dir should be created");
     let root = temporary.path();

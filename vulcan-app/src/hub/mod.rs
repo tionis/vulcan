@@ -53,7 +53,7 @@ pub use blobs::{BlobDescriptor, BlobStore, LocalBlobStore};
 pub use client::HubClient;
 pub use feed::{FeedEvent, FeedPage};
 pub use index::{HubIndex, IndexedPost, IndexedThread};
-pub use meta::{ThreadMetaFields, ThreadMetaOutcome};
+pub use meta::{SkippedKey, ThreadMetaFields, ThreadMetaOutcome};
 use reads::ThreadReads;
 pub use reads::{ThreadRead, MAX_THREAD_READS_PER_HOUR};
 pub use record::{format_time, ChoiceAnswer, Priority, Sender};
@@ -663,6 +663,39 @@ fn chat_type() -> String {
     "chat".to_string()
 }
 
+/// A row's header (`docs/specs/hub-rethink.md` §4.3): `project · type ·
+/// starter → audience`, the project left out when there is none.
+#[must_use]
+pub fn thread_header(
+    project: Option<&str>,
+    thread_type: &str,
+    starter: Option<&str>,
+    audience: &str,
+) -> String {
+    let mut parts: Vec<String> = project.into_iter().map(str::to_string).collect();
+    parts.push(thread_type.to_string());
+    parts.push(match starter {
+        Some(starter) => format!("{starter} → {audience}"),
+        None => format!("→ {audience}"),
+    });
+    parts.join(" · ")
+}
+
+impl ThreadView {
+    /// The thread's row header: `project · type · starter → audience`.
+    #[must_use]
+    pub fn header(&self) -> String {
+        thread_header(
+            self.project.as_deref(),
+            &self.shown_type,
+            self.starter
+                .as_ref()
+                .map(|starter| starter.display.as_str()),
+            &self.audience,
+        )
+    }
+}
+
 /// Whom a thread started for `started_for` in `topic` is for, as rows show
 /// it (`docs/specs/hub-rethink.md` §4.3): never "direct".
 #[must_use]
@@ -725,6 +758,19 @@ pub struct InboxItem {
 }
 
 impl InboxItem {
+    /// The thread's row header: `project · type · starter → audience`.
+    #[must_use]
+    pub fn header(&self) -> String {
+        thread_header(
+            self.thread_project.as_deref(),
+            &self.thread_type,
+            self.starter
+                .as_ref()
+                .map(|starter| starter.display.as_str()),
+            &self.audience,
+        )
+    }
+
     /// `post` as an inbox item of `thread`, as the thread was read (its
     /// task reference already resolved for that reader).
     #[must_use]

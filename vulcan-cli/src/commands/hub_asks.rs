@@ -37,6 +37,7 @@ pub(crate) fn run(
                 println!("Already asked:");
             }
             print_ask(&outcome.ask);
+            crate::commands::hub::print_hints(&outcome.hints);
             Ok(())
         }
         HubCommand::Asks {
@@ -64,6 +65,8 @@ fn ask_request(command: &HubCommand) -> Result<AskRequest, CliError> {
         deadline,
         notify,
         thread,
+        project,
+        thread_type,
         priority,
         idempotency_key,
         file,
@@ -103,8 +106,8 @@ fn ask_request(command: &HubCommand) -> Result<AskRequest, CliError> {
         priority: priority.as_deref().map_or(Priority::Normal, parse_priority),
         origin: None,
         idempotency_key: idempotency_key.clone(),
-        project: None,
-        thread_type: None,
+        project: project.clone(),
+        thread_type: thread_type.clone(),
     })
 }
 
