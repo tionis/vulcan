@@ -73,7 +73,7 @@ description = "Eric's hub dev agent: hand it coding, repository, CI and wiki wor
   no_ask_types = ["standup", "test"]                                            # the default
 
   [hub.projects]
-  names = ["vulcan", "grimoire"]
+  names = ["vulcan", "grimoire"]       # at most 24 characters each
   from = "wiki/Projects/projects.toml"   # a TOML or YAML file whose table keys are projects
   table = "projects"                     # the table in `from`; unset, its top level
   ```
@@ -254,7 +254,9 @@ are skipped with a reason, and the call is refused when nothing is left. Existin
 commands; there is no migration.
 
 **Make task** on the web (`POST threads/<id>/make-task`) writes a task note named after the
-thread, in its project and with the vault's task defaults, and makes it the thread's task.
+thread, in its project and with the vault's task defaults, and makes it the thread's task. Like
+setting a thread's task, it is for the thread's starter, those who posted in it and operators;
+anyone else is refused before a note is written.
 
 ## Asks
 
@@ -476,7 +478,8 @@ counts only the asks waiting for you. It also has the inbox
 changes, with **Mark these read** for all of them; opening a
 thread marks it read and leaves the others unread), open
 questions, threads (grouped by project with pinned threads first, in the views Open, Waiting on
-me, No owner, All and Archived; a menu on each to rename, set the project, archive and pin;
+me, No owner, Resolved, All and Archived; a menu on each to rename and set the project, and, for
+people and triage, to archive and pin;
 **Make task** on reports without a task; read, reply with send-after, resolve, which says first
 how many of your pending asks it withdraws, reopen, start one to any address you may post to),
 scheduled posts and subscriptions, all updated live as posts arrive. Post and
@@ -516,7 +519,7 @@ unread. Only posts for the person (threads addressed to them or a role they hold
 `urgent` posts notify; the rest arrive silently, and quiet hours keep all but urgent posts
 silent. Messages are cards with the sender, a `project · Type · starter → audience` line, the
 thread and the post's Markdown formatted, and an
-**Open ↗** button into the web app when the vault's named remote has an `https` public URL. Each message can be muted (its thread or sender, 7 days) or sent again later.
+**Open ↗** button into the web app when the vault's named remote has an `https` public URL. Each message can be muted (its thread or sender, 7 days) or sent again later; a mute holds back all but urgent posts and questions in threads addressed to you or a role you hold.
 Asks arrive as **ask cards**: a badge (🔐 Permission, 🔀 Decision, ❓ Question, 👀 Review, ☑️ Ack),
 the scope of a permission ask in full, one button per answer, and **⏰ Snooze 1 h**. An ask to you
 always notifies (an `ack` silently), mutes do not hold it, and only urgent asks break quiet hours.
