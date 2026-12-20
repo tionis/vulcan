@@ -1182,6 +1182,10 @@ impl SyncWorkerShared {
         let notices = problems.observe(execution, mirrors.as_ref(), now);
         let sender = alert_sender.lock().ok().and_then(|sender| sender.clone());
         if self.log_only {
+            // No delivery worker ticks, so release what is due here: network
+            // notices, expiries, and reminders, each logged once.
+            let mut notices = notices;
+            notices.extend(problems.due(now));
             for notice in notices {
                 eprintln!("{}", notice.alert.log_line());
                 problems.commit(&notice, now);
@@ -2353,6 +2357,71 @@ mod tests {
         let mut repeated = failed;
         repeated.job.triggers = vec![SyncJobTrigger::Recovery];
         assert!(!enqueue_busy_recovery(&supervisor, &repeated).expect("bound recovery"));
+    }
+
+    #[test]
+    fn without_sinks_a_notice_is_logged_once_and_network_notices_still_come_due() {
+        use crate::problems::{NoticePolicy, ProblemTracker};
+
+        let temporary = tempfile::tempdir().expect("temporary directory");
+        let execution = |id: &str, category: SyncErrorCategory, retryable: bool| {
+            crate::sync::DaemonSyncExecution {
+                job: crate::supervisor::SupervisedSyncJob {
+                    job: vulcan_sync::SyncJob {
+                        version: vulcan_sync::SYNC_CONTRACT_VERSION,
+                        id: id.to_string(),
+                        wiki_id: Some("notes".to_string()),
+                        backend: "git".to_string(),
+                        vault: temporary.path().join("vault"),
+                        trigger: SyncJobTrigger::Poll,
+                        state: SyncJobState::Failed,
+                        status: None,
+                        error: Some(vulcan_sync::SyncError::new(category, "failed", retryable)),
+                    },
+                    triggers: vec![SyncJobTrigger::Poll],
+                    watch: None,
+                },
+                report: None,
+            }
+        };
+        let immediate = NoticePolicy {
+            network_mode: crate::registry::NetworkNotificationMode::Immediate,
+            ..NoticePolicy::default()
+        };
+        let problems = Arc::new(Mutex::new(ProblemTracker::in_memory(immediate, "m")));
+        let shared = SyncWorkerShared::new(Arc::clone(&problems), true);
+        let no_sender = Mutex::new(None);
+        shared
+            .observe(
+                &execution("1", SyncErrorCategory::Authentication, false),
+                &no_sender,
+            )
+            .expect("observe");
+        let notified = |cause: &str| {
+            problems
+                .lock()
+                .expect("problems")
+                .problems()
+                .iter()
+                .any(|problem| problem.cause == cause && problem.notified.is_some())
+        };
+        assert!(
+            notified("failure:authentication"),
+            "logged and counted as given"
+        );
+        shared
+            .observe(
+                &execution("2", SyncErrorCategory::Network, true),
+                &no_sender,
+            )
+            .expect("observe");
+        assert!(!notified("network"), "held for the group window");
+        // A network notice released by `due` 30 seconds on, as the delivery
+        // worker's tick would.
+        let later = unix_now_ms() + crate::problems::NETWORK_GROUP_WINDOW_MS;
+        let mut tracker = problems.lock().expect("problems");
+        let due = tracker.due(later);
+        assert_eq!(due.len(), 1);
     }
 
     #[cfg(feature = "web")]
