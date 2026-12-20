@@ -79,17 +79,28 @@ impl InboxThreads {
         self.unread_items == 0 && self.threads.is_empty()
     }
 
-    /// The listed items that are not threads, for surfaces that show only
-    /// threads but whose mark-read (`read_through`) clears these too:
+    /// The listed items that are not threads and that mark-read
+    /// (`read_through`) clears, for surfaces that show only threads:
     /// "plus 2 vault changes and 1 settled ask". `None` when there are none.
     #[must_use]
     pub fn others_line(&self) -> Option<String> {
         let plural = |count: usize, one: &str, many: &str| {
             format!("{count} {}", if count == 1 { one } else { many })
         };
+        // What mark-read clears: listed items at or below `read_through`.
+        let events = self
+            .events
+            .iter()
+            .filter(|event| event.position <= self.read_through)
+            .count();
+        let asks = self
+            .asks
+            .iter()
+            .filter(|ask| ask.state_position <= self.read_through)
+            .count();
         let parts: Vec<String> = [
-            (self.events.len(), "vault change", "vault changes"),
-            (self.asks.len(), "settled ask", "settled asks"),
+            (events, "vault change", "vault changes"),
+            (asks, "settled ask", "settled asks"),
         ]
         .into_iter()
         .filter(|(count, _, _)| *count > 0)

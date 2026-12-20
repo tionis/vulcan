@@ -209,6 +209,12 @@ pub fn inbox_reply(vault: &str, threads: &InboxThreads) -> ChatReply {
     }
     // "Mark all read" clears these too, so they are named.
     if let Some(others) = threads.others_line() {
+        // With no thread listed there is nothing to add to: no "plus".
+        let others = if threads.threads.is_empty() {
+            others.strip_prefix("plus ").unwrap_or(&others).to_string()
+        } else {
+            others
+        };
         let _ = write!(text, "\n\n{others}, shown in the web app's inbox.");
     }
     if threads.read_through > threads.position {
@@ -369,27 +375,31 @@ mod tests {
 
     #[test]
     fn an_inbox_of_changes_only_is_not_empty_and_names_them() {
-        // Only a change is unread: not "nothing", and "Mark all read",
-        // which clears it, names it.
+        // Only changes are unread: not "nothing", and "Mark all read"
+        // names the one it clears; the second lies past `read_through`
+        // (an answer hold), so it is not counted.
+        let event = |position: u64| -> crate::hub::InboxEvent {
+            serde_json::from_value(serde_json::json!({
+                "position": position, "id": format!("e{position}"), "type": "wiki.changed",
+                "subscription": "s1", "time": "2026-12-19T09:00:00Z",
+                "changes": [{"path": "A.md", "change": "modified"}]
+            }))
+            .unwrap()
+        };
         let others = InboxThreads {
             threads: Vec::new(),
             position: 3,
             read_through: 12,
             unread: 0,
             total_threads: 0,
-            events: vec![serde_json::from_value(serde_json::json!({
-                "position": 12, "id": "e1", "type": "wiki.changed", "subscription": "s1",
-                "time": "2026-12-19T09:00:00Z",
-                "changes": [{"path": "A.md", "change": "modified"}]
-            }))
-            .unwrap()],
+            events: vec![event(12), event(20)],
             asks: Vec::new(),
             unread_items: 1,
         };
         let reply = inbox_reply("grimoire", &others);
         assert!(reply.text.contains("(1)"), "{}", reply.text);
         assert!(
-            reply.text.contains("plus 1 vault change,"),
+            reply.text.contains("\n\n1 vault change, shown"),
             "{}",
             reply.text
         );
