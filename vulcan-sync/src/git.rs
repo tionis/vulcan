@@ -2688,20 +2688,28 @@ impl GitCliEngine {
         }
         let mut untracked = None;
         for _ in 0..3 {
-            let first = self.capture_pass(
+            // A file removed between listing and reading it (a download's
+            // `.part` renamed into place) is the tree changing mid-capture.
+            let first = match self.capture_pass(
                 repository,
                 &index_path,
                 base,
                 &mut untracked,
                 "capture the working tree",
-            )?;
-            let second = self.capture_pass(
+            ) {
+                Err(error) if is_vanished_path(&error) => continue,
+                result => result?,
+            };
+            let second = match self.capture_pass(
                 repository,
                 &index_path,
                 base,
                 &mut untracked,
                 "verify the working-tree capture",
-            )?;
+            ) {
+                Err(error) if is_vanished_path(&error) => continue,
+                result => result?,
+            };
             if first == second {
                 return Ok(GitWorktreeTreeCapture {
                     tree: second,
@@ -6218,6 +6226,17 @@ fn parse_nul_paths(operation: &'static str, bytes: &[u8]) -> Result<Vec<String>,
         .collect()
 }
 
+/// Whether Git failed because a path it had listed was gone when it read
+/// it (`unable to stat '<path>': No such file or directory`).
+fn is_vanished_path(error: &GitEngineError) -> bool {
+    matches!(
+        error,
+        GitEngineError::CommandFailed { stderr, .. }
+            if (stderr.contains("unable to stat") || stderr.contains("unable to index file"))
+                && stderr.contains("No such file or directory")
+    )
+}
+
 fn parse_tree_entries(bytes: &[u8]) -> Result<Vec<GitTreeEntry>, GitEngineError> {
     const OPERATION: &str = "list Git tree entries";
     if bytes.len() > MAX_LISTING_BYTES {
@@ -9456,8 +9475,24 @@ mod tests {
 }
 
 #[cfg(test)]
-mod listing_limit_tests {
+mod capture_output_tests {
     use super::*;
+
+    #[test]
+    fn a_path_that_vanished_mid_capture_counts_as_a_changed_tree() {
+        let vanished = GitEngineError::CommandFailed {
+            operation: "capture the working tree",
+            exit_code: Some(128),
+            stderr: "fatal: unable to stat 'fun/x.png.part': No such file or directory\n".into(),
+        };
+        assert!(is_vanished_path(&vanished));
+        let other = GitEngineError::CommandFailed {
+            operation: "capture the working tree",
+            exit_code: Some(128),
+            stderr: "fatal: unable to stat 'fun/x.png': Permission denied\n".into(),
+        };
+        assert!(!is_vanished_path(&other));
+    }
 
     /// About 200,000 entries with long photo-collection names: well over the
     /// 16 MiB diagnostic limit that once refused such a vault's tree.
