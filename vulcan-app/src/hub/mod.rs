@@ -2370,7 +2370,7 @@ impl Hub {
         let limits = &self.config.limits;
         let check = |extra: &str, pending: &str, limit: u32, what: &str| -> Result<(), HubError> {
             let (count, retry_after) =
-                rate_count(connection, &caller.grant_key, at, extra, pending)?;
+                rate_count(connection, &caller.grant_key, at, extra, pending, limit)?;
             if count >= u64::from(limit) {
                 return Err(HubError::RateLimited {
                     message: format!(
@@ -2400,14 +2400,15 @@ impl Hub {
         caller: &HubCaller,
         at: jiff::Timestamp,
     ) -> Result<(), HubError> {
+        let limit = self.config.limits.urgent_per_hour;
         let (count, retry_after) = rate_count(
             connection,
             &caller.grant_key,
             at,
             "AND priority = 'urgent'",
             "AND json_extract(r.value, '$.data.priority') = 'urgent'",
+            limit,
         )?;
-        let limit = self.config.limits.urgent_per_hour;
         if count < u64::from(limit) {
             return Ok(());
         }
@@ -2857,47 +2858,63 @@ fn post_by_id(connection: &Connection, id: &str) -> Result<IndexedPost, HubError
         .ok_or_else(|| HubError::NotFound(format!("no post `{id}`")))
 }
 
-/// How many delayed posts of grant `key` are still waiting (neither
-/// delivered nor called off), counting only those whose post record
-/// matches `condition` on `r.value` (empty: all).
 /// How many posts of `key`'s (matching the `posts` condition `extra`, and
 /// waiting delayed ones matching `pending`) fall within an hour of `at`,
-/// either side, and when the earliest of them leaves that window. Delayed
-/// posts still waiting count as sent: otherwise scheduling them would get
-/// past every limit. Ones due far off count only near their due time.
+/// either side (strictly), and the first time after `at` at which fewer than
+/// `limit` do. Delayed posts still waiting count as sent: otherwise
+/// scheduling them would get past every limit. Ones due far off count only
+/// near their due time, so one due later may keep the window full after
+/// the earliest post leaves it.
 fn rate_count(
     connection: &Connection,
     key: &str,
     at: jiff::Timestamp,
     extra: &str,
     pending: &str,
+    limit: u32,
 ) -> Result<(u64, String), HubError> {
     let hour = jiff::SignedDuration::from_hours(1);
     let from = format_time(at.checked_sub(hour).unwrap_or(jiff::Timestamp::UNIX_EPOCH));
-    let until = format_time(at.checked_add(hour).unwrap_or(jiff::Timestamp::MAX));
-    let (count, oldest): (u64, Option<String>) = connection
-        .query_row(
-            &format!(
-                "SELECT COUNT(*), MIN(time) FROM (
-                   SELECT time FROM posts
-                   WHERE sender_key = ?1 AND time >= ?2 AND time < ?3 {extra}
-                   UNION ALL
-                   SELECT s.due FROM scheduled s
-                   WHERE s.sender_key = ?1 AND s.due >= ?2 AND s.due < ?3
-                     AND s.cancelled_at IS NULL
-                     AND NOT EXISTS (SELECT 1 FROM posts q WHERE q.id = s.post_id)
-                     AND EXISTS (SELECT 1 FROM json_each(s.records) r
-                                 WHERE json_extract(r.value, '$.type') = ?4 {pending}))"
-            ),
-            params![key, from, until, TYPE_POST_CREATED],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
+    let mut statement = connection
+        .prepare(&format!(
+            "SELECT time FROM posts
+             WHERE sender_key = ?1 AND time > ?2 {extra}
+             UNION ALL
+             SELECT s.due FROM scheduled s
+             WHERE s.sender_key = ?1 AND s.due > ?2
+               AND s.cancelled_at IS NULL
+               AND NOT EXISTS (SELECT 1 FROM posts q WHERE q.id = s.post_id)
+               AND EXISTS (SELECT 1 FROM json_each(s.records) r
+                           WHERE json_extract(r.value, '$.type') = ?3 {pending})"
+        ))
         .map_err(sql)?;
-    let retry_after = oldest
-        .and_then(|time| time.parse::<jiff::Timestamp>().ok())
-        .and_then(|time| time.checked_add(hour).ok())
-        .map_or_else(|| format_time(at), format_time);
-    Ok((count, retry_after))
+    let mut times: Vec<jiff::Timestamp> = statement
+        .query_map(params![key, from, TYPE_POST_CREATED], |row| {
+            row.get::<_, String>(0)
+        })
+        .map_err(sql)?
+        .filter_map(|time| time.ok()?.parse().ok())
+        .collect();
+    times.sort_unstable();
+    // Posts within an hour of `t`, either side (`(t - 1h, t + 1h)`).
+    let within = |t: jiff::Timestamp| -> u64 {
+        let low = t.checked_sub(hour).unwrap_or(jiff::Timestamp::UNIX_EPOCH);
+        let high = t.checked_add(hour).unwrap_or(jiff::Timestamp::MAX);
+        times
+            .iter()
+            .filter(|time| **time > low && **time < high)
+            .count() as u64
+    };
+    let count = within(at);
+    // The count drops only when a post leaves the window, an hour after
+    // it: the first such moment below the limit.
+    let retry = times
+        .iter()
+        .filter_map(|time| time.checked_add(hour).ok())
+        .filter(|leaves| *leaves > at)
+        .find(|leaves| within(*leaves) < u64::from(limit))
+        .unwrap_or(at);
+    Ok((count, format_time(retry)))
 }
 
 fn grant_key_by_name(connection: &Connection, name: &str) -> Result<String, HubError> {

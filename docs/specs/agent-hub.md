@@ -358,9 +358,10 @@ thread"); anything a person should keep track of belongs in a task note with a r
   append: its `post.created` (and a `grant.named` when the name is new), ids assigned and
   `time` set to the due time.
 - Rate limits count, for a post sent at time `t` (now, or a delayed post's due time), the
-  sender's posts and waiting delayed posts timed in `[t − 1h, t + 1h)`, the people and urgent
-  limits included; `retry_after` is an hour after the earliest of them. A delayed post due far
-  ahead therefore holds back only posts near its due time.
+  sender's posts and waiting delayed posts timed in `(t − 1h, t + 1h)`, the people and urgent
+  limits included; `retry_after` is the first time after `t` at which that window holds fewer
+  than the limit, an hour after one of them, which waiting posts due later can push past the
+  earliest. A delayed post due far ahead therefore holds back only posts near its due time.
 - Until due it is in no thread, inbox or feed. The result has `not_before` and position 0; a
   delayed post that starts a thread reports the thread to be.
 - The first hub call on any device that finds it due (any read or write; the daemon's delivery

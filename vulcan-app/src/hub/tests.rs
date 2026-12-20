@@ -2584,6 +2584,39 @@ fn delayed_posts_count_against_the_rate_limits_only_near_their_due_time() {
 }
 
 #[test]
+fn a_refusal_s_retry_time_waits_for_posts_due_later_in_the_window() {
+    let mut config = config();
+    config.limits.human_posts_per_hour = 2;
+    let fixture = fixture(config);
+    let hub = &fixture.hub;
+    let agent = writer("01LATER", "later");
+    let delayed = |due: &str| {
+        let mut request = post("@owner", "Later.");
+        request.not_before = Some(due.to_string());
+        request
+    };
+    // One post now and one due in 30 minutes fill the window; one due in
+    // 90 minutes counts only near its time.
+    hub.post(&agent, &post("@owner", "Now."), now()).unwrap();
+    hub.post(&agent, &delayed("30m"), now()).unwrap();
+    hub.post(&agent, &delayed("90m"), now()).unwrap();
+    let error = hub
+        .post(&agent, &post("@owner", "More."), now())
+        .unwrap_err();
+    let HubError::RateLimited { retry_after, .. } = error else {
+        panic!("{error:?}");
+    };
+    // An hour after the first post the ones due at 30 and 90 minutes still
+    // fill the window; it opens when the one due at 30 minutes leaves it.
+    assert_eq!(retry_after.parse::<jiff::Timestamp>().unwrap(), later(90));
+    assert!(hub
+        .post(&agent, &post("@owner", "Still."), later(60))
+        .is_err());
+    hub.post(&agent, &post("@owner", "Now."), later(90))
+        .unwrap();
+}
+
+#[test]
 fn a_timer_follows_its_grant_by_key_and_a_delayed_reply_to_others_stays_theirs() {
     let fixture = fixture(config());
     let hub = &fixture.hub;
