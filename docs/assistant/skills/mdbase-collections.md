@@ -52,7 +52,7 @@ the collection keep their normal Vulcan behavior; use the other skills for them.
    functional relations, ties between SL notes), with codes
    such as `audience.linkRule` or `time.fromAfterTo` and `item` paths like
    `placements[1].within`. Exit code 2 means errors; drafts (`canon: idea`) only warn about
-   missing data. Over MCP the same check is the `wb_check` tool: pass `path` for one note,
+   missing data. Over MCP the same check is the `wb_check` tool, listed only in worldbuilding collections: pass `path` for one note,
    `severity: "error"` or a code family such as `code: "time"` to narrow the list, and follow
    `page.next_cursor`; `errors` and `warnings` always count every diagnostic.
 

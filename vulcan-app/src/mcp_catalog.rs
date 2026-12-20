@@ -4,7 +4,7 @@
 
 use serde::Serialize;
 use serde_json::Value;
-use vulcan_core::{ConfigPermissionMode, PermissionMode, PermissionProfile};
+use vulcan_core::{ConfigPermissionMode, PermissionMode, PermissionProfile, VaultPaths};
 
 use crate::mcp_protocol::McpMethodError;
 use crate::mcp_schemas::{
@@ -924,6 +924,36 @@ pub fn visible_tool_catalog(profile: &PermissionProfile) -> Vec<&'static McpTool
         .collect()
 }
 
+/// Whether this vault offers `tool` at all, apart from the profile: tools
+/// for a kind of collection are listed only in such a collection.
+#[must_use]
+pub fn vault_offers(tool: &McpToolCatalogEntry, paths: &VaultPaths) -> bool {
+    match tool.id {
+        McpToolId::WbCheck => crate::worldbuilding::is_worldbuilding_vault(paths),
+        _ => true,
+    }
+}
+
+/// The built-in tools a profile may see and call in this vault, in catalog
+/// order: [`visible_tool_catalog`] less the tools the vault does not offer.
+pub fn visible_tool_catalog_in(
+    paths: &VaultPaths,
+    profile: &PermissionProfile,
+) -> Vec<&'static McpToolCatalogEntry> {
+    visible_tool_catalog(profile)
+        .into_iter()
+        .filter(|tool| vault_offers(tool, paths))
+        .collect()
+}
+
+/// Names of [`visible_tool_catalog_in`].
+pub fn active_tool_names_in(paths: &VaultPaths, profile: &PermissionProfile) -> Vec<String> {
+    visible_tool_catalog_in(paths, profile)
+        .into_iter()
+        .map(|tool| tool.name.to_string())
+        .collect()
+}
+
 /// Tools that exist only where the transport provides them.
 pub fn transport_tools(operations: bool) -> Vec<&'static McpToolCatalogEntry> {
     MCP_TOOL_CATALOG
@@ -985,6 +1015,37 @@ pub fn requirement_met(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wb_check_is_listed_only_in_worldbuilding_collections() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = VaultPaths::new(dir.path());
+        let profile = PermissionProfile::readonly();
+        let listed = |paths: &VaultPaths| {
+            active_tool_names_in(paths, &profile)
+                .iter()
+                .any(|name| name == "wb_check")
+        };
+        // The profile alone would show it; the vault does not offer it.
+        assert!(active_tool_names(&profile)
+            .iter()
+            .any(|name| name == "wb_check"));
+        assert!(!listed(&paths));
+        std::fs::write(dir.path().join("mdbase.yaml"), "spec_version: \"0.3.0\"\n").unwrap();
+        assert!(!listed(&paths), "an mdbase collection without the pack");
+        std::fs::create_dir_all(dir.path().join("_worldbuilding")).unwrap();
+        std::fs::write(dir.path().join("_worldbuilding/pack.yaml"), "version: 1\n").unwrap();
+        assert!(listed(&paths));
+        // Every other tool is offered everywhere.
+        assert_eq!(
+            active_tool_names_in(
+                &VaultPaths::new(tempfile::tempdir().unwrap().path()),
+                &profile
+            )
+            .len(),
+            active_tool_names(&profile).len() - 1
+        );
+    }
 
     #[test]
     fn calendar_and_contact_tools_need_a_named_source() {

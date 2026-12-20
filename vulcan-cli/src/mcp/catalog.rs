@@ -1,6 +1,8 @@
 use crate::ToolRegistryEntry;
+#[cfg(test)]
+pub(super) use vulcan_app::mcp_catalog::visible_tool_catalog;
 use vulcan_app::mcp_catalog::{tool_input_schema, ALWAYS_LOADED_TOOLS};
-pub(super) use vulcan_app::mcp_catalog::{visible_tool_catalog, McpToolCatalogEntry};
+pub(super) use vulcan_app::mcp_catalog::{visible_tool_catalog_in, McpToolCatalogEntry};
 
 pub(super) fn mcp_tool_registry_entry(
     tool: &McpToolCatalogEntry,

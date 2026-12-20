@@ -5,7 +5,9 @@ use serde::Serialize;
 use serde_json::{json, Map, Value};
 use vulcan_core::{PermissionProfile, ProfilePermissionGuard, VaultPaths};
 
-use crate::mcp_catalog::{accepts_changeset, authorize_builtin_tool_call, tool_by_name, McpToolId};
+use crate::mcp_catalog::{
+    accepts_changeset, authorize_builtin_tool_call, tool_by_name, vault_offers, McpToolId,
+};
 use crate::mcp_protocol::{
     self, McpConfigGetArgs, McpConfigSetArgs, McpDailyArgs, McpGraphCommunitiesArgs,
     McpIndexScanArgs, McpLinkSuggestionResolveArgs, McpLinkSuggestionsArgs, McpMethodError,
@@ -100,6 +102,12 @@ impl McpToolExecution<'_> {
                 report.text.as_deref(),
             ));
         };
+        if !vault_offers(tool, self.paths) {
+            return Err(McpMethodError::tool(format!(
+                "tool `{}` is offered only in a worldbuilding collection (an `mdbase.yaml` with `_worldbuilding/pack.yaml`); this vault is not one",
+                tool.name
+            )));
+        }
         let flag = |name: &str| arguments.get(name).and_then(Value::as_bool) == Some(true);
         let commit_probe = (reports_commit(tool.id) && !flag("dry_run")).then(|| {
             (
@@ -771,6 +779,15 @@ mod tests {
             executor.call_tool("note_create", &Map::new()),
             Err(McpMethodError::Tool { .. })
         ));
+        // Not a worldbuilding collection: wb_check is not offered.
+        let Err(McpMethodError::Tool { message, .. }) = executor.call_tool("wb_check", &Map::new())
+        else {
+            panic!("wb_check should be refused outside a worldbuilding collection");
+        };
+        assert!(
+            message.contains("only in a worldbuilding collection"),
+            "{message}"
+        );
     }
 
     #[test]

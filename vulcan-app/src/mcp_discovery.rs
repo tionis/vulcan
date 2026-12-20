@@ -7,7 +7,7 @@ use vulcan_core::{
 
 use crate::mcp_assistant;
 use crate::mcp_catalog::{
-    tool_input_schema, transport_tools, visible_tool_catalog, ALWAYS_LOADED_TOOLS,
+    tool_input_schema, transport_tools, visible_tool_catalog_in, ALWAYS_LOADED_TOOLS,
 };
 use crate::mcp_completion;
 use crate::mcp_help::{self, HelpTopicReport};
@@ -29,7 +29,7 @@ impl McpDiscovery<'_> {
     }
 
     pub fn visible_tool_items(&self) -> Result<Vec<Value>, McpMethodError> {
-        let mut tools = visible_tool_catalog(self.profile)
+        let mut tools = visible_tool_catalog_in(self.paths, self.profile)
             .into_iter()
             .chain(transport_tools(self.operations))
             .map(|tool| {

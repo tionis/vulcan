@@ -13,7 +13,7 @@ use vulcan_core::{
     ProfilePermissionGuard, VaultPaths,
 };
 
-use crate::mcp_catalog::visible_tool_catalog;
+use crate::mcp_catalog::visible_tool_catalog_in;
 use crate::mcp_protocol::{McpMethodError, MCP_RESOURCE_NOT_FOUND};
 use crate::tools::{self, CustomToolDescriptor};
 
@@ -35,7 +35,7 @@ pub fn tool_catalog_fingerprint(
     active_permission_profile: Option<&str>,
     profile: &PermissionProfile,
 ) -> String {
-    let mut parts = visible_tool_catalog(profile)
+    let mut parts = visible_tool_catalog_in(paths, profile)
         .into_iter()
         .map(|tool| tool.name.to_string())
         .collect::<Vec<_>>();

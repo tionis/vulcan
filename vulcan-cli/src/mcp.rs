@@ -8,7 +8,9 @@ use crate::{
     permission_error_to_cli, resolve_help_topic, CliError, McpToolsReport, McpTransportArg,
     ToolRegistryEntry,
 };
-use catalog::{mcp_tool_registry_entry, visible_tool_catalog};
+#[cfg(test)]
+use catalog::visible_tool_catalog;
+use catalog::{mcp_tool_registry_entry, visible_tool_catalog_in};
 use fs2::FileExt;
 use serde_json::Value;
 #[cfg(feature = "oauth")]
@@ -1838,7 +1840,7 @@ fn build_mcp_tool_registry_entries(
     let selection = vulcan_core::resolve_selected_permission_profile(paths, requested_profile)
         .map_err(permission_error_to_cli)?;
     // As the default stdio server lists them, operation_get included.
-    let mut tools = visible_tool_catalog(&selection.profile)
+    let mut tools = visible_tool_catalog_in(paths, &selection.profile)
         .into_iter()
         .chain(vulcan_app::mcp_catalog::transport_tools(true))
         .map(|tool| mcp_tool_registry_entry(tool, &selection.profile))

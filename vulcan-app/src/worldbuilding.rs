@@ -7,6 +7,19 @@ use vulcan_core::permissions::PermissionFilter;
 use vulcan_core::worldbuilding::check::{check, WbCheckInput, WbDiagnostic, WbPack, WbSeverity};
 use vulcan_core::VaultPaths;
 
+/// Whether the vault is a worldbuilding collection: an mdbase collection
+/// with the worldbuilding pack beside its types. MCP lists `wb_check` only
+/// there.
+#[must_use]
+pub fn is_worldbuilding_vault(paths: &VaultPaths) -> bool {
+    let root = paths.vault_root();
+    root.join("mdbase.yaml").is_file()
+        && root
+            .join(vulcan_core::worldbuilding::check::PACK_FOLDER)
+            .join("pack.yaml")
+            .is_file()
+}
+
 /// The result of `vulcan wb check`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct WbCheckReport {

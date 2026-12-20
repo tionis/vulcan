@@ -7,7 +7,7 @@ use vulcan_core::{
     VaultPaths,
 };
 
-use crate::mcp_catalog::active_tool_names;
+use crate::mcp_catalog::active_tool_names_in;
 use crate::mcp_discovery::McpDiscovery;
 use crate::mcp_operations::McpOperationLookup;
 use crate::mcp_protocol::McpMethodError;
@@ -136,7 +136,7 @@ impl McpAuthority {
 
     #[must_use]
     pub fn active_tool_names(&self) -> Vec<String> {
-        active_tool_names(&self.selection.profile)
+        active_tool_names_in(&self.paths, &self.selection.profile)
     }
 
     /// The server instructions: the tool families this profile has, then
