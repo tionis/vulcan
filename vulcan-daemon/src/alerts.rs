@@ -320,7 +320,13 @@ impl SyncAlert {
         )
     }
 
-    pub(crate) fn desktop_title(&self) -> &'static str {
+    /// The notice's title: `<wiki> on <machine>: …` for a problem notice,
+    /// the older words for a record an older daemon left.
+    pub(crate) fn desktop_title(&self) -> String {
+        crate::notice_text::title(self).unwrap_or_else(|| self.legacy_title().to_string())
+    }
+
+    fn legacy_title(&self) -> &'static str {
         if self.event == SYNC_RECOVERED {
             return "Vulcan sync recovered";
         }
@@ -344,7 +350,12 @@ impl SyncAlert {
         }
     }
 
+    /// The notice's body, in the fixed shape for a problem notice.
     pub(crate) fn desktop_body(&self) -> String {
+        crate::notice_text::body(self).unwrap_or_else(|| self.legacy_body())
+    }
+
+    fn legacy_body(&self) -> String {
         if self.event == SYNC_RECOVERED {
             if !self.wikis.is_empty() {
                 return format!("Wikis {} sync again.", self.wiki_list());
@@ -530,7 +541,7 @@ struct DesktopCommand {
 }
 
 fn desktop_command(platform: DesktopPlatform, alert: &SyncAlert) -> DesktopCommand {
-    let title = alert.desktop_title().to_string();
+    let title = alert.desktop_title();
     let body = alert.desktop_body();
     match platform {
         DesktopPlatform::Android => DesktopCommand {

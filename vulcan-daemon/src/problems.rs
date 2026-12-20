@@ -903,8 +903,9 @@ impl ProblemTracker {
                 machine: Some(self.machine.clone()),
                 opened_unix_seconds: Some(problem.opened_unix_ms / 1000),
                 failing_cycles: Some(problem.failing_cycles),
-                duration_seconds: (kind != NoticeKind::Opened)
-                    .then(|| now_ms.saturating_sub(problem.opened_unix_ms) / 1000),
+                // How long the problem has lasted; the spec asks for it on
+                // fixed notices, and openings and reminders say it too.
+                duration_seconds: Some(now_ms.saturating_sub(problem.opened_unix_ms) / 1000),
                 reminder: match kind {
                     NoticeKind::Reminder(number) => Some(number),
                     _ => None,
@@ -1095,20 +1096,30 @@ fn lane_causes(
         check
             .issues
             .iter()
-            .map(|issue| issue.remote.as_str().to_string())
-            .collect::<BTreeSet<_>>()
+            .map(|issue| (issue.remote.as_str().to_string(), issue.problem))
+            .collect::<BTreeMap<_, _>>()
     });
-    for name in &misconfigured {
+    for (name, problem) in &misconfigured {
         failing.push(Failing {
             cause: Cause::MirrorConfig(name.clone()),
             class: ProblemClass::NeedsYou,
             stopped: false,
-            sample: None,
+            sample: Some(
+                match problem {
+                    vulcan_sync::GitMirrorConfigProblem::PrimaryRemote => {
+                        crate::notice_text::MIRROR_IS_PRIMARY
+                    }
+                    vulcan_sync::GitMirrorConfigProblem::MissingRemote => {
+                        crate::notice_text::MIRROR_MISSING
+                    }
+                }
+                .to_string(),
+            ),
         });
     }
     for mirror in lane.map_or(&[][..], |lane| lane.mirrors.as_slice()) {
         let name = mirror.remote.as_str();
-        if misconfigured.contains(name)
+        if misconfigured.contains_key(name)
             || !matches!(
                 mirror.outcome,
                 GitMirrorOutcome::Failed | GitMirrorOutcome::Rejected

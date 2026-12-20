@@ -30,7 +30,7 @@ impl<'a> RemoteAlertPayload<'a> {
     fn new(alert: &'a SyncAlert) -> Self {
         Self {
             alert,
-            title: alert.desktop_title().to_string(),
+            title: alert.desktop_title(),
             body: alert.desktop_body(),
         }
     }
@@ -210,7 +210,7 @@ impl DeliveryEvent {
 
     fn title(&self) -> String {
         match self {
-            Self::Sync(alert) => alert.desktop_title().to_string(),
+            Self::Sync(alert) => alert.desktop_title(),
             Self::Route(event) => event.title(),
         }
     }

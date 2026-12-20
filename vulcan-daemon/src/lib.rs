@@ -85,6 +85,7 @@ pub mod mcp_transport;
 pub mod mcp_web_sessions;
 pub mod mcp_worker;
 pub mod mutation_scheduler;
+mod notice_text;
 pub mod observation;
 pub mod preview;
 pub mod problems;
