@@ -1595,6 +1595,7 @@ mod tests {
             branch_pause: None,
             detail: None,
             wikis: Vec::new(),
+            notice: crate::alerts::SyncNoticeFields::default(),
         }
     }
 

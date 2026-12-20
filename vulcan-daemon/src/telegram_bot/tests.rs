@@ -1194,6 +1194,7 @@ fn sync_alerts_reach_alert_users_of_the_wiki_only() {
         branch_pause: None,
         detail: None,
         wikis: Vec::new(),
+        notice: crate::alerts::SyncNoticeFields::default(),
     };
     let config = fixture.registry.load().unwrap();
     let telegram = config.bot.telegram.clone().unwrap();

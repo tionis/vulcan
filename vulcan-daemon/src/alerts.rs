@@ -58,6 +58,37 @@ pub struct SyncAlert {
     /// or recovered several at once; `wiki_id` and `job_id` are the first's.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wikis: Vec<String>,
+    /// The problem fields of a notice (`docs/specs/git-sync/sync-notices.md`);
+    /// optional and additive, so the event version stays 1.
+    #[serde(flatten)]
+    pub notice: SyncNoticeFields,
+}
+
+/// What a notice says about the problem behind it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncNoticeFields {
+    /// `<problem id>:<opened|reminder-N|fixed>`; the ledger key and the
+    /// webhook idempotency key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<crate::problems::ProblemClass>,
+    /// The cause key, such as `branch-paused` or `mirror-config:crucible`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<String>,
+    /// The daemon's device name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_unix_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failing_cycles: Option<u32>,
+    /// How long the problem lasted, on a fixed notice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_seconds: Option<u64>,
+    /// Which reminder this is, on a reminder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reminder: Option<u32>,
 }
 
 /// A secret-free reason code; delivery turns it into guidance.
@@ -81,6 +112,9 @@ pub enum SyncAlertReason {
 
 /// The event of a wiki syncing again after a reported failure.
 pub const SYNC_RECOVERED: &str = "sync_recovered";
+
+/// The event of a daily reminder that a notified problem is still open.
+pub const SYNC_REMINDER: &str = "sync_reminder";
 
 /// How long a mirror remote may keep failing or refusing the branch tip
 /// before the wiki needs someone; a mirror another device just moved ahead
@@ -137,6 +171,7 @@ impl SyncAlert {
                 branch_pause: None,
                 detail: None,
                 wikis: Vec::new(),
+                notice: SyncNoticeFields::default(),
             }),
             None => None,
         }
@@ -149,16 +184,7 @@ impl SyncAlert {
             SyncJobState::Conflicted => ("sync_conflicted", AlertSeverity::Warning),
             // A pause someone asked for, or a background-policy hold
             // (battery, metered network), needs nobody.
-            SyncJobState::Paused
-                if job.status.as_ref().is_some_and(|status| {
-                    status
-                        .detail
-                        .as_deref()
-                        .is_some_and(|detail| detail.starts_with(crate::sync::HELD_BACK_DETAIL))
-                }) =>
-            {
-                return None;
-            }
+            SyncJobState::Paused if held_back(job) => return None,
             SyncJobState::Paused => ("sync_paused", AlertSeverity::Warning),
             _ => return None,
         };
@@ -184,6 +210,7 @@ impl SyncAlert {
                 .and_then(|pause| pause.branch_pause),
             detail: job_detail(job),
             wikis: Vec::new(),
+            notice: SyncNoticeFields::default(),
         })
     }
 
@@ -263,6 +290,7 @@ impl SyncAlert {
             branch_pause: None,
             detail: None,
             wikis: Vec::new(),
+            notice: SyncNoticeFields::default(),
         }
     }
 
@@ -424,6 +452,19 @@ impl SyncAlert {
     }
 }
 
+/// Whether a paused job was held back by a pause someone asked for or the
+/// background policy, which needs nobody.
+pub(crate) fn held_back(job: &vulcan_sync::SyncJob) -> bool {
+    job.state == SyncJobState::Paused
+        && job.status.as_ref().is_some_and(|status| {
+            status.pause.is_none()
+                && status
+                    .detail
+                    .as_deref()
+                    .is_some_and(|detail| detail.starts_with(crate::sync::HELD_BACK_DETAIL))
+        })
+}
+
 /// Whether a paused job stopped because its branch lane paused: the typed
 /// pause, or in a status an older daemon retained, the Debug name it stored.
 pub(crate) fn job_branch_paused(job: &vulcan_sync::SyncJob) -> bool {
@@ -437,7 +478,7 @@ pub(crate) fn job_branch_paused(job: &vulcan_sync::SyncJob) -> bool {
 
 /// The one-line detail of a job that needs attention: its error, or for a
 /// pause the status detail saying why.
-fn job_detail(job: &vulcan_sync::SyncJob) -> Option<String> {
+pub(crate) fn job_detail(job: &vulcan_sync::SyncJob) -> Option<String> {
     let text = job
         .error
         .as_ref()
@@ -630,6 +671,7 @@ impl SyncAlertTracker {
             branch_pause: None,
             detail: None,
             wikis: Vec::new(),
+            notice: SyncNoticeFields::default(),
         })
     }
 
@@ -662,6 +704,7 @@ impl SyncAlertTracker {
             branch_pause: None,
             detail: None,
             wikis: Vec::new(),
+            notice: SyncNoticeFields::default(),
         })
     }
 
@@ -700,6 +743,7 @@ impl SyncAlertTracker {
             branch_pause: None,
             detail: None,
             wikis: Vec::new(),
+            notice: SyncNoticeFields::default(),
         })
     }
 }

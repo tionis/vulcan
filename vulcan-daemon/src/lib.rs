@@ -87,6 +87,7 @@ pub mod mcp_worker;
 pub mod mutation_scheduler;
 pub mod observation;
 pub mod preview;
+pub mod problems;
 pub mod process;
 pub mod registry;
 pub mod rest;
