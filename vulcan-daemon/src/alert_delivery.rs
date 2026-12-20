@@ -1627,14 +1627,16 @@ impl DeliveryLedger {
         Ok(())
     }
 
-    /// Drops undelivered network failure notices when `network_mode` is
-    /// `ignore`.
+    /// Drops undelivered network failure notices, their reminders among
+    /// them, when `network_mode` is `ignore`.
     fn retire_ignored_network(&mut self) -> Result<(), AlertDeliveryError> {
         let previous = self.state.clone();
         let mut changed = false;
         for record in &mut self.state.records {
             if matches!(&record.event, DeliveryEvent::Sync(alert)
-                if alert.category == Some(vulcan_sync::SyncErrorCategory::Network))
+                if alert.event != crate::alerts::SYNC_RECOVERED
+                    && (alert.category == Some(vulcan_sync::SyncErrorCategory::Network)
+                        || alert.notice.cause.as_deref() == Some("network")))
             {
                 let before = record.targets.len();
                 record.targets.retain(|target| target.delivered);
@@ -2058,6 +2060,15 @@ mod tests {
                 &["desktop".to_string(), "webhook:primary".to_string()],
             )
             .expect("record");
+        let mut reminder = alert("job-2");
+        reminder.event = crate::alerts::SYNC_REMINDER.to_string();
+        reminder.severity = AlertSeverity::Warning;
+        reminder.category = None;
+        reminder.notice.notice_id = Some("01J00000000000000000000000:reminder-1".to_string());
+        reminder.notice.cause = Some("network".to_string());
+        ledger
+            .record(DeliveryEvent::Sync(reminder), &["desktop".to_string()])
+            .expect("record a reminder");
         ledger
             .retire_ignored_network()
             .expect("retire undelivered targets");

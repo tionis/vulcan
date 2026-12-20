@@ -774,6 +774,11 @@ impl ProblemTracker {
         self.problems
             .iter()
             .filter(|problem| !self.paused.contains(&problem.wiki_id))
+            // Network notices are ignored altogether, reminders too.
+            .filter(|problem| {
+                self.policy.network_mode != NetworkNotificationMode::Ignore
+                    || problem.cause != Cause::Network.key()
+            })
             .filter_map(|problem| {
                 problem.notified.as_ref()?;
                 let last = problem.last_reminded_unix_ms.or(problem.notified_unix_ms)?;
@@ -2706,6 +2711,22 @@ mod tests {
             tracker.problems()[0].mirror_outcome,
             Some(GitMirrorOutcome::Rejected)
         );
+    }
+
+    #[test]
+    fn ignored_network_problems_are_not_reminded() {
+        let immediate = NoticePolicy {
+            network_mode: NetworkNotificationMode::Immediate,
+            ..NoticePolicy::default()
+        };
+        let mut tracker = ProblemTracker::in_memory(immediate, "m");
+        tracker.observe_job(&network("alpha", "1"), None, false, None, 0);
+        let opened = tracker.due(NETWORK_GROUP_WINDOW_MS);
+        tracker.commit(&opened[0], NETWORK_GROUP_WINDOW_MS);
+        tracker.policy.network_mode = NetworkNotificationMode::Ignore;
+        assert!(tracker
+            .due(NETWORK_GROUP_WINDOW_MS + REMINDER_INTERVAL_MS)
+            .is_empty());
     }
 
     #[test]
