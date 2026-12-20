@@ -1,7 +1,7 @@
 //! Branching timelines (algorithms A.4.2, C25): whether an entity exists
 //! at a time on each line of history.
 
-use super::{Comparison, Span, TimeContext, TimeValue};
+use super::{holds_bounds, Bounds, Comparison, Resolution, Span, TimeContext, TimeValue};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize, Serializer};
 use std::collections::BTreeMap;
@@ -54,6 +54,14 @@ impl Serialize for Existence {
 
 const UNKNOWN_BRANCH: &str = "unknown";
 
+/// A line of history a query runs in: a branch, or the trunk (`None`).
+/// An uncertain line is compared with the line it split from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Line<'b> {
+    pub code: Option<&'b str>,
+    pub certain: bool,
+}
+
 impl TimeContext<'_> {
     fn branch(&self, code: &str) -> Option<&Branch> {
         self.timeline
@@ -62,61 +70,132 @@ impl TimeContext<'_> {
             .find(|branch| branch.code == code)
     }
 
-    /// Whether a branch's window holds at `at`.
-    fn window_holds(&self, branch: &Branch, at: &TimeValue) -> Comparison {
-        self.holds(branch.split.as_ref(), branch.merge.as_ref(), at)
+    /// The branch a branch split from; `None` for the trunk.
+    pub(crate) fn parent_of(&self, code: &str) -> Option<&str> {
+        self.branch(code)?.parent_branch.as_deref()
     }
 
-    /// The active branches among `candidates`, each replaced by its active
-    /// children.
-    fn lines<'b>(&'b self, parent: Option<&str>, at: &TimeValue, lines: &mut Vec<&'b Branch>) {
+    /// Whether a branch's window `[split, merge)` holds at `q`.
+    fn branch_window(&self, branch: &Branch, q: &Bounds) -> Comparison {
+        let (split, merge) = self.window(branch.split.as_ref(), branch.merge.as_ref());
+        holds_bounds(&split, &merge, q)
+    }
+
+    /// The lines at `q` (C25): the active top-level branches, each replaced
+    /// by its active children; the trunk when no branch is active.
+    pub(crate) fn lines_at(&self, q: &Bounds) -> Vec<Line<'_>> {
+        let mut lines = Vec::new();
+        self.expand_lines(None, true, q, &mut lines, 0);
+        if lines.is_empty() {
+            lines.push(Line {
+                code: None,
+                certain: true,
+            });
+        }
+        lines
+    }
+
+    fn expand_lines<'b>(
+        &'b self,
+        parent: Option<&str>,
+        certain: bool,
+        q: &Bounds,
+        lines: &mut Vec<Line<'b>>,
+        depth: usize,
+    ) {
+        if depth > self.timeline.branches.len() {
+            return; // A cycle of parent_branch: the rule layer reports it.
+        }
         for branch in &self.timeline.branches {
-            if branch.parent_branch.as_deref() != parent
-                || !matches!(
-                    self.window_holds(branch, at),
-                    Comparison::Yes | Comparison::Possibly
-                )
-            {
+            if branch.parent_branch.as_deref() != parent {
                 continue;
             }
+            let window = self.branch_window(branch, q);
+            if window == Comparison::No {
+                continue;
+            }
+            let certain = certain && window == Comparison::Yes;
             let before = lines.len();
-            self.lines(Some(&branch.code), at, lines);
+            self.expand_lines(Some(&branch.code), certain, q, lines, depth + 1);
             if lines.len() == before {
-                lines.push(branch);
+                lines.push(Line {
+                    code: Some(&branch.code),
+                    certain,
+                });
             }
         }
     }
 
-    /// The branch and its ancestors, outermost first.
-    fn ancestry<'b>(&'b self, branch: &'b Branch) -> Vec<&'b Branch> {
-        let mut chain = vec![branch];
-        let mut current = branch;
-        while let Some(parent) = current
-            .parent_branch
-            .as_deref()
-            .and_then(|code| self.branch(code))
-        {
-            if chain.iter().any(|seen| seen.code == parent.code) {
+    /// A line and its ancestors, outermost first.
+    pub(crate) fn ancestry<'b>(&'b self, code: Option<&'b str>) -> Vec<&'b str> {
+        let mut chain = Vec::new();
+        let mut current = code;
+        while let Some(code) = current {
+            if chain.contains(&code) {
                 break; // A cycle: the rule layer reports it.
             }
-            chain.push(parent);
-            current = parent;
+            chain.push(code);
+            current = self.parent_of(code);
         }
         chain.reverse();
         chain
     }
 
-    /// `holds` of a span with the overrides of `codes` applied in order.
-    fn holds_with<'s>(
+    /// Whether every window of a line's ancestry holds `yes` (the trunk
+    /// always does).
+    pub(crate) fn line_certain(&self, code: Option<&str>, q: &Bounds) -> bool {
+        self.ancestry(code).into_iter().all(|code| {
+            self.branch(code)
+                .is_some_and(|branch| self.branch_window(branch, q) == Comparison::Yes)
+        })
+    }
+
+    /// The line a named branch answers on at `q`: the branch inside its
+    /// window, else the line it split from; `None` for an undeclared code.
+    pub(crate) fn named_line(&self, code: &str, q: &Bounds) -> Option<Line<'_>> {
+        let mut current = Some(self.branch(code)?.code.as_str());
+        let mut seen = Vec::new();
+        while let Some(code) = current {
+            if seen.contains(&code) {
+                break;
+            }
+            seen.push(code);
+            let branch = self.branch(code)?;
+            match self.branch_window(branch, q) {
+                Comparison::Yes => {
+                    return Some(Line {
+                        code: Some(code),
+                        certain: true,
+                    })
+                }
+                Comparison::Possibly => {
+                    return Some(Line {
+                        code: Some(code),
+                        certain: false,
+                    })
+                }
+                _ => current = branch.parent_branch.as_deref(),
+            }
+        }
+        Some(Line {
+            code: None,
+            certain: true,
+        })
+    }
+
+    /// A span's edges on a line: the trunk's, then the `by_branch` items of
+    /// the line's ancestry, outermost first, and with `with_unknown` the
+    /// `branch: unknown` items (never on the trunk).
+    pub(crate) fn span_on_line<'s>(
         &self,
         span: &'s Span,
-        codes: impl IntoIterator<Item = &'s str>,
-        at: &TimeValue,
-    ) -> Comparison {
+        code: Option<&str>,
+        with_unknown: bool,
+    ) -> (Option<&'s TimeValue>, Option<&'s TimeValue>) {
         let mut from = span.from.as_ref();
         let mut to = span.to.as_ref();
-        for code in codes {
-            for item in span.by_branch.iter().filter(|item| item.branch == code) {
+        let mut apply = |branch: &str| {
+            for item in span.by_branch.iter().filter(|item| item.branch == branch) {
                 if item.from.is_some() {
                     from = item.from.as_ref();
                 }
@@ -124,80 +203,87 @@ impl TimeContext<'_> {
                     to = item.to.as_ref();
                 }
             }
+        };
+        for branch in self.ancestry(code) {
+            apply(branch);
         }
-        self.holds(from, to, at)
+        if with_unknown && code.is_some() {
+            apply(UNKNOWN_BRANCH);
+        }
+        (from, to)
     }
 
-    /// The answer on the trunk: no branch overrides.
-    fn trunk_answer(&self, span: &Span, at: &TimeValue) -> Comparison {
-        self.holds_with(span, [], at)
-    }
-
-    /// The answer on one branch's line.
-    fn line_answer(&self, span: &Span, branch: &Branch, at: &TimeValue) -> Comparison {
-        let ancestry = self.ancestry(branch);
-        let codes = || ancestry.iter().map(|branch| branch.code.as_str());
-        let mut answer = self.holds_with(span, codes(), at);
-        if span
-            .by_branch
-            .iter()
-            .any(|item| item.branch == UNKNOWN_BRANCH)
-            && self.holds_with(span, codes().chain([UNKNOWN_BRANCH]), at) != answer
+    fn exists_on_line(&self, span: &Span, code: Option<&str>, at: &TimeValue) -> Comparison {
+        let (from, to) = self.span_on_line(span, code, false);
+        let answer = self.holds(from, to, at);
+        if code.is_none()
+            || !span
+                .by_branch
+                .iter()
+                .any(|item| item.branch == UNKNOWN_BRANCH)
         {
-            answer = Comparison::Possibly;
+            return answer;
         }
-        if self.window_holds(branch, at) == Comparison::Possibly
-            && self.parent_answer(span, branch, at) != answer
-        {
-            answer = Comparison::Possibly;
-        }
-        answer
-    }
-
-    /// The answer on the line a branch split from.
-    fn parent_answer(&self, span: &Span, branch: &Branch, at: &TimeValue) -> Comparison {
-        match branch
-            .parent_branch
-            .as_deref()
-            .and_then(|code| self.branch(code))
-        {
-            Some(parent) => self.branch_answer(span, parent, at),
-            None => self.trunk_answer(span, at),
+        let (from, to) = self.span_on_line(span, code, true);
+        if self.holds(from, to, at) == answer {
+            answer
+        } else {
+            Comparison::Possibly
         }
     }
 
-    /// The answer on a named branch: outside its window, its parent's.
-    fn branch_answer(&self, span: &Span, branch: &Branch, at: &TimeValue) -> Comparison {
-        match self.window_holds(branch, at) {
-            Comparison::Yes | Comparison::Possibly => self.line_answer(span, branch, at),
-            _ => self.parent_answer(span, branch, at),
+    /// A line's answer; an uncertain line is compared with the full answer
+    /// of the line it split from (C25).
+    fn exists_line(&self, span: &Span, line: Line<'_>, at: &TimeValue, q: &Bounds) -> Comparison {
+        let answer = self.exists_on_line(span, line.code, at);
+        let Some(code) = line.code.filter(|_| !line.certain) else {
+            return answer;
+        };
+        let parent = self.parent_of(code);
+        let back = self.exists_line(
+            span,
+            Line {
+                code: parent,
+                certain: self.line_certain(parent, q),
+            },
+            at,
+            q,
+        );
+        if back == answer {
+            answer
+        } else {
+            Comparison::Possibly
         }
     }
 
     /// `exists(span, at, branch?)` (A.4.2, C25).
     #[must_use]
     pub fn exists(&self, span: &Span, at: &TimeValue, branch: Option<&str>) -> Existence {
+        let q = match self.resolve(at) {
+            Resolution::Bounds(q) => q,
+            Resolution::Unknown(why) => return Existence::One(Comparison::Unknown(why)),
+            Resolution::Unsupported(what) => return Existence::One(Comparison::Unsupported(what)),
+        };
         if let Some(code) = branch {
-            return Existence::One(match self.branch(code) {
-                Some(branch) => self.branch_answer(span, branch, at),
+            return Existence::One(match self.named_line(code, &q) {
+                Some(line) => self.exists_line(span, line, at, &q),
                 None => Comparison::Unknown("missing".to_string()),
             });
         }
-        let mut lines = Vec::new();
-        self.lines(None, at, &mut lines);
-        if lines.is_empty() {
-            return Existence::One(self.trunk_answer(span, at));
-        }
-        let answers: BTreeMap<String, Comparison> = lines
-            .iter()
-            .map(|line| (line.code.clone(), self.line_answer(span, line, at)))
+        let answers: Vec<(String, Comparison)> = self
+            .lines_at(&q)
+            .into_iter()
+            .map(|line| {
+                (
+                    line.code.unwrap_or("trunk").to_string(),
+                    self.exists_line(span, line, at, &q),
+                )
+            })
             .collect();
-        let mut distinct = answers.values();
-        let first = distinct.next().cloned().unwrap_or(Comparison::Possibly);
-        if distinct.all(|answer| *answer == first) {
-            Existence::One(first)
+        if answers.iter().all(|(_, answer)| *answer == answers[0].1) {
+            Existence::One(answers[0].1.clone())
         } else {
-            Existence::ByBranch(answers)
+            Existence::ByBranch(answers.into_iter().collect())
         }
     }
 }
