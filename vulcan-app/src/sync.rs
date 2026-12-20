@@ -446,21 +446,73 @@ fn doctor_git_vault_with_optional_state(
     finish_doctor_report(report)
 }
 
+/// Mirrors `sync.mirrors` names that cannot be mirrored as configured: the
+/// clone has no remote of that name, or it is `primary`, the branch's own
+/// remote. The same check backs doctor's `git.mirrors` and every sync cycle.
+#[must_use]
+pub fn mirror_config_issues(
+    paths: &VaultPaths,
+    mirrors: &[GitRemote],
+    primary: &GitRemote,
+) -> Vec<vulcan_sync::GitMirrorConfigIssue> {
+    mirrors
+        .iter()
+        .filter_map(|mirror| {
+            let problem = if mirror == primary {
+                vulcan_sync::GitMirrorConfigProblem::PrimaryRemote
+            } else if crate::sync_transport::remote_url(paths.vault_root(), mirror.as_str())
+                .is_err()
+            {
+                vulcan_sync::GitMirrorConfigProblem::MissingRemote
+            } else {
+                return None;
+            };
+            Some(vulcan_sync::GitMirrorConfigIssue {
+                remote: mirror.clone(),
+                problem,
+            })
+        })
+        .collect()
+}
+
+/// The mirrors a vault configures and the ones that cannot be mirrored, as
+/// the daemon checks them every cycle, also when the cycle failed before
+/// its branch lane ran. `None` when the configuration cannot be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MirrorConfigCheck {
+    pub configured: Vec<GitRemote>,
+    pub issues: Vec<vulcan_sync::GitMirrorConfigIssue>,
+}
+
+#[must_use]
+pub fn check_mirror_config(paths: &VaultPaths) -> Option<MirrorConfigCheck> {
+    let options = configured_git_sync_options(paths, &GitSyncOptions::default()).ok()?;
+    let issues = if options.mirrors.is_empty() {
+        Vec::new()
+    } else {
+        mirror_config_issues(paths, &options.mirrors, &options.remote)
+    };
+    Some(MirrorConfigCheck {
+        configured: options.mirrors,
+        issues,
+    })
+}
+
 /// Checks that every `sync.mirrors` name is a remote of the clone and not
-/// the primary remote; reachability shows in the next cycle's report.
+/// the primary remote.
 fn doctor_mirrors(paths: &VaultPaths, options: &GitSyncOptions, report: &mut SyncDoctorReport) {
     if options.mirrors.is_empty() {
         return;
     }
-    let mut missing = Vec::new();
-    let mut primary = false;
-    for mirror in &options.mirrors {
-        if mirror == &options.remote {
-            primary = true;
-        } else if crate::sync_transport::remote_url(paths.vault_root(), mirror.as_str()).is_err() {
-            missing.push(mirror.as_str());
-        }
-    }
+    let issues = mirror_config_issues(paths, &options.mirrors, &options.remote);
+    let missing = issues
+        .iter()
+        .filter(|issue| issue.problem == vulcan_sync::GitMirrorConfigProblem::MissingRemote)
+        .map(|issue| issue.remote.as_str())
+        .collect::<Vec<_>>();
+    let primary = issues
+        .iter()
+        .any(|issue| issue.problem == vulcan_sync::GitMirrorConfigProblem::PrimaryRemote);
     let names = options
         .mirrors
         .iter()
@@ -1580,7 +1632,7 @@ fn sync_git_vault_cycle(
         cancellation,
         &mut observer,
     );
-    let sync = match sync_result {
+    let mut sync = match sync_result {
         Ok(sync) => sync,
         Err(error) => {
             let classified = vulcan_sync::classify_git_sync_error(&error);
@@ -1598,6 +1650,15 @@ fn sync_git_vault_cycle(
         }
     };
     let backend_cycle = backend_started.elapsed();
+    if let Some(lane) = sync.branch.as_mut() {
+        if !options.mirrors.is_empty() {
+            let primary = lane
+                .remote
+                .clone()
+                .unwrap_or_else(|| options.remote.clone());
+            lane.mirror_config = mirror_config_issues(paths, &options.mirrors, &primary);
+        }
+    }
     let registration = if options.dry_run {
         None
     } else {
@@ -2621,6 +2682,46 @@ mod tests {
             "{}",
             primary.message
         );
+        drop(fixture);
+    }
+
+    #[test]
+    fn every_cycle_can_check_the_configured_mirrors() {
+        let fixture = structured_sync_fixture(&[("Home.md", "base\n")]);
+        let paths = VaultPaths::new(&fixture.writer);
+        fs::create_dir_all(fixture.writer.join(".vulcan")).expect("Vulcan directory");
+        let check = check_mirror_config(&paths).expect("readable configuration");
+        assert!(check.configured.is_empty());
+        assert!(check.issues.is_empty());
+
+        fs::write(
+            fixture.writer.join(".vulcan/config.local.toml"),
+            "[sync]\nmirrors = [\"crucible\", \"origin\"]\n",
+        )
+        .expect("mirror configuration");
+        let check = check_mirror_config(&paths).expect("readable configuration");
+        assert_eq!(check.configured.len(), 2);
+        assert_eq!(
+            check
+                .issues
+                .iter()
+                .map(|issue| (issue.remote.as_str(), issue.problem))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    "crucible",
+                    vulcan_sync::GitMirrorConfigProblem::MissingRemote
+                ),
+                ("origin", vulcan_sync::GitMirrorConfigProblem::PrimaryRemote),
+            ]
+        );
+
+        git(
+            &fixture.writer,
+            &["remote", "add", "crucible", "/srv/crucible.git"],
+        );
+        let check = check_mirror_config(&paths).expect("readable configuration");
+        assert_eq!(check.issues.len(), 1, "{:?}", check.issues);
         drop(fixture);
     }
 

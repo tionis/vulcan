@@ -234,6 +234,7 @@ mod tests {
                 recovery_required,
                 last_attempt_unix_ms: Some(42),
                 status: SyncStatus {
+                    pause: None,
                     state,
                     backend: "git".to_string(),
                     vault: std::path::PathBuf::from("/vault"),

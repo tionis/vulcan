@@ -1948,6 +1948,7 @@ data: {"paths":[{"path":"Public/Open.md","change":"modified"}],"generation":1}"#
             let state = script[polls.get().min(script.len() - 1)];
             polls.set(polls.get() + 1);
             Some(SyncStatus {
+                pause: None,
                 state,
                 backend: "git".into(),
                 vault: root.to_path_buf(),

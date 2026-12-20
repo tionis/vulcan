@@ -175,15 +175,13 @@ impl SyncAlert {
             state: job.state,
             category: error.map(|error| error.category),
             retryable: error.is_some_and(|error| error.retryable),
-            reason: (job.state == SyncJobState::Paused
-                && job.status.as_ref().is_some_and(|status| {
-                    status
-                        .detail
-                        .as_deref()
-                        .is_some_and(|detail| detail.starts_with("branch lane paused"))
-                }))
-            .then_some(SyncAlertReason::BranchPaused),
-            branch_pause: None,
+            reason: (job.state == SyncJobState::Paused && job_branch_paused(job))
+                .then_some(SyncAlertReason::BranchPaused),
+            branch_pause: job
+                .status
+                .as_ref()
+                .and_then(|status| status.pause.as_ref())
+                .and_then(|pause| pause.branch_pause),
             detail: job_detail(job),
             wikis: Vec::new(),
         })
@@ -426,6 +424,17 @@ impl SyncAlert {
     }
 }
 
+/// Whether a paused job stopped because its branch lane paused: the typed
+/// pause, or in a status an older daemon retained, the Debug name it stored.
+pub(crate) fn job_branch_paused(job: &vulcan_sync::SyncJob) -> bool {
+    job.status
+        .as_ref()
+        .is_some_and(|status| match &status.pause {
+            Some(pause) => pause.reason == vulcan_sync::GitSyncPauseReason::BranchPaused,
+            None => status.detail.as_deref() == Some("BranchPaused"),
+        })
+}
+
 /// The one-line detail of a job that needs attention: its error, or for a
 /// pause the status detail saying why.
 fn job_detail(job: &vulcan_sync::SyncJob) -> Option<String> {
@@ -468,6 +477,7 @@ pub fn failure_record(job: &vulcan_sync::SyncJob) -> vulcan_app::sync_failures::
         job.error.as_ref().map(|error| error.category),
         job.error.as_ref().is_some_and(|error| error.retryable),
     )
+    .with_pause(job.status.as_ref().and_then(|status| status.pause.as_ref()))
 }
 
 #[derive(Debug, Default)]
@@ -1168,6 +1178,11 @@ mod tests {
             accepted_revision: None,
             unresolved_conflicts: 0,
             detail: Some("branch lane paused: branch diverged".to_string()),
+            pause: Some(vulcan_sync::SyncStatusPause {
+                reason: vulcan_sync::GitSyncPauseReason::BranchPaused,
+                branch_pause: None,
+                detail: Some("branch diverged".to_string()),
+            }),
         });
         let alert = SyncAlert::from_job(&paused).expect("paused alert");
         assert_eq!(alert.event, "sync_paused");
@@ -1176,6 +1191,41 @@ mod tests {
             serde_json::to_value(&alert).unwrap()["reason"],
             serde_json::json!("branch_paused")
         );
+    }
+
+    #[test]
+    fn a_still_paused_branch_does_not_alert_again_after_a_restart() {
+        let mut paused = execution(SyncJobState::Paused, None);
+        paused.job.job.status = Some(vulcan_sync::SyncStatus {
+            state: vulcan_sync::SyncState::Paused,
+            backend: "git".to_string(),
+            vault: PathBuf::from("/vault"),
+            local_revision: None,
+            remote_revision: None,
+            accepted_revision: None,
+            unresolved_conflicts: 0,
+            detail: Some("branch lane paused: diverged under pull.ff=only".to_string()),
+            pause: Some(vulcan_sync::SyncStatusPause {
+                reason: vulcan_sync::GitSyncPauseReason::BranchPaused,
+                branch_pause: Some(vulcan_sync::GitBranchPause::FastForwardOnly),
+                detail: Some("diverged under pull.ff=only".to_string()),
+            }),
+        });
+        let alert = SyncAlert::from_job(&paused.job.job).expect("paused alert");
+        assert_eq!(alert.reason, Some(SyncAlertReason::BranchPaused));
+        assert_eq!(
+            alert.branch_pause,
+            Some(vulcan_sync::GitBranchPause::FastForwardOnly)
+        );
+        let mut restarted = SyncAlertTracker::from_retained_jobs(std::slice::from_ref(&paused.job));
+        assert!(restarted.observe(&paused).is_none());
+
+        // A status an older daemon retained named the reason by its Debug name.
+        let mut legacy = paused.job.job.clone();
+        let status = legacy.status.as_mut().expect("status");
+        status.pause = None;
+        status.detail = Some("BranchPaused".to_string());
+        assert!(job_branch_paused(&legacy));
     }
 
     #[test]
@@ -1218,6 +1268,7 @@ mod tests {
         ] {
             let mut job = execution(SyncJobState::Paused, None).job.job;
             job.status = Some(vulcan_sync::SyncStatus {
+                pause: None,
                 state: vulcan_sync::SyncState::Paused,
                 backend: "git".to_string(),
                 vault: PathBuf::from("/vault"),

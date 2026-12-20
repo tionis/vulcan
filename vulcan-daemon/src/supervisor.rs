@@ -1072,6 +1072,7 @@ fn aggregate_report(
 
 fn status_for(job: &SyncJob, state: SyncState, detail: Option<String>) -> SyncStatus {
     SyncStatus {
+        pause: None,
         state,
         backend: job.backend.clone(),
         vault: job.vault.clone(),

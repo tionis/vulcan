@@ -311,6 +311,7 @@ mod tests {
                 trigger,
                 state: SyncJobState::Succeeded,
                 status: Some(SyncStatus {
+                    pause: None,
                     state: SyncState::Clean,
                     backend: "git".to_string(),
                     vault: PathBuf::from("/vault"),

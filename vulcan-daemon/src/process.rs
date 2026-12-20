@@ -2639,6 +2639,8 @@ mod tests {
                 detail: Some("boom".to_string()),
                 pushed: false,
                 push_detail: None,
+                push_outcome: None,
+                mirror_config: Vec::new(),
                 mirrors: Vec::new(),
             }
         }

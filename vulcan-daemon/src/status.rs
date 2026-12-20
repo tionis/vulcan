@@ -242,6 +242,7 @@ fn report_from_active_job(
     job: &SupervisedSyncJob,
 ) -> DaemonWikiSyncStatus {
     let status = job.job.status.clone().unwrap_or_else(|| SyncStatus {
+        pause: None,
         state: if job.triggers.contains(&SyncJobTrigger::Watch)
             && !job.triggers.contains(&SyncJobTrigger::Recovery)
         {
@@ -291,6 +292,7 @@ fn report_from_apply_marker(
             recovery_required: true,
             last_attempt_unix_ms: None,
             status: SyncStatus {
+                pause: None,
                 state: SyncState::Applying,
                 backend: "git".to_string(),
                 vault: registration.path.clone(),
@@ -313,6 +315,7 @@ fn report_from_apply_marker(
             recovery_required: true,
             last_attempt_unix_ms: None,
             status: SyncStatus {
+                pause: None,
                 state: SyncState::Error,
                 backend: "git".to_string(),
                 vault: registration.path.clone(),
@@ -358,6 +361,7 @@ fn report_from_journal(
         recovery_required: journal.error.is_some() || journal.phase.requires_recovery(),
         last_attempt_unix_ms: None,
         status: SyncStatus {
+            pause: None,
             state,
             backend: "git".to_string(),
             vault: registration.path.clone(),
@@ -388,6 +392,7 @@ fn report_from_terminal_job(
         |status| status.state,
     );
     let mut status = job.job.status.clone().unwrap_or_else(|| SyncStatus {
+        pause: None,
         state,
         backend: "git".to_string(),
         vault: registration.path.clone(),
@@ -428,6 +433,7 @@ fn base_report(
         recovery_required: false,
         last_attempt_unix_ms: None,
         status: SyncStatus {
+            pause: None,
             state,
             backend: "git".to_string(),
             vault: registration.path.clone(),

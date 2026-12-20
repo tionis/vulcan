@@ -312,6 +312,7 @@ fn execute_claimed_job(
     };
     if let Some(detail) = held_back(registry, &registration, &claimed.job.triggers, probe) {
         let status = SyncStatus {
+            pause: None,
             state: SyncState::Paused,
             backend: claimed.job.job.backend.clone(),
             vault: claimed.job.job.vault.clone(),
@@ -525,6 +526,7 @@ impl GitSyncObserver for SupervisorProgressObserver<'_> {
             .update_running_status(
                 self.job_id,
                 SyncStatus {
+                    pause: None,
                     state,
                     backend: "git".to_string(),
                     vault: self.vault.to_path_buf(),
@@ -564,6 +566,7 @@ fn job_status_from_report(report: &VaultSyncReport, error: Option<&SyncError>) -
         _ if error.is_some() => SyncState::Error,
         _ => SyncState::Clean,
     };
+    let pause = report.sync.pause.as_ref();
     SyncStatus {
         state,
         backend: "git".to_string(),
@@ -577,12 +580,13 @@ fn job_status_from_report(report: &VaultSyncReport, error: Option<&SyncError>) -
         remote_revision: None,
         accepted_revision: None,
         unresolved_conflicts: 0,
-        detail: error.map(|error| error.message.clone()).or_else(|| {
-            report
-                .sync
-                .pause
-                .as_ref()
-                .map(|pause| format!("{:?}", pause.reason))
+        detail: error
+            .map(|error| error.message.clone())
+            .or_else(|| pause.map(vulcan_sync::describe_sync_pause)),
+        pause: pause.map(|pause| vulcan_sync::SyncStatusPause {
+            reason: pause.reason,
+            branch_pause: report.sync.branch.as_ref().and_then(|lane| lane.pause),
+            detail: pause.detail.clone(),
         }),
     }
 }
@@ -1078,6 +1082,8 @@ mod tests {
             detail: detail.map(str::to_string),
             pushed,
             push_detail: push_detail.map(str::to_string),
+            push_outcome: None,
+            mirror_config: Vec::new(),
             mirrors: Vec::new(),
         }
     }
@@ -1466,6 +1472,122 @@ mod tests {
                 .state,
             SyncJobState::Succeeded
         );
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)] // One end-to-end fixture: two clones and a registration.
+    fn a_paused_branch_keeps_its_typed_pause_across_a_restart() {
+        let temporary = tempdir().expect("temporary directory");
+        let remote = temporary.path().join("remote.git");
+        let remote_path = remote.to_str().expect("remote path");
+        git(
+            temporary.path(),
+            &["init", "--quiet", "--bare", remote_path],
+        );
+        let vault = temporary.path().join("vault");
+        fs::create_dir(&vault).expect("vault");
+        git(
+            &vault,
+            &["-c", "init.defaultBranch=main", "init", "--quiet"],
+        );
+        git(&vault, &["config", "user.name", "Vulcan Test"]);
+        git(&vault, &["config", "user.email", "vulcan@example.invalid"]);
+        git(&vault, &["remote", "add", "origin", remote_path]);
+        fs::write(vault.join("Home.md"), "home\n").expect("note");
+        git(&vault, &["add", "Home.md"]);
+        git(&vault, &["commit", "--quiet", "-m", "initial"]);
+        git(&vault, &["push", "--quiet", "-u", "origin", "HEAD"]);
+        let other = temporary.path().join("other");
+        git(
+            temporary.path(),
+            &[
+                "clone",
+                "--quiet",
+                remote_path,
+                other.to_str().expect("path"),
+            ],
+        );
+        git(&other, &["config", "user.name", "Other"]);
+        git(&other, &["config", "user.email", "other@example.invalid"]);
+        fs::write(other.join("Other.md"), "other\n").expect("other note");
+        git(&other, &["add", "Other.md"]);
+        git(&other, &["commit", "--quiet", "-m", "other"]);
+        git(&other, &["push", "--quiet"]);
+        fs::create_dir(vault.join(".vulcan")).expect("Vulcan directory");
+        fs::write(
+            vault.join(".vulcan/config.local.toml"),
+            "[sync]\nbranch_pull = \"ff-only\"\n",
+        )
+        .expect("fast-forward-only pulls");
+        fs::write(vault.join("Local.md"), "local\n").expect("local note");
+        git(&vault, &["add", "Local.md"]);
+        git(&vault, &["commit", "--quiet", "-m", "local"]);
+
+        let registry = WikiRegistry::at(temporary.path().join("daemon.toml"));
+        registry
+            .add(
+                &AddWikiRequest {
+                    source: None,
+                    id: WikiId::parse("alpha").expect("ID"),
+                    path: vault.clone(),
+                    groups: Vec::new(),
+                    git_dir: None,
+                    permissions_profile: None,
+                    sync_backend: Some("git".to_string()),
+                    platform_profile: None,
+                    profile: None,
+                },
+                false,
+            )
+            .expect("registration");
+        let jobs_path = temporary.path().join("jobs.json");
+        let supervisor = SyncSupervisor::at(&jobs_path).expect("supervisor");
+        supervisor
+            .enqueue("alpha", &vault, SyncJobTrigger::Poll)
+            .expect("enqueue");
+        let state_store = SyncStateStore::at(temporary.path().join("sync-state"));
+        let execution = execute_next_sync_job_with_state_store_and_engine(
+            &supervisor,
+            &registry,
+            &GitSyncOptions::default(),
+            &state_store,
+            &GitCliEngine::default(),
+        )
+        .expect("execute")
+        .expect("job");
+
+        assert_eq!(execution.job.job.state, SyncJobState::Paused);
+        let status = execution.job.job.status.as_ref().expect("status");
+        let pause = status.pause.as_ref().expect("typed pause");
+        assert_eq!(pause.reason, vulcan_sync::GitSyncPauseReason::BranchPaused);
+        assert_eq!(
+            pause.branch_pause,
+            Some(vulcan_sync::GitBranchPause::FastForwardOnly)
+        );
+        let detail = status.detail.as_deref().expect("detail");
+        assert!(detail.starts_with("branch lane paused: "), "{detail}");
+        let record = crate::alerts::failure_record(&execution.job.job);
+        assert!(record.message.contains("ff-only"), "{}", record.message);
+        assert_eq!(
+            record.pause.as_ref().map(|pause| pause.reason),
+            Some(vulcan_sync::GitSyncPauseReason::BranchPaused)
+        );
+
+        // The retained job survives a restart with its typed pause.
+        drop(supervisor);
+        let retained = SyncSupervisor::at(&jobs_path)
+            .expect("reloaded supervisor")
+            .list()
+            .expect("retained jobs");
+        assert_eq!(
+            retained[0]
+                .job
+                .status
+                .as_ref()
+                .and_then(|status| status.pause.as_ref()),
+            Some(pause)
+        );
+        assert!(crate::alerts::job_branch_paused(&retained[0].job));
     }
 
     #[test]

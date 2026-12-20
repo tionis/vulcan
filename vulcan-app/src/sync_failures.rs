@@ -60,6 +60,10 @@ pub struct SyncFailureRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<SyncErrorCategory>,
     pub retryable: bool,
+    /// For a paused sync: the typed reason and its detail, so the log never
+    /// shows a bare code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause: Option<vulcan_sync::SyncStatusPause>,
     /// The error text, redacted and bounded.
     pub message: String,
 }
@@ -84,6 +88,7 @@ impl SyncFailureRecord {
             outcome: outcome.into(),
             category: None,
             retryable: false,
+            pause: None,
             message: truncate_chars(&redact_error_text(message), MESSAGE_LIMIT),
         }
     }
@@ -104,6 +109,15 @@ impl SyncFailureRecord {
     pub fn with_category(mut self, category: Option<SyncErrorCategory>, retryable: bool) -> Self {
         self.category = category;
         self.retryable = retryable;
+        self
+    }
+
+    #[must_use]
+    pub fn with_pause(mut self, pause: Option<&vulcan_sync::SyncStatusPause>) -> Self {
+        self.pause = pause.map(|pause| vulcan_sync::SyncStatusPause {
+            detail: pause.detail.as_deref().map(redact_error_text),
+            ..pause.clone()
+        });
         self
     }
 

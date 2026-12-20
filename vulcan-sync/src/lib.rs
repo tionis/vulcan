@@ -24,9 +24,10 @@ mod tree_ignore;
 
 pub use contracts::{
     IgnoreSyncProgress, SyncAction, SyncBackend, SyncCapabilities, SyncCapability, SyncConflict,
-    SyncContext, SyncError, SyncErrorCategory, SyncJob, SyncJobState, SyncJobTrigger, SyncObserver,
-    SyncOperation, SyncOperationMode, SyncOutcome, SyncPlan, SyncProgress, SyncReport,
-    SyncResolutionState, SyncState, SyncStatus, SYNC_CONTRACT_VERSION,
+    SyncContext, SyncError, SyncErrorCategory, SyncErrorKind, SyncJob, SyncJobState,
+    SyncJobTrigger, SyncObserver, SyncOperation, SyncOperationMode, SyncOutcome, SyncPlan,
+    SyncProgress, SyncReport, SyncResolutionState, SyncState, SyncStatus, SyncStatusPause,
+    SYNC_CONTRACT_VERSION,
 };
 
 pub use git::{
@@ -63,13 +64,15 @@ pub use refs::{
 };
 
 pub use sync::{
-    classify_git_sync_error, git_published_branch_tip, sync_git_once, sync_git_once_with_control,
-    sync_git_once_with_write_gate, BranchPullPolicy, GitBranchPause, GitBranchSync,
-    GitBranchSyncAction, GitConflictClass, GitConflictClassification, GitConflictProjection,
-    GitConflictRefs, GitConflictScope, GitDeviceBackup, GitDeviceBackupOutcome, GitMirrorOutcome,
-    GitMirrorPush, GitSyncAction, GitSyncBackend, GitSyncConflict, GitSyncDeviceId,
-    GitSyncDeviceIdKind, GitSyncError, GitSyncObserver, GitSyncObserverError, GitSyncOptions,
-    GitSyncOutcome, GitSyncPause, GitSyncPauseReason, GitSyncPhase, GitSyncProgress, GitSyncRefs,
-    GitSyncReport, IgnoreGitSyncProgress, SyncCancellationToken, VaultWriteGate,
+    classify_git_sync_error, describe_sync_pause, git_published_branch_tip, sync_git_once,
+    sync_git_once_with_control, sync_git_once_with_write_gate, BranchPullPolicy, GitBranchPause,
+    GitBranchPushOutcome, GitBranchSync, GitBranchSyncAction, GitConflictClass,
+    GitConflictClassification, GitConflictProjection, GitConflictRefs, GitConflictScope,
+    GitDeviceBackup, GitDeviceBackupOutcome, GitMirrorConfigIssue, GitMirrorConfigProblem,
+    GitMirrorOutcome, GitMirrorPush, GitSyncAction, GitSyncBackend, GitSyncConflict,
+    GitSyncDeviceId, GitSyncDeviceIdKind, GitSyncError, GitSyncObserver, GitSyncObserverError,
+    GitSyncOptions, GitSyncOutcome, GitSyncPause, GitSyncPauseReason, GitSyncPhase,
+    GitSyncProgress, GitSyncRefs, GitSyncReport, IgnoreGitSyncProgress, SyncCancellationToken,
+    VaultWriteGate,
 };
 pub use tree_ignore::{tree_ignores, worktree_ignores, OBSIDIAN_DEVICE_FILES};

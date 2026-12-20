@@ -96,6 +96,21 @@ pub struct SyncStatus {
     pub unresolved_conflicts: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// Why a paused job stopped, typed, so attention notices never parse
+    /// `detail`. Absent in statuses older daemons retained.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause: Option<SyncStatusPause>,
+}
+
+/// The typed pause of a job status: the Git pause reason, the branch lane's
+/// own reason when the branch paused, and the readable detail.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncStatusPause {
+    pub reason: crate::GitSyncPauseReason,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch_pause: Option<crate::GitBranchPause>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -219,6 +234,19 @@ pub struct SyncError {
     pub category: SyncErrorCategory,
     pub message: String,
     pub retryable: bool,
+    /// A finer, typed cause within the category when one is known, so
+    /// callers never classify by message text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<SyncErrorKind>,
+}
+
+/// A typed cause finer than [`SyncErrorCategory`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncErrorKind {
+    /// The working tree kept changing while it was captured (files being
+    /// written); a later cycle captures it once it settles.
+    WorktreeChanged,
 }
 
 impl SyncError {
@@ -228,7 +256,14 @@ impl SyncError {
             category,
             message: message.into(),
             retryable,
+            kind: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_kind(mut self, kind: SyncErrorKind) -> Self {
+        self.kind = Some(kind);
+        self
     }
 }
 
@@ -300,6 +335,7 @@ mod tests {
     #[test]
     fn shared_contracts_have_stable_json_discriminants() {
         let status = SyncStatus {
+            pause: None,
             state: SyncState::CapturedUnpushed,
             backend: "git".to_string(),
             vault: PathBuf::from("/vault"),

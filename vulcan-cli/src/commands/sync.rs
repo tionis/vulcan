@@ -2290,6 +2290,8 @@ mod sync_report_tests {
             detail: detail.map(str::to_string),
             pushed: false,
             push_detail: None,
+            push_outcome: None,
+            mirror_config: Vec::new(),
             mirrors: Vec::new(),
         }
     }

@@ -445,7 +445,7 @@ pub struct GitConflictClassification {
     pub formatting_candidate: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GitSyncPauseReason {
     HeadMoved,
@@ -529,9 +529,45 @@ pub struct GitBranchSync {
     /// Push detail: rejection or transport/policy failure summary.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub push_detail: Option<String>,
+    /// Why the push did not publish the tip, typed; `push_detail` says it
+    /// in words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push_outcome: Option<GitBranchPushOutcome>,
     /// What each configured mirror remote received in this cycle.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub mirrors: Vec<GitMirrorPush>,
+    /// Mirrors `sync.mirrors` names that cannot be mirrored as configured:
+    /// no remote of that name, or the primary remote itself. Checked every
+    /// cycle, also when mirrors were not pushed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mirror_config: Vec<GitMirrorConfigIssue>,
+}
+
+/// Why the branch push did not publish the tip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GitBranchPushOutcome {
+    /// The remote moved first (the lease failed); the next cycle pulls and
+    /// pushes again.
+    RemoteAdvanced,
+    /// The push failed, for example on transport, a hook, or a policy.
+    Failed,
+}
+
+/// A mirror remote that `sync.mirrors` names but that cannot be mirrored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GitMirrorConfigIssue {
+    pub remote: GitRemote,
+    pub problem: GitMirrorConfigProblem,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GitMirrorConfigProblem {
+    /// The clone has no remote of that name.
+    MissingRemote,
+    /// It is the branch's own (primary) remote, which is never mirrored.
+    PrimaryRemote,
 }
 
 /// One mirror remote's share of a cycle: it receives the branch tip the
@@ -861,6 +897,29 @@ fn sync_state_from_phase(phase: GitSyncPhase) -> SyncState {
     }
 }
 
+/// One line saying why a cycle paused, for status details and failure logs.
+#[must_use]
+pub fn describe_sync_pause(pause: &GitSyncPause) -> String {
+    match pause.reason {
+        GitSyncPauseReason::HeadMoved => format!(
+            "HEAD moved from {} to {} during synchronization",
+            pause
+                .expected_head
+                .as_ref()
+                .map_or("unborn", GitOid::as_str),
+            pause.actual_head.as_ref().map_or("unborn", GitOid::as_str)
+        ),
+        GitSyncPauseReason::OperationInProgress => format!(
+            "Git {} operation is in progress",
+            pause.operation.as_deref().unwrap_or("unknown")
+        ),
+        GitSyncPauseReason::BranchPaused => format!(
+            "branch lane paused: {}",
+            pause.detail.as_deref().unwrap_or("unknown reason")
+        ),
+    }
+}
+
 fn git_report_to_backend_report(report: GitSyncReport) -> SyncReport {
     let state = match report.outcome {
         GitSyncOutcome::Paused => SyncState::Paused,
@@ -879,23 +938,11 @@ fn git_report_to_backend_report(report: GitSyncReport) -> SyncReport {
         remote_revision: None,
         accepted_revision: None,
         unresolved_conflicts: 0,
-        detail: report.pause.as_ref().map(|pause| match pause.reason {
-            GitSyncPauseReason::HeadMoved => format!(
-                "HEAD moved from {} to {} during synchronization",
-                pause
-                    .expected_head
-                    .as_ref()
-                    .map_or("unborn", GitOid::as_str),
-                pause.actual_head.as_ref().map_or("unborn", GitOid::as_str)
-            ),
-            GitSyncPauseReason::OperationInProgress => format!(
-                "Git {} operation is in progress",
-                pause.operation.as_deref().unwrap_or("unknown")
-            ),
-            GitSyncPauseReason::BranchPaused => format!(
-                "branch lane paused: {}",
-                pause.detail.as_deref().unwrap_or("unknown reason")
-            ),
+        detail: report.pause.as_ref().map(describe_sync_pause),
+        pause: report.pause.as_ref().map(|pause| crate::SyncStatusPause {
+            reason: pause.reason,
+            branch_pause: report.branch.as_ref().and_then(|lane| lane.pause),
+            detail: pause.detail.clone(),
         }),
     };
     SyncReport {
@@ -980,7 +1027,12 @@ pub fn classify_git_sync_error(error: &GitSyncError) -> SyncError {
             GitEngineError::CommandFailed { .. } | GitEngineError::ApplyWouldOverwrite { .. },
         ) => (SyncErrorCategory::Repository, false),
     };
-    SyncError::new(category, error.to_string(), retryable)
+    let classified = SyncError::new(category, error.to_string(), retryable);
+    if matches!(error, GitSyncError::Git(GitEngineError::WorktreeChanged)) {
+        classified.with_kind(crate::SyncErrorKind::WorktreeChanged)
+    } else {
+        classified
+    }
 }
 
 fn is_remote_operation(operation: &str) -> bool {
@@ -1572,6 +1624,8 @@ fn inert_branch_lane(
         detail: Some(detail.to_string()),
         pushed: false,
         push_detail: None,
+        push_outcome: None,
+        mirror_config: Vec::new(),
         mirrors: Vec::new(),
     }
 }
@@ -1708,6 +1762,8 @@ fn pull_branch_lane(
         detail: None,
         pushed: false,
         push_detail: None,
+        push_outcome: None,
+        mirror_config: Vec::new(),
         mirrors: Vec::new(),
     };
     let fetched = gate.remote(|| fetch_upstream_tip(engine, repository, &upstream, remote))??;
@@ -1759,6 +1815,8 @@ fn pull_branch_lane(
                 detail: Some(error.to_string()),
                 pushed: false,
                 push_detail: None,
+                push_outcome: None,
+                mirror_config: Vec::new(),
                 mirrors: Vec::new(),
             });
             return Ok(());
@@ -2138,6 +2196,8 @@ fn preview_branch_pull(
                         detail: Some(error.to_string()),
                         pushed: false,
                         push_detail: None,
+                        push_outcome: None,
+                        mirror_config: Vec::new(),
                         mirrors: Vec::new(),
                     });
                     return Ok(());
@@ -2176,6 +2236,8 @@ fn preview_branch_pull(
         detail,
         pushed: false,
         push_detail: None,
+        push_outcome: None,
+        mirror_config: Vec::new(),
         mirrors: Vec::new(),
     });
     Ok(())
@@ -2235,9 +2297,11 @@ fn push_branch_lane(
         Ok(GitPushResult::Rejected) => {
             lane.push_detail =
                 Some("remote advanced first; will pull then push next cycle".to_string());
+            lane.push_outcome = Some(GitBranchPushOutcome::RemoteAdvanced);
         }
         Err(error) => {
             lane.push_detail = Some(format!("failed to push {}: {error}", lane.branch.as_str()));
+            lane.push_outcome = Some(GitBranchPushOutcome::Failed);
         }
     }
     Ok(())
@@ -3634,6 +3698,15 @@ mod tests {
         let cancelled = classify_git_sync_error(&GitSyncError::Cancelled);
         assert_eq!(cancelled.category, SyncErrorCategory::Cancelled);
         assert!(!cancelled.retryable);
+        assert_eq!(cancelled.kind, None);
+        let busy = classify_git_sync_error(&GitSyncError::Git(GitEngineError::WorktreeChanged));
+        assert_eq!(busy.category, SyncErrorCategory::Busy);
+        assert_eq!(busy.kind, Some(crate::SyncErrorKind::WorktreeChanged));
+        assert_eq!(
+            classify_git_sync_error(&GitSyncError::Locked).kind,
+            None,
+            "a held lock is busy but not a changing tree"
+        );
 
         let unavailable =
             classify_git_sync_error(&GitSyncError::Git(GitEngineError::ExecutableUnavailable {
@@ -4580,6 +4653,7 @@ mod tests {
             "push detail should name the branch and the decline: {:?}",
             lane.push_detail
         );
+        assert_eq!(lane.push_outcome, Some(GitBranchPushOutcome::Failed));
     }
 
     #[test]

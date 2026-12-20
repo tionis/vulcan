@@ -670,6 +670,7 @@ mod tests {
 
     fn status(state: vulcan_sync::SyncState, detail: Option<&str>) -> vulcan_sync::SyncStatus {
         vulcan_sync::SyncStatus {
+            pause: None,
             state,
             backend: "git".into(),
             vault: "/vault".into(),
