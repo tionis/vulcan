@@ -149,12 +149,25 @@
               // The page around the post, which may be past the first page.
               loadedAround = null;
             } else if (thread !== null) {
-              // Reloaded (a live change), the thread keeps the pages it had loaded.
-              // Read untracked: the load must not rerun because it sets `shown`.
-              const had = untrack(() => (shown?.thread.id === thread ? shown.posts.length : 0));
+              // Reloaded (a live change), the thread keeps the pages it had loaded, and
+              // one loaded to its end is loaded to its end again, so a new post shows.
+              // `shown` is read afresh each round, as "Show later posts" may add pages
+              // meanwhile, and untracked: the load must not rerun because it sets it.
+              const wanted = (): { count: number; toEnd: boolean } =>
+                untrack(() =>
+                  shown?.thread.id === thread
+                    ? { count: shown.posts.length, toEnd: !shown.has_more }
+                    : { count: 0, toEnd: false },
+                );
               let page = await hub.thread(vaultId, thread);
-              while (page.has_more && page.next_after != null && page.posts.length < had) {
-                page = appendPage(page, await hub.thread(vaultId, thread, page.next_after));
+              while (page.has_more && page.next_after != null) {
+                const { count, toEnd } = wanted();
+                if (!toEnd && page.posts.length >= count) break;
+                const after = page.next_after;
+                const next = await hub.thread(vaultId, thread, after);
+                // A page that does not move on would load forever.
+                if (next.has_more && (next.next_after == null || next.next_after <= after)) break;
+                page = appendPage(page, next);
               }
               // A slower answer for a thread no longer shown is dropped.
               if (section !== "thread" || id !== thread) return;

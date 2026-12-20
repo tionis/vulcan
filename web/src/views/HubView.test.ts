@@ -180,4 +180,28 @@ describe("HubView", () => {
       [...document.body.querySelectorAll("button")].some((button) => button.textContent === t("hub.loadMore")),
     ).toBe(false);
   });
+
+  it("keeps the pages it loaded when a live change reloads the thread", async () => {
+    const routes: Record<string, unknown> = {
+      "threads/t1": { thread, posts: [post("p5", 5), post("p7", 7)], next_after: 7, has_more: true },
+      "threads/t1?after=7": { thread, posts: [post("p9", 9)], next_after: null, has_more: false },
+      "threads/t1/read": { thread: "t1", position: 9, unread: 0 },
+    };
+    stubHub(routes);
+    mounted = mount(HubView, { target: document.body, props: { vaultId: "v", section: "t", id: "t1" } });
+    await settle();
+    [...document.body.querySelectorAll("button")].find((button) => button.textContent === t("hub.loadMore"))?.click();
+    await settle();
+    expect(document.body.querySelectorAll(".post")).toHaveLength(3);
+    // The last page was full: a new post starts a page of its own. The thread was
+    // loaded to its end, so it is loaded to its end again and the post shows.
+    routes["threads/t1?after=7"] = { thread, posts: [post("p9", 9)], next_after: 9, has_more: true };
+    routes["threads/t1?after=9"] = { thread, posts: [post("p11", 11)], next_after: null, has_more: false };
+    vault.hubEvents = [
+      ...vault.hubEvents,
+      { position: 11, type: "post.created", data: { thread: "t1" } } as never,
+    ];
+    await settle();
+    expect(document.body.querySelectorAll(".post")).toHaveLength(4);
+  });
 });
