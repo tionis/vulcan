@@ -48,6 +48,9 @@ pub const NETWORK_GROUP_WINDOW_MS: u64 = 30_000;
 pub const SEEDED_SUFFIX: &str = ":seeded";
 /// How often a notified problem still open is reminded.
 pub const REMINDER_INTERVAL_MS: u64 = 24 * 60 * MINUTE_MS;
+/// How long a fixed notice the ledger did not take waits before it is
+/// offered again.
+pub const FIXED_RETRY_MS: u64 = MINUTE_MS;
 
 /// Who a problem is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -240,6 +243,10 @@ pub struct Problem {
     /// Whether sync stopped (as opposed to going on without one part).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stopped: bool,
+    /// For a resolved problem whose fixed notice the ledger has not taken
+    /// yet, when that notice was last offered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed_unix_ms: Option<u64>,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)] // serde skip_serializing_if requires &u32.
@@ -351,10 +358,14 @@ impl PendingNotice {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct ProblemsFile {
     version: u32,
     problems: Vec<Problem>,
+    /// Resolved problems whose fixed notice is not recorded yet: kept until
+    /// it is, so a ledger error loses no fixed notice.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    fixed: Vec<Problem>,
 }
 
 /// What failed in one cycle.
@@ -373,6 +384,8 @@ pub struct ProblemTracker {
     policy: NoticePolicy,
     machine: String,
     problems: Vec<Problem>,
+    /// Resolved problems whose fixed notice the ledger has not taken.
+    fixed: Vec<Problem>,
     /// Foreign bridges of each wiki's device backup in this daemon run.
     foreign_bridges: BTreeMap<String, u32>,
     /// Network notices waiting for [`NETWORK_GROUP_WINDOW_MS`], and since
@@ -393,6 +406,7 @@ impl ProblemTracker {
             policy,
             machine: machine.into(),
             problems: Vec::new(),
+            fixed: Vec::new(),
             foreign_bridges: BTreeMap::new(),
             batch: Vec::new(),
             batch_since: None,
@@ -423,7 +437,10 @@ impl ProblemTracker {
         let mut tracker = Self::in_memory(policy, machine);
         tracker.path = Some(path.clone());
         match read_problems(&path) {
-            Ok(Some(problems)) => tracker.problems = problems,
+            Ok(Some(file)) => {
+                tracker.problems = file.problems;
+                tracker.fixed = file.fixed;
+            }
             Ok(None) => tracker.seed(retained, now_ms),
             Err(error) => {
                 eprintln!(
@@ -485,10 +502,12 @@ impl ProblemTracker {
 
     /// Drops, silently, the problems of wikis no longer registered.
     pub fn prune(&mut self, registered: &BTreeSet<String>) {
-        let before = self.problems.len();
+        let before = self.problems.len() + self.fixed.len();
         self.problems
             .retain(|problem| registered.contains(&problem.wiki_id));
-        if self.problems.len() != before {
+        self.fixed
+            .retain(|problem| registered.contains(&problem.wiki_id));
+        if self.problems.len() + self.fixed.len() != before {
             let open = self
                 .problems
                 .iter()
@@ -676,6 +695,7 @@ impl ProblemTracker {
     pub fn due(&mut self, now_ms: u64) -> Vec<PendingNotice> {
         let mut notices = self.expire(now_ms);
         notices.extend(self.reminders(now_ms));
+        notices.extend(self.unrecorded_fixed(now_ms));
         if self.policy.network_mode == NetworkNotificationMode::Duration {
             let deadline = u64::from(self.policy.network_failure_minutes) * MINUTE_MS;
             let crossed = self
@@ -733,12 +753,39 @@ impl ProblemTracker {
             .collect()
     }
 
-    /// Records that `notice` was written to the delivery ledger: an opening
-    /// becomes each member's `notified`. Call it only after the ledger
+    /// The fixed notices offered at least [`FIXED_RETRY_MS`] ago that the
+    /// ledger has not taken, offered again.
+    fn unrecorded_fixed(&mut self, now_ms: u64) -> Vec<PendingNotice> {
+        let mut notices = Vec::new();
+        for index in 0..self.fixed.len() {
+            let problem = &self.fixed[index];
+            let offered = problem.fixed_unix_ms.unwrap_or_default();
+            if self.batched_fixed(&problem.id) || now_ms.saturating_sub(offered) < FIXED_RETRY_MS {
+                continue;
+            }
+            notices.push(self.notice(problem, NoticeKind::Fixed, now_ms));
+            self.fixed[index].fixed_unix_ms = Some(now_ms);
+        }
+        notices
+    }
+
+    /// Records that `notice` was written to the delivery ledger (or that no
+    /// sink wants it): an opening becomes each member's `notified`, and a
+    /// fixed notice lets its resolved problems go. Call it only after the ledger
     /// write, so a crash between the two loses no notice.
     pub fn commit(&mut self, notice: &PendingNotice, now_ms: u64) {
         let id = notice.id().to_string();
         let mut changed = false;
+        if notice.kind == NoticeKind::Fixed {
+            let before = self.fixed.len();
+            self.fixed.retain(|problem| {
+                !notice
+                    .members
+                    .iter()
+                    .any(|member| member.problem_id == problem.id)
+            });
+            changed = self.fixed.len() != before;
+        }
         for member in &notice.members {
             let Some(problem) = self
                 .problems
@@ -802,6 +849,7 @@ impl ProblemTracker {
     pub fn protected_ids(&self) -> BTreeSet<String> {
         self.problems
             .iter()
+            .chain(&self.fixed)
             .filter_map(|problem| problem.notified.clone())
             .collect()
     }
@@ -821,6 +869,16 @@ impl ProblemTracker {
     fn batched(&self, problem_id: &str) -> bool {
         self.batch.iter().any(|notice| {
             notice.kind == NoticeKind::Opened
+                && notice
+                    .members
+                    .iter()
+                    .any(|member| member.problem_id == problem_id)
+        })
+    }
+
+    fn batched_fixed(&self, problem_id: &str) -> bool {
+        self.batch.iter().any(|notice| {
+            notice.kind == NoticeKind::Fixed
                 && notice
                     .members
                     .iter()
@@ -886,7 +944,14 @@ impl ProblemTracker {
         }
         problem.last_failed_unix_ms = problem.last_failed_unix_ms.max(problem.opened_unix_ms);
         let notice = self.notice(&problem, NoticeKind::Fixed, now_ms);
-        if problem.cause == Cause::Network.key() {
+        problem.fixed_unix_ms = Some(now_ms);
+        self.fixed.retain(|fixed| fixed.id != problem.id);
+        if self.fixed.len() >= MAX_PROBLEMS {
+            self.fixed.remove(0);
+        }
+        let network = problem.cause == Cause::Network.key();
+        self.fixed.push(problem);
+        if network {
             self.hold(notice, now_ms);
             Vec::new()
         } else {
@@ -988,6 +1053,7 @@ impl ProblemTracker {
         let file = ProblemsFile {
             version: PROBLEMS_VERSION,
             problems: self.problems.clone(),
+            fixed: self.fixed.clone(),
         };
         let result = serde_json::to_vec_pretty(&file)
             .map_err(std::io::Error::other)
@@ -1030,6 +1096,7 @@ fn new_problem(id: String, wiki: &str, job: &SyncJob, failing: &Failing, now_ms:
         retryable: job.error.as_ref().is_some_and(|error| error.retryable),
         branch_pause: branch_pause(job, None),
         stopped: failing.stopped,
+        fixed_unix_ms: None,
     }
 }
 
@@ -1276,7 +1343,7 @@ pub fn open_problems(
     now_ms: u64,
 ) -> std::io::Result<Vec<OpenProblem>> {
     let path = state_root.join("daemon").join(PROBLEMS_FILE);
-    let Some(problems) = read_problems(&path)? else {
+    let Some(ProblemsFile { problems, .. }) = read_problems(&path)? else {
         return Ok(Vec::new());
     };
     let words = ProblemTracker::in_memory(NoticePolicy::default(), "this device");
@@ -1303,12 +1370,15 @@ pub fn open_problems(
         .collect())
 }
 
-fn read_problems(path: &Path) -> std::io::Result<Option<Vec<Problem>>> {
+fn read_problems(path: &Path) -> std::io::Result<Option<ProblemsFile>> {
     let Some(bytes) = vulcan_core::durable::read_bounded(path, MAX_PROBLEMS_BYTES)? else {
         return Ok(None);
     };
     let file: ProblemsFile = serde_json::from_slice(&bytes).map_err(std::io::Error::other)?;
-    if file.version != PROBLEMS_VERSION || file.problems.len() > MAX_PROBLEMS {
+    if file.version != PROBLEMS_VERSION
+        || file.problems.len() > MAX_PROBLEMS
+        || file.fixed.len() > MAX_PROBLEMS
+    {
         return Err(std::io::Error::other(
             "unsupported problems file version or count",
         ));
@@ -1324,7 +1394,14 @@ fn read_problems(path: &Path) -> std::io::Result<Option<Vec<Problem>>> {
             ));
         }
     }
-    Ok(Some(file.problems))
+    if file.fixed.iter().any(|problem| {
+        Cause::parse(&problem.cause).is_none() || ulid::Ulid::from_string(&problem.id).is_err()
+    }) {
+        return Err(std::io::Error::other(
+            "the problems file has a fixed problem with an unknown cause or a bad id",
+        ));
+    }
+    Ok(Some(file))
 }
 
 #[cfg(test)]
@@ -2503,5 +2580,34 @@ mod tests {
         );
         assert_eq!(notices.len(), 1, "{notices:?}");
         assert_eq!(notices[0].kind, NoticeKind::Opened);
+    }
+
+    #[test]
+    fn a_fixed_notice_not_yet_recorded_survives_a_restart() {
+        let temporary = tempfile::tempdir().expect("temporary directory");
+        let mut first =
+            ProblemTracker::load(temporary.path(), NoticePolicy::default(), "m", &[], None, 0);
+        let opened = first.observe_job(
+            &failed("1", SyncErrorCategory::Authentication, false),
+            None,
+            false,
+            None,
+            0,
+        );
+        first.commit(&opened[0], 0);
+        let fixed = first.observe_job(&succeeded("2"), None, false, None, MIN);
+        assert_eq!(fixed.len(), 1);
+        // The daemon stops before the ledger takes the fixed notice.
+        drop(first);
+        let mut second =
+            ProblemTracker::load(temporary.path(), NoticePolicy::default(), "m", &[], None, 0);
+        assert!(second.problems().is_empty());
+        let again = second.due(MIN + FIXED_RETRY_MS);
+        assert_eq!(again.len(), 1);
+        assert_eq!(again[0].id(), fixed[0].id());
+        second.commit(&again[0], MIN + FIXED_RETRY_MS);
+        let third =
+            ProblemTracker::load(temporary.path(), NoticePolicy::default(), "m", &[], None, 0);
+        assert!(third.protected_ids().is_empty());
     }
 }

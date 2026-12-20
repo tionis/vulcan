@@ -339,9 +339,11 @@ pub fn record_notices(
         let Some(sender) = sender else {
             continue;
         };
+        // Recorded, or no sink wants it (none takes sync events, or none
+        // received the opening a fixed notice follows): either way it is
+        // given, and not logged again.
         match sender.record_notice(&notice) {
-            Ok(true) => tracker.commit(&notice, now_ms),
-            Ok(false) => {}
+            Ok(_) => tracker.commit(&notice, now_ms),
             Err(error) => eprintln!(
                 "level=warning event=notification_delivery_failed sink=dispatcher reason=enqueue_error; {error}"
             ),
@@ -2120,6 +2122,71 @@ mod tests {
         let again = failed_job("alpha", "job-2", SyncErrorCategory::Authentication, false);
         let notices = problems.observe_job(&again, None, false, None, 1_000);
         assert_eq!(notices.len(), 1, "the next job tries again");
+    }
+
+    #[test]
+    fn with_no_sink_taking_sync_events_a_notice_is_given_once() {
+        let temporary = tempdir().expect("temporary directory");
+        let (sender, _receiver) = notices_sender(&temporary.path().join(NOTICES_FILE), &[]);
+        let mut problems = tracker();
+        let job = failed_job("alpha", "job-1", SyncErrorCategory::Authentication, false);
+        let notices = problems.observe_job(&job, None, false, None, 0);
+        assert_eq!(notices.len(), 1);
+        record_notices(&mut problems, notices, Some(&sender), 0);
+        assert!(problems.problems()[0].notified.is_some());
+        let again = failed_job("alpha", "job-2", SyncErrorCategory::Authentication, false);
+        assert!(problems
+            .observe_job(&again, None, false, None, 1_000)
+            .is_empty());
+    }
+
+    #[test]
+    fn a_fixed_notice_the_ledger_refused_is_offered_again() {
+        let temporary = tempdir().expect("temporary directory");
+        let path = temporary.path().join(NOTICES_FILE);
+        let (sender, _receiver) = notices_sender(&path, &["webhook:primary"]);
+        let mut problems = tracker();
+        let job = failed_job("alpha", "job-1", SyncErrorCategory::Authentication, false);
+        let notices = problems.observe_job(&job, None, false, None, 0);
+        record_notices(&mut problems, notices, Some(&sender), 0);
+        let opening = problems.problems()[0].notified.clone().expect("notified");
+        ledger_of(&sender)
+            .mark_delivered(&opening, "webhook:primary")
+            .expect("delivered");
+        // The ledger cannot be written when the problem is fixed.
+        let saved = fs::read(&path).expect("ledger bytes");
+        fs::remove_file(&path).expect("remove");
+        fs::create_dir(&path).expect("blocking directory");
+        let fixed =
+            problems.observe_job(&succeeded_job("alpha", "job-2"), None, false, None, 1_000);
+        assert_eq!(fixed.len(), 1);
+        record_notices(&mut problems, fixed, Some(&sender), 1_000);
+        assert!(problems.problems().is_empty());
+        assert!(
+            problems.protected_ids().contains(&opening),
+            "the opening stays until the fixed notice is recorded"
+        );
+        fs::remove_dir(&path).expect("unblock");
+        fs::write(&path, saved).expect("restore");
+        assert!(problems
+            .due(1_000 + crate::problems::FIXED_RETRY_MS - 1)
+            .is_empty());
+        let retried = problems.due(1_000 + crate::problems::FIXED_RETRY_MS);
+        assert_eq!(retried.len(), 1);
+        assert_eq!(retried[0].kind, NoticeKind::Fixed);
+        record_notices(
+            &mut problems,
+            retried,
+            Some(&sender),
+            1_000 + crate::problems::FIXED_RETRY_MS,
+        );
+        assert!(problems.protected_ids().is_empty());
+        assert!(problems
+            .due(10 * crate::problems::FIXED_RETRY_MS)
+            .is_empty());
+        let pending = ledger_of(&sender).pending(u64::MAX);
+        assert_eq!(pending.len(), 1, "{pending:?}");
+        assert!(pending[0].0.ends_with(":fixed"));
     }
 
     #[test]
