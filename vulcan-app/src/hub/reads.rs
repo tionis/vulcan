@@ -222,7 +222,7 @@ impl Hub {
             .map(|event| event.position)
             .min();
         let settled = self
-            .settled_asks(connection, caller, stream, now)?
+            .settled_asks(connection, caller, stream, false, now)?
             .iter()
             .map(ask_position)
             .filter(|position| hold.is_none_or(|hold| *position < hold))

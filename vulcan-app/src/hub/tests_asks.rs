@@ -1835,6 +1835,18 @@ fn resolving_a_thread_withdraws_only_the_resolvers_own_asks() {
         .map(|ask| ask.id)
         .collect();
     assert_eq!(waiting, [other.ask.id]);
+    // The resolver is not told of a withdrawal it brought about.
+    assert!(hub
+        .inbox_threads(&mine, 10, seconds(7))
+        .unwrap()
+        .asks
+        .is_empty());
+    assert!(hub
+        .feed(&mine, 0, 50, seconds(7))
+        .unwrap()
+        .events
+        .iter()
+        .all(|event| event.kind != "ask.settled"));
 }
 
 /// A topic thread `agent` started, with `agent`'s pending ask to Eric in it.
@@ -1984,7 +1996,8 @@ fn one_session_s_resolve_leaves_another_session_s_channel_ask() {
             .state,
         "withdrawn"
     );
-    // The channel session's own resolve ends its prompt.
+    // The channel session's own resolve ends its prompt, and its relay
+    // still hears of it.
     hub.post(
         &gandalf,
         &PostRequest {
@@ -2001,4 +2014,10 @@ fn one_session_s_resolve_leaves_another_session_s_channel_ask() {
             .state,
         "withdrawn"
     );
+    assert!(hub
+        .feed(&gandalf, 0, 50, seconds(5))
+        .unwrap()
+        .events
+        .iter()
+        .any(|event| event.kind == "ask.settled"));
 }

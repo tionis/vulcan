@@ -194,7 +194,7 @@ impl Hub {
         };
         // Subscribed changes and settled asks, oldest first, `limit` of each.
         let mut events = Self::inbox_events(&connection, caller, position, None)?;
-        let mut asks = self.settled_asks(&connection, caller, position, now)?;
+        let mut asks = self.settled_asks(&connection, caller, position, false, now)?;
         asks.retain(|ask| hold.is_none_or(|hold| super::ask_position(ask) < hold));
         asks.sort_by_key(super::ask_position);
         let unread_items = unread + events.len() as u64 + asks.len() as u64;

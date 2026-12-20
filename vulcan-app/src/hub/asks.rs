@@ -517,7 +517,8 @@ CREATE TABLE IF NOT EXISTS asks (
     outcome TEXT,
     outcome_reason TEXT,
     outcome_at TEXT,
-    forwarded_from TEXT NOT NULL DEFAULT '[]'
+    forwarded_from TEXT NOT NULL DEFAULT '[]',
+    self_settled INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS asks_state_to ON asks (state, to_addr);
 CREATE INDEX IF NOT EXISTS asks_asker ON asks (asker_key, state);
@@ -1035,11 +1036,21 @@ fn settle(
     data: &AskTransitionData,
     state: &str,
 ) -> Result<(), HubError> {
+    // A withdrawal with `by` is the asker's own (the fold's check): it
+    // does not wake the asker.
     connection
         .execute(
-            "UPDATE asks SET state = ?2, state_seq = ?3, settled_at = ?4, reason = ?5
+            "UPDATE asks SET state = ?2, state_seq = ?3, settled_at = ?4, reason = ?5,
+                self_settled = ?6
              WHERE id = ?1",
-            params![data.ask, state, sequence, record.time, data.reason],
+            params![
+                data.ask,
+                state,
+                sequence,
+                record.time,
+                data.reason,
+                data.by.is_some()
+            ],
         )
         .map_err(sql)?;
     Ok(())
@@ -2583,9 +2594,11 @@ impl Hub {
         connection: &Connection,
         caller: &HubCaller,
         position: u64,
+        delivery: bool,
         now: jiff::Timestamp,
     ) -> Result<Vec<AskView>, HubError> {
         let principal = caller_principal(connection, caller)?;
+        let principal_again = principal.clone();
         let mut addresses = self.inbox_addresses(caller);
         if caller.human.is_none() {
             for key in principal_keys(connection, &principal)? {
@@ -2600,6 +2613,8 @@ impl Hub {
             rusqlite::types::Value::Text(caller.session.clone().unwrap_or_default()),
         ];
         values.extend(addresses.into_iter().map(rusqlite::types::Value::Text));
+        values.push(rusqlite::types::Value::Text(principal_again));
+        values.push(rusqlite::types::Value::Integer(i64::from(delivery)));
         let mut statement = connection
             .prepare(&format!(
                 "SELECT a.*, p.body AS post_body, t.title AS thread_title FROM asks a
@@ -2613,6 +2628,12 @@ impl Hub {
                          -- of a shared grant must not take its verdict.
                          AND (a.origin <> 'channel' OR IFNULL(a.asker_session, '') = ?))
                         OR a.notify IN ({marks}))
+                   -- The asker's own withdrawal does not come back to it;
+                   -- delivery still tells a channel session, whose relay
+                   -- waits on its prompt's ask.
+                   AND NOT (a.state = 'withdrawn' AND a.self_settled = 1
+                            AND {ASKER_PRINCIPAL} = ?
+                            AND NOT (? AND a.origin = 'channel'))
                  ORDER BY a.state_seq"
             ))
             .map_err(sql)?;

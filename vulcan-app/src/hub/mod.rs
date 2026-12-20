@@ -1893,7 +1893,7 @@ impl Hub {
             .collect::<Result<Vec<_>, _>>()
             .map_err(sql)?;
         let all_events = Self::inbox_events(&connection, caller, position, None)?;
-        let mut settled = self.settled_asks(&connection, caller, position, now)?;
+        let mut settled = self.settled_asks(&connection, caller, position, false, now)?;
         settled.retain(|ask| hold.is_none_or(|hold| ask_position(ask) < hold));
         let unread = unread + all_events.len() as u64 + settled.len() as u64;
         let mut events: Vec<InboxEvent> = all_events.into_iter().take(limit + 1).collect();
@@ -1953,7 +1953,7 @@ impl Hub {
             .map_err(sql)?;
         let events = Self::inbox_events(&connection, caller, position, None)?.len() as u64;
         let settled = self
-            .settled_asks(&connection, caller, position, now)?
+            .settled_asks(&connection, caller, position, false, now)?
             .iter()
             .filter(|ask| hold.is_none_or(|hold| ask_position(ask) < hold))
             .count() as u64;

@@ -170,6 +170,10 @@ pending ──answer──▶ answered ──retract (≤ 5 s)──▶ (prior s
    since resolving answers no one else's question.
 9. **Waking:** a settled ask (answered after the window, expired, withdrawn) wakes the asker and
    `notify`; `inbox` lists settled asks first.
+   A withdrawal the asker made itself (`ask_withdraw`, or by resolving the thread) does not
+   come back to it: its inbox and unread count leave it out, and so does delivery, except to
+   the session of an `origin = channel` ask, whose relay waits on its prompt. `notify` still
+   hears of it.
 10. **Forward:** the addressee may forward a pending ask to another address it may post to,
     keeping the id; a `permission` ask can only be forwarded to a human. The deadline, cap and
     `notify` carry over.

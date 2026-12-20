@@ -110,7 +110,7 @@ impl Hub {
                 wakes.is_some(),
             ));
         }
-        for ask in self.settled_asks(&connection, caller, after, now)? {
+        for ask in self.settled_asks(&connection, caller, after, true, now)? {
             let position = ask.state_position;
             if hold.is_some_and(|hold| position >= hold) {
                 continue;
