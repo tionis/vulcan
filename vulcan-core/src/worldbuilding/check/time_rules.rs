@@ -306,6 +306,49 @@ impl TimeModel {
             .or_else(|| of.as_ref().and_then(|of| self.worlds.get(of).cloned()))
     }
 
+    /// Why a placement certainly lies outside the entity's span, if it
+    /// does (`space.placementOutsideSpan`): both on the note's timeline.
+    pub(super) fn outside_span(
+        &self,
+        world: &World<'_>,
+        note: &Note<'_>,
+        item: &Map<String, Value>,
+        span: &Span,
+    ) -> Option<String> {
+        let name = self.note_timeline(world, note)?;
+        if self.item_timeline(item, true, Some(&name)).as_ref() != Some(&name) {
+            return None;
+        }
+        let timeline = self.timeline(&name)?;
+        let context = self.context(&name, timeline);
+        let (item_from, item_to) = if let Some(era) = item.get("era").and_then(Value::as_str) {
+            let era = TimeValue::Era {
+                era: bare_code(era).to_string(),
+                edge: EraEdge::Within,
+            };
+            match context.resolve(&era) {
+                Resolution::Bounds(bounds) => (bounds.lo, bounds.hi),
+                _ => return None,
+            }
+        } else {
+            let from = item.get("from").and_then(parse);
+            let to = item.get("to").and_then(parse);
+            if from.is_none() && to.is_none() {
+                return None;
+            }
+            let (from, to) = context.window(from.as_ref(), to.as_ref());
+            (from.lo, to.hi)
+        };
+        let (from, to) = context.window(span.from.as_ref(), span.to.as_ref());
+        if item_to <= from.lo {
+            Some("the placement ends before the entity exists".to_string())
+        } else if item_from >= to.hi {
+            Some("the placement starts after the entity's existence ends".to_string())
+        } else {
+            None
+        }
+    }
+
     fn timeline(&self, name: &str) -> Option<&Timeline> {
         self.timelines.get(name)
     }
@@ -343,7 +386,7 @@ fn is_fraction(value: Option<&Value>) -> bool {
 
 impl World<'_> {
     /// The subject an SL form overlays.
-    fn subject(&self, note: &Note<'_>) -> Option<&Note<'_>> {
+    pub(super) fn subject(&self, note: &Note<'_>) -> Option<&Note<'_>> {
         if !note.is_sl() {
             return None;
         }

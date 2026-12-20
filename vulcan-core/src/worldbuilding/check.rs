@@ -161,6 +161,7 @@ pub struct WbDiagnostic {
 }
 
 /// Codes downgraded to warnings on drafts (`canon: idea`).
+mod space_rules;
 mod time_rules;
 
 const INCOMPLETE: &[&str] = &["key.required", "schema_required", "schema_any_of"];
@@ -185,12 +186,15 @@ pub struct WbCheckInput<'a> {
 pub fn check(input: &WbCheckInput<'_>) -> Vec<WbDiagnostic> {
     let world = World::new(input);
     let time = time_rules::TimeModel::new(&world);
+    let space = space_rules::SpaceModel::new(&world);
     let mut diagnostics = Vec::new();
     for note in &world.notes {
         world.check_note(note, &time, &mut diagnostics);
+        world.space_rules(&space, &time, note, &mut diagnostics);
     }
     world.check_collection(&mut diagnostics);
     world.relative_cycles(&time, &mut diagnostics);
+    world.space_collection_rules(&space, &mut diagnostics);
     diagnostics.sort_by(|a, b| {
         (&a.path, &a.at, &a.code, &a.message).cmp(&(&b.path, &b.at, &b.code, &b.message))
     });
@@ -1095,7 +1099,9 @@ fn diagnostic(note: &Note<'_>, code: &str, at: &str, message: String) -> WbDiagn
         | "time.fractionWithoutCalendar"
         | "time.eraMarginTie"
         | "time.trackOverlap"
-        | "state.openDatedStatus" => WbSeverity::Warning,
+        | "state.openDatedStatus"
+        | "space.placementOutsideSpan"
+        | "space.duplicateConnection" => WbSeverity::Warning,
         _ => WbSeverity::Error,
     };
     WbDiagnostic {

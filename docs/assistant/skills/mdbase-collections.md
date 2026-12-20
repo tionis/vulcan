@@ -46,7 +46,8 @@ the collection keep their normal Vulcan behavior; use the other skills for them.
    `vulcan wb check [path] --output json` after editing their notes. It drops `null` keys, runs the
    type schema, then the model's rules (required keys, link target types, audience and overlay
    rules, duplicate ids and names, and time: the timeline each value resolves on, era, branch and
-   continuity codes, `from` after `to`, overlapping track items, stale `sort_derived`), with codes
+   continuity codes, `from` after `to`, overlapping track items, stale `sort_derived`; space:
+   frames and bounds of coordinates, `within` and embedding cycles), with codes
    such as `audience.linkRule` or `time.fromAfterTo` and `item` paths like
    `placements[1].within`. Exit code 2 means errors; drafts (`canon: idea`) only warn about
    missing data.

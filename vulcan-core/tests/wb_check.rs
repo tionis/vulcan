@@ -218,6 +218,32 @@ fn each_rule_reports_its_code() {
             "---\ntype: frame\nschema: 1\ncanon: table\nuniverse: Chronicles\nframe_kind: plane\nworld: \"[[Yggdrasil]]\"\n---\n".to_string(),
         ),
         ("x/Pendler.md", npc("span:\n  from: {kind: exact, t: 1}\nplacements:\n  - frame: \"[[Karte]]\"\n    x: 1\n    y: 2\n    key: p1\n")),
+        (
+            "x/Ebene.md",
+            "---\ntype: frame\nschema: 1\ncanon: table\nuniverse: Chronicles\nframe_kind: plane\nx_min: 0\nx_max: 100\ny_min: 0\ny_max: 100\nembedding:\n  in: \"[[Ebene2]]\"\n  transform: bbox\n---\n".to_string(),
+        ),
+        (
+            "x/Ebene2.md",
+            "---\ntype: frame\nschema: 1\ncanon: table\nuniverse: Chronicles\nframe_kind: plane\nembedding:\n  in: \"[[Ebene]]\"\n  transform: identity\n---\n".to_string(),
+        ),
+        ("x/Weit.md", npc("placements:\n  - frame: \"[[Ebene]]\"\n    x: 500\n    y: 5\n    key: w1\n  - frame: \"[[Ebene]]\"\n    lat: 10\n    lon: 20\n    key: w2\n")),
+        (
+            "x/Turm.md",
+            "---\ntype: location\nschema: 1\ncanon: table\nuniverse: Chronicles\nplacements:\n  - within: \"[[Kammer]]\"\n    key: t1\n---\n".to_string(),
+        ),
+        (
+            "x/Kammer.md",
+            "---\ntype: location\nschema: 1\ncanon: table\nuniverse: Chronicles\nplacements:\n  - within: \"[[Turm]]\"\n    key: k1\n---\n".to_string(),
+        ),
+        ("x/Kurz.md", npc("world: \"[[Yggdrasil]]\"\nspan:\n  from: {kind: exact, t: 500}\n  to: {kind: exact, t: 600}\nplacements:\n  - within: \"[[Midgard]]\"\n    from: {kind: exact, t: 700}\n    key: k1\n")),
+        (
+            "x/Hafen.md",
+            "---\ntype: location\nschema: 1\ncanon: table\nuniverse: Chronicles\nconnections:\n  - destination: \"[[Alfheimr]]\"\n    category: portal\n    key: c1\n---\n".to_string(),
+        ),
+        (
+            "x/Fähre.md",
+            "---\ntype: connection\nschema: 1\ncanon: table\nuniverse: Chronicles\norigin: \"[[Hafen]]\"\ndestination: \"[[Alfheimr]]\"\ncategory: portal\n---\n".to_string(),
+        ),
         ("x/Bild.png", String::new()),
         ("x/Askia.png", String::new()),
     ];
@@ -310,6 +336,34 @@ fn each_rule_reports_its_code() {
             "time.timelineDisagrees",
             "x/Pendler.md",
             "placements[0]",
+        ),
+        key(Error, "space.embeddingCycle", "x/Ebene.md", "embedding.in"),
+        key(Error, "space.embeddingCycle", "x/Ebene2.md", "embedding.in"),
+        key(Error, "space.outOfBounds", "x/Weit.md", "placements[0]"),
+        key(Error, "space.noFrame", "x/Weit.md", "placements[1]"),
+        key(
+            Error,
+            "space.withinCycle",
+            "x/Turm.md",
+            "placements[0].within",
+        ),
+        key(
+            Error,
+            "space.withinCycle",
+            "x/Kammer.md",
+            "placements[0].within",
+        ),
+        key(
+            Warning,
+            "space.placementOutsideSpan",
+            "x/Kurz.md",
+            "placements[0]",
+        ),
+        key(
+            Warning,
+            "space.duplicateConnection",
+            "x/Hafen.md",
+            "connections[0]",
         ),
     ]
     .into_iter()
