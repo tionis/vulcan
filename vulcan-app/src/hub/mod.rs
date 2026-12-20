@@ -44,7 +44,9 @@ use ulid::Ulid;
 use vulcan_core::{HubAccess, HubConfig, HubGrant, HubStoreBackend, SourceScope, VaultPaths};
 
 pub use address::Address;
-pub use api::{handle_hub_api, is_operator, HubApiRequest, HubApiResponse};
+pub use api::{
+    handle_hub_api, handle_make_task, is_operator, make_task_thread, HubApiRequest, HubApiResponse,
+};
 pub use asks::{
     AnswerInput, AskAnswerRef, AskFilter, AskList, AskOrigin, AskOutcome, AskRequest, AskScope,
     AskType, AskView, HubCapabilities,

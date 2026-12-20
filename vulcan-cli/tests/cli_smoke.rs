@@ -45876,6 +45876,28 @@ fn mcp_http_hub_api_redirects_the_page_and_serves_bearer_callers() {
     let me: Value = serde_json::from_str(me.trim()).unwrap();
     assert_eq!(me["human"], Value::Null);
     assert!(me["grant"].as_str().unwrap().starts_with("token@"), "{me}");
+    // Make task writes a task note under the connection's profile and
+    // links it; a second time is a conflict.
+    let (status, made) = call(
+        "POST",
+        &format!("/mcp/hub/api/threads/{thread}/make-task"),
+        Some("secret"),
+        Some("{}"),
+    );
+    assert_eq!(status, "HTTP/1.1 200 OK", "{made}");
+    let made: Value = serde_json::from_str(made.trim()).unwrap();
+    assert_eq!(made["task"]["title"], "Review");
+    assert!(vault_root
+        .join(made["task"]["path"].as_str().unwrap())
+        .is_file());
+    assert_eq!(made["thread"]["task"]["state"], "linked", "{made}");
+    let (status, _) = call(
+        "POST",
+        &format!("/mcp/hub/api/threads/{thread}/make-task"),
+        Some("secret"),
+        None,
+    );
+    assert!(status.starts_with("HTTP/1.1 409"), "{status}");
     // The request log and grant list are for operators signed in on the web.
     let (status, _) = call("GET", "/mcp/hub/api/requests", Some("secret"), None);
     assert!(status.starts_with("HTTP/1.1 403"), "{status}");

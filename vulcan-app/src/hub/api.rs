@@ -77,6 +77,60 @@ pub fn is_operator(config: &vulcan_core::HubConfig, human: &str) -> bool {
 }
 
 /// Serves one API request for `caller` in the vault at `paths`. The request
+/// The thread of a `POST threads/<id>/make-task`, which
+/// [`handle_make_task`] serves: it writes a task note, so it needs the
+/// caller's permission guard, which [`handle_hub_api`] does not have.
+#[must_use]
+pub fn make_task_thread<'p>(method: &str, path: &'p str) -> Option<&'p str> {
+    (method == "POST")
+        .then(|| path.strip_prefix("threads/")?.strip_suffix("/make-task"))
+        .flatten()
+        .filter(|thread| !thread.is_empty() && !thread.contains('/'))
+}
+
+/// `POST threads/<id>/make-task` (`{"title"?}`): "Make task" on the web. A
+/// task note named after the thread is written under `guard` (the
+/// caller's profile, `profile_name`) and linked to the thread.
+#[must_use]
+pub fn handle_make_task(
+    paths: &VaultPaths,
+    caller: &HubCaller,
+    guard: &vulcan_core::ProfilePermissionGuard,
+    profile_name: &str,
+    thread: &str,
+    body: &[u8],
+) -> HubApiResponse {
+    #[derive(Deserialize, Default)]
+    #[serde(deny_unknown_fields)]
+    struct Body {
+        #[serde(default)]
+        title: Option<String>,
+    }
+    let body: Body = if body.iter().all(u8::is_ascii_whitespace) {
+        Body::default()
+    } else {
+        match serde_json::from_slice(body) {
+            Ok(body) => body,
+            Err(error) => return HubApiResponse::error(400, "invalid_argument", error.to_string()),
+        }
+    };
+    let config = vulcan_core::load_vault_config(paths).config.hub;
+    let made = Hub::open(paths, &config).and_then(|hub| {
+        hub.make_thread_task(
+            caller,
+            guard,
+            profile_name,
+            thread,
+            body.title.as_deref(),
+            jiff::Timestamp::now(),
+        )
+    });
+    match made {
+        Ok(made) => HubApiResponse::ok(serde_json::to_value(&made).unwrap_or_default()),
+        Err(error) => HubApiResponse::from_hub(&error),
+    }
+}
+
 /// log is device-wide: only pass `request_log` for operators.
 #[must_use]
 #[allow(clippy::too_many_lines)] // one route table, read top to bottom

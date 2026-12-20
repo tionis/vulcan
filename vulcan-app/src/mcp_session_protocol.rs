@@ -292,6 +292,22 @@ impl McpProtocolCore {
         request: &crate::hub::HubApiRequest<'_>,
     ) -> crate::hub::HubApiResponse {
         let client = self.client(&McpClientAttribution::default());
+        // Make task writes a note under this connection's profile.
+        if let Some(thread) = crate::hub::make_task_thread(request.method, request.path) {
+            let caller = crate::mcp_hub::hub_caller(
+                &self.selection().profile,
+                &client,
+                session.map(str::to_string),
+            );
+            return crate::hub::handle_make_task(
+                self.paths(),
+                &caller,
+                self.authority().guard(),
+                &self.selection().name,
+                thread,
+                request.body,
+            );
+        }
         crate::mcp_hub::hub_api(
             self.paths(),
             &self.selection().profile,
