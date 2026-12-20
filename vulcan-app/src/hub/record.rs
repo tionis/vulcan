@@ -428,6 +428,11 @@ pub struct ThreadReadData {
     pub reader: String,
     pub thread: String,
     pub position: u64,
+    /// A mark a rebind moved from the old grant: the old grant's own mark
+    /// already counts against the principal's hourly budget, so this one
+    /// does not count again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub carried: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -508,3 +508,62 @@ fn marks_of_the_last_hour_alone_free_up_when_the_next_starts() {
         .mark_thread_read(&reader, &thread, None, later(60))
         .is_ok());
 }
+
+#[test]
+fn a_rotated_token_keeps_its_predecessor_s_mark_budget() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let poster = writer("01A", "claude-code@normandy");
+    let old = agent("01OLD", "old@host", &HubPermissionConfig::everything());
+    hub.subscribe(
+        &old,
+        &subscribe(|request| request.topics = vec!["coordination".into()]),
+        now(),
+    )
+    .unwrap();
+    hub.post(&poster, &post("topic:coordination", "One"), now())
+        .unwrap();
+    let second = hub
+        .post(&poster, &post("topic:coordination", "Two"), now())
+        .unwrap()
+        .thread
+        .id;
+    // Opening the second leaves the first unread, so its row survives
+    // compaction and the rebind carries it.
+    hub.mark_thread_read(&old, &second, None, now()).unwrap();
+    let new = agent("01NEW", "new@host", &HubPermissionConfig::everything());
+    hub.bind_principal("01NEW", "01OLD", "cli@test", now())
+        .unwrap();
+    let counts = |principal: &str| -> u64 {
+        hub.connection(now())
+            .unwrap()
+            .query_row(
+                "SELECT IFNULL(SUM(count), 0) FROM thread_read_counts WHERE principal = ?1",
+                [principal],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    // The carried mark is not counted again under the new grant.
+    assert_eq!(counts("grant:01OLD"), 1);
+    assert_eq!(counts("grant:01NEW"), 0);
+    // The old grant's marks count for the new one: at the limit, refused.
+    hub.connection(now())
+        .unwrap()
+        .execute(
+            "UPDATE thread_read_counts SET count = ?1 WHERE principal = 'grant:01OLD'",
+            [MAX_THREAD_READS_PER_HOUR],
+        )
+        .unwrap();
+    let third = hub
+        .post(&poster, &post("topic:coordination", "Three"), now())
+        .unwrap()
+        .thread
+        .id;
+    assert!(hub.unread(&new, now()).unwrap() > 0);
+    let refused = hub.mark_thread_read(&new, &third, None, now());
+    assert!(
+        matches!(refused, Err(HubError::RateLimited { .. })),
+        "{refused:?}"
+    );
+}

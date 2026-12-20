@@ -22,6 +22,10 @@
     "position": {
       "type": "integer",
       "minimum": 0
+    },
+    "carried": {
+      "type": "boolean",
+      "description": "Set on a mark a rebind moved from the old grant to the new one; it does not count against the hourly mark budget again, since the old grant's own mark does and the budget sums a principal's grants."
     }
   },
   "examples": [

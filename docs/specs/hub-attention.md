@@ -67,8 +67,8 @@ Asks, visibility and ownership are keyed on a **principal**:
   device's grant store creates it and revokes the old grant in one mutation (a failure there
   unbinds and revokes the new id in the hub), and only then is the revocation recorded in the
   hub. A rebind moves the old grant's state to the new grant in the same append: thread read
-  marks (`thread.read`, timed as the original marks so the hourly mark budget counts them as
-  before), then read positions (`position.set`, its own and its sessions'; positions merge by
+  marks (`thread.read`, timed as the original marks and marked `carried`, so the hourly mark
+  budget, which sums the counts of every grant acting as the principal, does not count them twice), then read positions (`position.set`, its own and its sessions'; positions merge by
   the higher one), then subscriptions (new ids) and live webhooks (re-registered for the new
   owner, the old ones removed). When the hub already knows the old grant as revoked, which
   dropped its positions, the new grant starts at the stream tail. Pending asks need no move:

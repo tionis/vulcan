@@ -96,6 +96,7 @@ impl Hub {
                     reader: reader.clone(),
                     thread: thread.id.clone(),
                     position,
+                    carried: false,
                 },
                 now,
             )?];

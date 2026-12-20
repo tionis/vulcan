@@ -46,8 +46,9 @@ pub(super) fn carry_over(
         let Some(reader) = rename(&reader, from, to) else {
             continue;
         };
-        // Timed as the original mark, so the hourly mark budget counts it
-        // as the old grant's, not as a fresh one of the new grant's.
+        // Timed as the original mark and marked carried: the hourly mark
+        // budget sums every grant of the principal, so the old grant's own
+        // mark is what counts, and this copy does not count again.
         let time = time.parse().unwrap_or(now);
         records.push(HubRecord::new(
             TYPE_THREAD_READ,
@@ -56,6 +57,7 @@ pub(super) fn carry_over(
                 reader,
                 thread,
                 position,
+                carried: true,
             },
             time,
         )?);

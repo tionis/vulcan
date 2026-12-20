@@ -677,7 +677,11 @@ fn fold_thread_read(
         )
         .map_err(sql)?;
     // Counted apart from the positions, which compaction deletes: the rate
-    // limit must see every mark of the hour.
+    // limit must see every mark of the hour. A carried mark was counted as
+    // the old grant's, which the limit sums with the new one's.
+    if read.carried {
+        return Ok(());
+    }
     let hour = record
         .time
         .parse::<jiff::Timestamp>()
