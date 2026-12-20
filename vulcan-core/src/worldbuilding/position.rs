@@ -103,7 +103,7 @@ impl Dated for Placement {
 }
 
 impl Placement {
-    fn track(&self) -> &str {
+    pub(crate) fn track(&self) -> &str {
         self.track.as_deref().unwrap_or(MAIN)
     }
 

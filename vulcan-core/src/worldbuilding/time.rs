@@ -1129,7 +1129,7 @@ pub struct TimeContext<'a> {
 }
 
 /// The seconds of the time units of the unit registry (A.3.2, C18).
-fn time_unit_seconds(unit: &str) -> Option<f64> {
+pub(crate) fn time_unit_seconds(unit: &str) -> Option<f64> {
     match unit {
         "week" => Some(604_800.0),
         "month" => None,
@@ -1650,34 +1650,41 @@ impl TimeContext<'_> {
             return pm;
         }
         if era_margins {
-            // (width, margin) of the innermost era that certainly contains t.
-            let mut innermost: Option<(f64, f64)> = None;
-            for era in self.eras.values() {
-                let Some(margin) = era.approx_margin else {
-                    continue;
-                };
-                let (Resolution::Bounds(from), Resolution::Bounds(to)) =
-                    self.era_edges(era, &mut Vec::new())
-                else {
-                    continue;
-                };
-                if !(from.hi <= t && t < to.lo) {
-                    continue;
-                }
-                let width = to.lo - from.hi;
-                #[allow(clippy::float_cmp)] // A tie is an exact tie (A.3.1).
-                let better = innermost.is_none_or(|(best_width, best_margin)| {
-                    width < best_width || (width == best_width && margin < best_margin)
-                });
-                if better {
-                    innermost = Some((width, margin));
-                }
-            }
-            if let Some((_, margin)) = innermost {
-                return margin;
+            if let Some((_, margin)) = self.innermost_eras(t).first() {
+                return *margin;
             }
         }
         self.timeline.approx_margin.unwrap_or(0.0)
+    }
+
+    /// `(width, margin)` of the innermost eras with a margin that certainly
+    /// contain `t`: the shortest, smallest margin first (A.3.1).
+    fn innermost_eras(&self, t: f64) -> Vec<(f64, f64)> {
+        let mut found: Vec<(f64, f64)> = Vec::new();
+        for era in self.eras.values() {
+            let Some(margin) = era.approx_margin else {
+                continue;
+            };
+            let (Resolution::Bounds(from), Resolution::Bounds(to)) =
+                self.era_edges(era, &mut Vec::new())
+            else {
+                continue;
+            };
+            if from.hi <= t && t < to.lo {
+                found.push((to.lo - from.hi, margin));
+            }
+        }
+        found.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        found
+    }
+
+    /// Whether two innermost eras at `t` are equally long with different
+    /// margins (`time.eraMarginTie`).
+    pub(crate) fn era_margin_tie(&self, t: f64) -> bool {
+        let found = self.innermost_eras(t);
+        #[allow(clippy::float_cmp)] // A tie is an exact tie (A.3.1).
+        let tie = found.len() > 1 && found[0].0 == found[1].0 && found[0].1 != found[1].1;
+        tie
     }
 }
 

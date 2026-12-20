@@ -122,7 +122,9 @@ fn the_chronicles_pilot_is_clean() {
 
 #[test]
 fn bad_pack_notes_report_their_shape_codes() {
-    let diagnostics = run(&["ok", "bad"], &[]);
+    // ok/Baalthasar names ERA-60, which ok/ does not define.
+    let era = "---\ntype: era\nschema: 1\ncanon: table\nuniverse: Chronicles\ncode: ERA-60\ntimeline: \"[[Zeitlinie]]\"\n---\n";
+    let diagnostics = run(&["ok", "bad"], &[("z/ERA-60.md", era)]);
     let expect: BTreeMap<String, String> = yaml_serde::from_str(
         &fs::read_to_string(fixture().join("expect.yaml")).expect("expect.yaml"),
     )
@@ -189,6 +191,35 @@ fn each_rule_reports_its_code() {
             "x/Mond.md",
             "---\ntype: calendar\nschema: 1\ncanon: table\nuniverse: Chronicles\nmodel: cycle\ntimeline: \"[[Yggdrasil – Zeitlinie]]\"\ndays_per_year: 360\nmonths:\n  - code: m1\n    days: 365\n---\n".to_string(),
         ),
+        ("x/Late.md", npc("world: \"[[Yggdrasil]]\"\nspan:\n  from: {kind: exact, t: 500}\n  to: {kind: exact, t: 400}\n")),
+        (
+            "x/Leer – Zeitlinie.md",
+            "---\ntype: timeline\nschema: 1\ncanon: table\nuniverse: Chronicles\ncode: leer\nunit: a\n---\n".to_string(),
+        ),
+        ("x/Frac.md", npc("world: \"[[Yggdrasil]]\"\nspan:\n  from: {kind: exact, t: 280.5, timeline: \"[[Leer – Zeitlinie]]\"}\n")),
+        ("x/Stale.md", npc("world: \"[[Yggdrasil]]\"\nspan:\n  from:\n    kind: relative\n    ref: \"[[Erstkontakt Erde–Yggdrasil]]\"\n    rel: start_of\n    sort_derived: 999\n")),
+        ("x/Offset.md", npc("world: \"[[Yggdrasil]]\"\nspan:\n  from:\n    kind: relative\n    ref: \"[[Erstkontakt Erde–Yggdrasil]]\"\n    rel: after\n    offset: 3\n    offset_unit: km\n")),
+        ("x/Henne.md", npc("world: \"[[Yggdrasil]]\"\nspan:\n  from: {kind: relative, ref: \"[[Ei]]\", rel: after}\n")),
+        ("x/Ei.md", npc("world: \"[[Yggdrasil]]\"\nspan:\n  from: {kind: relative, ref: \"[[Henne]]\", rel: after}\n")),
+        (
+            "x/ERA-X1.md",
+            "---\ntype: era\nschema: 1\ncanon: table\nuniverse: Chronicles\ncode: X1\ntimeline: \"[[Yggdrasil – Zeitlinie]]\"\napprox_margin: 5\nspan:\n  from: {kind: exact, t: 2000}\n  to: {kind: exact, t: 2100}\n---\n".to_string(),
+        ),
+        (
+            "x/ERA-X2.md",
+            "---\ntype: era\nschema: 1\ncanon: table\nuniverse: Chronicles\ncode: X2\ntimeline: \"[[Yggdrasil – Zeitlinie]]\"\napprox_margin: 7\nspan:\n  from: {kind: exact, t: 2000}\n  to: {kind: exact, t: 2100}\n---\n".to_string(),
+        ),
+        ("x/Tie.md", npc("world: \"[[Yggdrasil]]\"\nspan:\n  from: {kind: approx, t: 2050}\n")),
+        ("x/Wander.md", npc("world: \"[[Yggdrasil]]\"\nspan:\n  to: {kind: exact, t: 1000}\nplacements:\n  - within: \"[[Midgard]]\"\n    from: {kind: exact, t: 100}\n    to: {kind: exact, t: 300}\n    key: w1\n  - within: \"[[Alfheimr]]\"\n    from: {kind: exact, t: 200}\n    key: w2\n")),
+        ("x/Gone.md", npc("world: \"[[Yggdrasil]]\"\nstatus: active\nstates:\n  - status: missing\n    from: {kind: exact, t: 900}\n    key: s1\n")),
+        ("x/Alt.md", npc("world: \"[[Yggdrasil]]\"\nspan:\n  from: {kind: exact, t: 500}\n  to: {kind: exact, t: 600}\neras:\n  - ERA-10\n")),
+        ("x/Code.md", npc("world: \"[[Yggdrasil]]\"\ncontinuity: legends\neras:\n  - ERA-99\nplacements:\n  - within: \"[[Midgard]]\"\n    branch: zz\n    key: c1\n")),
+        ("x/Lost.md", npc("span:\n  from: {kind: exact, t: 1}\n").replace("universe: Chronicles", "universe: Nirgends")),
+        (
+            "x/Karte.md",
+            "---\ntype: frame\nschema: 1\ncanon: table\nuniverse: Chronicles\nframe_kind: plane\nworld: \"[[Yggdrasil]]\"\n---\n".to_string(),
+        ),
+        ("x/Pendler.md", npc("span:\n  from: {kind: exact, t: 1}\nplacements:\n  - frame: \"[[Karte]]\"\n    x: 1\n    y: 2\n    key: p1\n")),
         ("x/Bild.png", String::new()),
         ("x/Askia.png", String::new()),
     ];
@@ -247,6 +278,41 @@ fn each_rule_reports_its_code() {
             "days_per_year",
         ),
         key(Error, "name.duplicate", "x/Ref.md", "species"),
+        key(Error, "time.fromAfterTo", "x/Late.md", "span"),
+        key(
+            Warning,
+            "time.fractionWithoutCalendar",
+            "x/Frac.md",
+            "span.from",
+        ),
+        key(
+            Warning,
+            "time.staleSortDerived",
+            "x/Stale.md",
+            "span.from.sort_derived",
+        ),
+        key(
+            Error,
+            "time.offsetUnit",
+            "x/Offset.md",
+            "span.from.offset_unit",
+        ),
+        key(Error, "time.relativeCycle", "x/Henne.md", "span.from"),
+        key(Error, "time.relativeCycle", "x/Ei.md", "span.from"),
+        key(Warning, "time.eraMarginTie", "x/Tie.md", "span.from"),
+        key(Warning, "time.trackOverlap", "x/Wander.md", "placements[1]"),
+        key(Warning, "state.openDatedStatus", "x/Gone.md", "states[0]"),
+        key(Warning, "time.eraOutsideSpan", "x/Alt.md", "eras[0]"),
+        key(Error, "code.unknown", "x/Code.md", "continuity"),
+        key(Error, "code.unknown", "x/Code.md", "eras[0]"),
+        key(Error, "code.unknown", "x/Code.md", "placements[0].branch"),
+        key(Error, "time.noTimeline", "x/Lost.md", "span"),
+        key(
+            Warning,
+            "time.timelineDisagrees",
+            "x/Pendler.md",
+            "placements[0]",
+        ),
     ]
     .into_iter()
     .collect();

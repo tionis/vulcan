@@ -45,7 +45,9 @@ the collection keep their normal Vulcan behavior; use the other skills for them.
    model's type pack) have a stricter verdict than `mdbase validate`: run
    `vulcan wb check [path] --output json` after editing their notes. It drops `null` keys, runs the
    type schema, then the model's rules (required keys, link target types, audience and overlay
-   rules, duplicate ids and names), with codes such as `audience.linkRule` and `item` paths like
+   rules, duplicate ids and names, and time: the timeline each value resolves on, era, branch and
+   continuity codes, `from` after `to`, overlapping track items, stale `sort_derived`), with codes
+   such as `audience.linkRule` or `time.fromAfterTo` and `item` paths like
    `placements[1].within`. Exit code 2 means errors; drafts (`canon: idea`) only warn about
    missing data.
 

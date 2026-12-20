@@ -161,6 +161,8 @@ pub struct WbDiagnostic {
 }
 
 /// Codes downgraded to warnings on drafts (`canon: idea`).
+mod time_rules;
+
 const INCOMPLETE: &[&str] = &["key.required", "schema_required", "schema_any_of"];
 
 /// What [`check`] reads.
@@ -182,11 +184,13 @@ pub struct WbCheckInput<'a> {
 #[must_use]
 pub fn check(input: &WbCheckInput<'_>) -> Vec<WbDiagnostic> {
     let world = World::new(input);
+    let time = time_rules::TimeModel::new(&world);
     let mut diagnostics = Vec::new();
     for note in &world.notes {
-        world.check_note(note, &mut diagnostics);
+        world.check_note(note, &time, &mut diagnostics);
     }
     world.check_collection(&mut diagnostics);
+    world.relative_cycles(&time, &mut diagnostics);
     diagnostics.sort_by(|a, b| {
         (&a.path, &a.at, &a.code, &a.message).cmp(&(&b.path, &b.at, &b.code, &b.message))
     });
@@ -433,7 +437,12 @@ impl<'a> World<'a> {
         self.record_types.get(path).copied().flatten()
     }
 
-    fn check_note(&self, note: &Note<'_>, out: &mut Vec<WbDiagnostic>) {
+    fn check_note(
+        &self,
+        note: &Note<'_>,
+        time: &time_rules::TimeModel,
+        out: &mut Vec<WbDiagnostic>,
+    ) {
         let mut found = Vec::new();
         let push = |found: &mut Vec<WbDiagnostic>, code: &str, at: &str, message: String| {
             found.push(diagnostic(note, code, at, message));
@@ -523,6 +532,7 @@ impl<'a> World<'a> {
         self.overlay(note, &mut found);
         self.items(note, &mut found);
         self.links(note, &mut found);
+        self.time_rules(time, note, &mut found);
 
         if note.is_draft() {
             for item in &mut found {
@@ -1078,7 +1088,14 @@ fn diagnostic(note: &Note<'_>, code: &str, at: &str, message: String) -> WbDiagn
         | "pack.schemaMissing"
         | "key.unknown"
         | "link_ambiguous_basename"
-        | "calendar.daysPerYear" => WbSeverity::Warning,
+        | "calendar.daysPerYear"
+        | "time.timelineDisagrees"
+        | "time.eraOutsideSpan"
+        | "time.staleSortDerived"
+        | "time.fractionWithoutCalendar"
+        | "time.eraMarginTie"
+        | "time.trackOverlap"
+        | "state.openDatedStatus" => WbSeverity::Warning,
         _ => WbSeverity::Error,
     };
     WbDiagnostic {
