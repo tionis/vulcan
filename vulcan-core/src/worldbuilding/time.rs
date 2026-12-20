@@ -5,6 +5,7 @@ use super::js;
 
 mod branch;
 mod cycle;
+pub(crate) use branch::Line;
 pub use branch::{Branch, BranchOverride, Existence};
 pub use cycle::{Intercalary, LeapRule, Month};
 use regex::Regex;
@@ -166,13 +167,18 @@ pub struct Entity {
     pub span: Span,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeline: Option<String>,
+    /// The world it belongs to, a reference (for default frames).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub placements: Vec<super::position::Placement>,
 }
 
 /// Types whose missing end is `open` (spec 12 `existence_default_end`).
-const OPEN_END_TYPES: &[&str] = &["location", "faction", "frame", "map", "connection"];
+pub(crate) const OPEN_END_TYPES: &[&str] = &["location", "faction", "frame", "map", "connection"];
 
 /// The name a reference names: the part before any `|`, without brackets.
-fn reference_name(reference: &str) -> &str {
+pub(crate) fn reference_name(reference: &str) -> &str {
     let inner = reference
         .trim()
         .strip_prefix("[[")
@@ -1210,28 +1216,33 @@ impl TimeContext<'_> {
         ) {
             return plain;
         }
-        let unit = Some(recur.unit.as_str());
-        let (Some(every), Some(phase), Some(open_for)) = (
-            self.offset(recur.every, unit),
-            self.offset(recur.phase.unwrap_or(0.0), unit),
-            self.offset(recur.open_for.unwrap_or(1.0), unit),
-        ) else {
-            return Comparison::Unknown("missing".to_string());
-        };
-        let windows = if open_for >= every {
-            Comparison::Yes
-        } else {
-            match self.resolve(at) {
-                Resolution::Bounds(q) => recurring_windows(every, phase, open_for, &q),
-                Resolution::Unknown(why) => return Comparison::Unknown(why),
-                Resolution::Unsupported(what) => return Comparison::Unsupported(what),
-            }
+        let windows = match self.resolve(at) {
+            Resolution::Bounds(q) => match self.recur_window(recur, &q) {
+                Some(windows) => windows,
+                None => return Comparison::Unknown("missing".to_string()),
+            },
+            Resolution::Unknown(why) => return Comparison::Unknown(why),
+            Resolution::Unsupported(what) => return Comparison::Unsupported(what),
         };
         match (plain, windows) {
             (Comparison::No, _) | (_, Comparison::No) => Comparison::No,
             (Comparison::Yes, Comparison::Yes) => Comparison::Yes,
             _ => Comparison::Possibly,
         }
+    }
+
+    /// Whether `q` lies in a recurrence's windows (A.4.1); `None` when its
+    /// unit cannot be converted.
+    pub(crate) fn recur_window(&self, recur: &Recur, q: &Bounds) -> Option<Comparison> {
+        let unit = Some(recur.unit.as_str());
+        let every = self.offset(recur.every, unit)?;
+        let phase = self.offset(recur.phase.unwrap_or(0.0), unit)?;
+        let open_for = self.offset(recur.open_for.unwrap_or(1.0), unit)?;
+        Some(if open_for >= every {
+            Comparison::Yes
+        } else {
+            recurring_windows(every, phase, open_for, q)
+        })
     }
 
     /// The bounds of a validity's edges as `holds` reads them: a missing

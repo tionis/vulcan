@@ -6,6 +6,7 @@ Copied verbatim from the worldbuilding spec repository
 C1–C16); `calendar.json`, `resolve.json` and `relative.json` at `1c44b1b`
 (vector set 2 parts 1 and 2: relative values C17–C20, the cycle calendar
 C21–C23); `compare.json` at `90bdfb7` and `branch.json` at `e5611f2` (part 3:
-recurring validity and branches, C24–C26). `spec/algorithms.md` there is normative: update these files from it,
+recurring validity and branches, C24–C26); `position.json` at `e7f033f`
+(part 4: position, C27–C30). `spec/algorithms.md` there is normative: update these files from it,
 never by hand. `vulcan-core/tests/wb_vectors.rs` checks
 `vulcan_core::worldbuilding` against every case.

@@ -1,0 +1,1248 @@
+{
+  "group": "position",
+  "spec": "6.3, 6.4, 7.1, 7.2, 8.3 (rule 6); algorithms A.7",
+  "description": "Where is X at time t. Tracks, closing of open validity, within chains with a cycle guard, default frames, precedence of dated over undated items, claims and retractions, recurring items, existence and branches. Results are one Answer per track.",
+  "timelines": {
+    "welt": {
+      "unit": "a",
+      "default_precision": "a",
+      "present": 1000,
+      "approx_margin": 5,
+      "branches": [
+        {
+          "code": "treue",
+          "split": {
+            "kind": "exact",
+            "t": 800
+          },
+          "merge": {
+            "kind": "exact",
+            "t": 900
+          }
+        },
+        {
+          "code": "verrat",
+          "split": {
+            "kind": "exact",
+            "t": 800
+          },
+          "merge": {
+            "kind": "exact",
+            "t": 900
+          }
+        }
+      ]
+    }
+  },
+  "calendars": {},
+  "frames": {
+    "Karte": {
+      "frame_kind": "plane",
+      "world": "[[Welt]]",
+      "unit": "km",
+      "x_min": 0,
+      "x_max": 1000,
+      "y_min": 0,
+      "y_max": 1000
+    },
+    "Globus": {
+      "frame_kind": "sphere",
+      "world": "[[Welt]]",
+      "radius": 6371,
+      "unit": "km"
+    },
+    "Traumnetz": {
+      "frame_kind": "graph"
+    }
+  },
+  "entities": {
+    "Welt": {
+      "type": "location"
+    },
+    "Nordreich": {
+      "type": "location",
+      "span": {
+        "from": {
+          "kind": "exact",
+          "t": 100
+        }
+      },
+      "placements": [
+        {
+          "frame": "[[Karte]]",
+          "x": 100,
+          "y": 200,
+          "key": "n1"
+        }
+      ]
+    },
+    "Hafenstadt": {
+      "type": "location",
+      "span": {
+        "from": {
+          "kind": "exact",
+          "t": 300
+        }
+      },
+      "placements": [
+        {
+          "within": "[[Nordreich]]",
+          "frame": "[[Karte]]",
+          "x": 120,
+          "y": 210,
+          "key": "h1"
+        }
+      ]
+    },
+    "Burg": {
+      "type": "location",
+      "span": {
+        "from": {
+          "kind": "exact",
+          "t": 300
+        },
+        "to": {
+          "kind": "exact",
+          "t": 700
+        }
+      },
+      "placements": [
+        {
+          "within": "[[Hafenstadt]]",
+          "key": "b1"
+        }
+      ]
+    },
+    "Tessa": {
+      "type": "npc",
+      "world": "[[Welt]]",
+      "span": {
+        "from": {
+          "kind": "exact",
+          "t": 600
+        }
+      },
+      "placements": [
+        {
+          "within": "[[Welt]]",
+          "key": "t0"
+        },
+        {
+          "within": "[[Hafenstadt]]",
+          "from": {
+            "kind": "exact",
+            "t": 620
+          },
+          "key": "t1"
+        },
+        {
+          "frame": "[[Karte]]",
+          "x": 500,
+          "y": 500,
+          "from": {
+            "kind": "approx",
+            "t": 650
+          },
+          "confidence": "probable",
+          "key": "t2"
+        },
+        {
+          "within": "[[Burg]]",
+          "from": {
+            "kind": "exact",
+            "t": 680
+          },
+          "to": {
+            "kind": "exact",
+            "t": 690
+          },
+          "key": "t3"
+        },
+        {
+          "within": "[[Nordreich]]",
+          "from": {
+            "kind": "exact",
+            "t": 700
+          },
+          "key": "t4"
+        },
+        {
+          "within": "[[Burg]]",
+          "from": {
+            "kind": "exact",
+            "t": 620
+          },
+          "stance": "claim",
+          "by": "[[Gerücht]]",
+          "key": "t5"
+        },
+        {
+          "frame": "[[Karte]]",
+          "x": 1,
+          "y": 1,
+          "from": {
+            "kind": "exact",
+            "t": 620
+          },
+          "retracted": true,
+          "key": "t6"
+        },
+        {
+          "frame": "[[Traumnetz]]",
+          "track": "traum",
+          "key": "t7"
+        }
+      ]
+    },
+    "Korvin": {
+      "type": "npc",
+      "span": {
+        "from": {
+          "kind": "exact",
+          "t": 700
+        },
+        "to": {
+          "kind": "exact",
+          "t": 2000
+        }
+      },
+      "placements": [
+        {
+          "within": "[[Hafenstadt]]",
+          "from": {
+            "kind": "exact",
+            "t": 750
+          },
+          "key": "k1"
+        },
+        {
+          "frame": "[[Karte]]",
+          "x": 900,
+          "y": 900,
+          "from": {
+            "kind": "exact",
+            "t": 850
+          },
+          "branch": "verrat",
+          "key": "k2"
+        }
+      ]
+    },
+    "Doppel": {
+      "type": "npc",
+      "span": {
+        "from": {
+          "kind": "exact",
+          "t": 0
+        },
+        "to": {
+          "kind": "exact",
+          "t": 2000
+        }
+      },
+      "placements": [
+        {
+          "within": "[[Nordreich]]",
+          "from": {
+            "kind": "exact",
+            "t": 500
+          },
+          "to": {
+            "kind": "exact",
+            "t": 600
+          },
+          "key": "d1"
+        },
+        {
+          "within": "[[Hafenstadt]]",
+          "from": {
+            "kind": "exact",
+            "t": 550
+          },
+          "to": {
+            "kind": "exact",
+            "t": 650
+          },
+          "key": "d2"
+        }
+      ]
+    },
+    "Wanderer": {
+      "type": "npc",
+      "world": "[[Welt]]",
+      "span": {
+        "from": {
+          "kind": "exact",
+          "t": 0
+        },
+        "to": {
+          "kind": "exact",
+          "t": 2000
+        }
+      },
+      "placements": [
+        {
+          "x": 10,
+          "y": 20,
+          "to": {
+            "kind": "exact",
+            "t": 500
+          },
+          "key": "w1"
+        },
+        {
+          "lat": 52.5,
+          "lon": 13.4,
+          "from": {
+            "kind": "exact",
+            "t": 500
+          },
+          "key": "w2"
+        }
+      ]
+    },
+    "Verloren": {
+      "type": "npc",
+      "span": {
+        "from": {
+          "kind": "exact",
+          "t": 0
+        },
+        "to": {
+          "kind": "exact",
+          "t": 2000
+        }
+      },
+      "placements": [
+        {
+          "x": 10,
+          "y": 20,
+          "key": "v1"
+        }
+      ]
+    },
+    "Schleife A": {
+      "type": "location",
+      "placements": [
+        {
+          "within": "[[Schleife B]]",
+          "key": "a1"
+        }
+      ]
+    },
+    "Schleife B": {
+      "type": "location",
+      "placements": [
+        {
+          "within": "[[Schleife A]]",
+          "key": "b2"
+        }
+      ]
+    },
+    "Wandermarkt": {
+      "type": "location",
+      "span": {
+        "from": {
+          "kind": "exact",
+          "t": 100
+        }
+      },
+      "placements": [
+        {
+          "within": "[[Nordreich]]",
+          "from": {
+            "kind": "exact",
+            "t": 100
+          },
+          "recur": {
+            "every": 7,
+            "unit": "a",
+            "phase": 3,
+            "open_for": 1
+          },
+          "key": "m1"
+        },
+        {
+          "within": "[[Hafenstadt]]",
+          "from": {
+            "kind": "exact",
+            "t": 100
+          },
+          "recur": {
+            "every": 7,
+            "unit": "a",
+            "phase": 6,
+            "open_for": 1
+          },
+          "key": "m2"
+        }
+      ]
+    }
+  },
+  "cases": [
+    {
+      "name": "welt: where is Nordreich at {kind:exact,t:500}",
+      "op": "position",
+      "timeline": "welt",
+      "entity": "Nordreich",
+      "at": {
+        "kind": "exact",
+        "t": 500
+      },
+      "branch": null,
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "x": 100,
+            "y": 200,
+            "within": []
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "welt: where is Nordreich at {kind:exact,t:50}",
+      "op": "position",
+      "timeline": "welt",
+      "entity": "Nordreich",
+      "at": {
+        "kind": "exact",
+        "t": 50
+      },
+      "branch": null,
+      "expect": {
+        "main": {
+          "status": "not_existing"
+        }
+      }
+    },
+    {
+      "name": "welt: where is Hafenstadt at {kind:exact,t:500}",
+      "op": "position",
+      "timeline": "welt",
+      "entity": "Hafenstadt",
+      "at": {
+        "kind": "exact",
+        "t": 500
+      },
+      "branch": null,
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "x": 120,
+            "y": 210,
+            "within": [
+              "Nordreich"
+            ]
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "welt: where is Burg at {kind:exact,t:500}",
+      "op": "position",
+      "timeline": "welt",
+      "entity": "Burg",
+      "at": {
+        "kind": "exact",
+        "t": 500
+      },
+      "branch": null,
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "x": 120,
+            "y": 210,
+            "within": [
+              "Hafenstadt",
+              "Nordreich"
+            ]
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "welt: where is Burg at {kind:exact,t:750}",
+      "op": "position",
+      "timeline": "welt",
+      "entity": "Burg",
+      "at": {
+        "kind": "exact",
+        "t": 750
+      },
+      "branch": null,
+      "expect": {
+        "main": {
+          "status": "not_existing"
+        }
+      }
+    },
+    {
+      "name": "welt: where is Welt at {kind:exact,t:500}",
+      "op": "position",
+      "timeline": "welt",
+      "entity": "Welt",
+      "at": {
+        "kind": "exact",
+        "t": 500
+      },
+      "branch": null,
+      "expect": {
+        "main": {
+          "status": "unplaced"
+        }
+      }
+    },
+    {
+      "name": "welt: where is Tessa at {kind:exact,t:610}",
+      "op": "position",
+      "timeline": "welt",
+      "entity": "Tessa",
+      "at": {
+        "kind": "exact",
+        "t": 610
+      },
+      "branch": null,
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": null,
+            "within": [
+              "Welt"
+            ]
+          },
+          "approximate": false
+        },
+        "traum": {
+          "status": "value",
+          "value": {
+            "frame": "Traumnetz",
+            "within": []
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "welt: where is Tessa at {kind:exact,t:630}",
+      "op": "position",
+      "timeline": "welt",
+      "entity": "Tessa",
+      "at": {
+        "kind": "exact",
+        "t": 630
+      },
+      "branch": null,
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "x": 120,
+            "y": 210,
+            "within": [
+              "Hafenstadt",
+              "Nordreich"
+            ]
+          },
+          "approximate": false
+        },
+        "traum": {
+          "status": "value",
+          "value": {
+            "frame": "Traumnetz",
+            "within": []
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "welt: where is Tessa at {kind:exact,t:650}",
+      "op": "position",
+      "timeline": "welt",
+      "entity": "Tessa",
+      "at": {
+        "kind": "exact",
+        "t": 650
+      },
+      "branch": null,
+      "expect": {
+        "main": {
+          "status": "possibly",
+          "readings": [
+            {
+              "value": {
+                "frame": "Karte",
+                "x": 120,
+                "y": 210,
+                "within": [
+                  "Hafenstadt",
+                  "Nordreich"
+                ]
+              },
+              "reason": "validity"
+            },
+            {
+              "value": {
+                "frame": "Karte",
+                "x": 500,
+                "y": 500,
+                "within": [],
+                "confidence": "probable"
+              },
+              "reason": "validity"
+            }
+          ]
+        },
+        "traum": {
+          "status": "value",
+          "value": {
+            "frame": "Traumnetz",
+            "within": []
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "welt: where is Tessa at {kind:exact,t:670}",
+      "op": "position",
+      "timeline": "welt",
+      "entity": "Tessa",
+      "at": {
+        "kind": "exact",
+        "t": 670
+      },
+      "branch": null,
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "x": 500,
+            "y": 500,
+            "within": [],
+            "confidence": "probable"
+          },
+          "approximate": false
+        },
+        "traum": {
+          "status": "value",
+          "value": {
+            "frame": "Traumnetz",
+            "within": []
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "welt: where is Tessa at {kind:exact,t:685}",
+      "op": "position",
+      "timeline": "welt",
+      "entity": "Tessa",
+      "at": {
+        "kind": "exact",
+        "t": 685
+      },
+      "branch": null,
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "x": 120,
+            "y": 210,
+            "within": [
+              "Burg",
+              "Hafenstadt",
+              "Nordreich"
+            ]
+          },
+          "approximate": false
+        },
+        "traum": {
+          "status": "value",
+          "value": {
+            "frame": "Traumnetz",
+            "within": []
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "welt: where is Tessa at {kind:exact,t:695}",
+      "op": "position",
+      "timeline": "welt",
+      "entity": "Tessa",
+      "at": {
+        "kind": "exact",
+        "t": 695
+      },
+      "branch": null,
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": null,
+            "within": [
+              "Welt"
+            ]
+          },
+          "approximate": false
+        },
+        "traum": {
+          "status": "value",
+          "value": {
+            "frame": "Traumnetz",
+            "within": []
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "welt: where is Tessa at {kind:exact,t:700}",
+      "op": "position",
+      "timeline": "welt",
+      "entity": "Tessa",
+      "at": {
+        "kind": "exact",
+        "t": 700
+      },
+      "branch": null,
+      "expect": {
+        "main": {
+          "status": "possibly",
+          "readings": [
+            {
+              "value": {
+                "frame": "Karte",
+                "x": 100,
+                "y": 200,
+                "within": [
+                  "Nordreich"
+                ]
+              },
+              "reason": "validity"
+            }
+          ]
+        },
+        "traum": {
+          "status": "value",
+          "value": {
+            "frame": "Traumnetz",
+            "within": []
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "welt: where is Tessa at {kind:exact,t:705}",
+      "op": "position",
+      "timeline": "welt",
+      "entity": "Tessa",
+      "at": {
+        "kind": "exact",
+        "t": 705
+      },
+      "branch": null,
+      "expect": {
+        "main": {
+          "status": "possibly",
+          "readings": [
+            {
+              "value": {
+                "frame": "Karte",
+                "x": 100,
+                "y": 200,
+                "within": [
+                  "Nordreich"
+                ]
+              },
+              "reason": "validity"
+            }
+          ]
+        },
+        "traum": {
+          "status": "value",
+          "value": {
+            "frame": "Traumnetz",
+            "within": []
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "welt: where is Tessa at {kind:exact,t:590}",
+      "op": "position",
+      "timeline": "welt",
+      "entity": "Tessa",
+      "at": {
+        "kind": "exact",
+        "t": 590
+      },
+      "branch": null,
+      "expect": {
+        "main": {
+          "status": "not_existing"
+        },
+        "traum": {
+          "status": "not_existing"
+        }
+      }
+    },
+    {
+      "name": "welt: where is Korvin at {kind:exact,t:860}",
+      "op": "position",
+      "timeline": "welt",
+      "entity": "Korvin",
+      "at": {
+        "kind": "exact",
+        "t": 860
+      },
+      "branch": null,
+      "expect": {
+        "main": {
+          "status": "by_branch",
+          "answers": {
+            "treue": {
+              "status": "value",
+              "value": {
+                "frame": "Karte",
+                "x": 120,
+                "y": 210,
+                "within": [
+                  "Hafenstadt",
+                  "Nordreich"
+                ]
+              },
+              "approximate": false
+            },
+            "verrat": {
+              "status": "value",
+              "value": {
+                "frame": "Karte",
+                "x": 900,
+                "y": 900,
+                "within": []
+              },
+              "approximate": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "welt: where is Korvin at {kind:exact,t:860} in treue",
+      "op": "position",
+      "timeline": "welt",
+      "entity": "Korvin",
+      "at": {
+        "kind": "exact",
+        "t": 860
+      },
+      "branch": "treue",
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "x": 120,
+            "y": 210,
+            "within": [
+              "Hafenstadt",
+              "Nordreich"
+            ]
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "welt: where is Korvin at {kind:exact,t:860} in verrat",
+      "op": "position",
+      "timeline": "welt",
+      "entity": "Korvin",
+      "at": {
+        "kind": "exact",
+        "t": 860
+      },
+      "branch": "verrat",
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "x": 900,
+            "y": 900,
+            "within": []
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "welt: where is Korvin at {kind:exact,t:950}",
+      "op": "position",
+      "timeline": "welt",
+      "entity": "Korvin",
+      "at": {
+        "kind": "exact",
+        "t": 950
+      },
+      "branch": null,
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "x": 120,
+            "y": 210,
+            "within": [
+              "Hafenstadt",
+              "Nordreich"
+            ]
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "welt: where is Korvin at {kind:exact,t:950} in verrat",
+      "op": "position",
+      "timeline": "welt",
+      "entity": "Korvin",
+      "at": {
+        "kind": "exact",
+        "t": 950
+      },
+      "branch": "verrat",
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "x": 120,
+            "y": 210,
+            "within": [
+              "Hafenstadt",
+              "Nordreich"
+            ]
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "welt: where is Korvin at {kind:exact,t:860} in nirgends",
+      "op": "position",
+      "timeline": "welt",
+      "entity": "Korvin",
+      "at": {
+        "kind": "exact",
+        "t": 860
+      },
+      "branch": "nirgends",
+      "expect": {
+        "main": {
+          "status": "unknown",
+          "why": "missing"
+        }
+      }
+    },
+    {
+      "name": "welt: where is Doppel at {kind:exact,t:575}",
+      "op": "position",
+      "timeline": "welt",
+      "entity": "Doppel",
+      "at": {
+        "kind": "exact",
+        "t": 575
+      },
+      "branch": null,
+      "expect": {
+        "main": {
+          "status": "possibly",
+          "readings": [
+            {
+              "value": {
+                "frame": "Karte",
+                "x": 100,
+                "y": 200,
+                "within": [
+                  "Nordreich"
+                ]
+              },
+              "reason": "conflict"
+            },
+            {
+              "value": {
+                "frame": "Karte",
+                "x": 120,
+                "y": 210,
+                "within": [
+                  "Hafenstadt",
+                  "Nordreich"
+                ]
+              },
+              "reason": "conflict"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "welt: where is Doppel at {kind:exact,t:525}",
+      "op": "position",
+      "timeline": "welt",
+      "entity": "Doppel",
+      "at": {
+        "kind": "exact",
+        "t": 525
+      },
+      "branch": null,
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "x": 100,
+            "y": 200,
+            "within": [
+              "Nordreich"
+            ]
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "welt: where is Wanderer at {kind:exact,t:400}",
+      "op": "position",
+      "timeline": "welt",
+      "entity": "Wanderer",
+      "at": {
+        "kind": "exact",
+        "t": 400
+      },
+      "branch": null,
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "x": 10,
+            "y": 20,
+            "within": []
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "welt: where is Wanderer at {kind:exact,t:600}",
+      "op": "position",
+      "timeline": "welt",
+      "entity": "Wanderer",
+      "at": {
+        "kind": "exact",
+        "t": 600
+      },
+      "branch": null,
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Globus",
+            "lat": 52.5,
+            "lon": 13.4,
+            "within": []
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "welt: where is Verloren at {kind:exact,t:600}",
+      "op": "position",
+      "timeline": "welt",
+      "entity": "Verloren",
+      "at": {
+        "kind": "exact",
+        "t": 600
+      },
+      "branch": null,
+      "expect": {
+        "main": {
+          "status": "unknown",
+          "why": "missing"
+        }
+      }
+    },
+    {
+      "name": "welt: where is Schleife A at {kind:exact,t:600}",
+      "op": "position",
+      "timeline": "welt",
+      "entity": "Schleife A",
+      "at": {
+        "kind": "exact",
+        "t": 600
+      },
+      "branch": null,
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": null,
+            "within": [
+              "Schleife B",
+              "Schleife A"
+            ]
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "welt: where is Wandermarkt at {kind:exact,t:304}",
+      "op": "position",
+      "timeline": "welt",
+      "entity": "Wandermarkt",
+      "at": {
+        "kind": "exact",
+        "t": 304
+      },
+      "branch": null,
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "x": 100,
+            "y": 200,
+            "within": [
+              "Nordreich"
+            ]
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "welt: where is Wandermarkt at {kind:exact,t:307}",
+      "op": "position",
+      "timeline": "welt",
+      "entity": "Wandermarkt",
+      "at": {
+        "kind": "exact",
+        "t": 307
+      },
+      "branch": null,
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "x": 120,
+            "y": 210,
+            "within": [
+              "Hafenstadt",
+              "Nordreich"
+            ]
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "welt: where is Wandermarkt at {kind:exact,t:309}",
+      "op": "position",
+      "timeline": "welt",
+      "entity": "Wandermarkt",
+      "at": {
+        "kind": "exact",
+        "t": 309
+      },
+      "branch": null,
+      "expect": {
+        "main": {
+          "status": "unplaced"
+        }
+      }
+    },
+    {
+      "name": "welt: where is Wandermarkt at {kind:exact,t:115}",
+      "op": "position",
+      "timeline": "welt",
+      "entity": "Wandermarkt",
+      "at": {
+        "kind": "exact",
+        "t": 115
+      },
+      "branch": null,
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "x": 100,
+            "y": 200,
+            "within": [
+              "Nordreich"
+            ]
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "welt: where is Niemand at {kind:exact,t:500}",
+      "op": "position",
+      "timeline": "welt",
+      "entity": "Niemand",
+      "at": {
+        "kind": "exact",
+        "t": 500
+      },
+      "branch": null,
+      "expect": {
+        "main": {
+          "status": "unknown",
+          "why": "missing"
+        }
+      }
+    },
+    {
+      "name": "welt: where is Tessa at {kind:unknown,why:undecided}",
+      "op": "position",
+      "timeline": "welt",
+      "entity": "Tessa",
+      "at": {
+        "kind": "unknown",
+        "why": "undecided"
+      },
+      "branch": null,
+      "expect": {
+        "main": {
+          "status": "unknown",
+          "why": "undecided"
+        }
+      }
+    }
+  ]
+}

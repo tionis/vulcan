@@ -24,4 +24,5 @@ pub mod check;
 pub mod correlate;
 pub mod distance;
 mod js;
+pub mod position;
 pub mod time;

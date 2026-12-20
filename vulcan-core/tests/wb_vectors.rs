@@ -10,6 +10,7 @@ use std::fs;
 use std::path::Path;
 use vulcan_core::worldbuilding::correlate::{Correlation, TimeWorld};
 use vulcan_core::worldbuilding::distance::{Frame, FrameKind, Point};
+use vulcan_core::worldbuilding::position::PositionContext;
 use vulcan_core::worldbuilding::time::{
     Calendar, Entity, Era, Recur, TimeContext, TimeValue, Timeline,
 };
@@ -184,6 +185,18 @@ fn time_vectors(name: &str) {
                 };
                 serde_json::to_value(answer)
             }
+            Some("position") => {
+                let frames: BTreeMap<String, Frame> = field(&file, "frames");
+                let position = PositionContext {
+                    time: context,
+                    frames: &frames,
+                };
+                serde_json::to_value(position.position(
+                    case["entity"].as_str().expect("entity"),
+                    &value("at").expect("at"),
+                    case["branch"].as_str(),
+                ))
+            }
             Some("exists") => {
                 let entity = &contexts.entities[case["entity"].as_str().expect("entity")];
                 serde_json::to_value(context.exists(
@@ -213,6 +226,11 @@ fn compare_vectors() {
 #[test]
 fn relative_vectors() {
     time_vectors("relative.json");
+}
+
+#[test]
+fn position_vectors() {
+    time_vectors("position.json");
 }
 
 #[test]

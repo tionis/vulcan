@@ -50,6 +50,9 @@ pub struct Frame {
     pub unit: Option<String>,
     #[serde(default = "default_true")]
     pub to_scale: bool,
+    /// The world the frame belongs to, a reference (A.7: default frames).
+    #[serde(default)]
+    pub world: Option<String>,
 }
 
 /// A position in a frame: `x`/`y` on a plane, `lat`/`lon` on a sphere.
