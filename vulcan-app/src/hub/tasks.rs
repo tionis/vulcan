@@ -67,6 +67,10 @@ pub struct TaskRefView {
     /// to [`MAX_PROJECT_CHARS`] (linked only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+    /// Who the task waits on: its `claimedBy`, else its `owner`, shown as
+    /// projects are (linked only; `docs/specs/hub-rethink.md` §4.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claimant: Option<String>,
 }
 
 impl TaskRefView {
@@ -343,6 +347,7 @@ impl<'a> TaskReader<'a> {
                 .map(|(_, status)| self.completed.iter().any(|done| done == status)),
             status: summary.map(|(_, status)| status),
             project: self.project(&path),
+            claimant: self.claimant(&path),
             path: Some(path),
         }
     }
@@ -361,7 +366,19 @@ impl<'a> TaskReader<'a> {
 
     /// The note's project, from `[hub] project_property`.
     pub(crate) fn project(&self, path: &str) -> Option<String> {
-        let property = self.project_property.as_deref()?;
+        let property = self.project_property.clone()?;
+        self.property_label(path, &property)
+    }
+
+    /// Who the task note waits on: `claimedBy`, else `owner`.
+    pub(crate) fn claimant(&self, path: &str) -> Option<String> {
+        self.property_label(path, "claimedBy")
+            .or_else(|| self.property_label(path, "owner"))
+    }
+
+    /// A frontmatter property of the note at `path` (its first item for a
+    /// list), shown as [`project_label`] shows it.
+    fn property_label(&self, path: &str, property: &str) -> Option<String> {
         let value: Option<String> = self
             .connection()?
             .query_row(
@@ -475,22 +492,32 @@ impl Hub {
             .map(|paths| TaskReader::new(paths, caller, self.config.project_property.as_deref()))
     }
 
-    /// Resolves the task references of `threads` for `caller`.
+    /// Resolves the task references of `threads` for `caller` and derives
+    /// what rows show from them and the index (`docs/specs/hub-rethink.md`
+    /// §4.2–§4.3): the shown project and type, waiting on and no owner.
     pub(crate) fn show_tasks<'v>(
         &self,
+        connection: &Connection,
         caller: &HubCaller,
         threads: impl IntoIterator<Item = &'v mut ThreadView>,
         now: jiff::Timestamp,
     ) {
         let mut reader = None;
+        let mut names = None;
+        let addresses = self
+            .answer_addresses(connection, caller)
+            .unwrap_or_default();
         for thread in threads {
+            // A row that cannot be derived keeps what it has.
+            let _ = super::meta::derive_row(connection, &addresses, thread);
             if let Some((slug, at)) = &thread.task_slug {
                 let reader = reader.get_or_insert_with(|| self.task_reader(caller));
-                thread.task = Some(
-                    reader
-                        .as_ref()
-                        .map_or_else(TaskRefView::hidden, |reader| reader.resolve(slug, at, now)),
-                );
+                let task = reader
+                    .as_ref()
+                    .map_or_else(TaskRefView::hidden, |reader| reader.resolve(slug, at, now));
+                let names = names.get_or_insert_with(|| self.project_names());
+                super::meta::apply_task(thread, &task, names);
+                thread.task = Some(task);
             }
         }
     }
@@ -503,14 +530,18 @@ impl Hub {
         now: jiff::Timestamp,
     ) {
         let mut reader = None;
+        let mut names = None;
         for item in items {
             if let Some((slug, at)) = &item.task_slug {
                 let reader = reader.get_or_insert_with(|| self.task_reader(caller));
-                item.task = Some(
-                    reader
-                        .as_ref()
-                        .map_or_else(TaskRefView::hidden, |reader| reader.resolve(slug, at, now)),
-                );
+                let task = reader
+                    .as_ref()
+                    .map_or_else(TaskRefView::hidden, |reader| reader.resolve(slug, at, now));
+                let names = names.get_or_insert_with(|| self.project_names());
+                if let Some(project) = super::meta::task_shown_project(&task, names) {
+                    item.thread_project = Some(project);
+                }
+                item.task = Some(task);
             }
         }
     }
@@ -524,7 +555,7 @@ impl Hub {
         now: jiff::Timestamp,
     ) -> Result<ThreadView, HubError> {
         let mut view = Self::thread_view(connection, thread_id)?;
-        self.show_tasks(caller, std::iter::once(&mut view), now);
+        self.show_tasks(connection, caller, std::iter::once(&mut view), now);
         Ok(view)
     }
 

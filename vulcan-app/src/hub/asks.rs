@@ -339,6 +339,18 @@ pub struct AskView {
     pub id: String,
     pub thread: String,
     pub thread_title: String,
+    /// The thread's own project (`docs/specs/hub-rethink.md` §4.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_project: Option<String>,
+    /// The thread's type; `chat` when it has none.
+    #[serde(default = "chat_type")]
+    pub thread_type: String,
+    /// Whom the thread is for.
+    #[serde(default)]
+    pub audience: String,
+    /// Who started the thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starter: Option<SenderView>,
     /// The carrying post's position.
     pub position: u64,
     /// The position of the record that gave the ask its state.
@@ -619,6 +631,78 @@ fn resolving_sender_sql() -> String {
                           OR IFNULL(r.sender_session, '') = IFNULL(a.asker_session, ''))
                 END)"
     )
+}
+
+fn chat_type() -> String {
+    "chat".to_string()
+}
+
+/// A thread's project, type, audience and starter, as asks show them.
+struct ThreadLabels {
+    project: Option<String>,
+    thread_type: String,
+    audience: String,
+    starter: Option<SenderView>,
+}
+
+fn thread_labels(connection: &Connection, thread: &str) -> Result<ThreadLabels, HubError> {
+    connection
+        .query_row(
+            "SELECT project, type, started_for, topic, starter_json FROM threads WHERE id = ?1",
+            [thread],
+            |row| {
+                let started_for: String = row.get(2)?;
+                let topic: Option<String> = row.get(3)?;
+                let starter: Option<String> = row.get(4)?;
+                Ok(ThreadLabels {
+                    project: row.get(0)?,
+                    thread_type: row.get::<_, Option<String>>(1)?.unwrap_or_else(chat_type),
+                    audience: super::audience_of(&started_for, topic.as_deref()),
+                    starter: starter
+                        .and_then(|json| serde_json::from_str::<Sender>(&json).ok())
+                        .as_ref()
+                        .map(SenderView::from),
+                })
+            },
+        )
+        .optional()
+        .map_err(sql)
+        .map(|labels| {
+            labels.unwrap_or(ThreadLabels {
+                project: None,
+                thread_type: chat_type(),
+                audience: String::new(),
+                starter: None,
+            })
+        })
+}
+
+/// The caller's pending asks in `thread` that a resolve by them would
+/// withdraw: asked as their principal and, for a channel ask, from the same
+/// session ([`resolving_sender_sql`]).
+pub(crate) fn own_pending_asks(
+    connection: &Connection,
+    caller: &HubCaller,
+    thread: &str,
+) -> Result<u64, HubError> {
+    let principal = caller_principal(connection, caller)?;
+    connection
+        .query_row(
+            &format!(
+                "SELECT COUNT(*) FROM asks a WHERE a.thread = ?1 AND a.state = 'pending'
+                   AND {ASKER_PRINCIPAL} = ?2
+                   AND (?3 IS NOT NULL OR a.origin <> 'channel'
+                        OR IFNULL(a.asker_session, '') = ?4)"
+            ),
+            params![
+                thread,
+                principal,
+                caller.human,
+                caller.session.clone().unwrap_or_default()
+            ],
+            |row| row.get(0),
+        )
+        .map_err(sql)
 }
 
 /// The SQL principal of a row's asker (`a.asker_key`, `a.asker_human`).
@@ -1834,7 +1918,7 @@ impl Hub {
 
     /// The addresses whose asks the caller may answer: their person or
     /// grant (and grants bound to the same principal), and their roles.
-    fn answer_addresses(
+    pub(crate) fn answer_addresses(
         &self,
         connection: &Connection,
         caller: &HubCaller,
@@ -1904,6 +1988,7 @@ impl Hub {
     }
 
     /// The ask as `caller` sees it.
+    #[allow(clippy::too_many_lines)] // one view, field by field
     pub(crate) fn ask_view(
         &self,
         connection: &Connection,
@@ -1955,9 +2040,14 @@ impl Hub {
             },
         );
         let to = display_address(connection, &row.spec.to);
+        let labels = thread_labels(connection, &row.thread)?;
         Ok(AskView {
             id: row.id.clone(),
             thread: row.thread.clone(),
+            thread_project: labels.project,
+            thread_type: labels.thread_type,
+            audience: labels.audience,
+            starter: labels.starter,
             thread_title: if redacted {
                 format!("A permission ask to {to}")
             } else {

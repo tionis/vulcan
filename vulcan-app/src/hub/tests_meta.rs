@@ -777,3 +777,275 @@ fn threads_of_no_ask_types_make_no_asks() {
         "pending"
     );
 }
+
+fn list(hub: &Hub, caller: &HubCaller, query: ThreadQuery) -> Vec<ThreadView> {
+    hub.thread_rows(caller, &ThreadQuery { limit: 50, ..query }, now())
+        .unwrap()
+        .threads
+}
+
+fn ids(threads: &[ThreadView]) -> Vec<String> {
+    threads.iter().map(|thread| thread.id.clone()).collect()
+}
+
+#[test]
+fn rows_show_project_type_audience_waiting_on_and_no_owner() {
+    let fixture = fixture(meta_config());
+    let hub = &fixture.hub;
+    let alice = writer("01ALICE", "alice");
+    let bob = writer("01BOB", "bob");
+    let eric = HubCaller::human("eric");
+
+    // A report only its starter posted in has no owner, and its first
+    // post's kind shows as a tag.
+    let report = hub
+        .post(
+            &alice,
+            &PostRequest {
+                project: Some("infra".to_string()),
+                thread_type: Some("report".to_string()),
+                ..post("topic:coordination", "# Disk full\nOn the build host.")
+            },
+            now(),
+        )
+        .unwrap()
+        .thread;
+    assert_eq!(report.audience, "#coordination");
+    assert_eq!(report.starter.as_ref().unwrap().grant, "alice");
+    let shown = hub
+        .thread(&eric, &report.id, None, 50, now())
+        .unwrap()
+        .thread;
+    assert_eq!(shown.thread_type, "report");
+    assert_eq!(shown.shown_type, "report");
+    assert_eq!(shown.report_kind.as_deref(), Some("message"));
+    assert_eq!(shown.project.as_deref(), Some("infra"));
+    assert_eq!(shown.project_own.as_deref(), Some("infra"));
+    assert!(shown.no_owner);
+    // A second post by the starter keeps it so; a reply by anyone else
+    // gives it an owner.
+    hub.post(&alice, &reply(&report.id, "Still full."), now())
+        .unwrap();
+    assert!(
+        hub.thread(&eric, &report.id, None, 50, now())
+            .unwrap()
+            .thread
+            .no_owner
+    );
+    hub.post(&bob, &reply(&report.id, "Looking."), now())
+        .unwrap();
+    assert!(
+        !hub.thread(&eric, &report.id, None, 50, now())
+            .unwrap()
+            .thread
+            .no_owner
+    );
+
+    // A pending ask makes a chat thread show `ask`, waiting on its
+    // addressee; resolving it withdraws the asker's own asks.
+    let asked = hub
+        .ask(
+            &alice,
+            &AskRequest {
+                to: Some("@owner".parse().unwrap()),
+                kind: Some(AskType::Decision),
+                title: "Ship it?".to_string(),
+                body: "Ship the release?".to_string(),
+                choices: vec!["ship".to_string(), "hold".to_string()],
+                ..AskRequest::default()
+            },
+            now(),
+        )
+        .unwrap();
+    let thread = &asked.ask.thread;
+    let as_eric = hub.thread(&eric, thread, None, 50, now()).unwrap();
+    assert_eq!(as_eric.thread.audience, "@owner");
+    assert_eq!(as_eric.thread.shown_type, "ask");
+    assert_eq!(as_eric.thread.waiting_on.as_deref(), Some("@owner"));
+    assert!(as_eric.thread.waiting_on_me);
+    assert_eq!(as_eric.own_pending_asks, 0);
+    let as_alice = hub.thread(&alice, thread, None, 50, now()).unwrap();
+    assert!(!as_alice.thread.waiting_on_me);
+    assert_eq!(as_alice.own_pending_asks, 1);
+    let item = &hub.inbox(&eric, None, 50, now()).unwrap();
+    let ask_item = item
+        .items
+        .iter()
+        .find(|item| item.post.thread == *thread)
+        .unwrap();
+    assert_eq!(ask_item.thread_type, "chat");
+    assert_eq!(ask_item.audience, "@owner");
+    let pending = hub
+        .asks(&eric, super::asks::AskFilter::NeedsMe, now())
+        .unwrap();
+    assert_eq!(pending.asks[0].audience, "@owner");
+    assert_eq!(pending.asks[0].thread_type, "chat");
+    assert_eq!(pending.asks[0].starter.as_ref().unwrap().grant, "alice");
+
+    // A thread to a person is for them, by name: never "direct".
+    let direct = hub
+        .post(&alice, &post("human:eric", "A word?"), now())
+        .unwrap()
+        .thread;
+    assert_eq!(direct.audience, "eric");
+    let to_grant = hub
+        .post(&alice, &post("grant:bob", "Yours?"), now())
+        .unwrap()
+        .thread;
+    assert_eq!(to_grant.audience, "bob");
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // one list, every filter
+fn lists_filter_by_project_and_archive_and_put_pinned_threads_first() {
+    let fixture = fixture(meta_config());
+    let hub = &fixture.hub;
+    let alice = writer("01ALICE", "alice");
+    let eric = HubCaller::human("eric");
+    let start = |project: Option<&str>, title: &str| {
+        hub.post(
+            &alice,
+            &PostRequest {
+                project: project.map(str::to_string),
+                ..post("topic:coordination", &format!("# {title}\nBody."))
+            },
+            now(),
+        )
+        .unwrap()
+        .thread
+        .id
+    };
+    let first = start(Some("infra"), "First");
+    let second = start(Some("Shop-App"), "Second");
+    let third = start(None, "Third");
+    let fourth = start(Some("infra"), "Fourth");
+
+    // Newest activity first; a pinned thread before them.
+    assert_eq!(
+        ids(&list(hub, &eric, ThreadQuery::default())),
+        [fourth.clone(), third.clone(), second.clone(), first.clone()]
+    );
+    hub.set_thread_meta(
+        &eric,
+        &first,
+        &set(None, None, None, Some(true)),
+        false,
+        now(),
+    )
+    .unwrap();
+    let rows = list(hub, &eric, ThreadQuery::default());
+    assert_eq!(
+        ids(&rows),
+        [first.clone(), fourth.clone(), third.clone(), second.clone()]
+    );
+    assert!(rows[0].pinned);
+
+    // By project, case-insensitively, and `none` for threads without one.
+    let query = |project: &str| ThreadQuery {
+        project: Some(project.to_string()),
+        ..ThreadQuery::default()
+    };
+    assert_eq!(
+        ids(&list(hub, &eric, query("INFRA"))),
+        [first.clone(), fourth.clone()]
+    );
+    assert_eq!(
+        ids(&list(hub, &eric, query("none"))),
+        std::slice::from_ref(&third)
+    );
+
+    // Archived threads leave the default list.
+    hub.set_thread_meta(
+        &eric,
+        &second,
+        &set(None, None, Some(true), None),
+        false,
+        now(),
+    )
+    .unwrap();
+    assert!(!ids(&list(hub, &eric, ThreadQuery::default())).contains(&second));
+    let only = list(
+        hub,
+        &eric,
+        ThreadQuery {
+            archived: ArchivedFilter::Only,
+            ..ThreadQuery::default()
+        },
+    );
+    assert_eq!(ids(&only), std::slice::from_ref(&second));
+    assert!(only[0].archived);
+    assert_eq!(only[0].archived_by.as_deref(), Some("human:eric"));
+    assert_eq!(
+        list(
+            hub,
+            &eric,
+            ThreadQuery {
+                archived: ArchivedFilter::Include,
+                ..ThreadQuery::default()
+            }
+        )
+        .len(),
+        4
+    );
+    assert!("never".parse::<ArchivedFilter>().is_err());
+
+    // Paging by activity: pinned threads come on the first page only.
+    let page = hub
+        .thread_rows(
+            &eric,
+            &ThreadQuery {
+                limit: 2,
+                ..ThreadQuery::default()
+            },
+            now(),
+        )
+        .unwrap();
+    assert_eq!(ids(&page.threads), [first.clone(), fourth.clone()]);
+    let rest = hub
+        .thread_rows(
+            &eric,
+            &ThreadQuery {
+                limit: 2,
+                before: page.next_before,
+                ..ThreadQuery::default()
+            },
+            now(),
+        )
+        .unwrap();
+    assert_eq!(ids(&rest.threads), std::slice::from_ref(&third));
+}
+
+#[test]
+fn the_feed_is_for_you_when_the_thread_is_addressed_to_you() {
+    let fixture = fixture(meta_config());
+    let hub = &fixture.hub;
+    let alice = writer("01ALICE", "alice");
+    let eric = HubCaller::human("eric");
+    let to_owner = hub
+        .post(&alice, &post("@owner", "Owner, a word."), now())
+        .unwrap()
+        .thread
+        .id;
+    let in_topic = hub
+        .post(&alice, &post("topic:coordination", "# News\nFYI."), now())
+        .unwrap()
+        .thread
+        .id;
+    let feed = hub.feed(&eric, 0, 50, now()).unwrap();
+    let for_you = |thread: &str| {
+        feed.events
+            .iter()
+            .find(|event| event.data["thread"] == thread)
+            .map(|event| event.data["for_you"].clone())
+    };
+    assert_eq!(for_you(&to_owner), Some(serde_json::Value::Bool(true)));
+    // A topic thread the reader never posted in is not theirs.
+    assert_ne!(for_you(&in_topic), Some(serde_json::Value::Bool(true)));
+    let event = feed
+        .events
+        .iter()
+        .find(|event| event.data["thread"] == to_owner.as_str())
+        .unwrap();
+    assert_eq!(event.data["audience"], "@owner");
+    assert_eq!(event.data["thread_type"], "chat");
+}

@@ -18,9 +18,11 @@ use super::{Hub, HubCaller, HubError, InboxItem, MAX_PAGE};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FeedEvent {
     pub position: u64,
-    /// `post.created` (data: the post with its thread's title, topic and
-    /// state, and `for_you`: whether it is in a direct thread or one the
-    /// reader has posted in, which a transport may use to notify) or
+    /// `post.created` (data: the post with its thread's title, topic,
+    /// state, project, type, audience and starter, and `for_you`: whether
+    /// its thread was addressed to the reader, it carries an ask they may
+    /// answer, or they posted in the thread before, which a transport may
+    /// use to notify) or
     /// `subscription.matched` (data: the matched vault changes).
     #[serde(rename = "type")]
     pub kind: String,
@@ -73,6 +75,8 @@ impl Hub {
         let mut statement = connection
             .prepare(&format!(
                 "SELECT p.*, t.title AS thread_title, t.topic AS thread_topic, t.state AS thread_state,
+                        t.project AS thread_project, t.type AS thread_type,
+                        t.started_for AS thread_for, t.starter_json AS thread_starter,
                         t.task AS thread_task, t.task_set_at AS thread_task_at
                  FROM posts p JOIN threads t ON t.id = p.thread
                  WHERE {filter} ORDER BY p.seq LIMIT ?"
@@ -93,7 +97,7 @@ impl Hub {
         };
         // (position, event, held back by loop protection or not a wake)
         let mut candidates =
-            Self::post_candidates(&connection, caller, posts, wakes.as_ref(), streak)?;
+            self.post_candidates(&connection, caller, posts, wakes.as_ref(), streak)?;
         for event in Self::inbox_events(&connection, caller, after, Some(limit + 1))? {
             let position = event.position;
             let data = serde_json::to_value(&event)
@@ -179,6 +183,7 @@ impl Hub {
     /// Feed candidates for posts: (position, event, skipped), skipped when
     /// loop protection holds the post back or it does not wake the agent.
     fn post_candidates(
+        &self,
         connection: &Connection,
         caller: &HubCaller,
         posts: Vec<InboxItem>,
@@ -196,7 +201,19 @@ impl Hub {
                     && agent_streak(connection, &item.post.thread, item.post.position)?
                         > u64::from(streak));
             let position = item.post.position;
-            let for_you = item.topic.is_none()
+            // For the reader: the thread was addressed to them (their name,
+            // grant or a role they hold), an ask in the post is theirs to
+            // answer, or they posted in it before.
+            let addressed = item
+                .started_for
+                .parse::<super::Address>()
+                .is_ok_and(|to| self.is_own_address(connection, caller, &to));
+            let for_you = addressed
+                || item
+                    .post
+                    .ask
+                    .as_ref()
+                    .is_some_and(|ask| ask.state == "pending" && ask.answerable)
                 || posted_before(connection, caller, &item.post.thread, position)?;
             let mut data = serde_json::to_value(&item)
                 .map_err(|error| HubError::Internal(error.to_string()))?;

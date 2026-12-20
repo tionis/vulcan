@@ -583,7 +583,8 @@ impl From<IndexedPost> for PostView {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)] // independent facts about one thread
 pub struct ThreadView {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -610,6 +611,71 @@ pub struct ThreadView {
     /// subscribe in it. Thread reads say so on the page instead.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub read_only: bool,
+    /// The project shown (`docs/specs/hub-rethink.md` §4.2): the task's,
+    /// for a reader of the task note when it names a project, else the
+    /// thread's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// The thread's own project, as stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_own: Option<String>,
+    /// The thread's type; a thread without one is `chat`.
+    #[serde(rename = "type", default = "chat_type")]
+    pub thread_type: String,
+    /// The type shown: `ask` while an ask in it is pending, else `task`
+    /// when it has a task, in place of `chat` only; else `type`.
+    #[serde(default = "chat_type")]
+    pub shown_type: String,
+    /// On a `report` thread: the first post's kind, shown as a tag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
+    /// Archived threads leave the default lists until someone but the
+    /// archiver posts.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
+    /// Who archived it (a participant key or `human:<name>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_by: Option<String>,
+    /// Who started the thread, as stamped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starter: Option<SenderView>,
+    /// Whom it is for: `#topic`, `@role`, a person's or a grant's name.
+    #[serde(default)]
+    pub audience: String,
+    /// Who the thread waits on (§4.3): the addressee of its oldest pending
+    /// ask, else its task's claimant or owner for a reader of the task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_on: Option<String>,
+    /// Whether it waits on the reader: the oldest pending ask is theirs to
+    /// answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub waiting_on_me: bool,
+    /// A `report` thread with no task and no post by anyone but its
+    /// starter.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_owner: bool,
+}
+
+fn chat_type() -> String {
+    "chat".to_string()
+}
+
+/// Whom a thread started for `started_for` in `topic` is for, as rows show
+/// it (`docs/specs/hub-rethink.md` §4.3): never "direct".
+#[must_use]
+pub fn audience_of(started_for: &str, topic: Option<&str>) -> String {
+    if let Some(topic) = topic {
+        return format!("#{topic}");
+    }
+    match started_for.parse::<Address>() {
+        Ok(Address::Role(role)) => format!("@{role}"),
+        Ok(Address::Human(name) | Address::Grant(name)) => name,
+        Ok(Address::Session { label, grant }) => format!("{label} ({grant})"),
+        Ok(Address::Topic(topic)) => format!("#{topic}"),
+        Err(_) => started_for.to_string(),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -640,6 +706,21 @@ pub struct InboxItem {
     pub task: Option<TaskRefView>,
     #[serde(skip)]
     pub(crate) task_slug: Option<(String, String)>,
+    /// The thread's project as shown ([`ThreadView::project`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_project: Option<String>,
+    /// The thread's type; `chat` when it has none.
+    #[serde(default = "chat_type")]
+    pub thread_type: String,
+    /// Whom the thread is for ([`ThreadView::audience`]).
+    #[serde(default)]
+    pub audience: String,
+    /// Who started the thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starter: Option<SenderView>,
+    /// Whom the thread started for, as addressed.
+    #[serde(skip)]
+    pub(crate) started_for: String,
 }
 
 impl InboxItem {
@@ -654,6 +735,11 @@ impl InboxItem {
             thread_state: thread.state.clone(),
             task: thread.task.clone(),
             task_slug: None,
+            thread_project: thread.project.clone(),
+            thread_type: thread.thread_type.clone(),
+            audience: thread.audience.clone(),
+            starter: thread.starter.clone(),
+            started_for: thread.started_for.clone(),
         }
     }
 }
@@ -688,6 +774,15 @@ pub struct ThreadPage {
     /// not post, answer or subscribe in it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub read_only: bool,
+    /// The caller's own pending asks in the thread, which resolving it
+    /// withdraws (`docs/specs/hub-rethink.md` §4.4).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub own_pending_asks: u64,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // shaped for `skip_serializing_if`
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -720,6 +815,47 @@ pub enum ThreadStateFilter {
     Open,
     Resolved,
     All,
+}
+
+/// Which archived threads a list holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ArchivedFilter {
+    /// Not archived ones: the default lists.
+    #[default]
+    Exclude,
+    /// Archived ones only.
+    Only,
+    /// Both.
+    Include,
+}
+
+impl std::str::FromStr for ArchivedFilter {
+    type Err = HubError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text {
+            "exclude" | "no" => Ok(Self::Exclude),
+            "only" => Ok(Self::Only),
+            "include" | "all" => Ok(Self::Include),
+            _ => Err(HubError::argument(
+                "archived",
+                format!("`{text}`: use `only` or `include`"),
+            )),
+        }
+    }
+}
+
+/// A thread list's filters ([`Hub::thread_rows`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ThreadQuery {
+    pub topic: Option<String>,
+    pub state: ThreadStateFilter,
+    pub before: Option<u64>,
+    pub limit: usize,
+    /// A stored project (case-insensitively), or `none` for threads without
+    /// one.
+    pub project: Option<String>,
+    pub archived: ArchivedFilter,
 }
 
 /// One vault's hub.
@@ -1037,7 +1173,12 @@ impl Hub {
                 let records: Vec<HubRecord> = serde_json::from_str(&records)
                     .map_err(|error| HubError::Index(error.to_string()))?;
                 let mut outcome = Self::scheduled_outcome(&connection, &records)?;
-                self.show_tasks(caller, std::iter::once(&mut outcome.thread), now);
+                self.show_tasks(
+                    &connection,
+                    caller,
+                    std::iter::once(&mut outcome.thread),
+                    now,
+                );
                 outcome.replayed = true;
                 return Ok(outcome);
             }
@@ -1057,7 +1198,12 @@ impl Hub {
         }
         let connection = self.connection(now)?;
         let mut outcome = Self::scheduled_outcome(&connection, &records)?;
-        self.show_tasks(caller, std::iter::once(&mut outcome.thread), now);
+        self.show_tasks(
+            &connection,
+            caller,
+            std::iter::once(&mut outcome.thread),
+            now,
+        );
         drop(connection);
         let scheduled = HubRecord::new(
             TYPE_POST_SCHEDULED,
@@ -1144,7 +1290,12 @@ impl Hub {
 
     /// Whether `to` names the caller: its person, its grant or one of its
     /// sessions, or a role it holds.
-    fn is_own_address(&self, connection: &Connection, caller: &HubCaller, to: &Address) -> bool {
+    pub(crate) fn is_own_address(
+        &self,
+        connection: &Connection,
+        caller: &HubCaller,
+        to: &Address,
+    ) -> bool {
         let own_grant = |name: &str| {
             caller.human.is_none()
                 && (caller.grant_name == name
@@ -1171,21 +1322,27 @@ impl Hub {
         let data: PostData = serde_json::from_value(record.data.clone())
             .map_err(|error| HubError::Index(error.to_string()))?;
         let thread = match &data.start {
-            Some(start) => ThreadView {
+            Some(start) => thread_view(IndexedThread {
                 id: data.thread.clone(),
                 topic: start.topic.clone(),
                 title: start.title.clone(),
                 started_for: start.to.to_string(),
                 state: "open".to_string(),
+                created_seq: 0,
+                last_seq: 0,
                 posts: 0,
                 participants: data.participants.clone(),
                 created_at: record.time.clone(),
                 updated_at: record.time.clone(),
-                last_position: 0,
-                task: start.task.as_ref().map(|_| TaskRefView::hidden()),
-                task_slug: start.task.clone().map(|slug| (slug, record.time.clone())),
-                read_only: false,
-            },
+                task: start.task.clone().map(|slug| (slug, record.time.clone())),
+                task_note: None,
+                project: start.project.clone(),
+                thread_type: start.thread_type.clone(),
+                pinned: false,
+                archived_by: None,
+                starter: Some(data.sender.clone()),
+                title_start: Some(start.title.clone()),
+            }),
             None => Self::thread_view(connection, &data.thread)?,
         };
         Ok(PostOutcome {
@@ -1981,6 +2138,8 @@ impl Hub {
         let mut statement = connection
             .prepare(&format!(
                 "SELECT p.*, t.title AS thread_title, t.topic AS thread_topic, t.state AS thread_state,
+                        t.project AS thread_project, t.type AS thread_type,
+                        t.started_for AS thread_for, t.starter_json AS thread_starter,
                         t.task AS thread_task, t.task_set_at AS thread_task_at
                  FROM posts p JOIN threads t ON t.id = p.thread
                  WHERE {filter} ORDER BY p.seq LIMIT ?"
@@ -2136,18 +2295,21 @@ impl Hub {
         let mut posts: Vec<PostView> = posts.into_iter().map(PostView::from).collect();
         self.present(&connection, caller, &mut posts, now)?;
         let read_only = self.read_only(&connection, caller, &thread.id)?;
+        let own_pending_asks = asks::own_pending_asks(&connection, caller, &thread.id)?;
         let mut thread = thread_view(thread);
-        self.show_tasks(caller, std::iter::once(&mut thread), now);
+        self.show_tasks(&connection, caller, std::iter::once(&mut thread), now);
         Ok(ThreadPage {
             thread,
             posts,
             next_after,
             has_more,
             read_only,
+            own_pending_asks,
         })
     }
 
     /// Threads `caller` can see, newest activity first: in one topic, or all.
+    /// Archived threads are left out; pinned ones come first.
     pub fn threads(
         &self,
         caller: &HubCaller,
@@ -2157,9 +2319,32 @@ impl Hub {
         limit: usize,
         now: jiff::Timestamp,
     ) -> Result<ThreadList, HubError> {
+        self.thread_rows(
+            caller,
+            &ThreadQuery {
+                topic: topic.map(str::to_string),
+                state,
+                before,
+                limit,
+                ..ThreadQuery::default()
+            },
+            now,
+        )
+    }
+
+    /// Threads `caller` can read that match `query`
+    /// (`docs/specs/hub-rethink.md` §4.1, §9.3): pinned first, then newest
+    /// activity. Paging is by activity, so pinned threads come on the first
+    /// page only.
+    pub fn thread_rows(
+        &self,
+        caller: &HubCaller,
+        query: &ThreadQuery,
+        now: jiff::Timestamp,
+    ) -> Result<ThreadList, HubError> {
         Self::require_read(caller)?;
         // `topic:coordination`, as `post` addresses it, names the same topic.
-        let topic = topic.map(bare_topic);
+        let topic = query.topic.as_deref().map(bare_topic);
         if let Some(topic) = topic {
             if !self.config.topics.contains_key(topic) {
                 return Err(HubError::argument(
@@ -2180,22 +2365,36 @@ impl Hub {
             conditions.push("t.topic = ?".to_string());
             values.push(SqlValue::Text(topic.to_string()));
         }
-        match state {
+        match query.state {
             ThreadStateFilter::Open => conditions.push("t.state = 'open'".to_string()),
             ThreadStateFilter::Resolved => conditions.push("t.state = 'resolved'".to_string()),
             ThreadStateFilter::All => {}
         }
-        if let Some(before) = before {
-            conditions.push("t.last_seq < ?".to_string());
+        match query.archived {
+            ArchivedFilter::Exclude => conditions.push("t.archived_seq IS NULL".to_string()),
+            ArchivedFilter::Only => conditions.push("t.archived_seq IS NOT NULL".to_string()),
+            ArchivedFilter::Include => {}
+        }
+        match query.project.as_deref() {
+            None => {}
+            Some("none") => conditions.push("t.project IS NULL".to_string()),
+            Some(project) => {
+                conditions.push("t.project = ? COLLATE NOCASE".to_string());
+                values.push(SqlValue::Text(project.trim().to_string()));
+            }
+        }
+        if let Some(before) = query.before {
+            // Later pages: pinned threads came on the first.
+            conditions.push("t.last_seq < ? AND t.pinned = 0".to_string());
             values.push(SqlValue::Integer(i64::try_from(before).unwrap_or(i64::MAX)));
         }
-        let limit = limit.clamp(1, MAX_PAGE);
+        let limit = query.limit.clamp(1, MAX_PAGE);
         values.push(SqlValue::Integer(
             i64::try_from(limit + 1).unwrap_or(i64::MAX),
         ));
         let mut statement = connection
             .prepare(&format!(
-                "SELECT t.* FROM threads t WHERE {} ORDER BY t.last_seq DESC LIMIT ?",
+                "SELECT t.* FROM threads t WHERE {} ORDER BY t.pinned DESC, t.last_seq DESC LIMIT ?",
                 conditions.join(" AND ")
             ))
             .map_err(sql)?;
@@ -2206,9 +2405,15 @@ impl Hub {
             .map_err(sql)?;
         let has_more = threads.len() > limit;
         threads.truncate(limit);
-        let next_before = has_more
-            .then(|| threads.last().map(|thread| thread.last_seq))
-            .flatten();
+        // The cursor is the last unpinned row's activity; a page of pinned
+        // threads only continues with every unpinned one.
+        let next_before = has_more.then(|| {
+            threads
+                .iter()
+                .rev()
+                .find(|thread| !thread.pinned)
+                .map_or(u64::MAX >> 11, |thread| thread.last_seq)
+        });
         let mut threads = threads
             .into_iter()
             .map(|mut thread| {
@@ -2220,7 +2425,7 @@ impl Hub {
                 })
             })
             .collect::<Result<Vec<_>, HubError>>()?;
-        self.show_tasks(caller, threads.iter_mut(), now);
+        self.show_tasks(&connection, caller, threads.iter_mut(), now);
         Ok(ThreadList {
             threads,
             next_before,
@@ -2886,10 +3091,23 @@ impl Hub {
 /// An inbox or feed item from a row of posts joined with their threads.
 pub(crate) fn inbox_item_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<InboxItem> {
     let task: Option<String> = row.get("thread_task")?;
+    let topic: Option<String> = row.get("thread_topic")?;
+    let started_for: String = row.get("thread_for")?;
+    let starter: Option<String> = row.get("thread_starter")?;
     Ok(InboxItem {
+        thread_project: row.get("thread_project")?,
+        thread_type: row
+            .get::<_, Option<String>>("thread_type")?
+            .unwrap_or_else(chat_type),
+        audience: audience_of(&started_for, topic.as_deref()),
+        started_for,
+        starter: starter
+            .and_then(|json| serde_json::from_str::<Sender>(&json).ok())
+            .as_ref()
+            .map(SenderView::from),
         post: post_from_row(row)?.into(),
         thread_title: row.get("thread_title")?,
-        topic: row.get("thread_topic")?,
+        topic,
         thread_state: row.get("thread_state")?,
         task: task.as_ref().map(|_| TaskRefView::hidden()),
         task_slug: task.map(|slug| {
@@ -2910,7 +3128,9 @@ fn ask_position(ask: &AskView) -> u64 {
 }
 
 fn thread_view(thread: IndexedThread) -> ThreadView {
+    let thread_type = thread.thread_type.unwrap_or_else(chat_type);
     ThreadView {
+        audience: audience_of(&thread.started_for, thread.topic.as_deref()),
         id: thread.id,
         topic: thread.topic,
         title: thread.title,
@@ -2924,6 +3144,18 @@ fn thread_view(thread: IndexedThread) -> ThreadView {
         task: thread.task.as_ref().map(|_| TaskRefView::hidden()),
         task_slug: thread.task,
         read_only: false,
+        project: thread.project.clone(),
+        project_own: thread.project,
+        shown_type: thread_type.clone(),
+        thread_type,
+        report_kind: None,
+        pinned: thread.pinned,
+        archived: thread.archived_by.is_some(),
+        archived_by: thread.archived_by,
+        starter: thread.starter.as_ref().map(SenderView::from),
+        waiting_on: None,
+        waiting_on_me: false,
+        no_owner: false,
     }
 }
 

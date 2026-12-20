@@ -1203,3 +1203,43 @@ fn a_thread_addressed_to_someone_is_theirs_only_once_they_post() {
         Some(thread.id.clone())
     );
 }
+
+#[test]
+fn a_readable_task_shows_its_project_and_claimant_on_the_thread() {
+    let (_temporary, paths) = vault();
+    let hub = hub(&paths);
+    let owner = agent(&paths, "01OWNER", "everything");
+    let posted = hub
+        .post(
+            &owner,
+            &PostRequest {
+                project: Some("Gemini".to_string()),
+                ..start("secret-plan", "Plan the launch")
+            },
+            now(),
+        )
+        .unwrap();
+    let id = posted.thread.id;
+    // With no project list configured, a readable task's project wins
+    // (decision Q7), and the thread waits on its owner.
+    let thread = hub.thread(&owner, &id, None, 50, now()).unwrap().thread;
+    assert_eq!(thread.project.as_deref(), Some("Apollo"));
+    assert_eq!(thread.project_own.as_deref(), Some("Gemini"));
+    assert_eq!(thread.shown_type, "task");
+    assert_eq!(thread.waiting_on.as_deref(), Some("Eric"));
+    assert_eq!(
+        thread.task.as_ref().unwrap().claimant.as_deref(),
+        Some("Eric")
+    );
+
+    // A reader who may not read the note sees the thread's own project
+    // and no claimant.
+    let reader = agent(&paths, "01PATHDENY", "pathdeny");
+    let thread = hub.thread(&reader, &id, None, 50, now()).unwrap().thread;
+    assert_eq!(thread.project.as_deref(), Some("Gemini"));
+    assert_eq!(thread.waiting_on, None);
+    let seen = everything(&hub, &reader, &id, "secret-plan");
+    for secret in ["Apollo", "\"claimant\"", "\"waiting_on\""] {
+        assert!(!seen.contains(secret), "saw {secret}: {seen}");
+    }
+}

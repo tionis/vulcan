@@ -306,7 +306,7 @@ impl Hub {
         let mut posts: Vec<PostView> = posts.into_iter().map(PostView::from).collect();
         self.present(&connection, caller, &mut posts, now)?;
         let mut thread = super::thread_view(thread);
-        self.show_tasks(caller, std::iter::once(&mut thread), now);
+        self.show_tasks(&connection, caller, std::iter::once(&mut thread), now);
         Ok(ThreadTail {
             thread,
             posts,

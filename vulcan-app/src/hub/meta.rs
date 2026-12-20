@@ -716,6 +716,123 @@ impl Hub {
     }
 }
 
+/// Derives what a row shows from the index (`docs/specs/hub-rethink.md`
+/// §4.1, §4.3): `ask` in place of `chat` while an ask in it is pending,
+/// waiting on that ask's addressee (whether it is one of `addresses`, the
+/// reader's own), the first post's kind on a `report` thread, and no owner
+/// for a `report` with no task and no post by anyone but its starter.
+pub(crate) fn derive_row(
+    connection: &Connection,
+    addresses: &[String],
+    thread: &mut super::ThreadView,
+) -> Result<(), HubError> {
+    use rusqlite::OptionalExtension as _;
+    let pending: Option<String> = connection
+        .query_row(
+            "SELECT to_addr FROM asks WHERE thread = ?1 AND state = 'pending'
+             ORDER BY seq LIMIT 1",
+            [&thread.id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(super::index::sql)?;
+    if let Some(to) = pending {
+        thread.waiting_on_me = addresses.contains(&to);
+        thread.waiting_on = Some(address_label(connection, &to)?);
+        if thread.thread_type == "chat" {
+            thread.shown_type = "ask".to_string();
+        }
+    }
+    if thread.thread_type == "report" {
+        thread.report_kind = connection
+            .query_row(
+                "SELECT kind FROM posts WHERE thread = ?1 ORDER BY seq LIMIT 1",
+                [&thread.id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(super::index::sql)?;
+        if thread.task_slug.is_none() {
+            let others: bool = connection
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM posts p JOIN threads t ON t.id = p.thread
+                       WHERE p.thread = ?1 AND NOT (
+                         CASE WHEN json_extract(t.starter_json, '$.human') IS NOT NULL
+                              THEN p.sender_human = json_extract(t.starter_json, '$.human')
+                              ELSE p.sender_human IS NULL
+                                   AND p.sender_key = json_extract(t.starter_json, '$.grant_key')
+                         END))",
+                    [&thread.id],
+                    |row| row.get(0),
+                )
+                .map_err(super::index::sql)?;
+            thread.no_owner = !others;
+        }
+    }
+    Ok(())
+}
+
+/// An ask addressee as rows show it: a person's name, `@role`, or a
+/// grant's name.
+fn address_label(connection: &Connection, address: &str) -> Result<String, HubError> {
+    use rusqlite::OptionalExtension as _;
+    Ok(match address.split_once(':') {
+        Some(("human", name)) => name.to_string(),
+        Some(("role", name)) => format!("@{name}"),
+        Some(("grant", key)) => connection
+            .query_row(
+                "SELECT name FROM grant_names WHERE grant_key = ?1",
+                [key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(super::index::sql)?
+            .unwrap_or_else(|| key.to_string()),
+        _ => address.to_string(),
+    })
+}
+
+/// What a resolved task reference adds to a row: the task's project in
+/// place of the thread's when the reader may read the note and it names a
+/// configured project (any, with none configured), `task` in place of
+/// `chat`, and the task's claimant when no ask waits.
+pub(crate) fn apply_task(
+    thread: &mut super::ThreadView,
+    task: &super::TaskRefView,
+    names: &ProjectNames,
+) {
+    if thread.shown_type == "chat" {
+        thread.shown_type = "task".to_string();
+    }
+    if task.state != super::TaskRefState::Linked {
+        return;
+    }
+    if let Some(project) = task_shown_project(task, names) {
+        thread.project = Some(project);
+    }
+    if thread.waiting_on.is_none() {
+        thread.waiting_on.clone_from(&task.claimant);
+    }
+}
+
+/// The project a linked task shows in place of its thread's: its value
+/// when it names a configured project (in the configured spelling), or any
+/// value when none are configured (decision Q7).
+pub(crate) fn task_shown_project(
+    task: &super::TaskRefView,
+    names: &ProjectNames,
+) -> Option<String> {
+    if task.state != super::TaskRefState::Linked {
+        return None;
+    }
+    let project = task.project.as_ref()?;
+    if names.configured {
+        names.resolve(project)
+    } else {
+        Some(project.clone())
+    }
+}
+
 /// Pinned, not archived threads in `thread`'s stored project ("no project"
 /// is a group of its own), `thread` itself left out.
 fn pinned_in(

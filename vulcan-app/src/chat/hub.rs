@@ -451,6 +451,7 @@ mod tests {
             task: None,
             task_slug: None,
             read_only: false,
+            ..ThreadView::default()
         };
         let threads = InboxThreads {
             threads: vec![InboxThread {
