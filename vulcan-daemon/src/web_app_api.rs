@@ -76,6 +76,28 @@ pub(crate) fn person_hub_caller<C: McpRequestCore>(
     .map_err(|error| error.to_string())
 }
 
+/// The permission guard `human`, signed in on the web, writes the vault at
+/// `paths` through (as [`person_hub_caller`] bounds their hub reads), with
+/// the profile's name.
+pub(crate) fn person_guard<C: McpRequestCore>(
+    context: &McpHttpDriver<'_, C>,
+    paths: &VaultPaths,
+    human: &str,
+) -> Result<(vulcan_core::ProfilePermissionGuard, String), String> {
+    let vault = web_vaults(context)
+        .into_iter()
+        .find(|vault| vault.paths.vault_root() == paths.vault_root())
+        .ok_or_else(|| "this listener does not serve that vault".to_string())?;
+    let profile = person_profile(&vault, human)?;
+    let selection =
+        resolve_permission_profile(paths, profile.as_deref()).map_err(|e| e.to_string())?;
+    let name = selection.name.clone();
+    Ok((
+        vulcan_core::ProfilePermissionGuard::new(paths, selection),
+        name,
+    ))
+}
+
 /// Who is reading `vault`, and through which profile.
 enum Reader {
     /// A declared person, through `profile` (`None`: the vault's default).

@@ -844,6 +844,9 @@ fn hub_web_api<C: McpRequestCore>(
             Ok(caller) => caller,
             Err(message) => return json_error(403, "permission_denied", &message),
         };
+        if let Some(thread) = make_task_thread(&request.method, path) {
+            return make_task(context, request, &paths, &human, &caller, thread);
+        }
         let response = handle_hub_api(&paths, &caller, log.as_ref(), &api_request);
         let mut body = response.body;
         // The web app shows post bodies as sanitized Markdown.
@@ -886,6 +889,71 @@ fn hub_web_api<C: McpRequestCore>(
     match core.hub_api(session.as_deref(), &api_request) {
         Some(response) => api_response(response),
         None => json_error(404, "not_found", "this connection has no hub API"),
+    }
+}
+
+/// The thread of a `POST threads/<id>/make-task`.
+fn make_task_thread<'p>(method: &str, path: &'p str) -> Option<&'p str> {
+    (method == "POST")
+        .then(|| path.strip_prefix("threads/")?.strip_suffix("/make-task"))
+        .flatten()
+        .filter(|thread| !thread.is_empty() && !thread.contains('/'))
+}
+
+/// `POST threads/<id>/make-task` (`{"title"?}`): "Make task" for a person
+/// on the web. The task note is written under the person's profile, so it
+/// lives here, where the vault guard is, and not in the hub API.
+fn make_task<C: McpRequestCore>(
+    context: &McpHttpDriver<'_, C>,
+    request: &McpHttpRequest,
+    paths: &VaultPaths,
+    human: &str,
+    caller: &vulcan_app::hub::HubCaller,
+    thread: &str,
+) -> McpHttpResponse {
+    #[derive(serde::Deserialize, Default)]
+    #[serde(deny_unknown_fields)]
+    struct Body {
+        #[serde(default)]
+        title: Option<String>,
+    }
+    let body: Body = if request.body.iter().all(u8::is_ascii_whitespace) {
+        Body::default()
+    } else {
+        match serde_json::from_slice(&request.body) {
+            Ok(body) => body,
+            Err(error) => return json_error(400, "invalid_argument", &error.to_string()),
+        }
+    };
+    let (guard, profile) = match crate::web_app_api::person_guard(context, paths, human) {
+        Ok(found) => found,
+        Err(message) => return json_error(403, "permission_denied", &message),
+    };
+    let config = vulcan_core::load_vault_config(paths).config.hub;
+    let made = vulcan_app::hub::Hub::open(paths, &config).and_then(|hub| {
+        hub.make_thread_task(
+            caller,
+            &guard,
+            &profile,
+            thread,
+            body.title.as_deref(),
+            jiff::Timestamp::now(),
+        )
+    });
+    match made {
+        Ok(made) => json_response(200, &serde_json::to_value(&made).unwrap_or_default()),
+        Err(error) => api_response(HubApiResponse {
+            status: match error.code() {
+                "invalid_argument" => 400,
+                "permission_denied" => 403,
+                "not_found" => 404,
+                "conflict" => 409,
+                "rate_limited" => 429,
+                _ => 500,
+            },
+            body: serde_json::json!({ "error": { "code": error.code(), "message": error.to_string() } }),
+            file: None,
+        }),
     }
 }
 

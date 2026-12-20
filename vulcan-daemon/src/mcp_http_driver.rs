@@ -2755,6 +2755,39 @@ data: {"paths":[{"path":"Public/Inner/Deep.md","change":"modified"}],"outside":[
         assert_eq!(posted.status, 200, "{}", body(&posted));
         assert_eq!(body(&posted)["post"]["sender"]["human"], "eric");
 
+        // "Make task" writes a task note under the person's profile and
+        // points the thread at it.
+        let thread = body(&posted)["thread"]["id"].as_str().unwrap().to_string();
+        let make_task = || {
+            let mut request = get(
+                &format!("/mcp/hub/api/threads/{thread}/make-task"),
+                "",
+                Some(&token),
+            );
+            request.method = "POST".into();
+            request
+                .headers
+                .insert("content-type".into(), "application/json".into());
+            request
+                .headers
+                .insert("origin".into(), "https://mcp.example.test".into());
+            request.body = b"{}".to_vec();
+            crate::hub_web::handle_hub_web(
+                &driver,
+                &request,
+                &format!("/api/threads/{thread}/make-task"),
+            )
+        };
+        let made = make_task();
+        assert_eq!(made.status, 200, "{}", body(&made));
+        assert_eq!(body(&made)["task"]["title"], "Hello");
+        assert_eq!(body(&made)["thread"]["task"]["state"], "linked");
+        assert!(temporary
+            .path()
+            .join(body(&made)["task"]["path"].as_str().unwrap())
+            .exists());
+        assert_eq!(make_task().status, 409, "a thread has one task");
+
         // Operators read the request log and grants.
         let grants = crate::hub_web::handle_hub_web(
             &driver,

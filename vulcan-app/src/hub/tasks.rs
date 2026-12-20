@@ -428,6 +428,13 @@ pub fn project_label(value: &str) -> String {
 
 /// The threads that reference one task, newest activity first, each with
 /// the asks its newest posts carry: what a Work item page shows.
+/// What "Make task" made: the task note and the thread pointing at it.
+#[derive(Debug, Clone, Serialize)]
+pub struct MadeTask {
+    pub task: crate::tasks::TaskAddReport,
+    pub thread: ThreadView,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskThreads {
     pub task: TaskRefView,
@@ -663,6 +670,76 @@ impl Hub {
             },
             now,
         )
+    }
+
+    /// "Make task" (`docs/specs/hub-rethink.md` §6): a task note from
+    /// the thread's title (or `title`) and project, with the vault's
+    /// task defaults, written under `guard` (the person's profile),
+    /// and set as the thread's task. The project goes to `[hub]
+    /// project_property`. Answers `{task, thread}`.
+    pub fn make_thread_task(
+        &self,
+        caller: &HubCaller,
+        guard: &vulcan_core::ProfilePermissionGuard,
+        profile_name: &str,
+        thread_id: &str,
+        title: Option<&str>,
+        now: jiff::Timestamp,
+    ) -> Result<MadeTask, HubError> {
+        let Some(paths) = self.vault.clone() else {
+            return Err(HubError::Invalid(
+                "this hub has no vault to write a task note in".to_string(),
+            ));
+        };
+        let connection = self.connection(now)?;
+        let thread = self.visible_thread(&connection, caller, thread_id)?;
+        if thread.task.is_some() {
+            return Err(HubError::Conflict(
+                "this thread already has a task; clear it first".to_string(),
+            ));
+        }
+        drop(connection);
+        let title = title
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+            .unwrap_or(&thread.title)
+            .to_string();
+        let mut args = serde_json::json!({
+            "text": title,
+            "kind": "tasknote",
+            "no_nlp": true,
+        });
+        if let (Some(project), Some(property)) = (
+            thread.project.as_deref(),
+            self.config.project_property.as_deref(),
+        ) {
+            if property == "projects" {
+                args["projects"] = serde_json::json!([project]);
+            } else {
+                args["fields"] = serde_json::json!({ property: project });
+            }
+        }
+        let args: crate::mcp_protocol::McpTaskCreateArgs =
+            serde_json::from_value(args).map_err(|error| HubError::Internal(error.to_string()))?;
+        let report =
+            crate::mcp_tasks::task_create(&paths, guard, profile_name, args).map_err(|error| {
+                match error {
+                    crate::mcp_protocol::McpMethodError::JsonRpc { message, .. }
+                    | crate::mcp_protocol::McpMethodError::Tool { message, .. } => {
+                        HubError::Invalid(message)
+                    }
+                }
+            })?;
+        let crate::mcp_tasks::McpTaskCreateReport::Tasknote(made) = report else {
+            return Err(HubError::Internal(
+                "a task note was asked for and an inline task made".to_string(),
+            ));
+        };
+        let thread = self.set_thread_task(caller, thread_id, Some(&made.slug), now)?;
+        Ok(MadeTask {
+            task: *made,
+            thread,
+        })
     }
 
     /// Sets or clears (`None`) the task reference of a thread `caller` can

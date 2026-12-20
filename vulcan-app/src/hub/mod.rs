@@ -63,7 +63,7 @@ pub use store::{HubStreamStore, LocalLogStore};
 pub use subscriptions::{
     record_vault_changes, InboxEvent, SubscribeRequest, SubscriptionList, SubscriptionView,
 };
-pub use tasks::{TaskRefState, TaskRefView, TaskThread, TaskThreads, TaskWork};
+pub use tasks::{MadeTask, TaskRefState, TaskRefView, TaskThread, TaskThreads, TaskWork};
 pub use views::{AddressView, HubSummary, InboxThread, InboxThreads, ThreadTail};
 
 use index::{post_from_row, sql, thread_from_row};

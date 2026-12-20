@@ -1243,3 +1243,64 @@ fn a_readable_task_shows_its_project_and_claimant_on_the_thread() {
         assert!(!seen.contains(secret), "saw {secret}: {seen}");
     }
 }
+
+#[test]
+fn make_task_writes_a_task_note_from_the_thread_and_links_it() {
+    let (_temporary, paths) = vault();
+    let hub = hub(&paths);
+    let owner = agent(&paths, "01OWNER", "everything");
+    let posted = hub
+        .post(
+            &owner,
+            &PostRequest {
+                to: Some("topic:coordination".parse().unwrap()),
+                body: "# Disk full on the build host\nAgain.".to_string(),
+                project: Some("Infra".to_string()),
+                thread_type: Some("report".to_string()),
+                ..PostRequest::default()
+            },
+            now(),
+        )
+        .unwrap();
+    let id = posted.thread.id;
+    let selection = vulcan_core::resolve_permission_profile(&paths, Some("everything")).unwrap();
+    let guard = vulcan_core::ProfilePermissionGuard::new(&paths, selection);
+    let made = hub
+        .make_thread_task(&owner, &guard, "everything", &id, None, now())
+        .unwrap();
+    assert_eq!(made.task.title, "Disk full on the build host");
+    let note = fs::read_to_string(paths.vault_root().join(&made.task.path)).unwrap();
+    assert!(note.contains("project: Infra"), "{note}");
+    // The thread points at it, though the index has not seen the note yet.
+    assert_eq!(made.thread.task_slug.as_ref().unwrap().0, made.task.slug);
+    assert!(made.thread.task.is_some());
+    // A thread has one task.
+    assert!(matches!(
+        hub.make_thread_task(&owner, &guard, "everything", &id, None, now()),
+        Err(HubError::Conflict(_))
+    ));
+    // A reader who may not write there makes none.
+    let restricted = vulcan_core::resolve_permission_profile(&paths, Some("readonly")).unwrap();
+    let readonly = vulcan_core::ProfilePermissionGuard::new(&paths, restricted);
+    let other = hub
+        .post(
+            &owner,
+            &PostRequest {
+                to: Some("topic:coordination".parse().unwrap()),
+                body: "Another".to_string(),
+                ..PostRequest::default()
+            },
+            now(),
+        )
+        .unwrap();
+    assert!(hub
+        .make_thread_task(
+            &owner,
+            &readonly,
+            "readonly",
+            &other.thread.id,
+            Some("Mine"),
+            now()
+        )
+        .is_err());
+}
