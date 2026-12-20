@@ -132,8 +132,9 @@ fn merge_body_sections(first: &str, second: &str, preserve_second_leading_space:
 pub fn format_frontmatter_block(
     frontmatter: &YamlMapping,
 ) -> Result<String, TemplateInsertionError> {
-    let mut yaml = yaml_serde::to_string(&YamlValue::Mapping(frontmatter.clone()))
-        .map_err(TemplateInsertionError::YamlSerialize)?;
+    let mut yaml =
+        vulcan_core::frontmatter_yaml::to_string(&YamlValue::Mapping(frontmatter.clone()))
+            .map_err(TemplateInsertionError::YamlSerialize)?;
     if let Some(stripped) = yaml.strip_prefix("---\n") {
         yaml = stripped.to_string();
     }

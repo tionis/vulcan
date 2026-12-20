@@ -2573,7 +2573,8 @@ fn replace_key_lines(
     let yaml = &body[..end];
     let mut mapping = yaml_serde::Mapping::new();
     mapping.insert(yaml_serde::Value::String(key.to_string()), value.clone());
-    let mut replacement = yaml_serde::to_string(&yaml_serde::Value::Mapping(mapping)).ok()?;
+    let mut replacement =
+        crate::frontmatter_yaml::to_string(&yaml_serde::Value::Mapping(mapping)).ok()?;
     if !replacement.ends_with('\n') {
         replacement.push('\n');
     }

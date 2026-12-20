@@ -3158,7 +3158,7 @@ pub fn render_pull_properties(
     if properties.is_empty() {
         return Ok(None);
     }
-    let yaml = yaml_serde::to_string(properties).map_err(AppError::operation)?;
+    let yaml = vulcan_core::frontmatter_yaml::to_string(properties).map_err(AppError::operation)?;
     Ok(Some(format!(
         "---\n{}---\n",
         yaml.trim_start_matches("---\n")
@@ -5032,7 +5032,7 @@ mod tests {
         let note = temp.path().join("Logs/Session 1.md");
         assert_eq!(
             fs::read_to_string(&note).unwrap(),
-            "---\nkind: log\ntags:\n- audience/players\n---\nfirst draft\n"
+            "---\nkind: log\ntags:\n  - audience/players\n---\nfirst draft\n"
         );
 
         // The GM retags the note locally; a player then edits the page.

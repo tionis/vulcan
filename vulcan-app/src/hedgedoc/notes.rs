@@ -761,7 +761,7 @@ mod tests {
             client
                 .download(note_url.rsplit('/').next().unwrap())
                 .unwrap(),
-            format!("---\ntitle: Plan\ntags:\n- x\n---\nSee [Notes]({url}/notes) and Missing.\n")
+            format!("---\ntitle: Plan\ntags:\n  - x\n---\nSee [Notes]({url}/notes) and Missing.\n")
         );
 
         // The route's next run finds the pair in sync.

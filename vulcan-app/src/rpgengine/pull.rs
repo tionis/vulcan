@@ -1289,11 +1289,11 @@ mod tests {
         assert_eq!((report.created, report.conflicts), (3, 0));
         assert_eq!(
             read(&paths, "Review/People & places/Redmond Barrens.md"),
-            "---\nkind: article\ntags:\n- audience/players\n---\n\n## Gangs\n\nThe Ancients ride here.\n"
+            "---\nkind: article\ntags:\n  - audience/players\n---\n\n## Gangs\n\nThe Ancients ride here.\n"
         );
         assert_eq!(
             read(&paths, "Review/People & places/Redmond Barrens/Ancients.md"),
-            "---\nkind: article\ntags:\n- audience/players\n---\n\n\
+            "---\nkind: article\ntags:\n  - audience/players\n---\n\n\
              A gang of the [[Review/People & places/Redmond Barrens#Gangs|Barrens]].\n"
         );
         assert!(read(&paths, "Review/GMs only/Secret.md").contains("- audience/gm\n"));

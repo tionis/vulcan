@@ -780,6 +780,9 @@ Properties should be treated as soft-schema data with inconsistent types. A pure
 2. Canonical layer: parse into a normalized internal representation.
 3. Query layer: project high-value fields into relational side tables.
 
+### Writing frontmatter
+Obsidian re-serializes the whole frontmatter on every `processFrontMatter` call and link rewrite, with eemeli's `yaml` (`stringify(data, null, { nullStr: "", lineWidth: 0 })`): block lists and maps, plain scalars where they read back as the same string and double quotes otherwise, literal blocks for multiline text, no comments, key order kept. Vulcan writes YAML the same way (`vulcan-core/src/frontmatter_yaml.rs`), so the two tools produce byte-identical frontmatter for the same data instead of churning each other's diffs. Whole-frontmatter writes (property round trips, templates, task and connector notes, mdbase records) use it for the whole block; surgical property edits use it for the one key they replace and leave the rest, comments included, as it was. Golden tests hold raw Obsidian before/after samples, and a generated fixture pins the port against `yaml` itself. Move rewrites still edit link text in place, so the layout around them is kept.
+
 ### Recommended distinctions
 - missing vs null vs empty string vs empty list vs invalid
 - scalar vs multivalue

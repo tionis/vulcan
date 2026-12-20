@@ -1672,13 +1672,7 @@ fn find_frontmatter_block(source: &str) -> Option<FrontmatterBlock> {
 }
 
 fn format_frontmatter_block(frontmatter: &YamlValue) -> Result<String, RefactorError> {
-    let mut yaml = yaml_serde::to_string(frontmatter)?;
-    if let Some(stripped) = yaml.strip_prefix("---\n") {
-        yaml = stripped.to_string();
-    }
-    if !yaml.ends_with('\n') {
-        yaml.push('\n');
-    }
+    let yaml = crate::frontmatter_yaml::to_string_value(frontmatter)?;
     Ok(format!("---\n{yaml}---\n"))
 }
 
@@ -1779,45 +1773,11 @@ fn surgical_rename_key(yaml: &str, old_key: &str, new_key: &str) -> Option<Strin
     found.then_some(result)
 }
 
-/// Serialize a YAML value as a compact inline form suitable for `key: <result>`.
-/// Returns `None` for complex types (nested mappings) that need full serialization.
-fn format_scalar_yaml_value(value: &YamlValue) -> Option<String> {
-    match value {
-        YamlValue::Null => Some("null".to_string()),
-        YamlValue::Bool(b) => Some(b.to_string()),
-        YamlValue::Number(_) | YamlValue::String(_) => yaml_serde::to_string(value)
-            .ok()
-            .map(|s| s.trim_end().to_string()),
-        _ => None,
-    }
-}
-
-/// Format a key-value block for insertion into raw frontmatter YAML.
-/// Returns `None` for nested mapping values (caller should fall back to full round-trip).
+/// Format a key-value block for insertion into raw frontmatter YAML, laid out
+/// as Obsidian writes it. Returns `None` for values only the full round trip
+/// can represent.
 fn format_yaml_kv_block(key: &str, value: &YamlValue) -> Option<String> {
-    use std::fmt::Write as _;
-    match value {
-        YamlValue::Null | YamlValue::Bool(_) | YamlValue::Number(_) | YamlValue::String(_) => {
-            let v = format_scalar_yaml_value(value)?;
-            Some(format!("{key}: {v}\n"))
-        }
-        YamlValue::Sequence(seq) => {
-            if seq.is_empty() {
-                return Some(format!("{key}: []\n"));
-            }
-            let mut block = format!("{key}:\n");
-            for item in seq {
-                let item_str = format_scalar_yaml_value(item).or_else(|| {
-                    yaml_serde::to_string(item)
-                        .ok()
-                        .map(|s| s.trim_end().to_string())
-                })?;
-                writeln!(block, "- {item_str}").ok();
-            }
-            Some(block)
-        }
-        _ => None,
-    }
+    crate::frontmatter_yaml::format_top_level_entry(key, value)
 }
 
 /// Surgically set or remove a key in raw YAML frontmatter.
@@ -2042,7 +2002,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             patched,
-            "---\npriority: '1'\ntags:\n  - task\ndone: 2026-11-20\naliases:\n- A\n---\n\nBody\n"
+            "---\npriority: \"1\"\ntags:\n  - task\ndone: 2026-11-20\naliases:\n  - A\n---\n\nBody\n"
         );
         // CRLF frontmatter is left to the full round-trip, so endings stay uniform.
         let crlf = "---\r\ntags:\r\n  - task\r\n---\r\nBody\r\n";

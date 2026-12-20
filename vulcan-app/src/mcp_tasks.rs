@@ -714,7 +714,7 @@ mod tests {
         assert_eq!(created.path, "TaskNotes/Tasks/phoenix-check.md");
         let source = fs::read_to_string(temporary.path().join(&created.path)).unwrap();
         assert!(
-            source.contains("title: 'phoenix: still running?'"),
+            source.contains("title: \"phoenix: still running?\""),
             "{source}"
         );
         assert!(source.trim_end().ends_with("Check the unit."), "{source}");
@@ -761,8 +761,8 @@ mod tests {
         for expected in [
             "status: in-progress",
             "owner: agent",
-            "- '[[phoenix-check]]'",
-            "- '[[Server Package]]'",
+            "- \"[[phoenix-check]]\"",
+            "- \"[[Server Package]]\"",
             "review: 2026-12-31",
         ] {
             assert!(source.contains(expected), "{expected} in {source}");

@@ -1721,11 +1721,11 @@ fn apply_task_complete_updates_recurring_instance_lists() {
         .expect("updated recurring task")
         .replace("\r\n", "\n");
     assert!(rendered.contains(&format!(
-        "{}:\n- 2026-04-21",
+        "{}:\n  - 2026-04-21",
         config.tasknotes.field_mapping.complete_instances
     )));
     assert!(!rendered.contains(&format!(
-        "{}:\n- 2026-04-21",
+        "{}:\n  - 2026-04-21",
         config.tasknotes.field_mapping.skipped_instances
     )));
 }
@@ -3223,7 +3223,7 @@ fn build_task_show_report_reports_tasknote_details_and_metrics() {
             ),
             (
                 "effort",
-                yaml_serde::to_value(3.0_f64).expect("float yaml value"),
+                yaml_serde::to_value(3.5_f64).expect("float yaml value"),
             ),
         ],
         "Write the docs body.\n",
@@ -3249,7 +3249,7 @@ fn build_task_show_report_reports_tasknote_details_and_metrics() {
     assert_eq!(report.active_time_minutes, 0);
     assert_eq!(report.estimate_remaining_minutes, Some(30));
     assert_eq!(report.efficiency_ratio, Some(67));
-    assert_eq!(report.custom_fields["effort"], serde_json::json!(3.0));
+    assert_eq!(report.custom_fields["effort"], serde_json::json!(3.5));
     assert_eq!(report.frontmatter["title"], "Write docs");
     assert_eq!(report.body, "Write the docs body.\n");
 }
@@ -4825,7 +4825,7 @@ fn task_add_writes_blockers_and_custom_fields_in_the_new_note() {
     let source = fs::read_to_string(temp_dir.path().join(&report.path)).unwrap();
     assert!(source.contains("status: in-progress"), "{source}");
     assert!(source.contains("owner: agent"), "{source}");
-    assert!(source.contains("- '[[phoenix-check]]'"), "{source}");
+    assert!(source.contains("- \"[[phoenix-check]]\""), "{source}");
     assert!(source.contains("review: 2026-12-31"), "{source}");
 
     let refused = apply_task_add(
@@ -5010,7 +5010,7 @@ fn task_add_takes_a_file_name_and_a_body() {
     assert_eq!(report.title, "phoenix: still running?");
     let source = fs::read_to_string(temp_dir.path().join(&report.path)).unwrap();
     assert!(
-        source.contains("title: 'phoenix: still running?'"),
+        source.contains("title: \"phoenix: still running?\""),
         "{source}"
     );
     assert!(

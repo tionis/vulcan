@@ -305,7 +305,7 @@ pub(super) fn render_note(
         "tags".into(),
         yaml_serde::Value::Sequence(vec![audience_tag(readers).into()]),
     );
-    let yaml = yaml_serde::to_string(&frontmatter).unwrap_or_default();
+    let yaml = vulcan_core::frontmatter_yaml::to_string(&frontmatter).unwrap_or_default();
     let mut note = format!("---\n{yaml}---\n");
     if !body.is_empty() {
         note.push('\n');
@@ -395,10 +395,10 @@ mod tests {
         let note = render_note("A/B", "A_B", "recap", "all", "Body.\n");
         assert_eq!(
             note,
-            "---\ntitle: A/B\nkind: recap\ntags:\n- audience/players\n---\n\nBody.\n"
+            "---\ntitle: A/B\nkind: recap\ntags:\n  - audience/players\n---\n\nBody.\n"
         );
         let gm = render_note("Secret", "Secret", "article", "restricted", "");
-        assert_eq!(gm, "---\nkind: article\ntags:\n- audience/gm\n---\n");
+        assert_eq!(gm, "---\nkind: article\ntags:\n  - audience/gm\n---\n");
         assert_eq!(audience_tag("some"), "audience/gm");
     }
 }

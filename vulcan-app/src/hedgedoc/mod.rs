@@ -3170,7 +3170,7 @@ mod tests {
         assert_eq!(kinds(&report), [Kind::Merge], "{:?}", report.actions);
         assert_eq!(
             api.text("plan"),
-            "---\ntitle: Plan\ntags:\n- a\n- b\ntype: slide\n---\nText\n"
+            "---\ntitle: Plan\ntags:\n  - a\n  - b\ntype: slide\n---\nText\n"
         );
         assert_eq!(
             metadata::vault_tags(&read(&paths, "Shared/Plan.md")),
@@ -3194,7 +3194,7 @@ mod tests {
         assert!(file.ends_with("---\nText, edited\n"), "{file}");
         assert_eq!(
             api.text("plan"),
-            "---\ntitle: Plan\ntags:\n- b\ntype: slide\n---\nText, edited\n",
+            "---\ntitle: Plan\ntags:\n  - b\ntype: slide\n---\nText, edited\n",
             "the title follows the note's name"
         );
 
@@ -3208,7 +3208,7 @@ mod tests {
         assert_eq!(kinds(&report), [Kind::Push], "{:?}", report.actions);
         assert_eq!(
             api.text("plan"),
-            "---\ntitle: Plan\ntags:\n- b\ntype: slide\n---\nText, edited again\n"
+            "---\ntitle: Plan\ntags:\n  - b\ntype: slide\n---\nText, edited again\n"
         );
         let again = managed_run(&paths, &api, mirror, &plan, false);
         assert_eq!(kinds(&again), [Kind::Unchanged], "{:?}", again.actions);
@@ -3299,7 +3299,7 @@ mod tests {
         let created = api.created.borrow()[0].0.clone();
         assert_eq!(
             api.text(&created),
-            "---\ntitle: Draft\ntags:\n- share\n---\nDraft\n"
+            "---\ntitle: Draft\ntags:\n  - share\n---\nDraft\n"
         );
         assert_eq!(
             api.text("talk"),

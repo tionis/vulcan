@@ -10339,7 +10339,7 @@ globalThis._error = undefined;
                     "note frontmatter must be a JSON object".to_string(),
                 ));
             }
-            let yaml_source = yaml_serde::to_string(frontmatter)
+            let yaml_source = crate::frontmatter_yaml::to_string(frontmatter)
                 .map_err(|error| DataviewJsError::Message(error.to_string()))?;
             let yaml = strip_yaml_doc_marker(&yaml_source);
             rendered.push_str("---\n");

@@ -338,7 +338,7 @@ fn render_draft(source: &str, frontmatter: &Value) -> Result<String, yaml_serde:
     } else {
         "\n"
     };
-    let yaml = yaml_serde::to_string(frontmatter)?;
+    let yaml = crate::frontmatter_yaml::to_string(frontmatter)?;
     let yaml = yaml
         .strip_prefix("---\n")
         .unwrap_or(&yaml)

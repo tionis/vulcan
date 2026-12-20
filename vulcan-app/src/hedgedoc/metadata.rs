@@ -166,7 +166,8 @@ pub(super) fn render(
     if map.is_empty() {
         return String::new();
     }
-    let yaml = yaml_serde::to_string(&YamlValue::Mapping(map)).unwrap_or_default();
+    let yaml =
+        vulcan_core::frontmatter_yaml::to_string(&YamlValue::Mapping(map)).unwrap_or_default();
     format!("---\n{yaml}---\n")
 }
 
@@ -224,7 +225,7 @@ mod tests {
         let block = render(Some("Plan: one"), &tags(&["a", "b"]), &keys);
         assert_eq!(
             block,
-            "---\ntitle: 'Plan: one'\ntags:\n- a\n- b\ntype: slide\n---\n"
+            "---\ntitle: \"Plan: one\"\ntags:\n  - a\n  - b\ntype: slide\n---\n"
         );
         let text = format!("{block}text");
         let (parsed, rest) = split(&text).unwrap();

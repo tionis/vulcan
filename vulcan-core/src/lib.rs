@@ -78,6 +78,7 @@ mod file_metadata;
 pub mod file_stamp;
 pub mod fingerprint;
 pub mod folder_notes;
+pub mod frontmatter_yaml;
 pub mod git;
 pub mod graph;
 mod graph_confidence;

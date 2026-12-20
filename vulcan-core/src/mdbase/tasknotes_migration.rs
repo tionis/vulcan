@@ -169,7 +169,7 @@ pub fn migrate_tasknotes_v02_type(
     );
     migrated.insert("x-tasknotes".to_string(), Value::Object(tasknotes));
 
-    let yaml = yaml_serde::to_string(&Value::Object(migrated))
+    let yaml = crate::frontmatter_yaml::to_string(&Value::Object(migrated))
         .map_err(MdbaseTaskNotesMigrationError::Serialize)?;
     let body = body.replace("mdbase-spec) v0.2.0", "mdbase-spec) v0.3.0");
     Ok(Some(MdbaseTaskNotesTypeMigration {
@@ -393,7 +393,7 @@ fn repair_migrated_tasknotes_dates(
     if !changed {
         return Ok(None);
     }
-    let yaml = yaml_serde::to_string(&Value::Object(repaired))
+    let yaml = crate::frontmatter_yaml::to_string(&Value::Object(repaired))
         .map_err(MdbaseTaskNotesMigrationError::Serialize)?;
     Ok(Some(MdbaseTaskNotesTypeMigration {
         source_version: "0.3".to_string(),

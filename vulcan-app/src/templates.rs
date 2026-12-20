@@ -3671,7 +3671,7 @@ fn js_call_response(
             yaml_to_json(&value)
         }
         "obsidian.stringifyYaml" => JsonValue::String(
-            yaml_serde::to_string(args.first().unwrap_or(&JsonValue::Null))
+            vulcan_core::frontmatter_yaml::to_string(args.first().unwrap_or(&JsonValue::Null))
                 .map_err(|error| error.to_string())?,
         ),
         name if name.starts_with("app.") => js_app_call(&mut state, name, args)?,
@@ -4864,7 +4864,7 @@ fn extract_include_subpath(
 
 /// `body` under a frontmatter block holding `mapping`.
 fn with_frontmatter(mapping: &YamlMapping, body: &str) -> Result<String, String> {
-    let yaml = yaml_serde::to_string(&YamlValue::Mapping(mapping.clone()))
+    let yaml = vulcan_core::frontmatter_yaml::to_string(&YamlValue::Mapping(mapping.clone()))
         .map_err(|error| error.to_string())?;
     let yaml = yaml.strip_prefix("---\n").unwrap_or(&yaml);
     Ok(format!(

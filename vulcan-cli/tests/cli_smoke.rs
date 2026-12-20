@@ -16465,7 +16465,7 @@ fn tasks_add_names_the_file_and_reads_the_body_from_stdin_in_one_commit() {
     assert!(path.ends_with("/phoenix-check.md"), "{json}");
     let source = fs::read_to_string(vault_root.join(path)).expect("task should exist");
     assert!(
-        source.contains("title: 'phoenix: still running?'"),
+        source.contains("title: \"phoenix: still running?\""),
         "{source}"
     );
     assert!(source.ends_with("---\n\nCheck the unit.\n"), "{source}");
@@ -16543,7 +16543,7 @@ fn tasks_set_writes_several_fields_in_one_commit() {
     let source = fs::read_to_string(vault_root.join("TaskNotes/Tasks/Write Docs.md"))
         .expect("task should read");
     assert!(source.contains("owner: agent"), "{source}");
-    assert!(source.contains("- '[[Server Package]]'"), "{source}");
+    assert!(source.contains("- \"[[Server Package]]\""), "{source}");
     assert!(source.contains("due: 2026-04-12"), "{source}");
 
     Command::cargo_bin("vulcan")
@@ -36573,7 +36573,7 @@ fn mcp_daily_tasks_and_query_tools_support_wiki_workflows() {
     let task_source =
         fs::read_to_string(vault_root.join("TaskNotes/Tasks/Write Docs.md")).expect("task note");
     assert!(task_source.contains("owner: agent"), "{task_source}");
-    assert!(task_source.contains("- '[[Docs]]'"), "{task_source}");
+    assert!(task_source.contains("- \"[[Docs]]\""), "{task_source}");
 
     let daily = session.send(serde_json::json!({
         "jsonrpc": "2.0",
