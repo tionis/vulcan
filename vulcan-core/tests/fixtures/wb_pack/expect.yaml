@@ -1,0 +1,13 @@
+# Each note in bad/ and the diagnostic code Vulcan's mdbase validation must report for it.
+# Every note in ok/ must validate without diagnostics.
+bad/bad-status.md: schema_enum
+bad/claim-no-by.md: schema_required
+bad/era-and-from.md: schema_not
+bad/exact-with-min.md: schema_false_schema
+bad/link-missing.md: link_not_found
+bad/no-kind.md: schema_required
+bad/open-from.md: schema_not
+bad/path-link.md: schema_pattern
+bad/two-temporal.md: schema_any_of
+bad/typo-form.md: schema_unevaluated_properties
+bad/x-without-y.md: schema_required

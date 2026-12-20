@@ -20,6 +20,7 @@
 // differently in edge cases and would break bit-for-bit agreement.
 #![allow(clippy::manual_midpoint)]
 
+pub mod check;
 pub mod correlate;
 pub mod distance;
 mod js;

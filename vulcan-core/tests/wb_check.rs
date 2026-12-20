@@ -1,0 +1,255 @@
+//! The worldbuilding rule layer over the spec repository's type pack and test
+//! notes (see `tests/fixtures/wb_pack/SOURCE.md`).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
+use vulcan_core::mdbase::{load_mdbase_collection, load_mdbase_records, load_mdbase_type_registry};
+use vulcan_core::worldbuilding::check::{check, WbCheckInput, WbDiagnostic, WbPack, WbSeverity};
+
+const MDBASE_YAML: &str =
+    "spec_version: \"0.3.0\"\nsettings:\n  types_folder: _types\n  explicit_type_keys: [type]\n  validation: error\n";
+
+fn fixture() -> &'static Path {
+    Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/wb_pack"
+    ))
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).expect("create dir");
+    for entry in fs::read_dir(from).expect("read dir") {
+        let entry = entry.expect("entry");
+        let target = to.join(entry.file_name());
+        if entry.file_type().expect("file type").is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).expect("copy");
+        }
+    }
+}
+
+fn files(root: &Path, at: &str, out: &mut Vec<String>) {
+    for entry in fs::read_dir(root.join(at)).expect("read dir") {
+        let entry = entry.expect("entry");
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let relative = if at.is_empty() {
+            name.clone()
+        } else {
+            format!("{at}/{name}")
+        };
+        if entry.file_type().expect("file type").is_dir() {
+            if !name.starts_with('_') {
+                files(root, &relative, out);
+            }
+        } else if at.is_empty() && name == "mdbase.yaml" {
+        } else {
+            out.push(relative);
+        }
+    }
+}
+
+/// A vault with the pack and the given note folders; the diagnostics of a
+/// full check.
+fn run(folders: &[&str], extra: &[(&str, &str)]) -> Vec<WbDiagnostic> {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    for folder in ["_types", "_schema", "_worldbuilding"] {
+        copy_tree(&fixture().join(folder), &root.join(folder));
+    }
+    for folder in folders {
+        copy_tree(&fixture().join("notes").join(folder), &root.join(folder));
+    }
+    for (path, content) in extra {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().expect("parent")).expect("create dir");
+        fs::write(path, content).expect("write");
+    }
+    fs::write(root.join("mdbase.yaml"), MDBASE_YAML).expect("write mdbase.yaml");
+    let collection = load_mdbase_collection(root)
+        .expect("collection")
+        .expect("mdbase.yaml");
+    let types = load_mdbase_type_registry(&collection).expect("types");
+    let records = load_mdbase_records(&collection, &types, false).expect("records");
+    let pack = WbPack::load(root).expect("pack");
+    let mut listing = Vec::new();
+    files(root, "", &mut listing);
+    check(&WbCheckInput {
+        types: &types,
+        records: &records,
+        pack: &pack,
+        root,
+        files: &listing,
+    })
+}
+
+fn show(diagnostics: &[WbDiagnostic]) -> String {
+    diagnostics
+        .iter()
+        .map(|d| {
+            format!(
+                "{:?} {} {} @{} {}",
+                d.severity, d.code, d.path, d.at, d.message
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `(severity, code, path, at)` of each diagnostic.
+fn keys(diagnostics: &[WbDiagnostic]) -> BTreeSet<(WbSeverity, String, String, String)> {
+    diagnostics
+        .iter()
+        .map(|d| (d.severity, d.code.clone(), d.path.clone(), d.at.clone()))
+        .collect()
+}
+
+fn key(
+    severity: WbSeverity,
+    code: &str,
+    path: &str,
+    at: &str,
+) -> (WbSeverity, String, String, String) {
+    (severity, code.to_string(), path.to_string(), at.to_string())
+}
+
+#[test]
+fn the_chronicles_pilot_is_clean() {
+    let diagnostics = run(&["pilot"], &[]);
+    assert!(diagnostics.is_empty(), "{}", show(&diagnostics));
+}
+
+#[test]
+fn bad_pack_notes_report_their_shape_codes() {
+    let diagnostics = run(&["ok", "bad"], &[]);
+    let expect: BTreeMap<String, String> = yaml_serde::from_str(
+        &fs::read_to_string(fixture().join("expect.yaml")).expect("expect.yaml"),
+    )
+    .expect("expect.yaml parses");
+    for (path, code) in &expect {
+        assert!(
+            diagnostics
+                .iter()
+                .any(|d| &d.path == path && &d.code == code),
+            "{path} does not report {code}:\n{}",
+            show(&diagnostics)
+        );
+    }
+    // The ok/ notes are shape-clean; the rule layer still finds that they
+    // carry no `schema`, and that the player note references GM notes.
+    for diagnostic in diagnostics.iter().filter(|d| d.path.starts_with("ok/")) {
+        assert!(
+            diagnostic.code == "pack.schemaMissing"
+                || (diagnostic.code == "audience.linkRule"
+                    && diagnostic.path == "ok/Baalthasar.md"),
+            "unexpected: {}",
+            show(std::slice::from_ref(diagnostic))
+        );
+    }
+}
+
+fn npc(body: &str) -> String {
+    format!("---\ntype: npc\nschema: 1\ncanon: table\nuniverse: Chronicles\n{body}---\n")
+}
+
+fn sl(body: &str) -> String {
+    format!("---\ntype: npc-sl\nschema: 1\n{body}---\n")
+}
+
+#[test]
+fn each_rule_reports_its_code() {
+    use WbSeverity::{Error, Warning};
+    let notes = [
+        ("x/Nulls.md", npc("stage:\naliases:\n  - a\n  - null\n")),
+        ("x/Newer.md", npc("status: dead\n").replace("schema: 1", "schema: 2")),
+        (
+            "x/Draft.md",
+            "---\ntype: npc\nschema: 1\ncanon: idea\nstates:\n  - status: missing\n    gm_disposition: hostile\n---\n".to_string(),
+        ),
+        ("x/NoCanon.md", npc("").replace("canon: table\n", "")),
+        ("x/Unknown.md", npc("colour: red\n")),
+        ("x/Twin.md", npc("id: 019b3c00-0000-7000-8000-000000000029\n")),
+        ("x/Keys.md", npc("names:\n  - name: A\n    kind: name\n    key: k1\n  - name: B\n    kind: name\n    key: k1\n")),
+        ("x/Player.md", npc("tags:\n  - audience/players\nworld: \"[[Yggdrasil]]\"\nplot_hooks:\n  - x\n")),
+        ("x/Secret.md", sl("canon: idea\ntags:\n  - audience/players\nabout: \"[[Baalthasar]]\"\n")),
+        ("x/Orphan.md", sl("canon: table\n")),
+        ("x/Wrong.md", sl("canon: table\nabout: \"[[Thaumatek]]\"\n")),
+        ("x/Elsewhere.md", sl("canon: table\nuniverse: Other\nabout: \"[[Baalthasar]]\"\n")),
+        ("x/Hralf.md", npc("names:\n  - name: Hralf\n    kind: name\n    cites: \"[[Hralf (SL)]]\"\n    key: n1\n")),
+        ("x/Hralf (SL).md", sl("canon: table\nabout: \"[[Hralf]]\"\n")),
+        ("x/Swap.md", npc("names:\n  - name: C\n    kind: name\n    replaces: b1\n    key: s1\n")),
+        (
+            "x/Overlay.md",
+            sl("canon: table\nabout: \"[[Baalthasar]]\"\nnames:\n  - name: D\n    kind: name\n    replaces: b1\n    key: o1\n  - name: E\n    kind: name\n    replaces: zz\n    key: o2\n"),
+        ),
+        ("x/Kinds.md", npc("relations:\n  - kind: befriends\n    target: \"[[Askia]]\"\n    key: r1\n  - kind: child_of\n    target: \"[[Askia]]\"\n    key: r2\n")),
+        ("x/Picture.md", npc("portrait: \"[[Bild.png]]\"\nproper_timeline: \"[[Bild.png]]\"\n")),
+        ("x/Ref.md", npc("species: \"[[Doppel]]\"\n")),
+        ("x/Doppel.md", String::new()),
+        ("y/Doppel.md", String::new()),
+        ("x/Bild.png", String::new()),
+        ("x/Askia.png", String::new()),
+    ];
+    let extra: Vec<(&str, &str)> = notes
+        .iter()
+        .map(|(path, content)| (*path, content.as_str()))
+        .collect();
+    let found = keys(&run(&["pilot"], &extra));
+    let expected: BTreeSet<_> = [
+        key(Error, "shape.nullInList", "x/Nulls.md", "aliases[1]"),
+        key(Warning, "pack.newer", "x/Newer.md", "schema"),
+        key(Warning, "key.required", "x/Draft.md", "universe"),
+        key(Warning, "schema_any_of", "x/Draft.md", "states[0]"),
+        key(Error, "key.required", "x/NoCanon.md", "canon"),
+        key(Warning, "key.unknown", "x/Unknown.md", "colour"),
+        key(Error, "id.duplicate", "x/Twin.md", "id"),
+        key(Error, "id.duplicate", "pilot/Baalthasar.md", "id"),
+        key(Error, "item.duplicateKey", "x/Keys.md", "names[1].key"),
+        key(Error, "audience.gmOnlyKey", "x/Player.md", "plot_hooks"),
+        key(Error, "audience.playersOnSl", "x/Secret.md", "tags"),
+        key(Error, "audience.playersOnIdea", "x/Secret.md", "tags"),
+        key(Error, "overlay.aboutMissing", "x/Orphan.md", "about"),
+        key(Error, "overlay.aboutType", "x/Wrong.md", "about"),
+        key(
+            Error,
+            "overlay.universeMismatch",
+            "x/Elsewhere.md",
+            "universe",
+        ),
+        key(Error, "overlay.direction", "x/Hralf.md", "names[0].cites"),
+        key(Error, "overlay.notSl", "x/Swap.md", "names[0].replaces"),
+        key(
+            Error,
+            "overlay.unknownKey",
+            "x/Overlay.md",
+            "names[1].replaces",
+        ),
+        key(
+            Error,
+            "relation.unknownKind",
+            "x/Kinds.md",
+            "relations[0].kind",
+        ),
+        key(
+            Error,
+            "link.targetType",
+            "x/Kinds.md",
+            "relations[1].target",
+        ),
+        key(Error, "link.targetType", "x/Picture.md", "proper_timeline"),
+        key(Error, "name.duplicate", "pilot/Askia.md", ""),
+        key(Error, "name.duplicate", "x/Ref.md", "species"),
+    ]
+    .into_iter()
+    .collect();
+    let missing: Vec<_> = expected.difference(&found).collect();
+    let extra: Vec<_> = found
+        .difference(&expected)
+        .filter(|(_, code, _, _)| !code.starts_with("schema_") && !code.starts_with("link_"))
+        .collect();
+    assert!(
+        missing.is_empty() && extra.is_empty(),
+        "missing {missing:#?}\nextra {extra:#?}"
+    );
+}
