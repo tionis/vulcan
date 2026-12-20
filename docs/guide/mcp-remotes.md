@@ -140,8 +140,16 @@ Hub operators can also rename and revoke connections in the web app's hub (`<end
 Connections). Revocation also retires sessions and closes their SSE streams. Access tokens are
 short-lived; refresh tokens rotate. Requests and refreshes revalidate the approved
 snapshot against current policy. A connection used or refreshed under narrower
-permissions stays narrowed even if the profile is later widened: expansion needs
-fresh consent. `remote remove` revokes connections by default; retained grants
+permissions stays narrowed even if the profile is later widened, and a profile that
+grows past what a connection's consent approved stops that connection ("current
+permission policy is not a safe attenuation of the approved grant"): expansion needs
+fresh consent. Consent can come from the device's operator instead of a new sign-in or
+token: `vulcan mcp connections reapprove <id>` (or `--all` for every voided service
+token) lists what each profile now allows beyond its approval and, after `[y/N]` in a
+terminal or with `--yes`, approves the profile as it is now. Review the list first:
+whoever edited the vault's config, an agent included, may have made the change. It
+never passes the remote's ceiling and never revives a revoked or expired connection;
+OAuth connections are re-approved only one at a time, by ID. `remote remove` revokes connections by default; retained grants
 with `--preserve-grants` remain unusable without their original instance.
 Expired and revoked approvals stay listed for 30 days and are then dropped,
 together with their refresh-token families, the next time a client connects.

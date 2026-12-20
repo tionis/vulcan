@@ -7368,6 +7368,33 @@ pub enum McpConnectionsCommand {
         #[arg(long, help = "Validate and report without changing anything")]
         dry_run: bool,
     },
+    #[command(
+        about = "Re-approve connections whose permission profile grew past their approval",
+        long_about = "A connection's consent approved its permission profile as it was then. When the profile later allows more (an edit to the vault's config), the connection is refused (\"current permission policy is not a safe attenuation of the approved grant\") until it is approved again, so a widened profile never reaches existing connections silently. This command is that approval, made by the device's operator: it lists, for each connection, what its profile now allows beyond its approval, and on confirmation approves the profile as it is now, so the connection works again without a new token. Review the changes first: whoever could edit the vault's config, an agent included, could have widened the profile. It never passes the remote's ceiling and never revives a revoked or expired connection. `--all` takes every voided service token; an OAuth connection (an app approved on the consent page) is re-approved only by its ID. In a terminal it asks before approving; elsewhere review with --dry-run, then pass --yes.",
+        after_help = "Examples:\n  vulcan mcp connections reapprove --all --dry-run\n  vulcan mcp connections reapprove --all --yes\n  vulcan mcp connections reapprove 01KXAMPLE0000000000000000 --yes --output json"
+    )]
+    Reapprove {
+        #[arg(
+            required_unless_present = "all",
+            conflicts_with = "all",
+            help = "Stable connection grant ID (or `grant:<id>`)"
+        )]
+        id: Option<String>,
+        #[arg(
+            long,
+            help = "Every voided service token; OAuth connections only by ID"
+        )]
+        all: bool,
+        #[arg(long, requires = "all", help = "With --all, one named remote only")]
+        remote: Option<String>,
+        #[arg(
+            long,
+            help = "Approve without asking; required when not run in a terminal"
+        )]
+        yes: bool,
+        #[arg(long, help = "Show what would be approved without approving it")]
+        dry_run: bool,
+    },
     #[command(about = "Make a rebound connection its own principal in the agent hub again")]
     Unbind {
         #[arg(help = "Stable connection grant ID")]

@@ -26146,6 +26146,78 @@
                 "subcommands": []
               },
               {
+                "about": "Re-approve connections whose permission profile grew past their approval",
+                "after_help": "Examples:\n  vulcan mcp connections reapprove --all --dry-run\n  vulcan mcp connections reapprove --all --yes\n  vulcan mcp connections reapprove 01KXAMPLE0000000000000000 --yes --output json",
+                "name": "reapprove",
+                "options": [
+                  {
+                    "help": "Stable connection grant ID (or `grant:<id>`)",
+                    "id": "id",
+                    "long": null,
+                    "possible_values": [],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "ID"
+                    ]
+                  },
+                  {
+                    "help": "Every voided service token; OAuth connections only by ID",
+                    "id": "all",
+                    "long": "all",
+                    "possible_values": [
+                      "true",
+                      "false"
+                    ],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "ALL"
+                    ]
+                  },
+                  {
+                    "help": "With --all, one named remote only",
+                    "id": "remote",
+                    "long": "remote",
+                    "possible_values": [],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "REMOTE"
+                    ]
+                  },
+                  {
+                    "help": "Approve without asking; required when not run in a terminal",
+                    "id": "yes",
+                    "long": "yes",
+                    "possible_values": [
+                      "true",
+                      "false"
+                    ],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "YES"
+                    ]
+                  },
+                  {
+                    "help": "Show what would be approved without approving it",
+                    "id": "dry_run",
+                    "long": "dry-run",
+                    "possible_values": [
+                      "true",
+                      "false"
+                    ],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "DRY_RUN"
+                    ]
+                  }
+                ],
+                "subcommands": []
+              },
+              {
                 "about": "Make a rebound connection its own principal in the agent hub again",
                 "name": "unbind",
                 "options": [

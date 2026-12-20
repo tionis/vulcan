@@ -9387,6 +9387,211 @@ fn named_mcp_credential_migration_is_explicit_locked_and_secret_free() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // one widening, previewed, refused, approved
+fn reapprove_restores_connections_a_widened_profile_voided() {
+    let temporary = TempDir::new().expect("temporary directory");
+    let config_home = temporary.path().join("config");
+    let state_home = temporary.path().join("state");
+    let vault = temporary.path().join("personal");
+    fs::create_dir_all(vault.join(".vulcan")).expect("vault directory");
+    let profile = |write: &str| {
+        fs::write(
+            vault.join(".vulcan/config.toml"),
+            format!("[permissions.profiles.agent]\nread = \"all\"\nwrite = \"{write}\"\n"),
+        )
+        .expect("vault config");
+    };
+    profile("none");
+    let binary = assert_cmd::cargo::cargo_bin("vulcan");
+    let run = |arguments: &[&str]| {
+        ProcessCommand::new(&binary)
+            .env("XDG_CONFIG_HOME", &config_home)
+            .env("XDG_STATE_HOME", &state_home)
+            .args(arguments)
+            .output()
+            .expect("Vulcan command should run")
+    };
+    let root = vault.to_str().expect("vault path");
+    assert!(run(&["vault", "add", "personal", root]).status.success());
+    profile("none");
+    // The ceiling is the device's own profile.
+    fs::write(
+        vault.join(".vulcan/config.local.toml"),
+        "[permissions.profiles.ceiling]\nread = \"all\"\nwrite = \"all\"\n",
+    )
+    .expect("device ceiling");
+    assert!(run(&[
+        "--root",
+        root,
+        "mcp",
+        "remote",
+        "init",
+        "personal",
+        "--public-url",
+        "https://mcp.example.test/personal",
+        "--identity",
+        "https://identity.example.test/alice",
+        "--ceiling-profile",
+        "ceiling",
+        "--default-profile",
+        "agent",
+    ])
+    .status
+    .success());
+    let created = successful_process_json(&run(&[
+        "--output",
+        "json",
+        "mcp",
+        "connections",
+        "create-token",
+        "sprites",
+        "--profile",
+        "agent",
+        "--expires",
+        "30d",
+    ]));
+    let token = created["connection"]["id"].as_str().unwrap().to_string();
+    // An OAuth connection on the same profile, as consent records one.
+    let store = vulcan_daemon::mcp_state::McpAuthorizationStore::at(state_home.join("vulcan"));
+    let remote = vulcan_daemon::mcp_remote::McpRemoteId::parse("personal").unwrap();
+    let token_report = store.show_grant(token.parse().unwrap()).unwrap();
+    let now = jiff::Timestamp::now().as_second().unsigned_abs();
+    let oauth = store
+        .create_grant(
+            vulcan_daemon::mcp_state::CreateConnectionGrant {
+                name: Some("claude.ai".into()),
+                remote_id: remote,
+                remote_instance_id: token_report.remote_instance_id,
+                client_id: "https://client.example.test/app.json".into(),
+                subject: "https://identity.example.test/alice".into(),
+                wiki_id: token_report.wiki_id.clone(),
+                permission_profile: "agent".into(),
+                approved_permissions: token_report.approved_permissions.clone(),
+                scopes: vec!["mcp:tools".into()],
+                audience: token_report.audience.clone(),
+                created_at: now,
+                expires_at: now + 3600,
+            },
+            false,
+        )
+        .unwrap()
+        .id
+        .to_string();
+    let approved = |id: &str| {
+        successful_process_json(&run(&[
+            "--output",
+            "json",
+            "mcp",
+            "connections",
+            "show",
+            id,
+        ]))["approved_permissions"]
+            .clone()
+    };
+    let narrow = approved(&token);
+    // Nothing is voided yet.
+    let idle = successful_process_json(&run(&[
+        "--output",
+        "json",
+        "mcp",
+        "connections",
+        "reapprove",
+        "--all",
+        "--dry-run",
+    ]));
+    assert_eq!(idle["reapproved"], serde_json::json!([]), "{idle}");
+
+    // Widening the profile voids both; a dry run shows what re-approving
+    // adds and changes nothing. OAuth connections are left to their ID.
+    profile("all");
+    let preview = run(&["mcp", "connections", "reapprove", "--all", "--dry-run"]);
+    let text = String::from_utf8_lossy(&preview.stdout);
+    assert!(preview.status.success(), "{preview:?}");
+    assert!(
+        text.contains("sprites (service token, profile `agent`"),
+        "{text}"
+    );
+    assert!(text.contains("  write.allow: [] -> [\"all\"]"), "{text}");
+    assert!(text.contains("an OAuth connection"), "{text}");
+    let preview = successful_process_json(&run(&[
+        "--output",
+        "json",
+        "mcp",
+        "connections",
+        "reapprove",
+        "--all",
+        "--dry-run",
+    ]));
+    assert_eq!(preview["dry_run"], true);
+    assert_eq!(preview["reapproved"][0]["connection"]["id"], token);
+    assert_eq!(preview["reapproved"][0]["voided"], true);
+    assert!(preview["reapproved"][0]["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|change| change["path"].as_str().unwrap().starts_with("write")));
+    assert_eq!(preview["skipped"][0]["id"], oauth);
+    assert_eq!(approved(&token), narrow);
+
+    // Without a terminal it needs --yes.
+    let refused = run(&["mcp", "connections", "reapprove", "--all"]);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("--yes"));
+    assert_eq!(approved(&token), narrow);
+
+    let done = successful_process_json(&run(&[
+        "--output",
+        "json",
+        "mcp",
+        "connections",
+        "reapprove",
+        "--all",
+        "--yes",
+    ]));
+    assert_eq!(done["reapproved"][0]["connection"]["id"], token);
+    assert_ne!(approved(&token), narrow);
+    assert_eq!(approved(&oauth), narrow);
+    let again = successful_process_json(&run(&[
+        "--output",
+        "json",
+        "mcp",
+        "connections",
+        "reapprove",
+        "--all",
+        "--yes",
+    ]));
+    assert_eq!(again["reapproved"], serde_json::json!([]));
+
+    // The OAuth connection by its ID.
+    assert!(run(&["mcp", "connections", "reapprove", &oauth, "--yes"])
+        .status
+        .success());
+    assert_ne!(approved(&oauth), narrow);
+    let settled = successful_process_json(&run(&[
+        "--output",
+        "json",
+        "mcp",
+        "connections",
+        "reapprove",
+        "--all",
+        "--dry-run",
+    ]));
+    assert_eq!(settled["skipped"], serde_json::json!([]), "{settled}");
+
+    // A revoked connection is never revived.
+    assert!(run(&["mcp", "connections", "revoke", &token])
+        .status
+        .success());
+    assert!(!run(&["mcp", "connections", "reapprove", &token, "--yes"])
+        .status
+        .success());
+    // --all and an ID exclude each other.
+    assert!(!run(&["mcp", "connections", "reapprove", &oauth, "--all"])
+        .status
+        .success());
+}
+
+#[test]
 fn service_tokens_are_created_once_and_managed_as_connections() {
     let temporary = TempDir::new().expect("temporary directory");
     let config_home = temporary.path().join("config");

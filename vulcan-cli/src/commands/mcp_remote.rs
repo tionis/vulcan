@@ -15,7 +15,7 @@ use vulcan_daemon::mcp_remote::{
     UpdateMcpRemoteRequest,
 };
 use vulcan_daemon::mcp_remote_runtime::{
-    NamedMcpRuntime, NamedMcpVaultRuntime, NamedServiceTokenCreation,
+    GrantReapproval, NamedMcpRuntime, NamedMcpVaultRuntime, NamedServiceTokenCreation,
 };
 use vulcan_daemon::mcp_state::{
     ConnectionGrantReport, ConnectionKind, McpAuthorizationStore, ServiceTokenSecret,
@@ -452,6 +452,38 @@ fn revoke_connection(
     }
 }
 
+fn list_connections(
+    cli: &Cli,
+    store: &McpAuthorizationStore,
+    remote: Option<&String>,
+) -> Result<(), CliError> {
+    let remote = remote
+        .map(McpRemoteId::parse)
+        .transpose()
+        .map_err(CliError::operation)?;
+    let reports = store
+        .list_grants(remote.as_ref())
+        .map_err(CliError::operation)?;
+    if cli.output == OutputFormat::Json {
+        return print_json(&reports);
+    }
+    if reports.is_empty() {
+        println!("No approved MCP connections.");
+    }
+    let now = unix_timestamp()?;
+    for report in reports {
+        println!(
+            "{}\t{}\t{}\t{}\t{}",
+            report.id,
+            report.remote_id,
+            report.subject,
+            report.permission_profile,
+            connection_state(&report, now)
+        );
+    }
+    Ok(())
+}
+
 fn handle_connections(
     cli: &Cli,
     context: &DaemonProcessContext,
@@ -459,34 +491,7 @@ fn handle_connections(
 ) -> Result<(), CliError> {
     let store = McpAuthorizationStore::at(&context.state_root);
     match command {
-        McpConnectionsCommand::List { remote } => {
-            let remote = remote
-                .as_ref()
-                .map(McpRemoteId::parse)
-                .transpose()
-                .map_err(CliError::operation)?;
-            let reports = store
-                .list_grants(remote.as_ref())
-                .map_err(CliError::operation)?;
-            if cli.output == OutputFormat::Json {
-                return print_json(&reports);
-            }
-            if reports.is_empty() {
-                println!("No approved MCP connections.");
-            }
-            let now = unix_timestamp()?;
-            for report in reports {
-                println!(
-                    "{}\t{}\t{}\t{}\t{}",
-                    report.id,
-                    report.remote_id,
-                    report.subject,
-                    report.permission_profile,
-                    connection_state(&report, now)
-                );
-            }
-            Ok(())
-        }
+        McpConnectionsCommand::List { remote } => list_connections(cli, &store, remote.as_ref()),
         McpConnectionsCommand::Show { id } => show_connection(cli, &store, id),
         McpConnectionsCommand::Rebind {
             id,
@@ -497,6 +502,24 @@ fn handle_connections(
         McpConnectionsCommand::Unbind { id, dry_run } => {
             unbind_connection(cli, context, &store, id, *dry_run)
         }
+        McpConnectionsCommand::Reapprove {
+            id,
+            all,
+            remote,
+            yes,
+            dry_run,
+        } => reapprove_connections(
+            cli,
+            context,
+            &store,
+            &Reapproval {
+                id: id.as_deref(),
+                all: *all,
+                remote: remote.as_deref(),
+                yes: *yes,
+                dry_run: *dry_run,
+            },
+        ),
         McpConnectionsCommand::Revoke { id, dry_run } => {
             revoke_connection(cli, context, &store, id, *dry_run)
         }
@@ -715,27 +738,7 @@ fn create_service_token(
         .map(str::to_string)
         .or_else(|| old.map(|report| report.remote_id.to_string()));
     let remote = token_remote(context, remote_name.as_deref())?;
-    let mut vaults = std::collections::BTreeMap::new();
-    for vault in &remote.vaults {
-        let registration = context
-            .registry
-            .show(&vault.wiki_id)
-            .map_err(CliError::operation)?
-            .registration;
-        vaults.insert(
-            vault.wiki_id.clone(),
-            NamedMcpVaultRuntime {
-                paths: VaultPaths::new(registration.path),
-                ceiling_profile: vault.ceiling_profile.clone(),
-                default_profile: vault.default_profile.clone(),
-            },
-        );
-    }
-    let runtime = NamedMcpRuntime {
-        remote_id: remote.id.clone(),
-        vaults,
-        authorization_store: McpAuthorizationStore::at(&context.state_root),
-    };
+    let runtime = remote_runtime(context, &remote)?;
     let wiki = args
         .wiki
         .or(old_wiki.as_deref())
@@ -791,6 +794,190 @@ fn create_service_token(
         principal,
     };
     print_service_token(cli, created)
+}
+
+/// The grant policy of one named remote, as the daemon applies it.
+fn remote_runtime(
+    context: &DaemonProcessContext,
+    remote: &McpRemoteDefinition,
+) -> Result<NamedMcpRuntime, CliError> {
+    let mut vaults = std::collections::BTreeMap::new();
+    for vault in &remote.vaults {
+        let registration = context
+            .registry
+            .show(&vault.wiki_id)
+            .map_err(CliError::operation)?
+            .registration;
+        vaults.insert(
+            vault.wiki_id.clone(),
+            NamedMcpVaultRuntime {
+                paths: VaultPaths::new(registration.path),
+                ceiling_profile: vault.ceiling_profile.clone(),
+                default_profile: vault.default_profile.clone(),
+            },
+        );
+    }
+    Ok(NamedMcpRuntime {
+        remote_id: remote.id.clone(),
+        vaults,
+        authorization_store: McpAuthorizationStore::at(&context.state_root),
+    })
+}
+
+struct Reapproval<'a> {
+    id: Option<&'a str>,
+    all: bool,
+    remote: Option<&'a str>,
+    yes: bool,
+    dry_run: bool,
+}
+
+#[derive(Serialize)]
+struct SkippedReapproval {
+    id: Ulid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    reason: String,
+}
+
+/// Re-approves voided connections at what their profiles allow now, after
+/// showing what that adds and, unless `--yes`, asking in a terminal.
+fn reapprove_connections(
+    cli: &Cli,
+    context: &DaemonProcessContext,
+    store: &McpAuthorizationStore,
+    args: &Reapproval<'_>,
+) -> Result<(), CliError> {
+    let now = unix_timestamp()?;
+    let candidates = if let Some(id) = args.id {
+        let id = parse_ulid(id.strip_prefix("grant:").unwrap_or(id), "connection")?;
+        vec![store.show_grant(id).map_err(CliError::operation)?]
+    } else {
+        let remote = args
+            .remote
+            .map(McpRemoteId::parse)
+            .transpose()
+            .map_err(CliError::operation)?;
+        store
+            .list_grants(remote.as_ref())
+            .map_err(CliError::operation)?
+            .into_iter()
+            .filter(|report| report.revoked_at.is_none() && now < report.expires_at)
+            .collect()
+    };
+    let mut runtimes = std::collections::BTreeMap::<String, NamedMcpRuntime>::new();
+    let mut voided = Vec::new();
+    let mut skipped = Vec::new();
+    for report in candidates {
+        let key = report.remote_id.to_string();
+        let skip = |reason: String| SkippedReapproval {
+            id: report.id,
+            name: report.name.clone(),
+            reason,
+        };
+        if !runtimes.contains_key(&key) {
+            // A remote removed with its grants kept, or a vault no longer
+            // registered: refused for one ID, skipped under --all.
+            match show_remote(context, &key).and_then(|remote| remote_runtime(context, &remote)) {
+                Ok(runtime) => {
+                    runtimes.insert(key.clone(), runtime);
+                }
+                Err(error) if args.id.is_some() => return Err(error),
+                Err(error) => {
+                    skipped.push(skip(format!("remote `{key}`: {error}")));
+                    continue;
+                }
+            }
+        }
+        match runtimes[&key].reapproval(report.id, now) {
+            Ok(reapproval) if !reapproval.voided => {}
+            // Another person's app is approved one at a time, by its ID.
+            Ok(_) if args.all && report.kind == ConnectionKind::Oauth => skipped.push(skip(
+                "an OAuth connection: re-approve it by its ID".to_string(),
+            )),
+            Ok(reapproval) => voided.push(reapproval),
+            Err(error) if args.id.is_some() => return Err(CliError::operation(error)),
+            Err(error) => skipped.push(skip(error)),
+        }
+    }
+    let human = cli.output != OutputFormat::Json;
+    if human {
+        print_reapprovals(&voided, &skipped);
+    }
+    if !args.dry_run && !voided.is_empty() && !args.yes && !confirm_reapproval(human, voided.len())?
+    {
+        return Err(CliError::operation("nothing was re-approved"));
+    }
+    let mut done = Vec::new();
+    for reapproval in voided {
+        let key = reapproval.connection.remote_id.to_string();
+        done.push(
+            runtimes[&key]
+                .reapprove(reapproval.connection.id, now, args.dry_run)
+                .map_err(CliError::operation)?,
+        );
+    }
+    if !human {
+        return print_json(&serde_json::json!({
+            "dry_run": args.dry_run,
+            "reapproved": done,
+            "skipped": skipped,
+        }));
+    }
+    match (done.len(), args.dry_run) {
+        (0, _) => println!("No connection needs re-approval."),
+        (count, true) => println!("Would re-approve {count} connection(s)."),
+        (count, false) => println!("Re-approved {count} connection(s)."),
+    }
+    Ok(())
+}
+
+/// Each voided connection with what re-approving it adds, then the skipped.
+fn print_reapprovals(voided: &[GrantReapproval], skipped: &[SkippedReapproval]) {
+    for reapproval in voided {
+        let connection = &reapproval.connection;
+        println!(
+            "{} {} ({}, profile `{}`, remote `{}`)",
+            connection.id,
+            connection.name.as_deref().unwrap_or("(unnamed)"),
+            match connection.kind {
+                ConnectionKind::Oauth => "OAuth",
+                ConnectionKind::ServiceToken => "service token",
+            },
+            connection.permission_profile,
+            connection.remote_id
+        );
+        for change in &reapproval.changes {
+            println!("  {}: {} -> {}", change.path, change.approved, change.now);
+        }
+    }
+    for skipped in skipped {
+        println!(
+            "skipped {} {}: {}",
+            skipped.id,
+            skipped.name.as_deref().unwrap_or("(unnamed)"),
+            skipped.reason
+        );
+    }
+}
+
+/// Asks on the terminal whether to re-approve `count` connections; without
+/// a terminal (or with JSON output) refuses, since `--yes` is required there.
+fn confirm_reapproval(human: bool, count: usize) -> Result<bool, CliError> {
+    use std::io::{BufRead, IsTerminal, Write};
+    if !human || !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+        return Err(CliError::operation(
+            "re-approving lets a connection do more than its consent approved: review it with --dry-run, then pass --yes",
+        ));
+    }
+    eprint!("Re-approve {count} connection(s) at what their profiles allow now? [y/N] ");
+    std::io::stderr().flush().map_err(CliError::operation)?;
+    let mut answer = String::new();
+    std::io::stdin()
+        .lock()
+        .read_line(&mut answer)
+        .map_err(CliError::operation)?;
+    Ok(matches!(answer.trim(), "y" | "Y" | "yes" | "Yes"))
 }
 
 struct CreatedServiceToken<'a> {

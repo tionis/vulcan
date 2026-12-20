@@ -649,6 +649,31 @@ impl McpAuthorizationStore {
         self.update_active_grant(id, now, |grant| attenuate_grant(grant, current_permissions))
     }
 
+    /// Re-approves an active grant at `permissions`: the device operator's
+    /// explicit consent, from `vulcan mcp connections reapprove`, to what the
+    /// grant's profile now allows. The only path that may widen a grant;
+    /// every other one only narrows it.
+    pub fn reapprove_grant(
+        &self,
+        id: Ulid,
+        permissions: &PermissionGrant,
+        now: u64,
+        dry_run: bool,
+    ) -> Result<ConnectionGrantReport, McpStateError> {
+        if dry_run {
+            let mut grant = active_grant(self.grant(id)?, id, now)?;
+            grant.approved_permissions = permissions.clone();
+            return Ok(grant.report());
+        }
+        self.update_active_grant(id, now, |grant| {
+            if &grant.approved_permissions == permissions {
+                return Ok(false);
+            }
+            grant.approved_permissions = permissions.clone();
+            Ok(true)
+        })
+    }
+
     /// Records one authenticated use of a grant: attenuates it to the current
     /// permissions and refreshes its last use, writing only when either changed.
     pub fn record_grant_use(

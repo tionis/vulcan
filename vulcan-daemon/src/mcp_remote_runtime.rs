@@ -1,9 +1,14 @@
 //! Device-local named MCP runtime and consent grant policy.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::Serialize;
+use serde_json::Value;
 use ulid::Ulid;
 use vulcan_app::mcp_protocol::normalize_mcp_scopes;
-use vulcan_core::{resolve_device_permission_profile, resolve_permission_profile, VaultPaths};
+use vulcan_core::{
+    resolve_device_permission_profile, resolve_permission_profile, PermissionGrant, VaultPaths,
+};
 
 use crate::mcp_grant_expiry::{
     resolve_grant_expiry, GrantClock, CUSTOM_EXPIRY, EXPIRY_DATE_FIELD, EXPIRY_FIELD,
@@ -26,6 +31,73 @@ fn scopes_within(requested: &[String], granted: &[String]) -> bool {
     normalize_mcp_scopes(requested.to_vec())
         .iter()
         .all(|scope| granted.contains(scope))
+}
+
+/// One permission that differs between what a connection's consent approved
+/// and what its permission profile allows now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PermissionChange {
+    /// Where in the grant, such as `write.allow` or `hub.address`.
+    pub path: String,
+    pub approved: Value,
+    pub now: Value,
+}
+
+/// A connection whose profile may have grown past its approval, and what
+/// re-approving it approves.
+#[derive(Debug, Clone, Serialize)]
+pub struct GrantReapproval {
+    pub connection: ConnectionGrantReport,
+    /// Whether the profile now allows more than the consent approved, so the
+    /// connection is refused until it is re-approved.
+    pub voided: bool,
+    /// What re-approving adds or changes; empty when not voided.
+    pub changes: Vec<PermissionChange>,
+    #[serde(skip)]
+    permissions: PermissionGrant,
+}
+
+/// The permissions that differ between `approved` and `now`, by path.
+#[must_use]
+pub fn permission_changes(
+    approved: &PermissionGrant,
+    now: &PermissionGrant,
+) -> Vec<PermissionChange> {
+    fn walk(path: &str, approved: &Value, now: &Value, changes: &mut Vec<PermissionChange>) {
+        if approved == now {
+            return;
+        }
+        if let (Value::Object(left), Value::Object(right)) = (approved, now) {
+            let keys: BTreeSet<&String> = left.keys().chain(right.keys()).collect();
+            for key in keys {
+                let child = if path.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{path}.{key}")
+                };
+                walk(
+                    &child,
+                    left.get(key).unwrap_or(&Value::Null),
+                    right.get(key).unwrap_or(&Value::Null),
+                    changes,
+                );
+            }
+            return;
+        }
+        changes.push(PermissionChange {
+            path: path.to_string(),
+            approved: approved.clone(),
+            now: now.clone(),
+        });
+    }
+    let mut changes = Vec::new();
+    walk(
+        "",
+        &serde_json::to_value(approved).unwrap_or(Value::Null),
+        &serde_json::to_value(now).unwrap_or(Value::Null),
+        &mut changes,
+    );
+    changes
 }
 
 #[derive(Debug, Clone)]
@@ -461,6 +533,73 @@ impl NamedMcpRuntime {
             scopes,
             credential,
         ))
+    }
+
+    /// Whether connection `id` is voided (its profile grew past what its
+    /// consent approved) and what re-approving it would approve. Refused
+    /// for an inactive connection, one of another remote or of a vault no
+    /// longer exposed, and one whose profile is now beyond the remote's
+    /// ceiling: a re-approval never passes the ceiling.
+    pub fn reapproval(&self, id: Ulid, now: u64) -> Result<GrantReapproval, String> {
+        let grant = self
+            .authorization_store
+            .show_grant(id)
+            .map_err(|error| error.to_string())?;
+        if grant.revoked_at.is_some() || now >= grant.expires_at {
+            return Err(format!(
+                "connection `{id}` is revoked or expired: there is nothing to re-approve"
+            ));
+        }
+        if grant.remote_id != self.remote_id {
+            return Err(format!(
+                "connection `{id}` belongs to remote `{}`",
+                grant.remote_id
+            ));
+        }
+        let vault = self.vaults.get(&grant.wiki_id).ok_or_else(|| {
+            format!(
+                "connection `{id}` is for wiki `{}`, which remote `{}` no longer exposes",
+                grant.wiki_id, self.remote_id
+            )
+        })?;
+        let current = resolve_permission_profile(&vault.paths, Some(&grant.permission_profile))
+            .map_err(|error| error.to_string())?;
+        let ceiling = resolve_device_permission_profile(&vault.paths, Some(&vault.ceiling_profile))
+            .map_err(|error| error.to_string())?;
+        if !current.grant.is_subset_of(&ceiling.grant) {
+            return Err(format!(
+                "profile `{}` of connection `{id}` now exceeds remote `{}`'s ceiling `{}`; a re-approval never passes the ceiling",
+                grant.permission_profile, self.remote_id, vault.ceiling_profile
+            ));
+        }
+        let voided = !current.grant.is_subset_of(&grant.approved_permissions);
+        let changes = if voided {
+            permission_changes(&grant.approved_permissions, &current.grant)
+        } else {
+            Vec::new()
+        };
+        Ok(GrantReapproval {
+            connection: grant,
+            voided,
+            changes,
+            permissions: current.grant,
+        })
+    }
+
+    /// Re-approves connection `id` at what its profile allows now, when that
+    /// is more than its consent approved: the device operator's explicit
+    /// consent (`vulcan mcp connections reapprove`), so widening a profile
+    /// does not force a new token. A connection that is not voided is left
+    /// as it is.
+    pub fn reapprove(&self, id: Ulid, now: u64, dry_run: bool) -> Result<GrantReapproval, String> {
+        let mut reapproval = self.reapproval(id, now)?;
+        if reapproval.voided {
+            reapproval.connection = self
+                .authorization_store
+                .reapprove_grant(id, &reapproval.permissions, now, dry_run)
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(reapproval)
     }
 
     /// Create a service token for one exposed vault, under a profile within
@@ -1147,6 +1286,113 @@ mod tests {
         )
         .expect("re-expand profile");
         assert!(runtime.authorize_token(&token).is_err());
+    }
+
+    #[test]
+    fn reapproving_restores_a_voided_grant_within_the_ceiling_only() {
+        let (_temporary, mut runtime) = runtime();
+        let vault = runtime
+            .vaults
+            .get_mut(&WikiId::parse("personal").expect("wiki ID"))
+            .expect("vault");
+        vault.ceiling_profile = "agent".to_string();
+        vault.default_profile = "worker".to_string();
+        fs::create_dir_all(vault.paths.vulcan_dir()).expect("config directory");
+        fs::write(
+            vault.paths.local_config_file(),
+            "[permissions.profiles.agent]\nread = \"all\"\nwrite = \"all\"\n",
+        )
+        .expect("device ceiling");
+        let config_file = vault.paths.config_file().to_path_buf();
+        fs::write(
+            &config_file,
+            "[permissions.profiles.worker]\nread = \"all\"\nwrite = \"none\"\n",
+        )
+        .expect("narrow profile");
+        let instance_id = Ulid::new();
+        let scopes = vec!["mcp:tools".to_string()];
+        let form = BTreeMap::from([("expiry".to_string(), "7d".to_string())]);
+        let grant_id = runtime
+            .create_connection_grant(&request(instance_id, &form, &scopes))
+            .expect("approved consent");
+        let token = NamedTokenRequest {
+            remote_instance_id: instance_id,
+            grant_id,
+            client_id: "https://client.example/app.json",
+            subject: Some("https://identity.example/alice"),
+            scopes: &scopes,
+            resource: "https://mcp.example/personal",
+            credential: "secret access token",
+            now: 1_700_000_001,
+        };
+        runtime.authorize_token(&token).expect("original approval");
+        let now = 1_700_000_002;
+        let current = runtime.reapprove(grant_id, now, false).expect("current");
+        assert!(!current.voided && current.changes.is_empty());
+
+        // Widening the profile voids the grant until it is re-approved.
+        fs::write(
+            &config_file,
+            "[permissions.profiles.worker]\nread = \"all\"\nwrite = \"all\"\n",
+        )
+        .expect("widen profile");
+        assert!(runtime.authorize_token(&token).is_err());
+        let preview = runtime.reapprove(grant_id, now, true).expect("preview");
+        assert!(preview.voided);
+        assert!(
+            preview
+                .changes
+                .iter()
+                .any(|change| change.path.starts_with("write")),
+            "{:?}",
+            preview.changes
+        );
+        assert!(
+            runtime.authorize_token(&token).is_err(),
+            "a dry run changes nothing"
+        );
+        let done = runtime.reapprove(grant_id, now, false).expect("reapproved");
+        assert!(done.voided);
+        runtime.authorize_token(&token).expect("re-approved grant");
+        assert!(!runtime.reapproval(grant_id, now).expect("current").voided);
+
+        // Never past the ceiling.
+        fs::write(
+            &config_file,
+            "[permissions.profiles.worker]\nread = \"all\"\nwrite = \"all\"\ngit = \"allow\"\n",
+        )
+        .expect("profile beyond the ceiling");
+        let error = runtime
+            .reapprove(grant_id, now, false)
+            .expect_err("ceiling");
+        assert!(error.contains("ceiling"), "{error}");
+        // Nor a revoked connection.
+        runtime
+            .authorization_store
+            .revoke_grant(grant_id, now, false)
+            .expect("revoke");
+        assert!(runtime.reapprove(grant_id, now, false).is_err());
+    }
+
+    #[test]
+    fn permission_changes_name_each_differing_leaf() {
+        let (_temporary, runtime) = runtime();
+        let paths = &runtime.vaults.values().next().expect("vault").paths;
+        let approved = resolve_permission_profile(paths, Some("readonly"))
+            .expect("readonly")
+            .grant;
+        let mut now = approved.clone();
+        now.git = true;
+        let changes = permission_changes(&approved, &now);
+        assert_eq!(
+            changes,
+            vec![PermissionChange {
+                path: "git".to_string(),
+                approved: Value::Bool(false),
+                now: Value::Bool(true),
+            }]
+        );
+        assert!(permission_changes(&approved, &approved).is_empty());
     }
 
     #[test]
