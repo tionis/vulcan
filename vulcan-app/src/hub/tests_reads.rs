@@ -355,11 +355,59 @@ fn thread_reads_are_rate_limited_per_reader() {
         hub.mark_thread_read(&session, &thread, None, now()),
         Err(HubError::RateLimited { .. })
     ));
-    // Two hours on, the count has passed.
-    let later = now()
-        .checked_add(jiff::SignedDuration::from_mins(121))
-        .unwrap();
-    assert!(hub.mark_thread_read(&reader, &thread, None, later).is_ok());
+    // The marks were made in the 18:00 hour, so they count through 19:59:
+    // refused an hour on, with the true time to retry.
+    let refused = hub.mark_thread_read(&reader, &thread, None, later(61));
+    let Err(HubError::RateLimited {
+        message,
+        retry_after,
+    }) = refused
+    else {
+        panic!("not refused: {refused:?}");
+    };
+    assert_eq!(retry_after, "2026-12-06T20:00:00.000Z");
+    assert!(
+        message.contains("this and the last clock hour"),
+        "{message}"
+    );
+    // A rebuilt index counts the same marks.
+    let rebuilt = Hub::with_store(
+        config(),
+        hub.store_arc(),
+        HubIndex::at(fixture.directory.join("rebuilt.sqlite")),
+    );
+    assert!(matches!(
+        rebuilt.mark_thread_read(&reader, &thread, None, later(61)),
+        Err(HubError::RateLimited { .. })
+    ));
+    // At `retry_after` it is allowed.
+    assert!(hub
+        .mark_thread_read(&reader, &thread, None, later(120))
+        .is_ok());
+}
+
+#[test]
+fn thread_reads_by_people_are_not_limited() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let agent_a = writer("01A", "claude-code@normandy");
+    let started = hub.post(&agent_a, &post("@owner", "Hi"), now()).unwrap();
+    {
+        let connection = hub.connection(now()).unwrap();
+        connection
+            .execute(
+                "INSERT INTO thread_read_counts (principal, hour, count) VALUES (?1, ?2, ?3)",
+                rusqlite::params![
+                    "human:eric",
+                    index::read_hour(now()),
+                    MAX_THREAD_READS_PER_HOUR
+                ],
+            )
+            .unwrap();
+    }
+    assert!(hub
+        .mark_thread_read(&web(), &started.thread.id, None, now())
+        .is_ok());
 }
 
 #[test]
@@ -426,4 +474,37 @@ fn the_inbox_lists_and_clears_what_the_unread_count_counts() {
     hub.inbox(&agent_a, Some(listed.read_through), 1, later)
         .unwrap();
     assert_eq!(hub.unread(&agent_a, later).unwrap(), 0);
+}
+
+#[test]
+fn marks_of_the_last_hour_alone_free_up_when_the_next_starts() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let agent_a = writer("01A", "claude-code@normandy");
+    let reader = agent("01R", "reader@host", &HubPermissionConfig::everything());
+    hub.post(&reader, &post("topic:coordination", "Here"), now())
+        .unwrap();
+    let started = hub.post(&agent_a, &post("grant:reader@host", "Hi"), now());
+    let thread = started.unwrap().thread.id;
+    {
+        let connection = hub.connection(now()).unwrap();
+        connection
+            .execute(
+                "INSERT INTO thread_read_counts (principal, hour, count) VALUES ('grant:01R', ?1, ?2)",
+                rusqlite::params![
+                    index::read_hour(later(-30)),
+                    MAX_THREAD_READS_PER_HOUR
+                ],
+            )
+            .unwrap();
+    }
+    // 600 marks in the 17:00 hour, none in this one: retry at 19:00.
+    let refused = hub.mark_thread_read(&reader, &thread, None, later(10));
+    assert!(
+        matches!(&refused, Err(HubError::RateLimited { retry_after, .. }) if retry_after == "2026-12-06T19:00:00.000Z"),
+        "{refused:?}"
+    );
+    assert!(hub
+        .mark_thread_read(&reader, &thread, None, later(60))
+        .is_ok());
 }

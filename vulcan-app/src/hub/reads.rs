@@ -159,34 +159,59 @@ impl Hub {
         caller: &HubCaller,
         now: jiff::Timestamp,
     ) -> Result<(), HubError> {
+        // People are not limited: the cap is for grants, whose session
+        // labels are self-declared. A person's marks are their own clicks.
+        if caller.human.is_some() {
+            return Ok(());
+        }
         // Marks in this clock hour and the one before, so a burst across
-        // the hour's turn is still counted.
+        // the hour's turn is still counted, summed over every grant acting
+        // as the caller's principal, so a rotated token keeps the budget.
+        let principal = super::asks::caller_principal(connection, caller)?;
+        let keys = super::asks::principal_keys(connection, &principal)?;
+        let hour = super::index::read_hour(now);
         let previous = super::index::read_hour(
             now.checked_sub(jiff::SignedDuration::from_hours(1))
                 .unwrap_or(jiff::Timestamp::UNIX_EPOCH),
         );
-        let principal = super::index::read_principal(&caller.reader());
-        let marked: u64 = connection
-            .query_row(
-                "SELECT IFNULL(SUM(count), 0) FROM thread_read_counts
-                 WHERE principal = ?1 AND hour >= ?2",
-                params![principal, previous],
-                |row| row.get(0),
-            )
-            .map_err(sql)?;
-        if marked >= MAX_THREAD_READS_PER_HOUR {
-            return Err(HubError::RateLimited {
-                message: format!(
-                    "`{}` marked {MAX_THREAD_READS_PER_HOUR} threads read in the last hour; mark the inbox read instead or wait",
-                    caller.grant_name
-                ),
-                retry_after: format_time(
-                    now.checked_add(jiff::SignedDuration::from_hours(1))
-                        .unwrap_or(now),
-                ),
-            });
+        let (mut current, mut before) = (0_u64, 0_u64);
+        for key in keys {
+            let (this, last): (u64, u64) = connection
+                .query_row(
+                    "SELECT IFNULL(SUM(CASE WHEN hour = ?2 THEN count END), 0),
+                            IFNULL(SUM(CASE WHEN hour = ?3 THEN count END), 0)
+                     FROM thread_read_counts WHERE principal = ?1",
+                    params![format!("grant:{key}"), hour, previous],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(sql)?;
+            current += this;
+            before += last;
         }
-        Ok(())
+        if current + before < MAX_THREAD_READS_PER_HOUR {
+            return Ok(());
+        }
+        // The previous hour's marks stop counting when the next hour
+        // starts; this hour's, an hour after that.
+        let start: jiff::Timestamp = format!("{hour}:00:00Z")
+            .parse()
+            .map_err(|error: jiff::Error| HubError::Internal(error.to_string()))?;
+        let hours = if current >= MAX_THREAD_READS_PER_HOUR {
+            2
+        } else {
+            1
+        };
+        let retry = start
+            .checked_add(jiff::SignedDuration::from_hours(hours))
+            .unwrap_or(now);
+        Err(HubError::RateLimited {
+            message: format!(
+                "`{}` marked {MAX_THREAD_READS_PER_HOUR} threads read in this and the last clock hour; mark the inbox read instead or wait until {}",
+                caller.grant_name,
+                format_time(retry)
+            ),
+            retry_after: format_time(retry),
+        })
     }
 
     /// The stream position the caller may move to once `marked` (a thread

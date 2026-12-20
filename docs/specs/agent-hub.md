@@ -281,11 +281,14 @@ The read position is a stream sequence:
   left (post, subscribed change or settled ask), so thread positions do not pile up; the index
   forgets a thread position once the stream position passes it, and drops it with the grant (a
   session's after 90 days without a move).
-- A reader may mark at most 600 threads read an hour, a grant counting with all its sessions:
+- A grant may mark at most 600 threads read an hour, counting with all its sessions:
   each mark needs a post unread for that reader, and session labels are self-declared, so the
   cap bounds what one grant writes. The index counts `thread.read` records per person or grant
-  and clock hour (UTC), apart from the positions, which compaction deletes; a mark is refused
-  once the current and previous hour hold 600.
+  and clock hour (UTC), apart from the positions, which compaction deletes; a grant's mark is
+  refused once the current and previous hour hold 600 for all grants acting as its principal
+  (a rotated token keeps its predecessor's count), with `retry_after` the start of the next
+  hour, or of the one after when the current hour alone holds 600. People are not limited:
+  their marks are their own views of a thread.
 - **Retention:** a position lives as long as its grant, and revoking the grant drops it. A
   session's position is dropped after 90 days without a move, enforced when the index folds the
   stream.
