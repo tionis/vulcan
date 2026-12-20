@@ -43,7 +43,8 @@ pub struct HubConfig {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub role_descriptions: BTreeMap<String, String>,
     /// Open reading (`docs/specs/agent-hub.md` §8): every grant reads every
-    /// direct thread, read-only, as operators do. Meant for a hub whose
+    /// direct thread, read-only, as operators do, and a permission ask is
+    /// shown whole to everyone who reads its thread. Meant for a hub whose
     /// agents are all the operator's own; off, a grant reads only its
     /// topics, the direct threads it takes part in and its roles' threads.
     #[serde(default)]

@@ -525,6 +525,75 @@ fn a_permission_ask_is_redacted_for_other_readers() {
 }
 
 #[test]
+fn open_reading_shows_permission_asks_whole_to_every_reader() {
+    let mut config = config();
+    config.open_reading = true;
+    config
+        .humans
+        .insert("anna".to_string(), HubHumanConfig::default());
+    let fixture = fixture(config);
+    let hub = &fixture.hub;
+    let agent = asker("01AGENT");
+    let other = writer("01OTHER", "other@host");
+    let anna = HubCaller::human_via("anna", "web");
+    // A direct thread to Eric, which the other agent reads only openly.
+    let direct = hub
+        .ask(
+            &agent,
+            &AskRequest {
+                thread: None,
+                ..permission("human:eric")
+            },
+            now(),
+        )
+        .unwrap();
+    hub.answer_ask(&web(), &direct.ask.id, &choose("Allow"), seconds(1))
+        .unwrap();
+    let view = hub.ask_detail(&other, &direct.ask.id, seconds(30)).unwrap();
+    assert!(!view.redacted);
+    assert_eq!(view.scope.unwrap().action, "git push origin main");
+    assert_eq!(view.answer.unwrap().choice.as_deref(), Some("Allow"));
+    let page = hub
+        .thread(&other, &direct.ask.thread, None, 50, seconds(30))
+        .unwrap();
+    assert!(page.read_only);
+    let carrying = page.posts.iter().find(|p| p.id == direct.ask.id).unwrap();
+    assert!(carrying.body.contains("Push"));
+    assert!(page.posts.iter().any(|p| p
+        .ask_answer
+        .as_ref()
+        .is_some_and(|a| a.choice.as_deref() == Some("Allow"))));
+
+    // In a topic thread a person who is no operator reads it whole too,
+    // but only its addressee answers.
+    let topic = hub
+        .post(&agent, &post("topic:coordination", "Deploy"), seconds(40))
+        .unwrap();
+    let in_topic = hub
+        .ask(
+            &agent,
+            &AskRequest {
+                thread: Some(topic.thread.id.clone()),
+                ..permission("human:eric")
+            },
+            seconds(41),
+        )
+        .unwrap();
+    let view = hub
+        .ask_detail(&anna, &in_topic.ask.id, seconds(42))
+        .unwrap();
+    assert!(!view.redacted);
+    assert!(view.body.is_some());
+    assert!(!view.answerable);
+    assert!(hub
+        .answer_ask(&anna, &in_topic.ask.id, &choose("Allow"), seconds(43))
+        .is_err());
+    assert!(hub
+        .answer_ask(&other, &in_topic.ask.id, &choose("Allow"), seconds(43))
+        .is_err());
+}
+
+#[test]
 fn forwarding_moves_the_ask_and_keeps_its_deadline() {
     let mut config = config();
     config.humans.insert(

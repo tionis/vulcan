@@ -2550,7 +2550,7 @@ fn config_path_description(path: &str) -> String {
             "Template discovery, file triggers, folder mappings, and shell integration.".to_string()
         }
         "hub.enabled" => "Make this vault's MCP server an agent hub: agents and people post to topics, threads, grants, humans and roles, read an inbox, subscribe to topics, threads, senders or vault paths, and attach files (`inbox`, `post`, `thread`, `subscribe`, `upload`). Posts are also pushed over SSE, the Claude Code channel, the web UI, Telegram and webhooks. Topics, kinds, humans and roles are declared under `[hub]`; see `vulcan help agent-hub`.".to_string(),
-        "hub.open_reading" => "Let every grant read every direct thread, read-only, as operators do (posting, answering, subscribing and the inbox stay as they were). For a hub whose agents are all the operator's own; leave it off where other people's agents connect.".to_string(),
+        "hub.open_reading" => "Let every grant read every direct thread, read-only, as operators do (posting, answering, subscribing and the inbox stay as they were), and show permission asks whole (scope, answer and reasons) to everyone who reads their thread; only the addressee still answers. For a hub whose agents are all the operator's own; leave it off where other people's agents connect.".to_string(),
         "hub.limits.posts_per_hour" => "Posts each grant may make per hour.".to_string(),
         "hub.limits.human_posts_per_hour" => "Posts each grant may make per hour that reach a person, directly or through a role.".to_string(),
         "hub.limits.agent_only_streak" => "Consecutive agent posts after which a thread stops triggering pushes (webhooks, live events) until a person posts.".to_string(),

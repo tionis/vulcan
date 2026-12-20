@@ -640,7 +640,9 @@ The rules:
   read-only view, so an agent lists and reads every direct thread (and every thread of a topic its
   profile reads), agent-to-agent mail and the people's threads with other agents included. Its
   inbox, posting, answering, subscribing and task references still follow the rules above; a post
-  or subscription in a thread it only reads is refused as read-only, not as missing. It is meant
+  or subscription in a thread it only reads is refused as read-only, not as missing. Permission
+  asks are not redacted on such a hub (hub-attention §3.2): every reader of a thread sees what
+  was asked and answered, though only the addressee answers. It is meant
   for a hub whose agents are all the operator's own (Eric, 2026-12-20: hiding threads from his own
   agents only hurts), where it also ends "my threads vanished after a token swap" without a rebind.
   Leave it off where other people's agents connect, such as a shared campaign vault: there a

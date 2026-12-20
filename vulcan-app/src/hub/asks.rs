@@ -325,7 +325,7 @@ pub struct AskOutcomeView {
 
 /// An ask as surfaces show it. Body, scope and answer of a permission ask
 /// are left out for readers who are neither its asker, its addressee nor an
-/// operator (§3.2).
+/// operator (§3.2), unless the hub has `open_reading`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(clippy::struct_excessive_bools)] // independent facts about one ask
 pub struct AskView {
@@ -375,7 +375,8 @@ pub struct AskView {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub forwarded_from: Vec<String>,
     /// Only the asker, the addressee and operators see the whole of a
-    /// permission ask.
+    /// permission ask, unless the hub has `open_reading`: then every reader
+    /// of its thread does.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub redacted: bool,
     /// Whether the reader may answer it now.
@@ -1896,8 +1897,10 @@ impl Hub {
                 .iter()
                 .any(|address| *address == format!("human:{human}"))
         });
-        let redacted =
-            row.spec.kind == AskType::Permission && !(mine || addressee || operator || earlier);
+        // With open reading every reader of the thread sees it whole.
+        let redacted = row.spec.kind == AskType::Permission
+            && !self.config.open_reading
+            && !(mine || addressee || operator || earlier);
         // Inside the retract window only who answered sees the answer: to
         // everyone else, the asker included, the ask is still pending.
         let hidden = Self::answer_hidden(caller, row, now);
@@ -2447,7 +2450,7 @@ impl Hub {
 
     /// Attaches the ask each post carries or answers, hides what a
     /// permission ask keeps from readers who are neither its asker, its
-    /// addressee nor an operator (§3.2), and drops an answer inside its
+    /// addressee nor an operator (§3.2; nobody, with `open_reading`), and drops an answer inside its
     /// retract window for everyone but who gave it (§4.1 rule 3).
     pub(crate) fn present(
         &self,
