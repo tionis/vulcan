@@ -130,6 +130,16 @@ pub struct WbTypeRules {
     pub sl_form: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sl_of: Option<String>,
+    #[serde(default)]
+    pub overlay: WbOverlayRules,
+}
+
+/// A type's `overlay` declarations (spec 12).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
+pub struct WbOverlayRules {
+    /// The merge rule of each plain scalar: `replace`, `union`, `ignore`.
+    #[serde(default)]
+    pub merge: BTreeMap<String, String>,
 }
 
 /// A diagnostic's severity.
@@ -161,6 +171,7 @@ pub struct WbDiagnostic {
 }
 
 /// Codes downgraded to warnings on drafts (`canon: idea`).
+mod relation_rules;
 mod space_rules;
 mod time_rules;
 
@@ -195,6 +206,7 @@ pub fn check(input: &WbCheckInput<'_>) -> Vec<WbDiagnostic> {
     world.check_collection(&mut diagnostics);
     world.relative_cycles(&time, &mut diagnostics);
     world.space_collection_rules(&space, &mut diagnostics);
+    world.relation_rules(&mut diagnostics);
     diagnostics.sort_by(|a, b| {
         (&a.path, &a.at, &a.code, &a.message).cmp(&(&b.path, &b.at, &b.code, &b.message))
     });
@@ -1101,7 +1113,10 @@ fn diagnostic(note: &Note<'_>, code: &str, at: &str, message: String) -> WbDiagn
         | "time.trackOverlap"
         | "state.openDatedStatus"
         | "space.placementOutsideSpan"
-        | "space.duplicateConnection" => WbSeverity::Warning,
+        | "space.duplicateConnection"
+        | "relation.inverseDisagrees"
+        | "relation.functionalConflict"
+        | "overlay.conflict" => WbSeverity::Warning,
         _ => WbSeverity::Error,
     };
     WbDiagnostic {

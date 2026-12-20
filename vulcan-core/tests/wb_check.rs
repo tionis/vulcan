@@ -244,6 +244,15 @@ fn each_rule_reports_its_code() {
             "x/Fähre.md",
             "---\ntype: connection\nschema: 1\ncanon: table\nuniverse: Chronicles\norigin: \"[[Hafen]]\"\ndestination: \"[[Alfheimr]]\"\ncategory: portal\n---\n".to_string(),
         ),
+        ("x/Anna.md", npc("relations:\n  - kind: child_of\n    target: \"[[Bert]]\"\n    key: r1\n")),
+        ("x/Bert.md", npc("relations:\n  - kind: child_of\n    target: \"[[Anna]]\"\n    key: r1\n")),
+        ("x/Herrschaft.md", npc("relations:\n  - kind: ruled_by\n    target: \"[[Anna]]\"\n    key: h1\n  - kind: ruled_by\n    target: \"[[Bert]]\"\n    key: h2\n")),
+        ("x/B1.md", sl("canon: personal\nabout: \"[[Baalthasar]]\"\nsummary: eins\n")),
+        ("x/B2.md", sl("canon: personal\nabout: \"[[Baalthasar]]\"\nsummary: zwei\n")),
+        (
+            "x/S9.md",
+            "---\ntype: session\nschema: 1\ncanon: table\nuniverse: Chronicles\ncampaign: \"[[SG-1]]\"\nperspective: shared\narc: zz\n---\n".to_string(),
+        ),
         ("x/Bild.png", String::new()),
         ("x/Askia.png", String::new()),
     ];
@@ -365,6 +374,27 @@ fn each_rule_reports_its_code() {
             "x/Hafen.md",
             "connections[0]",
         ),
+        key(
+            Warning,
+            "relation.inverseDisagrees",
+            "x/Anna.md",
+            "relations[0]",
+        ),
+        key(
+            Warning,
+            "relation.inverseDisagrees",
+            "x/Bert.md",
+            "relations[0]",
+        ),
+        key(
+            Warning,
+            "relation.functionalConflict",
+            "x/Herrschaft.md",
+            "relations[1]",
+        ),
+        key(Warning, "overlay.conflict", "x/B1.md", "summary"),
+        key(Warning, "overlay.conflict", "x/B2.md", "summary"),
+        key(Error, "code.unknown", "x/S9.md", "arc"),
     ]
     .into_iter()
     .collect();

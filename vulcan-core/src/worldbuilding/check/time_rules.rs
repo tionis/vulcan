@@ -4,6 +4,7 @@
 
 use super::{diagnostic, link_name, reference_name, Note, Target, World};
 use crate::worldbuilding::check::WbDiagnostic;
+use crate::worldbuilding::overlay::SlotItem;
 use crate::worldbuilding::position::{Dated, Placement};
 use crate::worldbuilding::time::{
     time_unit_seconds, Calendar, Comparison, Entity, Era, EraEdge, Resolution, Span, TimeContext,
@@ -432,6 +433,15 @@ impl World<'_> {
                 rules.eras(&context, name, &span, &validities);
                 rules.track_overlap(&context, name, &span, &validities);
                 rules.open_dated_status(&context);
+                let functional: BTreeSet<&str> = self
+                    .input
+                    .pack
+                    .relation_kinds
+                    .iter()
+                    .filter(|(_, kind)| kind.functional)
+                    .map(|(name, _)| name.as_str())
+                    .collect();
+                rules.functional_conflict(&context, &functional);
             }
         }
         let has_world = note.value.contains_key("world")
@@ -946,6 +956,74 @@ impl Rules<'_, '_> {
                 "state.openDatedStatus",
                 &format!("states[{index}]"),
                 message.to_string(),
+            );
+        }
+    }
+
+    /// A functional kind with two targets at one time (spec 4.7): after
+    /// closing the kind's items as a track, two dated items with different
+    /// targets that certainly overlap, or two undated ones.
+    fn functional_conflict(&mut self, context: &TimeContext<'_>, functional: &BTreeSet<&str>) {
+        let mut by_kind: BTreeMap<&str, Vec<(usize, SlotItem)>> = BTreeMap::new();
+        for (index, item) in self
+            .note
+            .value
+            .get("relations")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let Some(item) = item.as_object() else {
+                continue;
+            };
+            let Some(kind) = item.get("kind").and_then(Value::as_str) else {
+                continue;
+            };
+            let truth = item
+                .get("stance")
+                .and_then(Value::as_str)
+                .unwrap_or("truth")
+                == "truth"
+                && item.get("retracted") != Some(&Value::Bool(true));
+            if truth && functional.contains(kind) {
+                by_kind
+                    .entry(kind)
+                    .or_default()
+                    .push((index, SlotItem::new(item, "target")));
+            }
+        }
+        let mut conflicts = Vec::new();
+        for (kind, members) in &by_kind {
+            let items: Vec<&SlotItem> = members.iter().map(|(_, item)| item).collect();
+            let closed = context.close_track(&items, self.note.base_type(), None);
+            let index_of = |item: &SlotItem| {
+                members
+                    .iter()
+                    .find(|(_, other)| std::ptr::eq(other, item))
+                    .map_or(0, |(index, _)| *index)
+            };
+            for (at, a) in closed.iter().enumerate() {
+                for b in &closed[at + 1..] {
+                    if a.item.value == b.item.value || a.item.is_dated() != b.item.is_dated() {
+                        continue;
+                    }
+                    let overlap =
+                        !a.item.is_dated() || a.from.hi.max(b.from.hi) < a.to.lo.min(b.to.lo);
+                    if overlap {
+                        let (x, y) = (index_of(a.item), index_of(b.item));
+                        conflicts.push((kind.to_string(), x.min(y), x.max(y)));
+                    }
+                }
+            }
+        }
+        for (kind, first, second) in conflicts {
+            let message =
+                format!("`{kind}` is functional, and `relations[{first}]` also holds then");
+            self.push(
+                "relation.functionalConflict",
+                &format!("relations[{second}]"),
+                message,
             );
         }
     }
