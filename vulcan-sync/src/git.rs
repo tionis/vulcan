@@ -2687,37 +2687,13 @@ impl GitCliEngine {
             });
         }
         let mut untracked = None;
-        for _ in 0..3 {
-            // A file removed between listing and reading it (a download's
-            // `.part` renamed into place) is the tree changing mid-capture.
-            let first = match self.capture_pass(
-                repository,
-                &index_path,
-                base,
-                &mut untracked,
-                "capture the working tree",
-            ) {
-                Err(error) if is_vanished_path(&error) => continue,
-                result => result?,
-            };
-            let second = match self.capture_pass(
-                repository,
-                &index_path,
-                base,
-                &mut untracked,
-                "verify the working-tree capture",
-            ) {
-                Err(error) if is_vanished_path(&error) => continue,
-                result => result?,
-            };
-            if first == second {
-                return Ok(GitWorktreeTreeCapture {
-                    tree: second,
-                    reused_base: false,
-                });
-            }
-        }
-        Err(GitEngineError::WorktreeChanged)
+        let tree = settle_capture(|operation| {
+            self.capture_pass(repository, &index_path, base, &mut untracked, operation)
+        })?;
+        Ok(GitWorktreeTreeCapture {
+            tree,
+            reused_base: false,
+        })
     }
 
     fn prepared_index_matches_worktree(
@@ -6228,6 +6204,30 @@ fn parse_nul_paths(operation: &'static str, bytes: &[u8]) -> Result<Vec<String>,
 
 /// Whether Git failed because a path it had listed was gone when it read
 /// it (`unable to stat '<path>': No such file or directory`).
+/// Captures until two passes in a row agree, at most three times. A file
+/// removed between listing and reading it (a download's `.part` renamed
+/// into place) is the tree changing mid-capture, as is a pass that differs
+/// from the one before; either keeps happening into
+/// [`GitEngineError::WorktreeChanged`], which is retryable.
+fn settle_capture(
+    mut pass: impl FnMut(&'static str) -> Result<GitOid, GitEngineError>,
+) -> Result<GitOid, GitEngineError> {
+    for _ in 0..3 {
+        let first = match pass("capture the working tree") {
+            Err(error) if is_vanished_path(&error) => continue,
+            result => result?,
+        };
+        let second = match pass("verify the working-tree capture") {
+            Err(error) if is_vanished_path(&error) => continue,
+            result => result?,
+        };
+        if first == second {
+            return Ok(second);
+        }
+    }
+    Err(GitEngineError::WorktreeChanged)
+}
+
 fn is_vanished_path(error: &GitEngineError) -> bool {
     matches!(
         error,
@@ -6528,6 +6528,58 @@ fn bounded_lossy(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    fn vanished(operation: &'static str) -> GitEngineError {
+        GitEngineError::CommandFailed {
+            operation,
+            exit_code: Some(128),
+            stderr: "error: unable to stat 'Downloads/x.png.part': No such file or directory"
+                .to_string(),
+        }
+    }
+
+    #[test]
+    fn a_path_vanishing_mid_capture_retries_and_then_settles() {
+        let tree = GitOid::parse("4b825dc642cb6eb9a060e54bf8d69288fbee4904").expect("oid");
+        let mut passes = 0;
+        let settled = super::settle_capture(|operation| {
+            passes += 1;
+            if passes == 1 {
+                Err(vanished(operation))
+            } else {
+                Ok(tree.clone())
+            }
+        })
+        .expect("a later capture settles");
+        assert_eq!(settled, tree);
+        assert_eq!(passes, 3, "the vanished pass, then a capture and its check");
+    }
+
+    #[test]
+    fn paths_that_keep_vanishing_end_as_a_changing_tree() {
+        let mut passes = 0;
+        let error = super::settle_capture(|operation| {
+            passes += 1;
+            Err(vanished(operation))
+        })
+        .expect_err("never settles");
+        assert!(matches!(error, GitEngineError::WorktreeChanged), "{error}");
+        assert_eq!(passes, 3, "three tries");
+
+        // Any other failure ends the capture at once.
+        let mut passes = 0;
+        let error = super::settle_capture(|operation| {
+            passes += 1;
+            Err(GitEngineError::CommandFailed {
+                operation,
+                exit_code: Some(128),
+                stderr: "fatal: bad object".to_string(),
+            })
+        })
+        .expect_err("fails");
+        assert!(matches!(error, GitEngineError::CommandFailed { .. }));
+        assert_eq!(passes, 1);
+    }
 
     #[test]
     fn stderr_redactions_replace_every_occurrence_in_order() {
