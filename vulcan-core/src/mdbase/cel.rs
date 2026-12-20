@@ -1,6 +1,7 @@
 use super::{
-    parse_mdbase_link_value, MdbaseDiagnostic, MdbaseDiagnosticLevel, MdbaseLink, MdbaseLinkFormat,
-    MdbaseLinkResolution, MdbaseRecordDocument, MdbaseRecordSet,
+    parse_mdbase_link_value, resolve_obsidian_link, MdbaseDiagnostic, MdbaseDiagnosticLevel,
+    MdbaseLink, MdbaseLinkFormat, MdbaseLinkResolution, MdbaseRecordDocument, MdbaseRecordSet,
+    ObsidianLinkResolution,
 };
 use cel::common::ast::CallExpr;
 use cel::common::ast::{EntryExpr, Expr, IdedEntryExpr, IdedExpr};
@@ -1288,11 +1289,13 @@ fn file_as_link(This(file): This<Value>) -> Result<Value, ExecutionError> {
         is_relative: false,
         source: super::MdbaseLinkSource::Body,
         field: None,
+        location: None,
         target_type: None,
         validate_exists: false,
         embed: false,
         resolved_path: Some(path.to_string()),
         resolution: MdbaseLinkResolution::Resolved,
+        ambiguous_with: Vec::new(),
     })
 }
 
@@ -1362,24 +1365,20 @@ fn resolve_cel_link_path(
         if ids.len() > 1 {
             return None;
         }
-        let source_folder = source_path
-            .rsplit_once('/')
-            .map_or("", |(folder, _)| folder);
-        let wanted = link.target.strip_suffix(".md").unwrap_or(&link.target);
-        let mut filenames = index
-            .targets
-            .iter()
-            .filter(|target| target.basename == wanted)
-            .collect::<Vec<_>>();
-        filenames.sort_by(|left, right| {
-            let left_folder = left.path.rsplit_once('/').map_or("", |(folder, _)| folder);
-            let right_folder = right.path.rsplit_once('/').map_or("", |(folder, _)| folder);
-            (left_folder != source_folder)
-                .cmp(&(right_folder != source_folder))
-                .then_with(|| left.path.len().cmp(&right.path.len()))
-                .then_with(|| left.path.cmp(&right.path))
+    }
+    if link.format != MdbaseLinkFormat::Path {
+        let resolution = resolve_obsidian_link(&link.target, source_path, |basename| {
+            index
+                .targets
+                .iter()
+                .filter(|target| target.basename == basename)
+                .map(|target| target.path.clone())
+                .collect()
         });
-        return filenames.first().map(|target| target.path.clone());
+        return match resolution {
+            ObsidianLinkResolution::Found(candidates) => candidates.into_iter().next(),
+            ObsidianLinkResolution::Invalid => None,
+        };
     }
     let candidate = normalize_cel_link_path(source_path, &link.target)?;
     let candidates = if std::path::Path::new(&candidate)
@@ -2156,11 +2155,13 @@ mod tests {
                 is_relative: true,
                 source: super::super::MdbaseLinkSource::Body,
                 field: None,
+                location: None,
                 target_type: None,
                 validate_exists: false,
                 embed: false,
                 resolved_path: Some("tasks/parent.md".to_string()),
                 resolution: MdbaseLinkResolution::Resolved,
+                ambiguous_with: Vec::new(),
             },
             MdbaseLink {
                 raw: "![[diagram.png]]".to_string(),
@@ -2171,11 +2172,13 @@ mod tests {
                 is_relative: true,
                 source: super::super::MdbaseLinkSource::Body,
                 field: None,
+                location: None,
                 target_type: None,
                 validate_exists: false,
                 embed: true,
                 resolved_path: None,
                 resolution: MdbaseLinkResolution::NotFound,
+                ambiguous_with: Vec::new(),
             },
         ];
         let mut parent = record();

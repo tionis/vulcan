@@ -2342,6 +2342,59 @@ fn resolve_json_pointer<'a>(
     }
 }
 
+/// The values `selector` selects, as [`resolve_match_field`] does, each with
+/// the concrete location it was found at: `placements[1].map` for the
+/// selector `placements[].map`, or the pointer itself for a JSON pointer.
+fn resolve_match_field_locations<'a>(
+    frontmatter: &'a serde_json::Map<String, serde_json::Value>,
+    selector: &str,
+) -> Vec<(String, &'a serde_json::Value)> {
+    if selector.starts_with('/') {
+        return resolve_json_pointer(frontmatter, selector)
+            .values
+            .into_iter()
+            .map(|value| (selector.to_string(), value))
+            .collect();
+    }
+    let mut selected: Vec<(String, &serde_json::Value)> = Vec::new();
+    for (index, component) in selector.split('.').enumerate() {
+        let expand = component.ends_with("[]");
+        let key = component.strip_suffix("[]").unwrap_or(component);
+        selected = if index == 0 {
+            frontmatter
+                .get(key)
+                .map(|value| (key.to_string(), value))
+                .into_iter()
+                .collect()
+        } else {
+            selected
+                .into_iter()
+                .filter_map(|(location, value)| {
+                    value
+                        .as_object()
+                        .and_then(|object| object.get(key))
+                        .map(|value| (format!("{location}.{key}"), value))
+                })
+                .collect()
+        };
+        if expand {
+            selected = selected
+                .into_iter()
+                .filter_map(|(location, value)| {
+                    value.as_array().map(|items| {
+                        items
+                            .iter()
+                            .enumerate()
+                            .map(move |(position, item)| (format!("{location}[{position}]"), item))
+                    })
+                })
+                .flatten()
+                .collect();
+        }
+    }
+    selected
+}
+
 fn decode_json_pointer_token(token: &str) -> String {
     token.replace("~1", "/").replace("~0", "~")
 }

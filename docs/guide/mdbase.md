@@ -71,6 +71,32 @@ generate it, and whether it is `editable`. A non-empty `conflicts` list means th
 cannot be written until the type files agree; `required_features` names what a client must
 support (`vulcan.lifecycle.v1`, `links`, `cel`, `cel_match`).
 
+### Links
+
+A type's `collection.links` declares which frontmatter fields hold links, by field selector
+(`parent`, `related[]`, `placements[].map`):
+
+```yaml
+collection:
+  links:
+    relations[].target: {target_type: [npc, faction], validate_exists: true}
+    placements[].map: {target_type: map}
+```
+
+`target_type` is one type name, a list of them (the target must match one), or `any`; type-file
+validation refuses anything else. Link diagnostics (`link_not_found`,
+`link_target_type_mismatch`, `link_invalid`) name the occurrence that failed, list positions
+included: `placements[1].map`, `related[2]`.
+
+Wikilinks and Markdown links resolve as Obsidian resolves them, so both tools agree on the
+target: an authored ID for a bare `[[name]]` first, then `./` and `../` relative to the linking
+note, then the exact path from the collection root (`[[Maps/X]]` is `Maps/X.md`, not a path below
+the linking note's folder; a leading `/` allows nothing else), then the shortest matching path,
+preferring notes under the linking note's folder. When a basename or path suffix matches more
+than one note, the link still resolves that way and a `link_ambiguous_basename` warning lists
+every candidate. Unlike Obsidian, matching is case-sensitive. Bare paths without link syntax
+(`parent: ../tasks/parent.md`) stay relative to the linking note.
+
 ## Saved views
 
 A record matched by the `view` type stores a shared query fragment and named views:

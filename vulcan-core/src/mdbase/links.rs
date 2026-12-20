@@ -1,7 +1,7 @@
 use super::{
-    compose_mdbase_type_behavior, resolve_match_field, MdbaseCollection, MdbaseRecordDiagnostic,
-    MdbaseRecordDiagnosticSeverity, MdbaseRecordDocument, MdbaseTypeRegistry,
-    MdbaseValidationLevel,
+    compose_mdbase_type_behavior, resolve_match_field_locations, MdbaseCollection,
+    MdbaseRecordDiagnostic, MdbaseRecordDiagnosticSeverity, MdbaseRecordDocument,
+    MdbaseTypeRegistry, MdbaseValidationLevel,
 };
 use crate::config::VaultConfig;
 use crate::parser::{parse_document, LinkKind, RawLink};
@@ -45,11 +45,46 @@ pub struct MdbaseLink {
     pub is_relative: bool,
     pub source: MdbaseLinkSource,
     pub field: Option<String>,
-    pub target_type: Option<String>,
+    /// Where in the frontmatter this occurrence was found, with list
+    /// positions filled in (`placements[1].map` for the field
+    /// `placements[].map`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
+    pub target_type: Option<MdbaseLinkTargetType>,
     pub validate_exists: bool,
     pub embed: bool,
     pub resolved_path: Option<String>,
     pub resolution: MdbaseLinkResolution,
+    /// The other records a basename or path-suffix link could also mean.
+    /// The link resolves to `resolved_path` as Obsidian does (notes under the
+    /// linking note's folder first, then the shortest path), and the
+    /// ambiguity is reported as a `link_ambiguous_basename` diagnostic.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ambiguous_with: Vec<String>,
+}
+
+/// A link rule's `target_type`: one type name or a list of them, as written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum MdbaseLinkTargetType {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl MdbaseLinkTargetType {
+    #[must_use]
+    pub fn names(&self) -> Vec<&str> {
+        match self {
+            Self::One(name) => vec![name.as_str()],
+            Self::Many(names) => names.iter().map(String::as_str).collect(),
+        }
+    }
+
+    /// Whether this accepts every target (`any`, alone or in a list).
+    #[must_use]
+    pub fn is_any(&self) -> bool {
+        self.names().contains(&"any")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,10 +126,10 @@ impl BodyLinkFacts {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct LinkRule<'a> {
     field: &'a str,
-    target_type: Option<&'a str>,
+    target_type: Option<MdbaseLinkTargetType>,
     validate_exists: bool,
 }
 
@@ -286,11 +321,10 @@ fn record_links(
     if let Some(frontmatter) = record.effective_frontmatter.as_object() {
         for (field, value) in &behavior.links {
             let rule = link_rule(field, value);
-            let selected = resolve_match_field(frontmatter, field);
-            for value in selected.values {
-                for value in link_strings(value) {
+            for (location, value) in resolve_match_field_locations(frontmatter, field) {
+                for (location, value) in link_strings(location, value) {
                     if let Some(parsed) = parse_link_value(value) {
-                        links.push(resolve_link(parsed, record, Some(rule), index));
+                        links.push(resolve_link(parsed, record, Some((&rule, location)), index));
                     }
                 }
             }
@@ -312,10 +346,14 @@ fn record_links(
     links
 }
 
+/// The rule for one `collection.links` field. Type-file validation has
+/// already refused a `target_type` that is neither a name nor a list of them.
 fn link_rule<'a>(field: &'a str, value: &'a serde_json::Value) -> LinkRule<'a> {
     LinkRule {
         field,
-        target_type: value.get("target_type").and_then(serde_json::Value::as_str),
+        target_type: value
+            .get("target_type")
+            .and_then(|declared| serde_json::from_value(declared.clone()).ok()),
         validate_exists: value
             .get("validate_exists")
             .and_then(serde_json::Value::as_bool)
@@ -323,12 +361,19 @@ fn link_rule<'a>(field: &'a str, value: &'a serde_json::Value) -> LinkRule<'a> {
     }
 }
 
-fn link_strings(value: &serde_json::Value) -> Vec<&str> {
+/// The link strings in a selected value, each with its location: the value
+/// itself, or the string items of a list (`related[0]`, `related[1]`, ...).
+fn link_strings(location: String, value: &serde_json::Value) -> Vec<(String, &str)> {
     match value {
-        serde_json::Value::String(value) => vec![value],
+        serde_json::Value::String(value) => vec![(location, value.as_str())],
         serde_json::Value::Array(values) => values
             .iter()
-            .filter_map(serde_json::Value::as_str)
+            .enumerate()
+            .filter_map(|(position, value)| {
+                value
+                    .as_str()
+                    .map(|value| (format!("{location}[{position}]"), value))
+            })
             .collect(),
         _ => Vec::new(),
     }
@@ -345,11 +390,13 @@ pub(crate) fn parse_mdbase_link_value(value: &str) -> Option<MdbaseLink> {
         format: parsed.format,
         source: MdbaseLinkSource::Body,
         field: None,
+        location: None,
         target_type: None,
         validate_exists: false,
         embed: parsed.embed,
         resolved_path: None,
         resolution: MdbaseLinkResolution::NotFound,
+        ambiguous_with: Vec::new(),
     })
 }
 
@@ -412,24 +459,31 @@ fn split_anchor(value: &str) -> (&str, Option<&str>) {
 fn resolve_link(
     parsed: ParsedLink,
     source: &MdbaseRecordDocument,
-    rule: Option<LinkRule<'_>>,
+    rule: Option<(&LinkRule<'_>, String)>,
     index: &LinkTargetIndex,
 ) -> MdbaseLink {
     let is_relative = !parsed.target.starts_with('/');
-    let (resolved_path, mut resolution) = resolve_target(&parsed, &source.path, index);
-    if let (Some(target_type), Some(path)) =
-        (rule.and_then(|rule| rule.target_type), &resolved_path)
-    {
-        let matches = target_type == "any"
+    let (resolved_path, mut resolution, ambiguous_with) =
+        resolve_target(&parsed, &source.path, index);
+    let target_type = rule.as_ref().and_then(|(rule, _)| rule.target_type.clone());
+    if let (Some(target_type), Some(path)) = (&target_type, &resolved_path) {
+        let matches = target_type.is_any()
             || index.types_of(path).is_some_and(|types| {
-                types
-                    .iter()
-                    .any(|name| name.eq_ignore_ascii_case(target_type))
+                types.iter().any(|name| {
+                    target_type
+                        .names()
+                        .iter()
+                        .any(|wanted| name.eq_ignore_ascii_case(wanted))
+                })
             });
         if !matches {
             resolution = MdbaseLinkResolution::TargetTypeMismatch;
         }
     }
+    let (field, location) = match &rule {
+        Some((rule, location)) => (Some(rule.field.to_string()), Some(location.clone())),
+        None => (None, None),
+    };
     MdbaseLink {
         raw: parsed.raw,
         target: parsed.target,
@@ -442,12 +496,14 @@ fn resolve_link(
         } else {
             MdbaseLinkSource::Body
         },
-        field: rule.map(|rule| rule.field.to_string()),
-        target_type: rule.and_then(|rule| rule.target_type.map(ToString::to_string)),
-        validate_exists: rule.is_some_and(|rule| rule.validate_exists),
+        field,
+        location,
+        target_type,
+        validate_exists: rule.is_some_and(|(rule, _)| rule.validate_exists),
         embed: parsed.embed,
         resolved_path,
         resolution,
+        ambiguous_with,
     }
 }
 
@@ -455,24 +511,128 @@ fn resolve_target(
     parsed: &ParsedLink,
     source_path: &str,
     index: &LinkTargetIndex,
-) -> (Option<String>, MdbaseLinkResolution) {
+) -> (Option<String>, MdbaseLinkResolution, Vec<String>) {
     let simple_wikilink = parsed.format == MdbaseLinkFormat::Wikilink
         && !parsed.target.contains('/')
         && !parsed.target.starts_with('.');
     if simple_wikilink {
         if let Some(paths) = index.paths_with_id(&parsed.target) {
             return match paths.as_slice() {
-                [path] => (Some(path.clone()), MdbaseLinkResolution::Resolved),
+                [path] => (
+                    Some(path.clone()),
+                    MdbaseLinkResolution::Resolved,
+                    Vec::new(),
+                ),
                 [] => unreachable!("ID index never stores empty entries"),
-                _ => (None, MdbaseLinkResolution::Ambiguous),
+                _ => (None, MdbaseLinkResolution::Ambiguous, Vec::new()),
             };
         }
-        return resolve_filename(&parsed.target, source_path, index);
     }
-    let Some(candidate) = normalize_target_path(source_path, &parsed.target) else {
-        return (None, MdbaseLinkResolution::Invalid);
+    if parsed.format == MdbaseLinkFormat::Path {
+        // Bare paths are not links to Obsidian; mdbase reads them relative
+        // to the linking record.
+        let Some(candidate) = normalize_target_path(source_path, &parsed.target) else {
+            return (None, MdbaseLinkResolution::Invalid, Vec::new());
+        };
+        let (path, resolution) = resolve_exact(candidate, index);
+        return (path, resolution, Vec::new());
+    }
+    let resolution = resolve_obsidian_link(&parsed.target, source_path, |basename| {
+        index
+            .paths_with_basename(basename)
+            .cloned()
+            .unwrap_or_default()
+    });
+    match resolution {
+        ObsidianLinkResolution::Invalid => (None, MdbaseLinkResolution::Invalid, Vec::new()),
+        ObsidianLinkResolution::Found(mut candidates) => {
+            if candidates.is_empty() {
+                return (None, MdbaseLinkResolution::NotFound, Vec::new());
+            }
+            let path = candidates.remove(0);
+            // Record the resolved path so incremental type lookups see it.
+            index.types_of(&path);
+            (Some(path), MdbaseLinkResolution::Resolved, candidates)
+        }
+    }
+}
+
+/// What [`resolve_obsidian_link`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ObsidianLinkResolution {
+    /// Candidate records in Obsidian's order: the link resolves to the first,
+    /// and more than one means the link is ambiguous. Empty when nothing
+    /// matches.
+    Found(Vec<String>),
+    /// A relative link that climbs out of the collection, or a target with a
+    /// backslash or NUL.
+    Invalid,
+}
+
+/// Resolves a wikilink or Markdown link target the way Obsidian's
+/// `MetadataCache.getLinkpathDest` does, over Markdown records:
+///
+/// 1. candidates are the records whose basename is the target's;
+/// 2. `./` and `../` targets are joined to the linking note's folder;
+/// 3. a record at exactly that vault path wins;
+/// 4. a target starting with `/` matches nothing else;
+/// 5. otherwise every candidate whose path ends with the target matches,
+///    those under the linking note's folder first, each group shortest path
+///    first.
+///
+/// Unlike Obsidian, matching is case-sensitive, as the rest of mdbase is.
+/// `paths_with_basename` lists the records with a basename (no extension).
+pub(crate) fn resolve_obsidian_link(
+    target: &str,
+    source_path: &str,
+    paths_with_basename: impl FnOnce(&str) -> Vec<String>,
+) -> ObsidianLinkResolution {
+    if target.contains(['\\', '\0']) {
+        return ObsidianLinkResolution::Invalid;
+    }
+    let wanted = if std::path::Path::new(target)
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
+    {
+        target.to_string()
+    } else {
+        format!("{target}.md")
     };
-    resolve_exact(candidate, index)
+    let file_name = wanted
+        .rsplit_once('/')
+        .map_or(wanted.as_str(), |(_, name)| name);
+    let basename = &file_name[..file_name.len() - ".md".len()];
+    let candidates = paths_with_basename(basename);
+    if candidates.is_empty() {
+        return ObsidianLinkResolution::Found(Vec::new());
+    }
+    let source_folder = source_path
+        .rsplit_once('/')
+        .map_or("", |(folder, _)| folder);
+    let mut wanted = wanted;
+    if wanted.starts_with("./") || wanted.starts_with("../") {
+        let Some(joined) = normalize_target_path(source_path, &wanted) else {
+            return ObsidianLinkResolution::Invalid;
+        };
+        wanted = joined;
+    }
+    let wanted = wanted.strip_prefix('/').unwrap_or(&wanted);
+    if let Some(exact) = candidates.iter().find(|path| path.as_str() == wanted) {
+        return ObsidianLinkResolution::Found(vec![exact.clone()]);
+    }
+    if target.starts_with('/') {
+        return ObsidianLinkResolution::Found(Vec::new());
+    }
+    let (mut near, mut far): (Vec<String>, Vec<String>) = candidates
+        .into_iter()
+        .filter(|path| path.ends_with(wanted))
+        .partition(|path| path.starts_with(source_folder));
+    let by_length =
+        |left: &String, right: &String| left.len().cmp(&right.len()).then_with(|| left.cmp(right));
+    near.sort_by(by_length);
+    far.sort_by(by_length);
+    near.extend(far);
+    ObsidianLinkResolution::Found(near)
 }
 
 fn resolve_exact(
@@ -492,32 +652,6 @@ fn resolve_exact(
         .find(|candidate| index.types_of(candidate).is_some())
         .map_or((None, MdbaseLinkResolution::NotFound), |path| {
             (Some(path), MdbaseLinkResolution::Resolved)
-        })
-}
-
-fn resolve_filename(
-    target: &str,
-    source_path: &str,
-    index: &LinkTargetIndex,
-) -> (Option<String>, MdbaseLinkResolution) {
-    let wanted = target.strip_suffix(".md").unwrap_or(target);
-    let source_folder = source_path
-        .rsplit_once('/')
-        .map_or("", |(folder, _)| folder);
-    index
-        .paths_with_basename(wanted)
-        .into_iter()
-        .flatten()
-        .min_by(|left, right| {
-            let left_folder = left.rsplit_once('/').map_or("", |(folder, _)| folder);
-            let right_folder = right.rsplit_once('/').map_or("", |(folder, _)| folder);
-            (left_folder != source_folder)
-                .cmp(&(right_folder != source_folder))
-                .then_with(|| left.len().cmp(&right.len()))
-                .then_with(|| left.cmp(right))
-        })
-        .map_or((None, MdbaseLinkResolution::NotFound), |path| {
-            (Some(path.clone()), MdbaseLinkResolution::Resolved)
         })
 }
 
@@ -558,22 +692,38 @@ fn add_link_diagnostics(
         .iter()
         .filter(|link| link.source == MdbaseLinkSource::Frontmatter)
     {
+        let location = link
+            .location
+            .clone()
+            .or_else(|| link.field.clone())
+            .unwrap_or_default();
         let diagnostic = match link.resolution {
             MdbaseLinkResolution::NotFound if link.validate_exists => Some((
                 "link_not_found",
-                format!("link target was not found: {}", link.target),
+                format!("link target was not found at {location}: {}", link.target),
             )),
             MdbaseLinkResolution::Ambiguous if link.validate_exists => Some((
                 "link_ambiguous",
-                format!("link target is ambiguous: {}", link.target),
+                format!("link target is ambiguous at {location}: {}", link.target),
             )),
             MdbaseLinkResolution::Invalid => Some((
                 "link_invalid",
-                format!("link target escapes the collection: {}", link.target),
+                format!(
+                    "link target escapes the collection at {location}: {}",
+                    link.target
+                ),
             )),
             MdbaseLinkResolution::TargetTypeMismatch => Some((
                 "link_target_type_mismatch",
-                format!("link target has the wrong type: {}", link.target),
+                format!(
+                    "link target at {location} has the wrong type: {} (expected {})",
+                    link.target,
+                    link.target_type
+                        .as_ref()
+                        .map_or_else(String::new, |target_type| {
+                            target_type.names().join(" or ")
+                        })
+                ),
             )),
             _ => None,
         };
@@ -583,10 +733,33 @@ fn add_link_diagnostics(
                 code: code.to_string(),
                 message,
                 path: record.path.clone(),
-                field: link.field.clone().unwrap_or_default(),
+                field: location.clone(),
                 type_name: None,
                 schema_path: None,
                 related_paths: link.resolved_path.iter().cloned().collect(),
+            });
+        }
+        if !link.ambiguous_with.is_empty() {
+            // The link still resolves, as in Obsidian, so this only warns.
+            record.diagnostics.push(MdbaseRecordDiagnostic {
+                severity: MdbaseRecordDiagnosticSeverity::Warning,
+                code: "link_ambiguous_basename".to_string(),
+                message: format!(
+                    "link target at {location} matches {} notes and resolves to {}: {}",
+                    link.ambiguous_with.len() + 1,
+                    link.resolved_path.as_deref().unwrap_or_default(),
+                    link.target
+                ),
+                path: record.path.clone(),
+                field: location,
+                type_name: None,
+                schema_path: None,
+                related_paths: link
+                    .resolved_path
+                    .iter()
+                    .chain(&link.ambiguous_with)
+                    .cloned()
+                    .collect(),
             });
         }
     }
@@ -645,12 +818,17 @@ mod tests {
         }
     }
 
-    // Independent scan-based oracle matching the pre-index resolution policy.
+    // Independent scan-based oracle: IDs first for bare wikilinks, then
+    // Obsidian's `getLinkpathDest` transcribed step by step (case-sensitive),
+    // and bare paths relative to the source.
+    #[allow(clippy::many_single_char_names)] // Named as in Obsidian's code.
     fn scan_target(
         parsed: &ParsedLink,
         source: &str,
         records: &[MdbaseRecordDocument],
-    ) -> (Option<String>, MdbaseLinkResolution) {
+    ) -> (Option<String>, MdbaseLinkResolution, Vec<String>) {
+        let found = |path: String| (Some(path), MdbaseLinkResolution::Resolved, Vec::new());
+        let not_found = (None, MdbaseLinkResolution::NotFound, Vec::new());
         if parsed.format == MdbaseLinkFormat::Wikilink
             && !parsed.target.contains('/')
             && !parsed.target.starts_with('.')
@@ -666,49 +844,82 @@ mod tests {
                 })
                 .collect::<Vec<_>>();
             if ids.len() > 1 {
-                return (None, MdbaseLinkResolution::Ambiguous);
+                return (None, MdbaseLinkResolution::Ambiguous, Vec::new());
             }
             if let Some(record) = ids.first() {
-                return (Some(record.path.clone()), MdbaseLinkResolution::Resolved);
+                return found(record.path.clone());
             }
-            let wanted = parsed.target.strip_suffix(".md").unwrap_or(&parsed.target);
-            let folder = source.rsplit_once('/').map_or("", |(folder, _)| folder);
-            let mut candidates = records
-                .iter()
-                .filter(|record| record.file.basename == wanted)
-                .map(|record| record.path.clone())
-                .collect::<Vec<_>>();
-            candidates.sort_by_key(|path| {
-                (
-                    path.rsplit_once('/').map_or("", |(parent, _)| parent) != folder,
-                    path.len(),
-                    path.clone(),
-                )
-            });
+        }
+        if parsed.format == MdbaseLinkFormat::Path {
+            let Some(candidate) = normalize_target_path(source, &parsed.target) else {
+                return (None, MdbaseLinkResolution::Invalid, Vec::new());
+            };
+            let candidates = if std::path::Path::new(&candidate)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+            {
+                vec![candidate]
+            } else {
+                vec![candidate.clone(), format!("{candidate}.md")]
+            };
             return candidates
                 .into_iter()
-                .next()
-                .map_or((None, MdbaseLinkResolution::NotFound), |path| {
-                    (Some(path), MdbaseLinkResolution::Resolved)
-                });
+                .find(|path| records.iter().any(|record| &record.path == path))
+                .map_or(not_found, found);
         }
-        let Some(candidate) = normalize_target_path(source, &parsed.target) else {
-            return (None, MdbaseLinkResolution::Invalid);
-        };
-        let candidates = if std::path::Path::new(&candidate)
+        if parsed.target.contains(['\\', '\0']) {
+            return (None, MdbaseLinkResolution::Invalid, Vec::new());
+        }
+        let mut r = if std::path::Path::new(&parsed.target)
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
         {
-            vec![candidate]
+            parsed.target.clone()
         } else {
-            vec![candidate.clone(), format!("{candidate}.md")]
+            format!("{}.md", parsed.target)
         };
-        candidates
-            .into_iter()
-            .find(|path| records.iter().any(|record| &record.path == path))
-            .map_or((None, MdbaseLinkResolution::NotFound), |path| {
-                (Some(path), MdbaseLinkResolution::Resolved)
-            })
+        let n = r.rsplit('/').next().unwrap_or(&r).to_string();
+        let stem = &n[..n.len() - ".md".len()];
+        let a = records
+            .iter()
+            .filter(|record| record.file.basename == stem)
+            .map(|record| record.path.clone())
+            .collect::<Vec<_>>();
+        if a.is_empty() {
+            return not_found;
+        }
+        let s = source.rsplit_once('/').map_or("", |(folder, _)| folder);
+        if r.starts_with("./") || r.starts_with("../") {
+            let Some(joined) = normalize_target_path(source, &r) else {
+                return (None, MdbaseLinkResolution::Invalid, Vec::new());
+            };
+            r = joined;
+        }
+        let r = r.strip_prefix('/').unwrap_or(&r).to_string();
+        if let Some(exact) = a.iter().find(|path| **path == r) {
+            return found(exact.clone());
+        }
+        if parsed.target.starts_with('/') {
+            return not_found;
+        }
+        let mut l = a
+            .iter()
+            .filter(|path| path.ends_with(&r) && path.starts_with(s))
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut c = a
+            .iter()
+            .filter(|path| path.ends_with(&r) && !path.starts_with(s))
+            .cloned()
+            .collect::<Vec<_>>();
+        l.sort_by_key(|path| (path.len(), path.clone()));
+        c.sort_by_key(|path| (path.len(), path.clone()));
+        l.extend(c);
+        if l.is_empty() {
+            return not_found;
+        }
+        let first = l.remove(0);
+        (Some(first), MdbaseLinkResolution::Resolved, l)
     }
 
     #[test]
@@ -761,11 +972,16 @@ mod tests {
                         let link = resolve_link(
                             parsed.clone(),
                             &target(source, serde_json::Value::Null),
-                            Some(LinkRule {
-                                field: "parent",
-                                target_type: Some(wanted_type),
-                                validate_exists: true,
-                            }),
+                            Some((
+                                &LinkRule {
+                                    field: "parent",
+                                    target_type: Some(MdbaseLinkTargetType::One(
+                                        wanted_type.to_string(),
+                                    )),
+                                    validate_exists: true,
+                                },
+                                "parent".to_string(),
+                            )),
                             &index,
                         );
                         let status = if expected.0.is_some() && wanted_type == "contact" {
@@ -811,13 +1027,15 @@ mod tests {
         // constrain it. A new visible snapshot rebuilds its own index.
         drop(records);
         assert_eq!(
-            resolve_filename("n09999", "source.md", &index).0.as_deref(),
-            Some("notes/n09999.md")
+            resolve_obsidian_link("n09999", "source.md", |basename| index
+                .paths_with_basename(basename)
+                .cloned()
+                .unwrap_or_default()),
+            ObsidianLinkResolution::Found(vec!["notes/n09999.md".to_string()])
         );
-        assert!(
-            resolve_filename("n09999", "source.md", &LinkTargetIndex::new(&[], "key"))
-                .0
-                .is_none()
+        assert_eq!(
+            resolve_obsidian_link("n09999", "source.md", |_| Vec::new()),
+            ObsidianLinkResolution::Found(Vec::new())
         );
     }
 

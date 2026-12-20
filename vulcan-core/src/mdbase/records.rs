@@ -1444,11 +1444,180 @@ mod tests {
                 link.resolution,
                 super::super::MdbaseLinkResolution::Resolved
             );
-            assert_eq!(link.target_type.as_deref(), Some("any"));
+            assert_eq!(
+                link.target_type,
+                Some(super::super::MdbaseLinkTargetType::One("any".to_string()))
+            );
             assert_eq!(link.resolved_path, Some(format!("{target}.md")));
         }
         assert_eq!(source.diagnostics.len(), 1);
         assert_eq!(source.diagnostics[0].code, "link_not_found");
+        assert_eq!(source.diagnostics[0].field, "related[2]");
+    }
+
+    #[test]
+    fn collection_links_accept_target_type_lists_and_name_the_failing_item() {
+        let directory = tempdir().expect("collection directory");
+        write(
+            &directory.path().join("mdbase.yaml"),
+            "spec_version: 0.3.0\nsettings:\n  validation: error\n",
+        );
+        for name in ["npc", "faction", "place", "map"] {
+            write(
+                &directory.path().join(format!("_types/{name}.md")),
+                &format!("---\nkind: mdbase.type\nname: {name}\nschema:\n  dialect: json-schema-2020-12\n  value:\n    type: object\n---\n"),
+            );
+        }
+        write(
+            &directory.path().join("_types/char.md"),
+            "---\nkind: mdbase.type\nname: char\nschema:\n  dialect: json-schema-2020-12\n  value:\n    type: object\ncollection:\n  links:\n    relations[].target:\n      target_type: [npc, faction]\n      validate_exists: true\n    placements[].map:\n      target_type: map\n      validate_exists: true\n---\n",
+        );
+        write(
+            &directory.path().join("People/Ada.md"),
+            "---\ntype: npc\n---\n",
+        );
+        write(
+            &directory.path().join("Factions/Guild.md"),
+            "---\ntype: faction\n---\n",
+        );
+        write(
+            &directory.path().join("Places/Port.md"),
+            "---\ntype: place\n---\n",
+        );
+        write(
+            &directory.path().join("Maps/World.md"),
+            "---\ntype: map\n---\n",
+        );
+        write(
+            &directory.path().join("People/Bo.md"),
+            "---\ntype: char\nrelations:\n  - target: '[[Ada]]'\n  - target: '[[Guild]]'\n  - target: '[[Port]]'\nplacements:\n  - map: '[[World]]'\n  - map: '[[Nowhere]]'\n---\n",
+        );
+        let collection = load_mdbase_collection(directory.path())
+            .expect("collection should load")
+            .expect("collection should exist");
+        let types = load_mdbase_type_registry(&collection).expect("types should load");
+        let records = load_mdbase_records(&collection, &types, false).expect("records should load");
+        let bo = records.get("People/Bo.md").expect("record");
+        let resolution = |location: &str| {
+            bo.links
+                .iter()
+                .find(|link| link.location.as_deref() == Some(location))
+                .map(|link| link.resolution)
+                .expect("link at location")
+        };
+        assert_eq!(
+            resolution("relations[0].target"),
+            super::super::MdbaseLinkResolution::Resolved
+        );
+        assert_eq!(
+            resolution("relations[1].target"),
+            super::super::MdbaseLinkResolution::Resolved
+        );
+        assert_eq!(
+            resolution("relations[2].target"),
+            super::super::MdbaseLinkResolution::TargetTypeMismatch
+        );
+        let diagnostics = bo
+            .diagnostics
+            .iter()
+            .map(|diagnostic| (diagnostic.code.as_str(), diagnostic.field.as_str()))
+            .collect::<Vec<_>>();
+        assert!(
+            diagnostics.contains(&("link_target_type_mismatch", "relations[2].target")),
+            "{diagnostics:?}"
+        );
+        assert!(
+            diagnostics.contains(&("link_not_found", "placements[1].map")),
+            "{diagnostics:?}"
+        );
+        let mismatch = bo
+            .diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.code == "link_target_type_mismatch")
+            .expect("mismatch");
+        assert!(
+            mismatch.message.contains("expected npc or faction"),
+            "{}",
+            mismatch.message
+        );
+    }
+
+    #[test]
+    fn collection_links_resolve_vault_paths_and_report_ambiguous_basenames_like_obsidian() {
+        let directory = tempdir().expect("collection directory");
+        write(
+            &directory.path().join("mdbase.yaml"),
+            "spec_version: 0.3.0\n",
+        );
+        write(
+            &directory.path().join("_types/place.md"),
+            "---\nkind: mdbase.type\nname: place\nschema:\n  dialect: json-schema-2020-12\n  value:\n    type: object\ncollection:\n  links:\n    map:\n      validate_exists: true\n    near:\n      validate_exists: true\n    rel:\n      validate_exists: true\n    rooted:\n      validate_exists: true\n---\n",
+        );
+        write(&directory.path().join("Maps/X.md"), "# Map X\n");
+        write(&directory.path().join("Old/Maps/X.md"), "# Old map X\n");
+        write(&directory.path().join("Archive/Karte.md"), "# Karte\n");
+        write(
+            &directory.path().join("Orte/Sub/Karte.md"),
+            "# Karte nearby\n",
+        );
+        write(&directory.path().join("Orte/Nachbar.md"), "# Nachbar\n");
+        write(
+            &directory.path().join("Orte/Hafen.md"),
+            "---\ntype: place\nmap: '[[Maps/X]]'\nnear: '[[Karte]]'\nrel: '[[./Nachbar]]'\nrooted: '[[/Sub/Karte]]'\n---\n",
+        );
+        let collection = load_mdbase_collection(directory.path())
+            .expect("collection should load")
+            .expect("collection should exist");
+        let types = load_mdbase_type_registry(&collection).expect("types should load");
+        let records = load_mdbase_records(&collection, &types, false).expect("records should load");
+        let hafen = records.get("Orte/Hafen.md").expect("record");
+        let link = |field: &str| {
+            hafen
+                .links
+                .iter()
+                .find(|link| link.field.as_deref() == Some(field))
+                .expect("link")
+        };
+        // A path wikilink is vault-relative, not relative to `Orte/`; the
+        // exact path wins over a longer suffix match without ambiguity.
+        assert_eq!(link("map").resolved_path.as_deref(), Some("Maps/X.md"));
+        assert!(link("map").ambiguous_with.is_empty());
+        // A basename shared by two notes resolves to the one under the
+        // linking note's folder, and the ambiguity is reported.
+        assert_eq!(
+            link("near").resolved_path.as_deref(),
+            Some("Orte/Sub/Karte.md")
+        );
+        assert_eq!(
+            link("near").ambiguous_with,
+            vec!["Archive/Karte.md".to_string()]
+        );
+        assert_eq!(
+            link("rel").resolved_path.as_deref(),
+            Some("Orte/Nachbar.md")
+        );
+        // A leading slash means the vault root, which has no `Sub/Karte`.
+        assert_eq!(
+            link("rooted").resolution,
+            super::super::MdbaseLinkResolution::NotFound
+        );
+        let ambiguous = hafen
+            .diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.code == "link_ambiguous_basename")
+            .expect("ambiguity diagnostic");
+        assert_eq!(ambiguous.field, "near");
+        assert_eq!(
+            ambiguous.severity,
+            super::super::MdbaseRecordDiagnosticSeverity::Warning
+        );
+        assert_eq!(
+            ambiguous.related_paths,
+            vec![
+                "Orte/Sub/Karte.md".to_string(),
+                "Archive/Karte.md".to_string()
+            ]
+        );
     }
 
     #[test]
