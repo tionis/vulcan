@@ -303,4 +303,33 @@ describe("HubView", () => {
     expect(text).toContain("vulcan · Chat · you → @dispatcher");
     expect(text).not.toContain("direct");
   });
+
+  it("offers Archive and Pin only to people and triage", async () => {
+    stubHub({
+      me: { human: null, grant: "agent@box", triage: false },
+      threads: { threads: [row("a")] },
+    });
+    mounted = mount(HubView, { target: document.body, props: { vaultId: "v", section: "threads", id: null } });
+    await settle();
+    const labels = (): string[] => [...document.body.querySelectorAll(".menu-items button")].map((b) => b.textContent ?? "");
+    expect(labels()).toEqual(["Rename", "Set project"]);
+    unmount(mounted!);
+    document.body.innerHTML = "";
+    stubHub({ me: { human: null, triage: true }, threads: { threads: [row("a")] } });
+    mounted = mount(HubView, { target: document.body, props: { vaultId: "v", section: "threads", id: null } });
+    await settle();
+    expect(labels()).toEqual(["Rename", "Set project", "Archive", "Pin"]);
+  });
+
+  it("lists resolved threads in the Resolved view", async () => {
+    const calls = stubHub({ me: { human: "eric" }, threads: { threads: [row("a", { state: "resolved" })] } });
+    mounted = mount(HubView, { target: document.body, props: { vaultId: "v", section: "threads", id: null } });
+    await settle();
+    const select = document.body.querySelector<HTMLSelectElement>("select[aria-label=View]")!;
+    select.value = "resolved";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    expect(calls.some((call) => call.startsWith("threads?") && call.includes("state=resolved"))).toBe(true);
+    expect(document.body.textContent).toContain("Thread a");
+  });
 });

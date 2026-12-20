@@ -232,6 +232,11 @@ describe("thread rows", () => {
     ]);
     expect(groups.map((group) => group.project)).toEqual(["infra", "shop", null]);
     expect(groups[1]?.threads.map((each) => each.id)).toEqual(["d", "a"]);
+    // A project spelt otherwise joins its group, under the first spelling.
+    const mixed = groupByProject([thread("x", { project: "Shop" }), thread("y", { project: "shop " })]);
+    expect(mixed).toHaveLength(1);
+    expect(mixed[0]?.project).toBe("Shop");
+    expect(mixed[0]?.threads).toHaveLength(2);
   });
 
   it("filter the Waiting on me and No owner views", () => {

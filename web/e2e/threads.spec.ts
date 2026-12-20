@@ -1,9 +1,7 @@
 // Threads grouped by project, the row menu and Make task end to end
 // (docs/specs/hub-rethink.md §9.3). Make task writes a task note into the
 // fixture vault, so this file sorts after the Work tests in shell.spec.ts,
-// which count the vault's task notes. Being last, it first waits for the
-// listener's request slots: event streams of closed pages hold theirs until
-// the next keepalive (15 s), and the suite's earlier pages can fill all 64.
+// which count the vault's task notes.
 import { expect, test, type APIRequestContext } from "@playwright/test";
 
 const VAULT = "default";
@@ -22,26 +20,9 @@ async function hubCall(
   expect(response.status(), await response.text()).toBe(200);
 }
 
-/** Waits until a burst of requests is admitted, none refused for the request limit. */
-async function slotsFree(request: APIRequestContext, baseURL: string | undefined): Promise<void> {
-  const me = new URL("api/me", baseURL).href;
-  await expect
-    .poll(
-      async () => {
-        const statuses = await Promise.all(
-          Array.from({ length: 16 }, async () => (await request.get(me)).status()),
-        );
-        return statuses.every((status) => status !== 503);
-      },
-      { timeout: 30_000, intervals: [1_000] },
-    )
-    .toBe(true);
-}
-
 test("Threads groups by project and Make task links a task note", async ({ page, request, baseURL }) => {
   const problems: string[] = [];
   page.on("pageerror", (error) => problems.push(error.message));
-  await slotsFree(request, baseURL);
   const run = Date.now().toString(36);
   const report = `Cart total ${run}`;
   const project = `shop-${run}`;
@@ -68,9 +49,10 @@ test("Threads groups by project and Make task links a task note", async ({ page,
   await row.getByRole("link", { name: report }).click();
   await expect(page.locator(".task-ref")).toContainText(report);
 
-  // Pinning from the menu puts the thread first.
+  // Pinning from the menu (the connection holds a triage role) marks the row pinned.
   await page.locator(".menu summary").click();
   await page.getByRole("button", { name: "Pin" }).click();
-  await expect(page.locator("main")).toContainText("pinned");
+  await page.goto(`${VAULT}/hub/threads`);
+  await expect(row.locator(".tag", { hasText: /^pinned$/ })).toHaveCount(1);
   expect(problems).toEqual([]);
 });

@@ -164,9 +164,11 @@
           threads =
             threadsView === "all"
               ? await hub.threads(vaultId, "all")
-              : threadsView === "archived"
-                ? await hub.threads(vaultId, "all", "only")
-                : await hub.threads(vaultId, "open");
+              : threadsView === "resolved"
+                ? await hub.threads(vaultId, "resolved")
+                : threadsView === "archived"
+                  ? await hub.threads(vaultId, "all", "only")
+                  : await hub.threads(vaultId, "open");
           break;
         case "thread": {
           // The inbox waits for this whole step, the fetch included, before it lists.
@@ -559,18 +561,21 @@
 {/snippet}
 
 {#snippet menu(thread: Thread)}
-  <!-- People may rename, set the project, archive and pin any thread they read (§4.1, Q6). -->
+  <!-- People and triage may rename, set the project, archive and pin any thread they read;
+       others rename and set the project where they started or posted (§4.1, Q6). -->
   <details class="menu">
     <summary aria-label="Thread actions">⋯</summary>
     <div class="menu-items">
       <button type="button" onclick={() => rename(thread)}>Rename</button>
       <button type="button" onclick={() => setProject(thread)}>Set project</button>
-      <button type="button" onclick={() => setMeta(thread, { archived: !thread.archived })}
-        >{thread.archived ? "Unarchive" : "Archive"}</button
-      >
-      <button type="button" onclick={() => setMeta(thread, { pinned: !thread.pinned })}
-        >{thread.pinned ? "Unpin" : "Pin"}</button
-      >
+      {#if me?.human || me?.triage}
+        <button type="button" onclick={() => setMeta(thread, { archived: !thread.archived })}
+          >{thread.archived ? "Unarchive" : "Archive"}</button
+        >
+        <button type="button" onclick={() => setMeta(thread, { pinned: !thread.pinned })}
+          >{thread.pinned ? "Unpin" : "Pin"}</button
+        >
+      {/if}
     </div>
   </details>
 {/snippet}
@@ -680,6 +685,7 @@
       <option value="open">Open</option>
       <option value="waiting">Waiting on me</option>
       <option value="no-owner">No owner</option>
+      <option value="resolved">Resolved</option>
       <option value="all">All</option>
       <option value="archived">Archived</option>
     </select>

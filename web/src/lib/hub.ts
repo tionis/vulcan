@@ -563,18 +563,24 @@ export function threadHeader(thread: Thread, me: string | null | undefined): str
     .join(" · ");
 }
 
-/** Threads by shown project, pinned first in each, groups by name and "No project" last. */
+/**
+ * Threads by shown project, pinned first in each, groups by name and "No project" last. Names
+ * group case-insensitively (a task's project may be spelt otherwise), under the first spelling.
+ */
 export function groupByProject<T extends Pick<Thread, "project" | "pinned">>(
   threads: readonly T[],
 ): { project: string | null; threads: T[] }[] {
-  const groups = new Map<string | null, T[]>();
+  const groups = new Map<string | null, { project: string | null; list: T[] }>();
   for (const thread of threads) {
-    const key = thread.project ?? null;
-    groups.set(key, [...(groups.get(key) ?? []), thread]);
+    const project = thread.project?.trim() || null;
+    const key = project?.toLowerCase() ?? null;
+    const group = groups.get(key) ?? { project, list: [] };
+    group.list.push(thread);
+    groups.set(key, group);
   }
   return [...groups.entries()]
     .sort(([a], [b]) => (a === null ? 1 : b === null ? -1 : a.localeCompare(b)))
-    .map(([project, list]) => ({
+    .map(([, { project, list }]) => ({
       project,
       // Stable: the hub's order (newest first) within pinned and unpinned.
       threads: [...list.filter((thread) => thread.pinned), ...list.filter((thread) => !thread.pinned)],
@@ -582,7 +588,7 @@ export function groupByProject<T extends Pick<Thread, "project" | "pinned">>(
 }
 
 /** The Threads views (docs/specs/hub-rethink.md §9.3). */
-export type ThreadsView = "open" | "waiting" | "no-owner" | "all" | "archived";
+export type ThreadsView = "open" | "waiting" | "no-owner" | "resolved" | "all" | "archived";
 
 /** The threads a Threads view shows, from those the hub listed for it. */
 export function threadsInView<T extends Pick<Thread, "waiting_on_me" | "no_owner">>(

@@ -13,6 +13,9 @@ const run = join(here, ".run");
 const vault = join(run, "vault");
 const binary = resolve(process.env.VULCAN_BIN ?? join(here, "..", "..", "target", "debug", "vulcan"));
 const port = process.env.E2E_PORT ?? "38765";
+// A fixed device name, so the loopback connection is `loopback@e2e` on every machine: the
+// fixture config gives it a triage role (threads.spec.ts pins a thread).
+process.env.VULCAN_DEVICE_NAME = "e2e";
 
 rmSync(run, { recursive: true, force: true });
 cpSync(join(here, "fixtures", "vault"), vault, { recursive: true });
