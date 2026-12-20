@@ -70,6 +70,56 @@ pub struct HubConfig {
     /// text, or a wikilink shown by its alias or target name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_property: Option<String>,
+    /// Roles whose holders, besides operators, may set any thread metadata
+    /// (archive, pin, rename, project, type) in threads they read
+    /// (`docs/specs/hub-rethink.md` §4.1). The core names no role itself.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub triage_roles: Vec<String>,
+    /// The thread types a thread may have; `None` means
+    /// [`DEFAULT_THREAD_TYPES`]. A thread without a type is `chat`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_types: Option<Vec<String>>,
+    /// Thread types whose `expects_reply` posts never become asks; `None`
+    /// means [`DEFAULT_NO_ASK_TYPES`] (`docs/specs/hub-rethink.md` §12.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_ask_types: Option<Vec<String>>,
+    /// `[hub.projects]`: the project names threads may belong to.
+    #[serde(default, skip_serializing_if = "HubProjectsConfig::is_empty")]
+    pub projects: HubProjectsConfig,
+}
+
+/// The thread types a hub offers when the vault declares none.
+pub const DEFAULT_THREAD_TYPES: &[&str] =
+    &["incident", "standup", "report", "handoff", "test", "chat"];
+/// The thread types whose `expects_reply` posts make no asks by default.
+pub const DEFAULT_NO_ASK_TYPES: &[&str] = &["standup", "test"];
+/// Type names that are derived for display (`ask`, `task`) or reserved for
+/// a later slice (`main`), never configured.
+pub const RESERVED_THREAD_TYPES: &[&str] = &["main", "ask", "task"];
+/// The longest thread type name.
+pub const THREAD_TYPE_MAX: usize = 24;
+
+/// `[hub.projects]`: project names, listed and/or read from a vault file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct HubProjectsConfig {
+    /// Project names given directly.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<String>,
+    /// A TOML or YAML file in the vault whose table keys are project names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// The table in `from` whose keys are the names; unset, the top level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<String>,
+}
+
+impl HubProjectsConfig {
+    /// Whether no project source is configured, so `project` is free text.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty() && self.from.is_none()
+    }
 }
 
 /// A role: who holds it (`human:<name>` or `grant:<name>`) and what it is
@@ -291,6 +341,16 @@ pub struct HubLimitsConfig {
     /// The shortest delay of a timer, in minutes.
     #[serde(default = "default_min_timer_delay_minutes")]
     pub min_timer_delay_minutes: u32,
+    /// Thread metadata changes (`thread.meta_set`) per grant and hour.
+    #[serde(default = "default_meta_per_hour")]
+    pub meta_per_hour: u32,
+}
+
+/// The largest `meta_per_hour`.
+pub const HUB_META_PER_HOUR_MAX: u32 = 1000;
+
+const fn default_meta_per_hour() -> u32 {
+    30
 }
 
 /// The largest `open_asks` and `pending_timers`.
@@ -333,6 +393,7 @@ impl HubLimitsConfig {
         match key {
             "open_asks" | "pending_timers" => Some((1, HUB_LIMIT_COUNT_MAX)),
             "min_timer_delay_minutes" => Some((1, HUB_TIMER_DELAY_MAX_MINUTES)),
+            "meta_per_hour" => Some((1, HUB_META_PER_HOUR_MAX)),
             _ => None,
         }
     }
@@ -345,6 +406,7 @@ impl HubLimitsConfig {
             ("open_asks", &mut self.open_asks),
             ("pending_timers", &mut self.pending_timers),
             ("min_timer_delay_minutes", &mut self.min_timer_delay_minutes),
+            ("meta_per_hour", &mut self.meta_per_hour),
         ] {
             let Some((min, max)) = Self::bounds(key) else {
                 continue;
@@ -371,6 +433,7 @@ impl Default for HubLimitsConfig {
             open_asks: default_open_asks(),
             pending_timers: default_pending_timers(),
             min_timer_delay_minutes: default_min_timer_delay_minutes(),
+            meta_per_hour: default_meta_per_hour(),
         }
     }
 }
@@ -434,6 +497,84 @@ impl HubConfig {
         kinds
     }
 
+    /// The thread types: the vault's, or [`DEFAULT_THREAD_TYPES`].
+    #[must_use]
+    pub fn effective_thread_types(&self) -> Vec<String> {
+        self.thread_types.clone().unwrap_or_else(|| {
+            DEFAULT_THREAD_TYPES
+                .iter()
+                .map(|name| (*name).to_string())
+                .collect()
+        })
+    }
+
+    /// The thread types whose `expects_reply` posts make no asks: the
+    /// vault's, or [`DEFAULT_NO_ASK_TYPES`].
+    #[must_use]
+    pub fn effective_no_ask_types(&self) -> Vec<String> {
+        self.no_ask_types.clone().unwrap_or_else(|| {
+            DEFAULT_NO_ASK_TYPES
+                .iter()
+                .map(|name| (*name).to_string())
+                .collect()
+        })
+    }
+
+    /// Whether `address` (`human:<name>` or `grant:<name>`) holds one of
+    /// the `triage_roles`.
+    #[must_use]
+    pub fn holds_triage_role(&self, address: &str) -> bool {
+        self.triage_roles
+            .iter()
+            .filter_map(|role| self.roles.get(role))
+            .any(|role| role.holds(address))
+    }
+
+    /// Problems in the thread metadata settings (`triage_roles`,
+    /// `thread_types`, `no_ask_types`, `[hub.projects]`).
+    fn thread_metadata_problems(&self, problems: &mut Vec<String>) {
+        for role in &self.triage_roles {
+            if !self.roles.contains_key(role) {
+                problems.push(format!(
+                    "hub.triage_roles: `{role}` is not a role in [hub.roles]"
+                ));
+            }
+        }
+        for (key, types) in [
+            ("thread_types", &self.thread_types),
+            ("no_ask_types", &self.no_ask_types),
+        ] {
+            for name in types.iter().flatten() {
+                if RESERVED_THREAD_TYPES.contains(&name.as_str()) {
+                    problems.push(format!(
+                        "hub.{key}: `{name}` is reserved (`ask` and `task` are shown, never set; `main` is the vault's main chat)"
+                    ));
+                } else if !valid_thread_type(name) {
+                    problems.push(format!(
+                        "hub.{key}: `{name}`: use 1–{THREAD_TYPE_MAX} lowercase letters, digits, `_` or `-`"
+                    ));
+                }
+            }
+        }
+        for name in &self.projects.names {
+            if name.trim().is_empty() || name.contains(['\n', '\r']) {
+                problems.push(format!(
+                    "hub.projects.names: `{name}` is not a project name"
+                ));
+            }
+        }
+        if let Some(from) = &self.projects.from {
+            if project_file_format(from).is_none() {
+                problems.push(format!(
+                    "hub.projects.from: `{from}` must be a .toml, .yaml or .yml file in the vault"
+                ));
+            }
+        }
+        if self.projects.table.is_some() && self.projects.from.is_none() {
+            problems.push("hub.projects.table needs hub.projects.from".to_string());
+        }
+    }
+
     /// Problems that make the hub configuration unusable, as messages naming
     /// the offending key. An empty list means it is valid.
     #[must_use]
@@ -490,6 +631,7 @@ impl HubConfig {
                 ));
             }
         }
+        self.thread_metadata_problems(&mut problems);
         if self.reminders.field.trim().is_empty() {
             problems.push("hub.reminders.field must not be empty".to_string());
         }
@@ -537,6 +679,31 @@ pub fn valid_hub_name(name: &str) -> bool {
         && name
             .chars()
             .all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | '@' | '+'))
+}
+
+/// The format of a `[hub.projects] from` file by its extension: `"toml"`
+/// or `"yaml"`, or `None` for any other file.
+#[must_use]
+pub fn project_file_format(path: &str) -> Option<&'static str> {
+    let extension = std::path::Path::new(path).extension()?.to_str()?;
+    if extension.eq_ignore_ascii_case("toml") {
+        Some("toml")
+    } else if extension.eq_ignore_ascii_case("yaml") || extension.eq_ignore_ascii_case("yml") {
+        Some("yaml")
+    } else {
+        None
+    }
+}
+
+/// Whether `name` is a valid thread type: 1–24 lowercase letters, digits,
+/// `_` or `-`.
+#[must_use]
+pub fn valid_thread_type(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().count() <= THREAD_TYPE_MAX
+        && name
+            .chars()
+            .all(|c| c.is_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-'))
 }
 
 /// What a profile may do in the hub.
@@ -843,6 +1010,98 @@ mod tests {
         assert!(config.limits.clamp().is_empty());
         assert_eq!(HubLimitsConfig::bounds("open_asks"), Some((1, 100)));
         assert_eq!(HubLimitsConfig::bounds("posts_per_hour"), None);
+    }
+
+    #[test]
+    fn thread_metadata_settings_default_and_override() {
+        let config = HubConfig::default();
+        assert_eq!(
+            config.effective_thread_types(),
+            ["incident", "standup", "report", "handoff", "test", "chat"]
+        );
+        assert_eq!(config.effective_no_ask_types(), ["standup", "test"]);
+        assert!(config.triage_roles.is_empty());
+        assert!(config.projects.is_empty());
+        assert_eq!(config.limits.meta_per_hour, 30);
+
+        let config: HubConfig = toml::from_str(
+            "triage_roles = [\"dispatcher\"]\nthread_types = [\"bug\", \"chat\"]\n\
+             no_ask_types = []\n\n[humans.eric]\n\n[roles]\n\
+             dispatcher = [\"grant:hub-agent\"]\n\n[projects]\n\
+             names = [\"shop-app\"]\nfrom = \"wiki/projects.toml\"\ntable = \"project\"\n\n\
+             [limits]\nmeta_per_hour = 60\n",
+        )
+        .unwrap();
+        assert_eq!(config.effective_thread_types(), ["bug", "chat"]);
+        assert!(config.effective_no_ask_types().is_empty());
+        assert!(config.holds_triage_role("grant:hub-agent"));
+        assert!(!config.holds_triage_role("grant:other"));
+        assert!(!config.projects.is_empty());
+        assert_eq!(config.projects.table.as_deref(), Some("project"));
+        assert_eq!(config.limits.meta_per_hour, 60);
+        assert!(config.problems().is_empty(), "{:?}", config.problems());
+        assert!(toml::from_str::<HubConfig>("[projects]\nbogus = 1\n").is_err());
+    }
+
+    #[test]
+    fn problems_refuse_reserved_types_unknown_triage_roles_and_bad_projects() {
+        let config = HubConfig {
+            triage_roles: vec!["ghost".to_string()],
+            thread_types: Some(vec![
+                "main".to_string(),
+                "ask".to_string(),
+                "Bad Type".to_string(),
+            ]),
+            no_ask_types: Some(vec!["task".to_string()]),
+            projects: HubProjectsConfig {
+                names: vec![" ".to_string()],
+                from: Some("projects.json".to_string()),
+                table: None,
+            },
+            ..HubConfig::default()
+        };
+        let problems = config.problems();
+        assert!(problems
+            .iter()
+            .any(|p| p.contains("hub.triage_roles: `ghost`")));
+        assert!(problems
+            .iter()
+            .any(|p| p.contains("hub.thread_types: `main` is reserved")));
+        assert!(problems
+            .iter()
+            .any(|p| p.contains("hub.thread_types: `ask` is reserved")));
+        assert!(problems
+            .iter()
+            .any(|p| p.contains("hub.thread_types: `Bad Type`")));
+        assert!(problems
+            .iter()
+            .any(|p| p.contains("hub.no_ask_types: `task` is reserved")));
+        assert!(problems.iter().any(|p| p.contains("hub.projects.names")));
+        assert!(problems.iter().any(|p| p.contains("hub.projects.from")));
+        let config = HubConfig {
+            projects: HubProjectsConfig {
+                table: Some("project".to_string()),
+                ..HubProjectsConfig::default()
+            },
+            ..HubConfig::default()
+        };
+        assert_eq!(
+            config.problems(),
+            ["hub.projects.table needs hub.projects.from"]
+        );
+    }
+
+    #[test]
+    fn meta_per_hour_is_bounded_and_clamped() {
+        assert_eq!(HubLimitsConfig::bounds("meta_per_hour"), Some((1, 1000)));
+        let mut limits = HubLimitsConfig {
+            meta_per_hour: 0,
+            ..HubLimitsConfig::default()
+        };
+        let messages = limits.clamp();
+        assert_eq!(messages.len(), 1);
+        assert!(messages[0].contains("hub.limits.meta_per_hour"));
+        assert_eq!(limits.meta_per_hour, 1);
     }
 
     #[test]

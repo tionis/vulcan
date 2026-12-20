@@ -241,6 +241,9 @@ Top-level vault configuration not covered by a more specific section.
 - `hub.limits.human_posts_per_hour` — type: `integer`; target: `shared|local|device`; default: `12`
   Posts each grant may make per hour that reach a person, directly or through a role.
   Example: `vulcan config set hub.limits.human_posts_per_hour <value>`
+- `hub.limits.meta_per_hour` — type: `integer`; target: `shared|local|device`; default: `30`
+  Thread metadata changes (project, type, title, archive, pin) each grant may make per hour, 1 to 1000. People are not limited.
+  Example: `vulcan config set hub.limits.meta_per_hour <value>`
 - `hub.limits.min_timer_delay_minutes` — type: `integer`; target: `shared|local|device`; default: `5`
   The shortest delay of a timer, in minutes (1 to 1440), so a self-waking agent cannot loop fast.
   Example: `vulcan config set hub.limits.min_timer_delay_minutes <value>`

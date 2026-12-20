@@ -16,6 +16,7 @@ pub mod client;
 pub mod feed;
 pub mod index;
 pub mod markdown;
+pub mod meta;
 #[cfg(feature = "web")]
 pub mod picomq;
 pub mod reads;

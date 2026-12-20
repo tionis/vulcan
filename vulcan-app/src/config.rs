@@ -2557,6 +2557,13 @@ fn config_path_description(path: &str) -> String {
         "hub.limits.urgent_per_hour" => "Urgent posts each grant allowed to send them may make per hour.".to_string(),
         "hub.limits.open_asks" => "Asks one asker may have open (not yet settled) with one addressee, 1 to 100. A shared grant, such as one token for several agents, is one asker.".to_string(),
         "hub.limits.pending_timers" => "Timers (delayed posts to oneself) one grant may have waiting, 1 to 100.".to_string(),
+        "hub.limits.meta_per_hour" => "Thread metadata changes (project, type, title, archive, pin) each grant may make per hour, 1 to 1000. People are not limited.".to_string(),
+        "hub.triage_roles" => "Roles whose holders, besides operators, may rename, archive and pin threads and set their project and type, in threads they read. Empty by default.".to_string(),
+        "hub.thread_types" => "The types a thread may have; a thread without one is `chat`. Defaults to incident, standup, report, handoff, test and chat; `main`, `ask` and `task` are reserved.".to_string(),
+        "hub.no_ask_types" => "Thread types whose `expects_reply` posts never become asks (default standup and test). Applied when posting and by the migration pass, never on rebuild.".to_string(),
+        "hub.projects.names" => "Project names threads may belong to. With names (or `from`) set, an unknown project is not stored and the caller gets a hint; unset, a project is free text of at most 24 characters.".to_string(),
+        "hub.projects.from" => "A TOML or YAML file in the vault whose table keys are project names, read on each write.".to_string(),
+        "hub.projects.table" => "The table in `hub.projects.from` whose keys are project names; unset, the top level.".to_string(),
         "hub.limits.min_timer_delay_minutes" => "The shortest delay of a timer, in minutes (1 to 1440), so a self-waking agent cannot loop fast.".to_string(),
         "hub.store.backend" => "Where this device keeps the hub's records: `local` (an append-only log in the vault's device-local state) or `picomq` (a PicoMQ stream, shared by every device that points at it). Device-local only.".to_string(),
         "hub.store.url" => "PicoMQ base URL for `backend = \"picomq\"`.".to_string(),
@@ -4094,6 +4101,8 @@ read = { allow = ["folder:Projects/**"] }
             ("hub.limits.pending_timers", "101"),
             ("hub.limits.min_timer_delay_minutes", "1441"),
             ("hub.limits.open_asks", "\"many\""),
+            ("hub.limits.meta_per_hour", "0"),
+            ("hub.limits.meta_per_hour", "1001"),
         ] {
             let error = plan_config_set_report(&paths, key, value, true)
                 .expect_err("an out-of-range limit should be refused");

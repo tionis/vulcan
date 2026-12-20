@@ -57,6 +57,10 @@ pub(super) struct PartialHubConfig {
     pub(super) webhooks: Option<HubWebhooksConfig>,
     pub(super) reminders: Option<PartialHubRemindersConfig>,
     pub(super) project_property: Option<String>,
+    pub(super) triage_roles: Option<Vec<String>>,
+    pub(super) thread_types: Option<Vec<String>>,
+    pub(super) no_ask_types: Option<Vec<String>>,
+    pub(super) projects: Option<HubProjectsConfig>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -78,6 +82,7 @@ pub(super) struct PartialHubLimitsConfig {
     pub(super) open_asks: Option<u32>,
     pub(super) pending_timers: Option<u32>,
     pub(super) min_timer_delay_minutes: Option<u32>,
+    pub(super) meta_per_hour: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, Default)]

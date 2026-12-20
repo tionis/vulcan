@@ -58,10 +58,11 @@ mod obsidian;
 
 mod hub;
 pub use hub::{
-    valid_hub_name, HubAccess, HubConfig, HubHumanConfig, HubLimitsConfig, HubNameScopeConfig,
-    HubPermissionConfig, HubPermissionRules, HubRemindersConfig, HubRemoteConfig, HubRoleConfig,
-    HubScopeKeyword, HubStoreBackend, HubStoreConfig, HubTopicConfig, HubWebhooksConfig,
-    DEFAULT_HUB_KINDS, HUB_NAME_MAX,
+    project_file_format, valid_hub_name, HubAccess, HubConfig, HubHumanConfig, HubLimitsConfig,
+    HubNameScopeConfig, HubPermissionConfig, HubPermissionRules, HubProjectsConfig,
+    HubRemindersConfig, HubRemoteConfig, HubRoleConfig, HubScopeKeyword, HubStoreBackend,
+    HubStoreConfig, HubTopicConfig, HubWebhooksConfig, DEFAULT_HUB_KINDS, DEFAULT_NO_ASK_TYPES,
+    DEFAULT_THREAD_TYPES, HUB_NAME_MAX, RESERVED_THREAD_TYPES, THREAD_TYPE_MAX,
 };
 mod partial;
 mod sites;
@@ -4356,6 +4357,9 @@ fn apply_partial_hub_config(hub: &mut HubConfig, overrides: PartialHubConfig) {
         if let Some(value) = limits.min_timer_delay_minutes {
             hub.limits.min_timer_delay_minutes = value;
         }
+        if let Some(value) = limits.meta_per_hour {
+            hub.limits.meta_per_hour = value;
+        }
     }
     if let Some(store) = overrides.store {
         if let Some(backend) = store.backend {
@@ -4376,6 +4380,18 @@ fn apply_partial_hub_config(hub: &mut HubConfig, overrides: PartialHubConfig) {
     }
     if let Some(property) = overrides.project_property {
         hub.project_property = normalize_optional_text(Some(property));
+    }
+    if let Some(roles) = overrides.triage_roles {
+        hub.triage_roles = roles;
+    }
+    if let Some(types) = overrides.thread_types {
+        hub.thread_types = Some(types);
+    }
+    if let Some(types) = overrides.no_ask_types {
+        hub.no_ask_types = Some(types);
+    }
+    if let Some(projects) = overrides.projects {
+        hub.projects = projects;
     }
     if let Some(webhooks) = overrides.webhooks {
         hub.webhooks = webhooks;

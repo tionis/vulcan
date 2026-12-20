@@ -3562,6 +3562,36 @@ fn hub_limits_out_of_range_are_clamped_after_layering_with_a_diagnostic() {
 }
 
 #[test]
+fn hub_thread_metadata_settings_layer() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path();
+    fs::create_dir_all(vault_root.join(".vulcan")).expect("vulcan dir should exist");
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        "[hub]\ntriage_roles = [\"dispatcher\"]\nthread_types = [\"bug\", \"chat\"]\n\
+         [hub.roles]\ndispatcher = [\"grant:a\"]\n\
+         [hub.projects]\nnames = [\"shop-app\"]\n[hub.limits]\nmeta_per_hour = 5000\n",
+    )
+    .expect("shared config should be written");
+    fs::write(
+        vault_root.join(".vulcan/config.local.toml"),
+        "[hub]\nno_ask_types = [\"bug\"]\n",
+    )
+    .expect("local config should be written");
+    let loaded = load_vault_config(&VaultPaths::new(vault_root));
+    let hub = &loaded.config.hub;
+    assert_eq!(hub.triage_roles, ["dispatcher"]);
+    assert_eq!(hub.effective_thread_types(), ["bug", "chat"]);
+    assert_eq!(hub.effective_no_ask_types(), ["bug"]);
+    assert_eq!(hub.projects.names, ["shop-app"]);
+    assert_eq!(hub.limits.meta_per_hour, 1000);
+    assert!(loaded
+        .diagnostics
+        .iter()
+        .any(|d| d.message.starts_with("hub.limits.meta_per_hour")));
+}
+
+#[test]
 #[allow(clippy::too_many_lines)] // one layered config, end to end
 fn hub_config_layers_and_keeps_its_store_device_local() {
     let temp_dir = TempDir::new().expect("temp dir should be created");
