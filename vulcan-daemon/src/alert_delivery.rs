@@ -2170,6 +2170,13 @@ mod tests {
                 problem: GitMirrorConfigProblem::MissingRemote,
             }],
         };
+        problems.observe_job(
+            &succeeded_job("alpha", "job-0"),
+            None,
+            false,
+            Some(&missing),
+            0,
+        );
         let notices = problems.observe_job(
             &succeeded_job("alpha", "job-1"),
             None,

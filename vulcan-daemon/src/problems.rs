@@ -851,6 +851,8 @@ impl ProblemTracker {
                 NetworkNotificationMode::Duration | NetworkNotificationMode::Ignore => false,
             },
             Cause::BranchDeferred => lasted >= duration_ms(BRANCH_DEFERRAL_ALERT),
+            // Configuration read mid-edit can be wrong for one cycle.
+            Cause::MirrorConfig(_) => problem.failing_cycles >= 2,
             Cause::Mirror(_) => {
                 problem.failing_cycles >= 2 && lasted >= duration_ms(MIRROR_BEHIND_ALERT)
             }
@@ -1143,9 +1145,8 @@ fn lane_causes(
             });
         }
     }
-    let misconfigured = mirrors.map_or_default(|check| {
-        check
-            .issues
+    let misconfigured = mirror_config_issues(lane, mirrors).map_or_default(|issues| {
+        issues
             .iter()
             .map(|issue| (issue.remote.as_str().to_string(), issue.problem))
             .collect::<BTreeMap<_, _>>()
@@ -1190,6 +1191,21 @@ fn lane_causes(
     }
 }
 
+/// The mirrors that cannot be mirrored as configured: the branch lane's
+/// check, made against the branch's real upstream remote, when the lane
+/// ran, else the daemon's own check against the configured remote.
+fn mirror_config_issues<'a>(
+    lane: Option<&'a GitBranchSync>,
+    mirrors: Option<&'a MirrorConfigCheck>,
+) -> Option<&'a [vulcan_sync::GitMirrorConfigIssue]> {
+    match (lane, mirrors) {
+        (Some(lane), Some(_)) => Some(&lane.mirror_config),
+        (_, Some(check)) => Some(&check.issues),
+        (Some(lane), None) if !lane.mirror_config.is_empty() => Some(&lane.mirror_config),
+        _ => None,
+    }
+}
+
 /// Whether one finished job shows that `cause` has gone. A job that gives
 /// no evidence (a failure before the branch lane ran) resolves nothing but
 /// what success resolves.
@@ -1217,12 +1233,8 @@ fn resolves(
                     | GitBranchSyncAction::Skipped
             )
         }),
-        Cause::MirrorConfig(name) => mirrors.is_some_and(|check| {
-            !check
-                .issues
-                .iter()
-                .any(|issue| issue.remote.as_str() == name)
-        }),
+        Cause::MirrorConfig(name) => mirror_config_issues(lane, mirrors)
+            .is_some_and(|issues| !issues.iter().any(|issue| issue.remote.as_str() == name)),
         Cause::Mirror(name) => {
             lane.is_some_and(|lane| {
                 lane.mirrors
@@ -1516,6 +1528,7 @@ mod tests {
             mirror("crucible", GitMirrorOutcome::Failed),
         ];
         let check = mirror_check(&["backup", "forge", "fine", "crucible"], &["crucible"]);
+        mirrored.mirror_config.clone_from(&check.issues);
         let found = failing_causes(&succeeded("j"), Some(&mirrored), Some(&check))
             .into_iter()
             .map(|failing| (failing.cause.key(), failing.class))
@@ -1666,6 +1679,7 @@ mod tests {
         let mut tracker =
             ProblemTracker::load(temporary.path(), NoticePolicy::default(), "m", &[], None, 0);
         let missing = mirror_check(&["crucible"], &["crucible"]);
+        tracker.observe_job(&succeeded("0"), None, false, Some(&missing), 0);
         let opened = tracker.observe_job(&succeeded("1"), None, false, Some(&missing), 0);
         tracker.commit(&opened[0], 0);
         tracker.observe_job(&busy("2"), None, false, Some(&missing), MIN);
@@ -1918,6 +1932,12 @@ mod tests {
     fn a_mirror_that_is_not_set_up_needs_you_and_stays_until_configured() {
         let mut tracker = fresh();
         let missing = mirror_check(&["crucible"], &["crucible"]);
+        assert!(
+            tracker
+                .observe_job(&busy("0"), None, false, Some(&missing), 0)
+                .is_empty(),
+            "one cycle may have read the configuration mid-edit"
+        );
         let opened = tracker.observe_job(&busy("1"), None, false, Some(&missing), 0);
         assert_eq!(opened.len(), 1, "checked even when the cycle failed");
         assert_eq!(
@@ -1937,6 +1957,37 @@ mod tests {
             2 * MIN,
         );
         assert_eq!(fixed.len(), 1);
+    }
+
+    #[test]
+    fn the_branch_lane_judges_mirrors_against_the_real_upstream() {
+        // The daemon's own check, against the configured remote, calls
+        // `crucible` the primary; the lane knows the branch pushes to
+        // `origin`, so `crucible` is a fine mirror.
+        let mut tracker = fresh();
+        let mut check = mirror_check(&["crucible"], &[]);
+        check.issues.push(GitMirrorConfigIssue {
+            remote: GitRemote::parse("crucible").expect("remote"),
+            problem: GitMirrorConfigProblem::PrimaryRemote,
+        });
+        for (index, minute) in [0_u64, 10, 20].into_iter().enumerate() {
+            let notices = tracker.observe_job(
+                &succeeded(&index.to_string()),
+                Some(&lane(GitBranchSyncAction::UpToDate)),
+                false,
+                Some(&check),
+                minute * MIN,
+            );
+            assert!(notices.is_empty(), "{notices:?}");
+        }
+        assert!(tracker.problems().is_empty());
+        // Without a lane (the cycle failed before it), the daemon's check
+        // is all there is.
+        tracker.observe_job(&busy("a"), None, false, Some(&check), 30 * MIN);
+        assert!(tracker
+            .problems()
+            .iter()
+            .any(|problem| problem.cause == "mirror-config:crucible"));
     }
 
     #[test]

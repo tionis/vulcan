@@ -458,11 +458,14 @@ pub fn mirror_config_issues(
     mirrors
         .iter()
         .filter_map(|mirror| {
+            // Only a definite "no such remote" is a missing remote; when Git
+            // cannot list the remotes, nothing is known.
             let problem = if mirror == primary {
                 vulcan_sync::GitMirrorConfigProblem::PrimaryRemote
-            } else if crate::sync_transport::remote_url(paths.vault_root(), mirror.as_str())
-                .is_err()
-            {
+            } else if matches!(
+                crate::sync_transport::remote_exists(paths.vault_root(), mirror.as_str()),
+                Ok(false)
+            ) {
                 vulcan_sync::GitMirrorConfigProblem::MissingRemote
             } else {
                 return None;
@@ -2723,6 +2726,22 @@ mod tests {
         let check = check_mirror_config(&paths).expect("readable configuration");
         assert_eq!(check.issues.len(), 1, "{:?}", check.issues);
         drop(fixture);
+    }
+
+    #[test]
+    fn a_mirror_is_missing_only_when_git_says_there_is_no_such_remote() {
+        // Outside a repository Git cannot list remotes: nothing is known,
+        // so nothing is reported missing.
+        let temporary = tempdir().expect("temporary directory");
+        fs::create_dir(temporary.path().join(".vulcan")).expect("Vulcan directory");
+        fs::write(
+            temporary.path().join(".vulcan/config.local.toml"),
+            "[sync]\nmirrors = [\"crucible\"]\n",
+        )
+        .expect("mirror configuration");
+        let check = check_mirror_config(&VaultPaths::new(temporary.path())).expect("configuration");
+        assert_eq!(check.configured.len(), 1);
+        assert!(check.issues.is_empty(), "{:?}", check.issues);
     }
 
     #[test]

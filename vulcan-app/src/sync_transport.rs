@@ -971,6 +971,13 @@ pub(crate) fn is_ssh_url(url: &str) -> bool {
     }
 }
 
+/// Whether the clone at `root` has a remote named `remote`; an error when
+/// Git could not list its remotes, which says nothing either way.
+pub(crate) fn remote_exists(root: &Path, remote: &str) -> Result<bool, AppError> {
+    let output = git_output(root, &["remote"])?;
+    Ok(output.lines().any(|name| name.trim() == remote))
+}
+
 pub(crate) fn remote_url(root: &Path, remote: &str) -> Result<String, AppError> {
     let output = git_output(root, &["remote", "get-url", remote])?;
     Ok(output.trim().to_owned())
