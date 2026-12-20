@@ -23,6 +23,7 @@
 pub mod check;
 pub mod correlate;
 pub mod distance;
+pub mod explain;
 mod js;
 pub mod overlay;
 pub mod position;

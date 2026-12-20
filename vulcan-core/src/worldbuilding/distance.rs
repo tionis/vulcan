@@ -53,6 +53,9 @@ pub struct Frame {
     /// The world the frame belongs to, a reference (A.7: default frames).
     #[serde(default)]
     pub world: Option<String>,
+    /// The frame's own timeline, a reference (spec 5.2 step 2).
+    #[serde(default)]
+    pub timeline: Option<String>,
 }
 
 /// A position in a frame: `x`/`y` on a plane, `lat`/`lon` on a sphere.

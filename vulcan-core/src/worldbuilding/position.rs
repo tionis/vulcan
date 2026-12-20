@@ -5,7 +5,7 @@
 use super::distance::{Frame, FrameKind};
 use super::time::{
     holds_bounds, reference_name, Bounds, Comparison, Entity, EraEdge, Line, Recur, Resolution,
-    TimeContext, TimeValue, OPEN_END_TYPES,
+    TimeContext, TimeValue, Timeline, OPEN_END_TYPES,
 };
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize, Serializer};
@@ -80,6 +80,8 @@ pub struct Placement {
     /// Set by overlay assembly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<Source>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeline: Option<String>,
 }
 
 impl Dated for Placement {
@@ -233,6 +235,80 @@ fn missing() -> PlaceAnswer {
 pub struct PositionContext<'a> {
     pub time: TimeContext<'a>,
     pub frames: &'a Frames,
+    /// Every timeline, for the worlds they name (spec 5.2 step 4).
+    pub timelines: &'a BTreeMap<String, Timeline>,
+    /// The universe's `default_timeline` (spec 5.2 step 5).
+    pub default_timeline: Option<&'a str>,
+}
+
+/// The timeline a value resolves on and the step of spec 5.2 that chose it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ChosenTimeline {
+    pub timeline: Option<String>,
+    pub step: u8,
+}
+
+impl PositionContext<'_> {
+    /// The timeline whose `world` is `world`.
+    fn world_timeline(&self, world: &str) -> Option<String> {
+        self.timelines
+            .iter()
+            .find(|(_, timeline)| timeline.world.as_deref().map(reference_name) == Some(world))
+            .map(|(code, _)| code.clone())
+    }
+
+    /// The timeline of an item of entity `name` (spec 5.2, C47).
+    pub(crate) fn item_timeline(
+        &self,
+        item_timeline: Option<&str>,
+        frame: Option<&str>,
+        name: &str,
+        entity: &Entity,
+    ) -> ChosenTimeline {
+        let chosen = |timeline: String, step: u8| ChosenTimeline {
+            timeline: Some(timeline),
+            step,
+        };
+        if let Some(timeline) = item_timeline {
+            return chosen(reference_name(timeline).to_string(), 1);
+        }
+        if let Some(frame) = frame.and_then(|frame| self.frames.get(reference_name(frame))) {
+            if let Some(timeline) = &frame.timeline {
+                return chosen(reference_name(timeline).to_string(), 2);
+            }
+            if let Some(timeline) = frame
+                .world
+                .as_deref()
+                .and_then(|world| self.world_timeline(reference_name(world)))
+            {
+                return chosen(timeline, 2);
+            }
+        }
+        if let Some(timeline) = &entity.timeline {
+            return chosen(reference_name(timeline).to_string(), 3);
+        }
+        let world = entity.world.as_deref().map_or(name, reference_name);
+        if let Some(timeline) = self.world_timeline(world) {
+            return chosen(timeline, 4);
+        }
+        ChosenTimeline {
+            timeline: Some(self.default_timeline.unwrap_or(self.time.code).to_string()),
+            step: 5,
+        }
+    }
+
+    /// Whether a placement resolves on another timeline than the query's.
+    pub(crate) fn other_timeline(&self, item: &Placement, name: &str, entity: &Entity) -> bool {
+        self.item_timeline(
+            item.timeline.as_deref(),
+            item.frame.as_deref(),
+            name,
+            entity,
+        )
+        .timeline
+        .as_deref()
+            != Some(self.time.code)
+    }
 }
 
 /// An item of a track with its closed validity `[F, T)`.
@@ -240,6 +316,9 @@ pub(crate) struct Closed<'p, I> {
     pub item: &'p I,
     pub from: Bounds,
     pub to: Bounds,
+    /// How the end was found (A.9): `stated`, `era`, `unknown_end`,
+    /// `next_item`, `existence_end`, `open`, `open_npc` or `undated`.
+    pub how: &'static str,
 }
 
 fn infinite_end() -> Bounds {
@@ -288,6 +367,7 @@ impl PositionContext<'_> {
         inner.insert(name.to_string());
         let walk = Walk {
             context: self,
+            name,
             entity,
             t,
             q,
@@ -346,6 +426,7 @@ impl PositionContext<'_> {
 /// One query on one entity.
 struct Walk<'w, 'a> {
     context: &'w PositionContext<'a>,
+    name: &'w str,
     entity: &'w Entity,
     t: &'w TimeValue,
     q: Bounds,
@@ -446,6 +527,17 @@ impl Walk<'_, '_> {
                         .copied()
                         .filter(|item| item.track() == track)
                         .collect();
+                    // Items on another timeline need a correlation chain,
+                    // which is left out for now (C20, C47).
+                    if in_track
+                        .iter()
+                        .any(|item| self.context.other_timeline(item, self.name, self.entity))
+                    {
+                        return (
+                            track.to_string(),
+                            PlaceAnswer::Unsupported("timeline conversion".to_string()),
+                        );
+                    }
                     let closed = self.time().close_track(
                         &in_track,
                         &self.entity.type_name,
@@ -661,36 +753,45 @@ impl TimeContext<'_> {
         for (index, &(item, _)) in dated.iter().enumerate() {
             let from = self.start(item);
             let next = dated.get(index + 1).map(|(next, _)| self.start(*next));
-            let to = if let Some(era) = item.era() {
-                self.era_edge(era, EraEdge::End)
+            let (to, closed_by) = if let Some(era) = item.era() {
+                (self.era_edge(era, EraEdge::End), "era")
             } else if matches!(item.to(), Some(TimeValue::Unknown { .. })) {
-                between(from.lo, next.map_or(f64::INFINITY, |next| next.hi))
+                (
+                    between(from.lo, next.map_or(f64::INFINITY, |next| next.hi)),
+                    "unknown_end",
+                )
             } else if item.to().is_some() {
-                self.window(None, item.to()).1
+                (self.window(None, item.to()).1, "stated")
             } else if let Some(next) = next {
-                next
+                (next, "next_item")
             } else if span_to.is_some() {
-                self.window(None, span_to).1
+                (self.window(None, span_to).1, "existence_end")
             } else if OPEN_END_TYPES.contains(&type_name) || type_name == "event" {
-                infinite_end()
+                (infinite_end(), "open")
             } else {
                 // An npc without an end: possibly, after the last stated bound.
-                between(from.hi, f64::INFINITY)
+                (between(from.hi, f64::INFINITY), "open_npc")
             };
-            closed.push(Closed { item, from, to });
+            closed.push(Closed {
+                item,
+                from,
+                to,
+                how: closed_by,
+            });
         }
         for &item in items.iter().filter(|item| item.recur().is_some()) {
-            let to = if item.to().is_some() {
-                self.window(None, item.to()).1
+            let (to, closed_by) = if item.to().is_some() {
+                (self.window(None, item.to()).1, "stated")
             } else if span_to.is_some() {
-                self.window(None, span_to).1
+                (self.window(None, span_to).1, "existence_end")
             } else {
-                infinite_end()
+                (infinite_end(), "open")
             };
             closed.push(Closed {
                 item,
                 from: self.window(item.from(), None).0,
                 to,
+                how: closed_by,
             });
         }
         for &item in items
@@ -701,6 +802,7 @@ impl TimeContext<'_> {
                 item,
                 from: between(f64::NEG_INFINITY, f64::NEG_INFINITY),
                 to: infinite_end(),
+                how: "undated",
             });
         }
         closed
@@ -715,6 +817,16 @@ impl TimeContext<'_> {
         closed: &'c [Closed<'p, I>],
         q: &Bounds,
     ) -> Vec<(&'c Closed<'p, I>, Comparison)> {
+        self.select_trace(closed, q).candidates()
+    }
+
+    /// The selection with each entry's answer and the rule that dropped
+    /// it, if one did (A.9).
+    pub(crate) fn select_trace<'c, 'p, I: Dated>(
+        &self,
+        closed: &'c [Closed<'p, I>],
+        q: &Bounds,
+    ) -> Selection<'c, 'p, I> {
         let status = |entry: &Closed<'_, I>| {
             let base = holds_bounds(&entry.from, &entry.to, q);
             let Some(recur) = entry.item.recur() else {
@@ -729,44 +841,111 @@ impl TimeContext<'_> {
                 },
             }
         };
-        let is_sl = |entry: &Closed<'_, I>| {
-            entry
+        let entries: Vec<(&Closed<'p, I>, Comparison)> =
+            closed.iter().map(|entry| (entry, status(entry))).collect();
+        let mut why: Vec<Option<&'static str>> = vec![None; entries.len()];
+        let mut live: Vec<usize> = Vec::new();
+        for (index, (_, answer)) in entries.iter().enumerate() {
+            if *answer == Comparison::No {
+                why[index] = Some("not_valid");
+            } else {
+                live.push(index);
+            }
+        }
+        let mut drop =
+            |live: &mut Vec<usize>, keep: &dyn Fn(usize) -> bool, reason: &'static str| {
+                live.retain(|&index| {
+                    let kept = keep(index);
+                    if !kept {
+                        why[index] = Some(reason);
+                    }
+                    kept
+                });
+            };
+        let is_sl = |index: usize| {
+            entries[index]
+                .0
                 .item
                 .source()
                 .is_some_and(|source| source.layer == "sl")
         };
-        let mut candidates: Vec<(&Closed<'p, I>, Comparison)> = closed
+        if live
             .iter()
-            .map(|entry| (entry, status(entry)))
-            .filter(|(_, answer)| *answer != Comparison::No)
-            .collect();
-        if candidates
-            .iter()
-            .any(|(entry, answer)| is_sl(entry) && *answer == Comparison::Yes)
+            .any(|&index| is_sl(index) && entries[index].1 == Comparison::Yes)
         {
-            candidates.retain(|(entry, _)| is_sl(entry));
+            drop(&mut live, &is_sl, "sl_over_subject");
         }
-        if candidates.iter().any(|(entry, _)| entry.item.is_dated()) {
-            candidates.retain(|(entry, _)| entry.item.is_dated());
+        let dated = |index: usize| entries[index].0.item.is_dated();
+        if live.iter().any(|&index| dated(index)) {
+            drop(&mut live, &dated, "dated_over_undated");
         }
-        let rank = |entry: &Closed<'_, I>| {
-            entry
+        let rank = |index: usize| {
+            entries[index]
+                .0
                 .item
                 .source()
                 .and_then(|source| source.canon.as_deref())
                 .and_then(canon_rank)
         };
-        let ranked_yes: Vec<u8> = candidates
+        let ranked_yes: Vec<u8> = live
             .iter()
-            .filter(|(_, answer)| *answer == Comparison::Yes)
-            .filter_map(|(entry, _)| rank(entry))
+            .filter(|&&index| entries[index].1 == Comparison::Yes)
+            .filter_map(|&index| rank(index))
             .collect();
         if ranked_yes.len() > 1 {
             let top = ranked_yes.iter().copied().max().unwrap_or(0);
-            candidates.retain(|(entry, answer)| {
-                !(*answer == Comparison::Yes && rank(entry).is_some_and(|rank| rank < top))
-            });
+            let keep = |index: usize| {
+                !(entries[index].1 == Comparison::Yes && rank(index).is_some_and(|rank| rank < top))
+            };
+            drop(&mut live, &keep, "lower_canon");
         }
-        candidates
+        Selection { entries, live, why }
+    }
+}
+
+/// A selection's log (A.9): every entry with its answer, the candidates,
+/// and why each other entry dropped out.
+pub(crate) struct Selection<'c, 'p, I> {
+    pub entries: Vec<(&'c Closed<'p, I>, Comparison)>,
+    pub live: Vec<usize>,
+    pub why: Vec<Option<&'static str>>,
+}
+
+impl<'c, 'p, I> Selection<'c, 'p, I> {
+    pub(crate) fn candidates(&self) -> Vec<(&'c Closed<'p, I>, Comparison)> {
+        self.live
+            .iter()
+            .map(|&index| (self.entries[index].0, self.entries[index].1.clone()))
+            .collect()
+    }
+}
+
+impl PositionContext<'_> {
+    /// An item's place as A.7 resolves it, for entity `name` on `branch`.
+    pub(crate) fn place_of(
+        &self,
+        name: &str,
+        item: &Placement,
+        t: &TimeValue,
+        branch: Option<&str>,
+    ) -> PlaceAnswer {
+        let Some(entity) = self.time.entities.get(name) else {
+            return missing();
+        };
+        let q = match self.time.resolve(t) {
+            Resolution::Bounds(q) => q,
+            Resolution::Unknown(why) => return PlaceAnswer::Unknown(why),
+            Resolution::Unsupported(what) => return PlaceAnswer::Unsupported(what),
+        };
+        let seen: BTreeSet<String> = [name.to_string()].into_iter().collect();
+        Walk {
+            context: self,
+            name,
+            entity,
+            t,
+            q,
+            seen: &seen,
+        }
+        .place(item, branch)
     }
 }

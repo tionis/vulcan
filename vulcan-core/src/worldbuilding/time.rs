@@ -894,6 +894,9 @@ pub struct Timeline {
     /// Alternative lines of history (spec 5.8).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub branches: Vec<Branch>,
+    /// The world whose timeline this is, a reference (spec 5.2 step 4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world: Option<String>,
 }
 
 /// A span: `from` and `to`, each optional, and their overrides on branches.

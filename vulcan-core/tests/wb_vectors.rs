@@ -10,6 +10,7 @@ use std::fs;
 use std::path::Path;
 use vulcan_core::worldbuilding::correlate::{Correlation, TimeWorld};
 use vulcan_core::worldbuilding::distance::{Frame, FrameKind, Point};
+use vulcan_core::worldbuilding::explain::Query;
 use vulcan_core::worldbuilding::overlay::{Assembly, Note, OverlayRules, View};
 use vulcan_core::worldbuilding::position::PositionContext;
 use vulcan_core::worldbuilding::space::{PathParams, SpaceContext, Unit};
@@ -192,6 +193,8 @@ fn time_vectors(name: &str) {
                 let position = PositionContext {
                     time: context,
                     frames: &frames,
+                    timelines: &contexts.timelines,
+                    default_timeline: None,
                 };
                 serde_json::to_value(position.position(
                     case["entity"].as_str().expect("entity"),
@@ -365,6 +368,8 @@ fn overlay_vectors() {
                     let position = PositionContext {
                         time: context,
                         frames: &frames,
+                        timelines: &contexts.timelines,
+                        default_timeline: None,
                     };
                     serde_json::to_value(position.position(subject_name, &at, None))
                 } else {
@@ -416,6 +421,8 @@ fn space_vectors() {
             place: PositionContext {
                 time: contexts.get(case["timeline"].as_str().expect("timeline")),
                 frames: &frames,
+                timelines: &contexts.timelines,
+                default_timeline: None,
             },
             frames: &raw_frames,
             entities: &raw_entities,
@@ -445,6 +452,54 @@ fn space_vectors() {
             other => panic!("unknown op {other:?}"),
         };
         failures.extend(check(name, case, &actual, tolerance));
+    }
+    assert_all(&failures, cases(&file).len());
+}
+
+#[test]
+fn explain_vectors() {
+    #[derive(Deserialize)]
+    struct Explain {
+        merge: BTreeMap<String, String>,
+        temporal: Vec<String>,
+        notes: BTreeMap<String, Note>,
+        default_timeline: Option<String>,
+    }
+    let name = "explain.json";
+    let file = load(name);
+    let text = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/wb_vectors")
+            .join(name),
+    )
+    .expect("explain vectors");
+    // The notes keep their key order: suggestions follow it.
+    let source: Explain = serde_json::from_str(&text).expect("explain");
+    let frames: BTreeMap<String, Frame> = field(&file, "frames");
+    let contexts = Contexts::new(&file);
+    let rules = OverlayRules {
+        merge: &source.merge,
+        temporal: &source.temporal,
+    };
+    let mut failures = Vec::new();
+    for case in cases(&file) {
+        let subject = &source.notes[case["subject"].as_str().expect("subject")];
+        let sls: Vec<&Note> = case["sls"]
+            .as_array()
+            .expect("sls")
+            .iter()
+            .map(|sl| &source.notes[sl.as_str().expect("sl")])
+            .collect();
+        let view: View = parse(&case["view"], "view");
+        let query: Query = parse(&case["query"], "query");
+        let position = PositionContext {
+            time: contexts.get("welt"),
+            frames: &frames,
+            timelines: &contexts.timelines,
+            default_timeline: source.default_timeline.as_deref(),
+        };
+        let actual = position.explain(&query, subject, &sls, &view, rules);
+        failures.extend(check(name, case, &actual, None));
     }
     assert_all(&failures, cases(&file).len());
 }

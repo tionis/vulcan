@@ -9,6 +9,7 @@ C21–C23); `compare.json` at `4f0b75d` and `branch.json` at `e5611f2` (part 3:
 recurring validity and branches, C24–C26); `position.json` at `e7f033f`
 (part 4: position, C27–C30); `overlay.json` at `e4bac9e` (part 5: overlay
 assembly, C31–C35); `space.json` at `1e4db4e` (part 6: embeddings, distance
-across frames, path costs, C36–C42). `spec/algorithms.md` there is normative: update these files from it,
+across frames, path costs, C36–C42); `explain.json` at `a311c5f` (part 7:
+explain, C43–C47). `spec/algorithms.md` there is normative: update these files from it,
 never by hand. `vulcan-core/tests/wb_vectors.rs` checks
 `vulcan_core::worldbuilding` against every case.

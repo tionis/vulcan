@@ -1,0 +1,1702 @@
+{
+  "group": "explain",
+  "spec": "5.2 (steps), 5.6 (claims), 7.2, 8.3; algorithms A.9",
+  "description": "Why an answer is what it is. Each case assembles the subject for a view (A.8), answers the query (position, value or exists) and returns the answer with its sources, the claims and variants beside it, the suggestions, warnings (including slot.conflict) and a trace with one line per item. Notes are their frontmatter plus `$note`.",
+  "timelines": {
+    "welt": {
+      "unit": "a",
+      "default_precision": "a",
+      "present": 1000,
+      "approx_margin": 5,
+      "world": "[[Welt]]"
+    },
+    "traum": {
+      "unit": "a",
+      "default_precision": "a",
+      "world": "[[Traumland]]"
+    }
+  },
+  "default_timeline": "welt",
+  "calendars": {},
+  "merge": {
+    "name": "replace",
+    "portrait": "replace",
+    "summary": "replace",
+    "aliases": "union",
+    "tags": "ignore",
+    "canon": "ignore",
+    "id": "ignore",
+    "schema": "ignore",
+    "about": "ignore"
+  },
+  "temporal": [
+    "status",
+    "gm_disposition"
+  ],
+  "frames": {
+    "Karte": {
+      "frame_kind": "plane",
+      "world": "[[Welt]]",
+      "unit": "km",
+      "x_min": 0,
+      "x_max": 1000,
+      "y_min": 0,
+      "y_max": 1000
+    },
+    "Traumkarte": {
+      "frame_kind": "plane",
+      "world": "[[Traumland]]",
+      "unit": "km",
+      "x_min": 0,
+      "x_max": 100,
+      "y_min": 0,
+      "y_max": 100
+    }
+  },
+  "entities": {
+    "Hafenstadt": {
+      "$note": "Hafenstadt",
+      "type": "location",
+      "canon": "table",
+      "tags": [
+        "audience/players"
+      ],
+      "placements": [
+        {
+          "frame": "[[Karte]]",
+          "x": 120,
+          "y": 210,
+          "key": "h1"
+        }
+      ]
+    },
+    "Turm": {
+      "$note": "Turm",
+      "type": "location",
+      "canon": "table",
+      "tags": [
+        "audience/players"
+      ],
+      "placements": [
+        {
+          "frame": "[[Karte]]",
+          "x": 700,
+          "y": 300,
+          "key": "r1"
+        }
+      ]
+    },
+    "Ostburg": {
+      "$note": "Ostburg",
+      "type": "location",
+      "canon": "table",
+      "tags": [
+        "audience/players"
+      ],
+      "placements": [
+        {
+          "frame": "[[Karte]]",
+          "x": 900,
+          "y": 600,
+          "key": "o1"
+        }
+      ]
+    }
+  },
+  "notes": {
+    "Mara": {
+      "$note": "Mara",
+      "type": "npc",
+      "canon": "table",
+      "world": "[[Welt]]",
+      "tags": [
+        "audience/players"
+      ],
+      "status": "alive",
+      "span": {
+        "from": {
+          "kind": "exact",
+          "t": 950
+        }
+      },
+      "placements": [
+        {
+          "within": "[[Turm]]",
+          "from": {
+            "kind": "exact",
+            "t": 960
+          },
+          "to": {
+            "kind": "exact",
+            "t": 970
+          },
+          "key": "p0"
+        },
+        {
+          "within": "[[Hafenstadt]]",
+          "from": {
+            "kind": "exact",
+            "t": 980
+          },
+          "key": "p1",
+          "cites": [
+            "[[Sitzung 4]]"
+          ]
+        },
+        {
+          "within": "[[Ostburg]]",
+          "from": {
+            "kind": "exact",
+            "t": 985
+          },
+          "stance": "claim",
+          "by": "[[Hafengerücht]]",
+          "key": "p2"
+        },
+        {
+          "within": "[[Turm]]",
+          "from": {
+            "kind": "exact",
+            "t": 975
+          },
+          "retracted": true,
+          "key": "p3"
+        }
+      ],
+      "states": [
+        {
+          "status": "missing",
+          "from": {
+            "kind": "exact",
+            "t": 990
+          },
+          "stance": "claim",
+          "by": "[[Hafengerücht]]",
+          "key": "c1"
+        }
+      ]
+    },
+    "Mara (SL)": {
+      "$note": "Mara (SL)",
+      "type": "npc-sl",
+      "about": "[[Mara]]",
+      "canon": "personal",
+      "tags": [
+        "audience/gm"
+      ],
+      "status": "undercover",
+      "placements": [
+        {
+          "within": "[[Turm]]",
+          "key": "s1",
+          "cites": [
+            "[[Sitzung 4 (SL)]]"
+          ]
+        },
+        {
+          "retracts": "p0",
+          "key": "s2"
+        }
+      ]
+    },
+    "Mara (Idee)": {
+      "$note": "Mara (Idee)",
+      "type": "npc-sl",
+      "about": "[[Mara]]",
+      "canon": "idea",
+      "tags": [
+        "audience/gm"
+      ],
+      "status": "dead",
+      "placements": [
+        {
+          "within": "[[Ostburg]]",
+          "from": {
+            "kind": "exact",
+            "t": 1001
+          },
+          "key": "i1"
+        }
+      ]
+    },
+    "Doppel": {
+      "$note": "Doppel",
+      "type": "npc",
+      "canon": "table",
+      "tags": [
+        "audience/players"
+      ],
+      "span": {
+        "from": {
+          "kind": "exact",
+          "t": 0
+        },
+        "to": {
+          "kind": "exact",
+          "t": 2000
+        }
+      },
+      "placements": [
+        {
+          "within": "[[Hafenstadt]]",
+          "from": {
+            "kind": "exact",
+            "t": 500
+          },
+          "to": {
+            "kind": "exact",
+            "t": 600
+          },
+          "key": "d1"
+        },
+        {
+          "within": "[[Turm]]",
+          "from": {
+            "kind": "exact",
+            "t": 550
+          },
+          "to": {
+            "kind": "exact",
+            "t": 650
+          },
+          "key": "d2"
+        }
+      ]
+    },
+    "Träumerin": {
+      "$note": "Träumerin",
+      "type": "npc",
+      "canon": "table",
+      "world": "[[Welt]]",
+      "tags": [
+        "audience/players"
+      ],
+      "span": {
+        "from": {
+          "kind": "exact",
+          "t": 0
+        },
+        "to": {
+          "kind": "exact",
+          "t": 2000
+        }
+      },
+      "placements": [
+        {
+          "frame": "[[Karte]]",
+          "x": 10,
+          "y": 10,
+          "key": "w1"
+        },
+        {
+          "frame": "[[Traumkarte]]",
+          "x": 5,
+          "y": 5,
+          "track": "traum",
+          "key": "w2"
+        }
+      ]
+    },
+    "Gründung Veyras": {
+      "$note": "Gründung Veyras",
+      "type": "event",
+      "canon": "table",
+      "tags": [
+        "audience/players"
+      ],
+      "span": {
+        "from": {
+          "kind": "unknown",
+          "why": "disputed",
+          "display": "umstritten: Gründungsjahr oder 212 v. AV"
+        },
+        "claims": [
+          {
+            "from": {
+              "kind": "exact",
+              "t": 0
+            },
+            "stance": "claim",
+            "by": "[[Ostmärker Chroniken]]",
+            "key": "g1"
+          },
+          {
+            "from": {
+              "kind": "exact",
+              "t": -212
+            },
+            "stance": "claim",
+            "by": "[[Selenitische Priester]]",
+            "key": "g2"
+          }
+        ]
+      }
+    },
+    "Gründung Veyras (SL)": {
+      "$note": "Gründung Veyras (SL)",
+      "type": "event-sl",
+      "about": "[[Gründung Veyras]]",
+      "canon": "personal",
+      "tags": [
+        "audience/gm"
+      ],
+      "span": {
+        "from": {
+          "kind": "exact",
+          "t": -140
+        }
+      }
+    },
+    "Geheim": {
+      "$note": "Geheim",
+      "type": "npc",
+      "canon": "personal",
+      "tags": [
+        "audience/gm"
+      ]
+    }
+  },
+  "cases": [
+    {
+      "name": "explain where is Mara at {kind:exact,t:965} for players",
+      "op": "explain",
+      "query": {
+        "op": "position",
+        "at": {
+          "kind": "exact",
+          "t": 965
+        }
+      },
+      "subject": "Mara",
+      "sls": [
+        "Mara (SL)",
+        "Mara (Idee)"
+      ],
+      "view": {
+        "audience": "players"
+      },
+      "expect": {
+        "answer": {
+          "main": {
+            "status": "value",
+            "value": {
+              "frame": "Karte",
+              "x": 700,
+              "y": 300,
+              "within": [
+                "Turm"
+              ]
+            },
+            "approximate": false
+          }
+        },
+        "sources": [
+          {
+            "note": "Mara",
+            "key": "p0",
+            "canon": "table",
+            "layer": "subject",
+            "stance": "truth"
+          }
+        ],
+        "claims": [],
+        "suggestions": [],
+        "warnings": [],
+        "trace": {
+          "tracks": {
+            "main": [
+              {
+                "key": "p0",
+                "source": {
+                  "note": "Mara",
+                  "key": "p0",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "welt",
+                  "step": 4
+                },
+                "holds": "yes",
+                "closed": "stated",
+                "outcome": "chosen"
+              },
+              {
+                "key": "p1",
+                "source": {
+                  "note": "Mara",
+                  "key": "p1",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth",
+                  "cites": [
+                    "Sitzung 4"
+                  ]
+                },
+                "timeline": {
+                  "timeline": "welt",
+                  "step": 4
+                },
+                "holds": "no",
+                "closed": "open_npc",
+                "outcome": "not_valid"
+              },
+              {
+                "key": "p2",
+                "source": {
+                  "note": "Mara",
+                  "key": "p2",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "claim",
+                  "by": "Hafengerücht"
+                },
+                "outcome": "claim"
+              },
+              {
+                "key": "p3",
+                "source": {
+                  "note": "Mara",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "outcome": "retracted",
+                "by": {
+                  "note": "Mara",
+                  "canon": "table",
+                  "layer": "subject"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "explain where is Mara at {kind:exact,t:990} for players",
+      "op": "explain",
+      "query": {
+        "op": "position",
+        "at": {
+          "kind": "exact",
+          "t": 990
+        }
+      },
+      "subject": "Mara",
+      "sls": [
+        "Mara (SL)",
+        "Mara (Idee)"
+      ],
+      "view": {
+        "audience": "players"
+      },
+      "expect": {
+        "answer": {
+          "main": {
+            "status": "possibly",
+            "readings": [
+              {
+                "value": {
+                  "frame": "Karte",
+                  "x": 120,
+                  "y": 210,
+                  "within": [
+                    "Hafenstadt"
+                  ]
+                },
+                "reason": "validity"
+              }
+            ]
+          }
+        },
+        "sources": [
+          {
+            "note": "Mara",
+            "key": "p1",
+            "canon": "table",
+            "layer": "subject",
+            "stance": "truth",
+            "cites": [
+              "Sitzung 4"
+            ]
+          }
+        ],
+        "claims": [
+          {
+            "track": "main",
+            "value": {
+              "frame": "Karte",
+              "x": 900,
+              "y": 600,
+              "within": [
+                "Ostburg"
+              ]
+            },
+            "holds": "yes",
+            "source": {
+              "note": "Mara",
+              "key": "p2",
+              "canon": "table",
+              "layer": "subject",
+              "stance": "claim",
+              "by": "Hafengerücht"
+            }
+          }
+        ],
+        "suggestions": [],
+        "warnings": [],
+        "trace": {
+          "tracks": {
+            "main": [
+              {
+                "key": "p0",
+                "source": {
+                  "note": "Mara",
+                  "key": "p0",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "welt",
+                  "step": 4
+                },
+                "holds": "no",
+                "closed": "stated",
+                "outcome": "not_valid"
+              },
+              {
+                "key": "p1",
+                "source": {
+                  "note": "Mara",
+                  "key": "p1",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth",
+                  "cites": [
+                    "Sitzung 4"
+                  ]
+                },
+                "timeline": {
+                  "timeline": "welt",
+                  "step": 4
+                },
+                "holds": "possibly",
+                "closed": "open_npc",
+                "outcome": "reading"
+              },
+              {
+                "key": "p2",
+                "source": {
+                  "note": "Mara",
+                  "key": "p2",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "claim",
+                  "by": "Hafengerücht"
+                },
+                "outcome": "claim"
+              },
+              {
+                "key": "p3",
+                "source": {
+                  "note": "Mara",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "outcome": "retracted",
+                "by": {
+                  "note": "Mara",
+                  "canon": "table",
+                  "layer": "subject"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "explain where is Mara at {kind:exact,t:965} for gm",
+      "op": "explain",
+      "query": {
+        "op": "position",
+        "at": {
+          "kind": "exact",
+          "t": 965
+        }
+      },
+      "subject": "Mara",
+      "sls": [
+        "Mara (SL)",
+        "Mara (Idee)"
+      ],
+      "view": {
+        "audience": "gm"
+      },
+      "expect": {
+        "answer": {
+          "main": {
+            "status": "unplaced"
+          }
+        },
+        "sources": [],
+        "claims": [],
+        "suggestions": [
+          {
+            "path": "placements",
+            "value": {
+              "within": "[[Ostburg]]",
+              "from": {
+                "kind": "exact",
+                "t": 1001
+              },
+              "key": "i1"
+            },
+            "source": {
+              "note": "Mara (Idee)",
+              "canon": "idea",
+              "layer": "sl"
+            },
+            "reason": "idea"
+          }
+        ],
+        "warnings": [],
+        "trace": {
+          "tracks": {
+            "main": [
+              {
+                "key": "p1",
+                "source": {
+                  "note": "Mara",
+                  "key": "p1",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth",
+                  "cites": [
+                    "Sitzung 4"
+                  ]
+                },
+                "timeline": {
+                  "timeline": "welt",
+                  "step": 4
+                },
+                "holds": "no",
+                "closed": "next_item",
+                "outcome": "not_valid"
+              },
+              {
+                "key": "s1",
+                "source": {
+                  "note": "Mara (SL)",
+                  "key": "s1",
+                  "canon": "personal",
+                  "layer": "sl",
+                  "stance": "truth",
+                  "cites": [
+                    "Sitzung 4 (SL)"
+                  ]
+                },
+                "timeline": {
+                  "timeline": "welt",
+                  "step": 4
+                },
+                "holds": "no",
+                "closed": "open_npc",
+                "implied_from": true,
+                "outcome": "not_valid"
+              },
+              {
+                "key": "p2",
+                "source": {
+                  "note": "Mara",
+                  "key": "p2",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "claim",
+                  "by": "Hafengerücht"
+                },
+                "outcome": "claim"
+              },
+              {
+                "key": "p0",
+                "source": {
+                  "note": "Mara",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "outcome": "retracted",
+                "by": {
+                  "note": "Mara (SL)",
+                  "canon": "personal",
+                  "layer": "sl"
+                }
+              },
+              {
+                "key": "p3",
+                "source": {
+                  "note": "Mara",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "outcome": "retracted",
+                "by": {
+                  "note": "Mara",
+                  "canon": "table",
+                  "layer": "subject"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "explain where is Mara at {kind:exact,t:990} for gm",
+      "op": "explain",
+      "query": {
+        "op": "position",
+        "at": {
+          "kind": "exact",
+          "t": 990
+        }
+      },
+      "subject": "Mara",
+      "sls": [
+        "Mara (SL)",
+        "Mara (Idee)"
+      ],
+      "view": {
+        "audience": "gm"
+      },
+      "expect": {
+        "answer": {
+          "main": {
+            "status": "possibly",
+            "readings": [
+              {
+                "value": {
+                  "frame": "Karte",
+                  "x": 700,
+                  "y": 300,
+                  "within": [
+                    "Turm"
+                  ]
+                },
+                "reason": "validity"
+              }
+            ]
+          }
+        },
+        "sources": [
+          {
+            "note": "Mara (SL)",
+            "key": "s1",
+            "canon": "personal",
+            "layer": "sl",
+            "stance": "truth",
+            "cites": [
+              "Sitzung 4 (SL)"
+            ]
+          }
+        ],
+        "claims": [
+          {
+            "track": "main",
+            "value": {
+              "frame": "Karte",
+              "x": 900,
+              "y": 600,
+              "within": [
+                "Ostburg"
+              ]
+            },
+            "holds": "yes",
+            "source": {
+              "note": "Mara",
+              "key": "p2",
+              "canon": "table",
+              "layer": "subject",
+              "stance": "claim",
+              "by": "Hafengerücht"
+            }
+          }
+        ],
+        "suggestions": [
+          {
+            "path": "placements",
+            "value": {
+              "within": "[[Ostburg]]",
+              "from": {
+                "kind": "exact",
+                "t": 1001
+              },
+              "key": "i1"
+            },
+            "source": {
+              "note": "Mara (Idee)",
+              "canon": "idea",
+              "layer": "sl"
+            },
+            "reason": "idea"
+          }
+        ],
+        "warnings": [],
+        "trace": {
+          "tracks": {
+            "main": [
+              {
+                "key": "p1",
+                "source": {
+                  "note": "Mara",
+                  "key": "p1",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth",
+                  "cites": [
+                    "Sitzung 4"
+                  ]
+                },
+                "timeline": {
+                  "timeline": "welt",
+                  "step": 4
+                },
+                "holds": "no",
+                "closed": "next_item",
+                "outcome": "not_valid"
+              },
+              {
+                "key": "s1",
+                "source": {
+                  "note": "Mara (SL)",
+                  "key": "s1",
+                  "canon": "personal",
+                  "layer": "sl",
+                  "stance": "truth",
+                  "cites": [
+                    "Sitzung 4 (SL)"
+                  ]
+                },
+                "timeline": {
+                  "timeline": "welt",
+                  "step": 4
+                },
+                "holds": "possibly",
+                "closed": "open_npc",
+                "implied_from": true,
+                "outcome": "reading"
+              },
+              {
+                "key": "p2",
+                "source": {
+                  "note": "Mara",
+                  "key": "p2",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "claim",
+                  "by": "Hafengerücht"
+                },
+                "outcome": "claim"
+              },
+              {
+                "key": "p0",
+                "source": {
+                  "note": "Mara",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "outcome": "retracted",
+                "by": {
+                  "note": "Mara (SL)",
+                  "canon": "personal",
+                  "layer": "sl"
+                }
+              },
+              {
+                "key": "p3",
+                "source": {
+                  "note": "Mara",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "outcome": "retracted",
+                "by": {
+                  "note": "Mara",
+                  "canon": "table",
+                  "layer": "subject"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "explain where is Mara at {kind:exact,t:900} for gm",
+      "op": "explain",
+      "query": {
+        "op": "position",
+        "at": {
+          "kind": "exact",
+          "t": 900
+        }
+      },
+      "subject": "Mara",
+      "sls": [
+        "Mara (SL)"
+      ],
+      "view": {
+        "audience": "gm"
+      },
+      "expect": {
+        "answer": {
+          "main": {
+            "status": "not_existing"
+          }
+        },
+        "sources": [],
+        "claims": [],
+        "suggestions": [],
+        "warnings": [],
+        "trace": {
+          "tracks": {
+            "main": [
+              {
+                "key": "p1",
+                "source": {
+                  "note": "Mara",
+                  "key": "p1",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth",
+                  "cites": [
+                    "Sitzung 4"
+                  ]
+                },
+                "outcome": "not_existing"
+              },
+              {
+                "key": "s1",
+                "source": {
+                  "note": "Mara (SL)",
+                  "key": "s1",
+                  "canon": "personal",
+                  "layer": "sl",
+                  "stance": "truth",
+                  "cites": [
+                    "Sitzung 4 (SL)"
+                  ]
+                },
+                "outcome": "not_existing"
+              },
+              {
+                "key": "p2",
+                "source": {
+                  "note": "Mara",
+                  "key": "p2",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "claim",
+                  "by": "Hafengerücht"
+                },
+                "outcome": "claim"
+              },
+              {
+                "key": "p0",
+                "source": {
+                  "note": "Mara",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "outcome": "retracted",
+                "by": {
+                  "note": "Mara (SL)",
+                  "canon": "personal",
+                  "layer": "sl"
+                }
+              },
+              {
+                "key": "p3",
+                "source": {
+                  "note": "Mara",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "outcome": "retracted",
+                "by": {
+                  "note": "Mara",
+                  "canon": "table",
+                  "layer": "subject"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "explain status of Mara at {kind:exact,t:995} for players",
+      "op": "explain",
+      "query": {
+        "op": "value",
+        "at": {
+          "kind": "exact",
+          "t": 995
+        },
+        "field": "status"
+      },
+      "subject": "Mara",
+      "sls": [
+        "Mara (SL)",
+        "Mara (Idee)"
+      ],
+      "view": {
+        "audience": "players"
+      },
+      "expect": {
+        "answer": {
+          "status": "value",
+          "value": "alive",
+          "approximate": false
+        },
+        "sources": [
+          {
+            "note": "Mara",
+            "canon": "table",
+            "layer": "subject",
+            "stance": "truth"
+          }
+        ],
+        "claims": [
+          {
+            "value": "missing",
+            "holds": "yes",
+            "source": {
+              "note": "Mara",
+              "key": "c1",
+              "canon": "table",
+              "layer": "subject",
+              "stance": "claim",
+              "by": "Hafengerücht"
+            }
+          }
+        ],
+        "suggestions": [],
+        "warnings": [],
+        "trace": {
+          "items": [
+            {
+              "key": null,
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject",
+                "stance": "truth"
+              },
+              "timeline": {
+                "timeline": "welt",
+                "step": 4
+              },
+              "holds": "yes",
+              "closed": "undated",
+              "outcome": "chosen"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "explain status of Mara at {kind:exact,t:995} for gm",
+      "op": "explain",
+      "query": {
+        "op": "value",
+        "at": {
+          "kind": "exact",
+          "t": 995
+        },
+        "field": "status"
+      },
+      "subject": "Mara",
+      "sls": [
+        "Mara (SL)",
+        "Mara (Idee)"
+      ],
+      "view": {
+        "audience": "gm"
+      },
+      "expect": {
+        "answer": {
+          "status": "value",
+          "value": "undercover",
+          "approximate": false
+        },
+        "sources": [
+          {
+            "note": "Mara (SL)",
+            "canon": "personal",
+            "layer": "sl",
+            "stance": "truth"
+          }
+        ],
+        "claims": [
+          {
+            "value": "missing",
+            "holds": "yes",
+            "source": {
+              "note": "Mara",
+              "key": "c1",
+              "canon": "table",
+              "layer": "subject",
+              "stance": "claim",
+              "by": "Hafengerücht"
+            }
+          }
+        ],
+        "suggestions": [
+          {
+            "path": "status",
+            "value": "dead",
+            "source": {
+              "note": "Mara (Idee)",
+              "canon": "idea",
+              "layer": "sl"
+            },
+            "reason": "idea"
+          }
+        ],
+        "warnings": [],
+        "trace": {
+          "items": [
+            {
+              "key": null,
+              "source": {
+                "note": "Mara (SL)",
+                "canon": "personal",
+                "layer": "sl",
+                "stance": "truth"
+              },
+              "timeline": {
+                "timeline": "welt",
+                "step": 4
+              },
+              "holds": "yes",
+              "closed": "undated",
+              "outcome": "chosen"
+            },
+            {
+              "key": null,
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject",
+                "stance": "truth"
+              },
+              "timeline": {
+                "timeline": "welt",
+                "step": 4
+              },
+              "holds": "yes",
+              "closed": "undated",
+              "outcome": "sl_over_subject"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "explain where is Doppel at {kind:exact,t:575} for players",
+      "op": "explain",
+      "query": {
+        "op": "position",
+        "at": {
+          "kind": "exact",
+          "t": 575
+        }
+      },
+      "subject": "Doppel",
+      "sls": [],
+      "view": {
+        "audience": "players"
+      },
+      "expect": {
+        "answer": {
+          "main": {
+            "status": "possibly",
+            "readings": [
+              {
+                "value": {
+                  "frame": "Karte",
+                  "x": 120,
+                  "y": 210,
+                  "within": [
+                    "Hafenstadt"
+                  ]
+                },
+                "reason": "conflict"
+              },
+              {
+                "value": {
+                  "frame": "Karte",
+                  "x": 700,
+                  "y": 300,
+                  "within": [
+                    "Turm"
+                  ]
+                },
+                "reason": "conflict"
+              }
+            ]
+          }
+        },
+        "sources": [
+          {
+            "note": "Doppel",
+            "key": "d1",
+            "canon": "table",
+            "layer": "subject",
+            "stance": "truth"
+          },
+          {
+            "note": "Doppel",
+            "key": "d2",
+            "canon": "table",
+            "layer": "subject",
+            "stance": "truth"
+          }
+        ],
+        "claims": [],
+        "suggestions": [],
+        "warnings": [
+          {
+            "code": "slot.conflict",
+            "keys": [
+              "d1",
+              "d2"
+            ],
+            "slot": "placements:main"
+          }
+        ],
+        "trace": {
+          "tracks": {
+            "main": [
+              {
+                "key": "d1",
+                "source": {
+                  "note": "Doppel",
+                  "key": "d1",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "welt",
+                  "step": 5
+                },
+                "holds": "yes",
+                "closed": "stated",
+                "outcome": "reading"
+              },
+              {
+                "key": "d2",
+                "source": {
+                  "note": "Doppel",
+                  "key": "d2",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "welt",
+                  "step": 5
+                },
+                "holds": "yes",
+                "closed": "stated",
+                "outcome": "reading"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "explain where is Träumerin at {kind:exact,t:500} for players",
+      "op": "explain",
+      "query": {
+        "op": "position",
+        "at": {
+          "kind": "exact",
+          "t": 500
+        }
+      },
+      "subject": "Träumerin",
+      "sls": [],
+      "view": {
+        "audience": "players"
+      },
+      "expect": {
+        "answer": {
+          "main": {
+            "status": "value",
+            "value": {
+              "frame": "Karte",
+              "x": 10,
+              "y": 10,
+              "within": []
+            },
+            "approximate": false
+          },
+          "traum": {
+            "status": "unsupported",
+            "what": "timeline conversion"
+          }
+        },
+        "sources": [
+          {
+            "note": "Träumerin",
+            "key": "w1",
+            "canon": "table",
+            "layer": "subject",
+            "stance": "truth"
+          }
+        ],
+        "claims": [],
+        "suggestions": [],
+        "warnings": [],
+        "trace": {
+          "tracks": {
+            "main": [
+              {
+                "key": "w1",
+                "source": {
+                  "note": "Träumerin",
+                  "key": "w1",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "welt",
+                  "step": 2
+                },
+                "holds": "yes",
+                "closed": "undated",
+                "outcome": "chosen"
+              }
+            ],
+            "traum": [
+              {
+                "key": "w2",
+                "source": {
+                  "note": "Träumerin",
+                  "key": "w2",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "traum",
+                  "step": 2
+                },
+                "outcome": "other_timeline"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "explain does Gründung Veyras exist at {kind:exact,t:-100} for players",
+      "op": "explain",
+      "query": {
+        "op": "exists",
+        "at": {
+          "kind": "exact",
+          "t": -100
+        }
+      },
+      "subject": "Gründung Veyras",
+      "sls": [
+        "Gründung Veyras (SL)"
+      ],
+      "view": {
+        "audience": "players"
+      },
+      "expect": {
+        "answer": {
+          "status": "possibly"
+        },
+        "sources": [
+          {
+            "note": "Gründung Veyras",
+            "canon": "table",
+            "layer": "subject",
+            "stance": "truth"
+          }
+        ],
+        "claims": [
+          {
+            "value": {
+              "from": {
+                "kind": "exact",
+                "t": 0
+              }
+            },
+            "source": {
+              "note": "Gründung Veyras",
+              "key": "g1",
+              "canon": "table",
+              "layer": "subject",
+              "stance": "claim",
+              "by": "Ostmärker Chroniken"
+            }
+          },
+          {
+            "value": {
+              "from": {
+                "kind": "exact",
+                "t": -212
+              }
+            },
+            "source": {
+              "note": "Gründung Veyras",
+              "key": "g2",
+              "canon": "table",
+              "layer": "subject",
+              "stance": "claim",
+              "by": "Selenitische Priester"
+            }
+          }
+        ],
+        "suggestions": [],
+        "warnings": [],
+        "trace": {
+          "timeline": {
+            "timeline": "welt",
+            "step": 5
+          },
+          "from": {
+            "value": {
+              "kind": "unknown",
+              "why": "disputed",
+              "display": "umstritten: Gründungsjahr oder 212 v. AV"
+            },
+            "source": {
+              "note": "Gründung Veyras",
+              "canon": "table",
+              "layer": "subject"
+            }
+          },
+          "to": null
+        }
+      }
+    },
+    {
+      "name": "explain does Gründung Veyras exist at {kind:exact,t:-100} for gm",
+      "op": "explain",
+      "query": {
+        "op": "exists",
+        "at": {
+          "kind": "exact",
+          "t": -100
+        }
+      },
+      "subject": "Gründung Veyras",
+      "sls": [
+        "Gründung Veyras (SL)"
+      ],
+      "view": {
+        "audience": "gm"
+      },
+      "expect": {
+        "answer": {
+          "status": "yes"
+        },
+        "sources": [
+          {
+            "note": "Gründung Veyras (SL)",
+            "canon": "personal",
+            "layer": "sl",
+            "stance": "truth"
+          }
+        ],
+        "claims": [
+          {
+            "value": {
+              "from": {
+                "kind": "exact",
+                "t": 0
+              }
+            },
+            "source": {
+              "note": "Gründung Veyras",
+              "key": "g1",
+              "canon": "table",
+              "layer": "subject",
+              "stance": "claim",
+              "by": "Ostmärker Chroniken"
+            }
+          },
+          {
+            "value": {
+              "from": {
+                "kind": "exact",
+                "t": -212
+              }
+            },
+            "source": {
+              "note": "Gründung Veyras",
+              "key": "g2",
+              "canon": "table",
+              "layer": "subject",
+              "stance": "claim",
+              "by": "Selenitische Priester"
+            }
+          }
+        ],
+        "suggestions": [],
+        "warnings": [],
+        "trace": {
+          "timeline": {
+            "timeline": "welt",
+            "step": 5
+          },
+          "from": {
+            "value": {
+              "kind": "exact",
+              "t": -140
+            },
+            "source": {
+              "note": "Gründung Veyras (SL)",
+              "canon": "personal",
+              "layer": "sl"
+            }
+          },
+          "to": null
+        }
+      }
+    },
+    {
+      "name": "explain does Gründung Veyras exist at {kind:exact,t:-150} for gm",
+      "op": "explain",
+      "query": {
+        "op": "exists",
+        "at": {
+          "kind": "exact",
+          "t": -150
+        }
+      },
+      "subject": "Gründung Veyras",
+      "sls": [
+        "Gründung Veyras (SL)"
+      ],
+      "view": {
+        "audience": "gm"
+      },
+      "expect": {
+        "answer": {
+          "status": "no"
+        },
+        "sources": [
+          {
+            "note": "Gründung Veyras (SL)",
+            "canon": "personal",
+            "layer": "sl",
+            "stance": "truth"
+          }
+        ],
+        "claims": [
+          {
+            "value": {
+              "from": {
+                "kind": "exact",
+                "t": 0
+              }
+            },
+            "source": {
+              "note": "Gründung Veyras",
+              "key": "g1",
+              "canon": "table",
+              "layer": "subject",
+              "stance": "claim",
+              "by": "Ostmärker Chroniken"
+            }
+          },
+          {
+            "value": {
+              "from": {
+                "kind": "exact",
+                "t": -212
+              }
+            },
+            "source": {
+              "note": "Gründung Veyras",
+              "key": "g2",
+              "canon": "table",
+              "layer": "subject",
+              "stance": "claim",
+              "by": "Selenitische Priester"
+            }
+          }
+        ],
+        "suggestions": [],
+        "warnings": [],
+        "trace": {
+          "timeline": {
+            "timeline": "welt",
+            "step": 5
+          },
+          "from": {
+            "value": {
+              "kind": "exact",
+              "t": -140
+            },
+            "source": {
+              "note": "Gründung Veyras (SL)",
+              "canon": "personal",
+              "layer": "sl"
+            }
+          },
+          "to": null
+        }
+      }
+    },
+    {
+      "name": "explain where is Geheim at {kind:exact,t:500} for players",
+      "op": "explain",
+      "query": {
+        "op": "position",
+        "at": {
+          "kind": "exact",
+          "t": 500
+        }
+      },
+      "subject": "Geheim",
+      "sls": [],
+      "view": {
+        "audience": "players"
+      },
+      "expect": {
+        "answer": {
+          "status": "unknown",
+          "why": "missing"
+        },
+        "sources": [],
+        "claims": [],
+        "suggestions": [],
+        "warnings": [],
+        "trace": {
+          "visible": false
+        }
+      }
+    }
+  ]
+}

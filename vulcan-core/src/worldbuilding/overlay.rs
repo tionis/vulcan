@@ -31,7 +31,7 @@ impl Note {
             .map(|(_, value)| value)
     }
 
-    fn string(&self, key: &str) -> Option<&str> {
+    pub(crate) fn string(&self, key: &str) -> Option<&str> {
         self.get(key).and_then(Value::as_str)
     }
 
@@ -52,15 +52,15 @@ impl Note {
         Value::Object(self.0.iter().cloned().collect())
     }
 
-    fn name(&self) -> &str {
+    pub(crate) fn name(&self) -> &str {
         self.string("$note").unwrap_or("")
     }
 
-    fn canon(&self) -> Option<&str> {
+    pub(crate) fn canon(&self) -> Option<&str> {
         self.string("canon")
     }
 
-    fn source(&self, layer: &str) -> Source {
+    pub(crate) fn source(&self, layer: &str) -> Source {
         Source {
             note: self.name().to_string(),
             canon: self.canon().map(str::to_string),
@@ -68,7 +68,7 @@ impl Note {
         }
     }
 
-    fn audience(&self) -> Audience {
+    pub(crate) fn audience(&self) -> Audience {
         let tags: Vec<&str> = self
             .get("tags")
             .and_then(Value::as_array)
@@ -85,7 +85,7 @@ impl Note {
         }
     }
 
-    fn is_prep(&self) -> bool {
+    pub(crate) fn is_prep(&self) -> bool {
         matches!(self.string("gm_status"), Some("prepared" | "triggered"))
     }
 }
@@ -131,7 +131,7 @@ pub enum Audience {
 }
 
 impl Audience {
-    fn sees(self, note: Audience) -> bool {
+    pub(crate) fn sees(self, note: Audience) -> bool {
         match self {
             Self::Players => note == Self::Players,
             Self::Gm => note != Self::Private,
@@ -341,6 +341,19 @@ impl TimeContext<'_> {
                 };
                 if let Value::Object(edges) = value {
                     span.extend(edges.clone());
+                    // Which note set each edge, for explain (A.9).
+                    let mut sources = match entity.get("span_sources") {
+                        Some(Value::Object(sources)) => sources.clone(),
+                        _ => Map::new(),
+                    };
+                    for edge in ["from", "to"] {
+                        if edges.contains_key(edge) {
+                            sources.insert(edge.to_string(), source.clone());
+                        }
+                    }
+                    if !sources.is_empty() {
+                        entity.insert("span_sources", Value::Object(sources));
+                    }
                 }
                 entity.insert("span", Value::Object(span));
                 continue;
@@ -394,9 +407,16 @@ impl TimeContext<'_> {
                     continue;
                 }
                 let slot = slot_of(list, item, rules);
-                let in_slot = originals
-                    .iter()
-                    .filter(|other| slot_of(list, other, rules) == slot);
+                // Only the subject's truth items are its history in the
+                // slot; claims and variants are not (C46).
+                let in_slot = originals.iter().filter(|other| {
+                    slot_of(list, other, rules) == slot
+                        && other
+                            .get("stance")
+                            .and_then(Value::as_str)
+                            .unwrap_or("truth")
+                            == "truth"
+                });
                 if let Some(bound) = self.last_bound(in_slot) {
                     item.insert("from".to_string(), bound);
                     item.insert("implied_from".to_string(), Value::Bool(true));
@@ -467,6 +487,7 @@ impl TimeContext<'_> {
                     ..Validity::default()
                 },
                 value: value.clone(),
+                item: Map::from_iter([(field.to_string(), value.clone())]),
             });
         }
         let refs: Vec<&SlotItem> = items.iter().collect();
@@ -610,30 +631,34 @@ fn annotate(target: &mut Value, raw: &Map<String, Value>) {
 
 /// The validity keys of a slot item.
 #[derive(Debug, Clone, Default, Deserialize)]
-struct Validity {
+pub(crate) struct Validity {
     #[serde(default)]
-    from: Option<TimeValue>,
+    pub from: Option<TimeValue>,
     #[serde(default)]
-    to: Option<TimeValue>,
+    pub to: Option<TimeValue>,
     #[serde(default)]
-    era: Option<String>,
+    pub era: Option<String>,
     #[serde(default)]
-    recur: Option<Recur>,
+    pub recur: Option<Recur>,
     #[serde(default)]
-    source: Option<Source>,
+    pub source: Option<Source>,
 }
 
-/// A `states` item (or the top-level value) carrying one field.
-struct SlotItem {
-    validity: Validity,
-    value: Value,
+/// A list item with its validity read: a `states` item (or the top-level
+/// value) with the field it carries, or a placement as written.
+pub(crate) struct SlotItem {
+    pub validity: Validity,
+    pub value: Value,
+    /// The item as written.
+    pub item: Map<String, Value>,
 }
 
 impl SlotItem {
-    fn new(item: &Map<String, Value>, field: &str) -> Self {
+    pub(crate) fn new(item: &Map<String, Value>, field: &str) -> Self {
         Self {
             validity: serde_json::from_value(Value::Object(item.clone())).unwrap_or_default(),
             value: item.get(field).cloned().unwrap_or(Value::Null),
+            item: item.clone(),
         }
     }
 }
