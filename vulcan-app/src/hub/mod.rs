@@ -1011,7 +1011,7 @@ impl Hub {
         if let Some(to) = &request.to {
             self.check_timer(caller, to, due, now)?;
         }
-        let (mut records, post_id) = match self.prepare_post(caller, request, now)? {
+        let (mut records, post_id) = match self.prepare_post_at(caller, request, due, now)? {
             // Its key names a post already delivered: that post is the answer.
             PreparedPost::Replay(outcome) => return Ok(*outcome),
             PreparedPost::New {
@@ -1482,11 +1482,23 @@ impl Hub {
         })
     }
 
-    #[allow(clippy::too_many_lines)] // one validation pass, read top to bottom
     fn prepare_post(
         &self,
         caller: &HubCaller,
         request: &PostRequest,
+        now: jiff::Timestamp,
+    ) -> Result<PreparedPost, HubError> {
+        self.prepare_post_at(caller, request, now, now)
+    }
+
+    /// [`Self::prepare_post`] for a post sent at `at`, which the rate
+    /// limits are checked for: `now`, or a delayed post's due time.
+    #[allow(clippy::too_many_lines)] // one validation pass, read top to bottom
+    fn prepare_post_at(
+        &self,
+        caller: &HubCaller,
+        request: &PostRequest,
+        at: jiff::Timestamp,
         now: jiff::Timestamp,
     ) -> Result<PreparedPost, HubError> {
         if caller.access.access < HubAccess::Post {
@@ -1644,9 +1656,9 @@ impl Hub {
                     caller.grant_name
                 )));
             }
-            self.check_rate(&connection, caller, reaches_human, now)?;
+            self.check_rate(&connection, caller, reaches_human, at)?;
             if request.priority == Priority::Urgent {
-                self.check_urgent_rate(&connection, caller, now)?;
+                self.check_urgent_rate(&connection, caller, at)?;
             }
         }
 
@@ -2357,36 +2369,20 @@ impl Hub {
         grant_key_by_name(connection, name)
     }
 
+    /// Rate limits for a post sent at `at` (now, or a delayed post's due
+    /// time).
     fn check_rate(
         &self,
         connection: &Connection,
         caller: &HubCaller,
         reaches_human: bool,
-        now: jiff::Timestamp,
+        at: jiff::Timestamp,
     ) -> Result<(), HubError> {
-        let hour_ago = now
-            .checked_sub(jiff::SignedDuration::from_hours(1))
-            .unwrap_or(jiff::Timestamp::UNIX_EPOCH);
-        let since = record::format_time(hour_ago);
         let limits = &self.config.limits;
-        // Delayed posts still waiting count as sent: otherwise scheduling
-        // them would get past every limit.
         let check = |extra: &str, pending: &str, limit: u32, what: &str| -> Result<(), HubError> {
-            let (count, oldest): (u64, Option<String>) = connection
-                .query_row(
-                    &format!(
-                        "SELECT COUNT(*), MIN(time) FROM posts WHERE sender_key = ?1 AND time >= ?2 {extra}"
-                    ),
-                    params![caller.grant_key, since],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .map_err(sql)?;
-            let count = count + pending_scheduled(connection, &caller.grant_key, pending)?;
+            let (count, retry_after) =
+                rate_count(connection, &caller.grant_key, at, extra, pending)?;
             if count >= u64::from(limit) {
-                let retry_after = oldest
-                    .and_then(|time| time.parse::<jiff::Timestamp>().ok())
-                    .and_then(|time| time.checked_add(jiff::SignedDuration::from_hours(1)).ok())
-                    .map_or_else(|| record::format_time(now), record::format_time);
                 return Err(HubError::RateLimited {
                     message: format!(
                         "grant `{}` reached its limit of {limit} {what} per hour; the next is allowed at {retry_after}",
@@ -2413,33 +2409,19 @@ impl Hub {
         &self,
         connection: &Connection,
         caller: &HubCaller,
-        now: jiff::Timestamp,
+        at: jiff::Timestamp,
     ) -> Result<(), HubError> {
-        let hour_ago = now
-            .checked_sub(jiff::SignedDuration::from_hours(1))
-            .unwrap_or(jiff::Timestamp::UNIX_EPOCH);
-        let (count, oldest): (u64, Option<String>) = connection
-            .query_row(
-                "SELECT COUNT(*), MIN(time) FROM posts
-                 WHERE sender_key = ?1 AND time >= ?2 AND priority = 'urgent'",
-                params![caller.grant_key, record::format_time(hour_ago)],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .map_err(sql)?;
-        let count = count
-            + pending_scheduled(
-                connection,
-                &caller.grant_key,
-                "AND json_extract(r.value, '$.data.priority') = 'urgent'",
-            )?;
+        let (count, retry_after) = rate_count(
+            connection,
+            &caller.grant_key,
+            at,
+            "AND priority = 'urgent'",
+            "AND json_extract(r.value, '$.data.priority') = 'urgent'",
+        )?;
         let limit = self.config.limits.urgent_per_hour;
         if count < u64::from(limit) {
             return Ok(());
         }
-        let retry_after = oldest
-            .and_then(|time| time.parse::<jiff::Timestamp>().ok())
-            .and_then(|time| time.checked_add(jiff::SignedDuration::from_hours(1)).ok())
-            .map_or_else(|| record::format_time(now), record::format_time);
         Err(HubError::RateLimited {
             message: format!(
                 "grant `{}` reached its limit of {limit} urgent posts per hour; send `high` or wait until {retry_after}",
@@ -2889,20 +2871,44 @@ fn post_by_id(connection: &Connection, id: &str) -> Result<IndexedPost, HubError
 /// How many delayed posts of grant `key` are still waiting (neither
 /// delivered nor called off), counting only those whose post record
 /// matches `condition` on `r.value` (empty: all).
-fn pending_scheduled(connection: &Connection, key: &str, condition: &str) -> Result<u64, HubError> {
-    connection
+/// How many posts of `key`'s (matching the `posts` condition `extra`, and
+/// waiting delayed ones matching `pending`) fall within an hour of `at`,
+/// either side, and when the earliest of them leaves that window. Delayed
+/// posts still waiting count as sent: otherwise scheduling them would get
+/// past every limit. Ones due far off count only near their due time.
+fn rate_count(
+    connection: &Connection,
+    key: &str,
+    at: jiff::Timestamp,
+    extra: &str,
+    pending: &str,
+) -> Result<(u64, String), HubError> {
+    let hour = jiff::SignedDuration::from_hours(1);
+    let from = format_time(at.checked_sub(hour).unwrap_or(jiff::Timestamp::UNIX_EPOCH));
+    let until = format_time(at.checked_add(hour).unwrap_or(jiff::Timestamp::MAX));
+    let (count, oldest): (u64, Option<String>) = connection
         .query_row(
             &format!(
-                "SELECT COUNT(*) FROM scheduled s
-                 WHERE s.sender_key = ?1 AND s.cancelled_at IS NULL
-                   AND NOT EXISTS (SELECT 1 FROM posts q WHERE q.id = s.post_id)
-                   AND EXISTS (SELECT 1 FROM json_each(s.records) r
-                               WHERE json_extract(r.value, '$.type') = ?2 {condition})"
+                "SELECT COUNT(*), MIN(time) FROM (
+                   SELECT time FROM posts
+                   WHERE sender_key = ?1 AND time >= ?2 AND time < ?3 {extra}
+                   UNION ALL
+                   SELECT s.due FROM scheduled s
+                   WHERE s.sender_key = ?1 AND s.due >= ?2 AND s.due < ?3
+                     AND s.cancelled_at IS NULL
+                     AND NOT EXISTS (SELECT 1 FROM posts q WHERE q.id = s.post_id)
+                     AND EXISTS (SELECT 1 FROM json_each(s.records) r
+                                 WHERE json_extract(r.value, '$.type') = ?4 {pending}))"
             ),
-            params![key, TYPE_POST_CREATED],
-            |row| row.get(0),
+            params![key, from, until, TYPE_POST_CREATED],
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
-        .map_err(sql)
+        .map_err(sql)?;
+    let retry_after = oldest
+        .and_then(|time| time.parse::<jiff::Timestamp>().ok())
+        .and_then(|time| time.checked_add(hour).ok())
+        .map_or_else(|| format_time(at), format_time);
+    Ok((count, retry_after))
 }
 
 fn grant_key_by_name(connection: &Connection, name: &str) -> Result<String, HubError> {

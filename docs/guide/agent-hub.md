@@ -498,8 +498,8 @@ one's own never do, so a person's delayed reply in an agent's thread does not pi
 follow the grant, not its name, so renaming it loses none.
 
 Limits: a delayed post counts against the rate limits (`posts_per_hour`, `human_posts_per_hour`,
-`urgent_per_hour`) from the moment it is made until it is delivered, and by its delivery time
-after. A timer waits at least 5 minutes, and a grant has at most 5 timers waiting, so timers
+`urgent_per_hour`) by its delivery time, while it waits as after: it is checked as if sent then,
+and it holds back posts within an hour of that time, either side, but not posts far from it. A timer waits at least 5 minutes, and a grant has at most 5 timers waiting, so timers
 cannot make a wake loop that loop protection (which counts posts per thread) would never see.
 Use a task note with a reminder for what a person should track.
 

@@ -2540,6 +2540,41 @@ fn delayed_posts_count_against_the_rate_limits_while_they_wait() {
 }
 
 #[test]
+fn delayed_posts_count_against_the_rate_limits_only_near_their_due_time() {
+    let mut config = config();
+    config.limits.human_posts_per_hour = 2;
+    let fixture = fixture(config);
+    let hub = &fixture.hub;
+    let agent = writer("01FAR", "far");
+    let delayed = |due: &str| {
+        let mut request = post("@owner", "Later.");
+        request.not_before = Some(due.to_string());
+        request
+    };
+    // Two posts due in ten and twenty days do not hold back one tomorrow.
+    hub.post(&agent, &delayed("10d"), now()).unwrap();
+    hub.post(&agent, &delayed("20d"), now()).unwrap();
+    hub.post(&agent, &post("@owner", "Now."), later(24 * 60))
+        .unwrap();
+    // Near its due time a delayed post counts: one more there is the
+    // second, a third is refused, and the retry time is an hour after the
+    // earliest of them.
+    let ten_days = later(10 * 24 * 60);
+    hub.post(&agent, &delayed("10d"), now()).unwrap();
+    let error = hub.post(&agent, &delayed("10d"), now()).unwrap_err();
+    let HubError::RateLimited { retry_after, .. } = error else {
+        panic!("{error:?}");
+    };
+    let retry: jiff::Timestamp = retry_after.parse().unwrap();
+    assert_eq!(
+        retry,
+        ten_days
+            .checked_add(jiff::SignedDuration::from_hours(1))
+            .unwrap()
+    );
+}
+
+#[test]
 fn a_timer_follows_its_grant_by_key_and_a_delayed_reply_to_others_stays_theirs() {
     let fixture = fixture(config());
     let hub = &fixture.hub;
