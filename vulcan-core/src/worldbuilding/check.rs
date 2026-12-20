@@ -518,6 +518,7 @@ impl<'a> World<'a> {
         }
 
         self.unknown_keys(note, &mut found);
+        Self::calendar_rules(note, &mut found);
         self.audience(note, &mut found);
         self.overlay(note, &mut found);
         self.items(note, &mut found);
@@ -531,6 +532,26 @@ impl<'a> World<'a> {
             }
         }
         out.extend(found);
+    }
+
+    /// Checks on a calendar note's rules.
+    fn calendar_rules(note: &Note<'_>, found: &mut Vec<WbDiagnostic>) {
+        if note.base_type() != "calendar" || note.string("model") != Some("cycle") {
+            return;
+        }
+        let Ok(calendar) = serde_json::from_value::<crate::worldbuilding::time::Calendar>(
+            Value::Object(note.value.clone()),
+        ) else {
+            return; // The shape layer reports malformed rules.
+        };
+        if let Some((declared, length)) = calendar.cycle_days_per_year_mismatch() {
+            found.push(diagnostic(
+                note,
+                "calendar.daysPerYear",
+                "days_per_year",
+                format!("`days_per_year` is {declared}, but a common year has {length} days"),
+            ));
+        }
     }
 
     fn shape(&self, note: &Note<'_>, found: &mut Vec<WbDiagnostic>) {
@@ -1053,9 +1074,11 @@ fn normalise_relative(path: &Path) -> std::path::PathBuf {
 
 fn diagnostic(note: &Note<'_>, code: &str, at: &str, message: String) -> WbDiagnostic {
     let severity = match code {
-        "pack.newer" | "pack.schemaMissing" | "key.unknown" | "link_ambiguous_basename" => {
-            WbSeverity::Warning
-        }
+        "pack.newer"
+        | "pack.schemaMissing"
+        | "key.unknown"
+        | "link_ambiguous_basename"
+        | "calendar.daysPerYear" => WbSeverity::Warning,
         _ => WbSeverity::Error,
     };
     WbDiagnostic {

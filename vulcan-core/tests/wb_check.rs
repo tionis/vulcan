@@ -136,10 +136,13 @@ fn bad_pack_notes_report_their_shape_codes() {
             show(&diagnostics)
         );
     }
-    // The ok/ notes are clean in the rule layer too.
+    // The ok/ notes are clean in the rule layer too, except for a known
+    // fixture error reported to the spec repo: ok/Mondkalender.md declares
+    // `days_per_year: 366`, but its common year has 365 days.
     let ok: Vec<_> = diagnostics
         .iter()
         .filter(|d| d.path.starts_with("ok/"))
+        .filter(|d| !(d.path == "ok/Mondkalender.md" && d.code == "calendar.daysPerYear"))
         .cloned()
         .collect();
     assert!(ok.is_empty(), "{}", show(&ok));
@@ -154,6 +157,7 @@ fn sl(body: &str) -> String {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // One table of notes and their expected codes.
 fn each_rule_reports_its_code() {
     use WbSeverity::{Error, Warning};
     let notes = [
@@ -184,6 +188,10 @@ fn each_rule_reports_its_code() {
         ("x/Ref.md", npc("species: \"[[Doppel]]\"\n")),
         ("x/Doppel.md", String::new()),
         ("y/Doppel.md", String::new()),
+        (
+            "x/Mond.md",
+            "---\ntype: calendar\nschema: 1\ncanon: table\nuniverse: Chronicles\nmodel: cycle\ntimeline: \"[[Yggdrasil – Zeitlinie]]\"\ndays_per_year: 360\nmonths:\n  - code: m1\n    days: 365\n---\n".to_string(),
+        ),
         ("x/Bild.png", String::new()),
         ("x/Askia.png", String::new()),
     ];
@@ -235,6 +243,12 @@ fn each_rule_reports_its_code() {
         ),
         key(Error, "link.targetType", "x/Picture.md", "proper_timeline"),
         key(Error, "name.duplicate", "pilot/Askia.md", ""),
+        key(
+            Warning,
+            "calendar.daysPerYear",
+            "x/Mond.md",
+            "days_per_year",
+        ),
         key(Error, "name.duplicate", "x/Ref.md", "species"),
     ]
     .into_iter()
