@@ -1,8 +1,11 @@
-//! Thread metadata (`docs/specs/hub-rethink.md` §4): the project names a
-//! thread may belong to.
+//! Thread metadata (`docs/specs/hub-rethink.md` §4): a thread's project,
+//! type, title, archived and pinned state, set by `thread.meta_set` records
+//! and folded latest-per-key, and the project names a thread may belong to.
 
 use std::collections::BTreeSet;
 use std::path::Path;
+
+use serde::{Deserialize, Deserializer, Serialize};
 
 use vulcan_core::config::project_file_format;
 use vulcan_core::paths::{
@@ -12,6 +15,146 @@ use vulcan_core::{HubConfig, VaultPaths};
 
 use super::tasks::MAX_PROJECT_CHARS;
 use super::Hub;
+
+/// Data of a [`super::record::TYPE_THREAD_META_SET`] record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadMetaSetData {
+    pub thread: String,
+    /// Who set it: the participant key (`grant:<key>`,
+    /// `session:<label>/<key>`) or `human:<name>` for a person.
+    pub by: String,
+    pub fields: ThreadMetaFields,
+    /// Stamped by the writing hub for operators and holders of a
+    /// `[hub] triage_roles` role, which the fold cannot know.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub as_triage: bool,
+}
+
+/// The keys a `thread.meta_set` record changes. An absent key is left as
+/// it is; `null` clears it (for `title`, back to the thread's first title).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadMetaFields {
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub project: Option<Option<String>>,
+    #[serde(
+        rename = "type",
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub thread_type: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub title: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<bool>,
+}
+
+impl ThreadMetaFields {
+    /// Whether the record changes nothing.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.project.is_none()
+            && self.thread_type.is_none()
+            && self.title.is_none()
+            && self.archived.is_none()
+            && self.pinned.is_none()
+    }
+
+    /// The keys set, in a fixed order.
+    #[must_use]
+    pub fn keys(&self) -> Vec<&'static str> {
+        [
+            ("project", self.project.is_some()),
+            ("type", self.thread_type.is_some()),
+            ("title", self.title.is_some()),
+            ("archived", self.archived.is_some()),
+            ("pinned", self.pinned.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(key, set)| set.then_some(key))
+        .collect()
+    }
+}
+
+/// A key that is present, `null` included: `Some(None)` for `null`.
+#[allow(clippy::option_option)] // absent, null and a value differ here
+fn present<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+/// Who may set which key (§4.1), the same in the writer and the fold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MetaRight {
+    /// `project` and `type`: the starter, an earlier poster, a person or
+    /// triage.
+    Poster,
+    /// `title`: the starter, a person or triage.
+    Starter,
+    /// `archived` and `pinned`: a person or triage.
+    Triage,
+}
+
+/// The right key `key` needs.
+#[must_use]
+pub fn meta_right(key: &str) -> MetaRight {
+    match key {
+        "project" | "type" => MetaRight::Poster,
+        "title" => MetaRight::Starter,
+        _ => MetaRight::Triage,
+    }
+}
+
+/// Who a participant key is for archive and starter checks: a person, or a
+/// grant with all its sessions (any session of a grant counts as it).
+#[must_use]
+pub fn principal_key(key: &str) -> String {
+    super::index::read_principal(key)
+}
+
+/// A thread type as a record may hold it: lowercase, valid, not reserved.
+#[must_use]
+pub fn clean_thread_type(value: &str) -> Option<String> {
+    let value = value.trim().to_lowercase();
+    (vulcan_core::config::valid_thread_type(&value)
+        && !vulcan_core::config::RESERVED_THREAD_TYPES.contains(&value.as_str()))
+    .then_some(value)
+}
+
+/// A project as a record may hold it: sanitized, at most
+/// [`MAX_PROJECT_CHARS`], not empty.
+#[must_use]
+pub fn clean_project(value: &str) -> Option<String> {
+    let text: String = super::sanitize_title(value)
+        .chars()
+        .take(MAX_PROJECT_CHARS)
+        .collect();
+    (!text.is_empty()).then_some(text)
+}
+
+/// A title as a record may hold it: sanitized, at most
+/// [`super::MAX_TITLE_CHARS`], not empty.
+#[must_use]
+pub fn clean_title(value: &str) -> Option<String> {
+    let text: String = super::sanitize_title(value)
+        .chars()
+        .take(super::MAX_TITLE_CHARS)
+        .collect();
+    (!text.is_empty()).then_some(text)
+}
 
 /// The most valid project names a hint lists.
 pub const MAX_HINT_PROJECTS: usize = 20;
@@ -44,11 +187,7 @@ impl ProjectNames {
                 .find(|name| name.trim().to_lowercase() == wanted)
                 .cloned()
         } else {
-            let text: String = super::sanitize_title(value)
-                .chars()
-                .take(MAX_PROJECT_CHARS)
-                .collect();
-            (!text.is_empty()).then_some(text)
+            clean_project(value)
         }
     }
 
@@ -171,6 +310,30 @@ mod tests {
             },
             ..HubConfig::default()
         }
+    }
+
+    #[test]
+    fn meta_fields_tell_absent_from_null() {
+        let fields: ThreadMetaFields =
+            serde_json::from_value(serde_json::json!({"project": null, "type": "incident"}))
+                .unwrap();
+        assert_eq!(fields.project, Some(None));
+        assert_eq!(fields.thread_type, Some(Some("incident".to_string())));
+        assert_eq!(fields.title, None);
+        assert_eq!(fields.keys(), ["project", "type"]);
+        assert_eq!(
+            serde_json::to_value(&fields).unwrap(),
+            serde_json::json!({"project": null, "type": "incident"})
+        );
+        assert!(ThreadMetaFields::default().is_empty());
+        assert_eq!(meta_right("title"), MetaRight::Starter);
+        assert_eq!(meta_right("pinned"), MetaRight::Triage);
+        assert_eq!(principal_key("session:a/01K"), "grant:01K");
+        assert_eq!(
+            clean_thread_type(" Incident "),
+            Some("incident".to_string())
+        );
+        assert_eq!(clean_thread_type("main"), None);
     }
 
     #[test]

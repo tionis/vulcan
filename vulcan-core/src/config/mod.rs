@@ -58,11 +58,12 @@ mod obsidian;
 
 mod hub;
 pub use hub::{
-    project_file_format, valid_hub_name, HubAccess, HubConfig, HubHumanConfig, HubLimitsConfig,
-    HubNameScopeConfig, HubPermissionConfig, HubPermissionRules, HubProjectsConfig,
-    HubRemindersConfig, HubRemoteConfig, HubRoleConfig, HubScopeKeyword, HubStoreBackend,
-    HubStoreConfig, HubTopicConfig, HubWebhooksConfig, DEFAULT_HUB_KINDS, DEFAULT_NO_ASK_TYPES,
-    DEFAULT_THREAD_TYPES, HUB_NAME_MAX, RESERVED_THREAD_TYPES, THREAD_TYPE_MAX,
+    project_file_format, valid_hub_name, valid_thread_type, HubAccess, HubConfig, HubHumanConfig,
+    HubLimitsConfig, HubNameScopeConfig, HubPermissionConfig, HubPermissionRules,
+    HubProjectsConfig, HubRemindersConfig, HubRemoteConfig, HubRoleConfig, HubScopeKeyword,
+    HubStoreBackend, HubStoreConfig, HubTopicConfig, HubWebhooksConfig, DEFAULT_HUB_KINDS,
+    DEFAULT_NO_ASK_TYPES, DEFAULT_THREAD_TYPES, HUB_NAME_MAX, RESERVED_THREAD_TYPES,
+    THREAD_TYPE_MAX,
 };
 mod partial;
 mod sites;

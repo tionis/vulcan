@@ -1595,6 +1595,8 @@ impl Hub {
                         to: to.clone(),
                         task: task.as_ref().map(|(slug, _)| slug.clone()),
                         task_note: task.as_ref().and_then(|(_, note)| note.clone()),
+                        project: None,
+                        thread_type: None,
                     }),
                     reaches_human,
                 )

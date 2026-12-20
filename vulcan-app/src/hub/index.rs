@@ -17,7 +17,7 @@ use super::record::{
 use super::store::HubStreamStore;
 use super::HubError;
 
-pub(crate) const SCHEMA_VERSION: i64 = 17;
+pub(crate) const SCHEMA_VERSION: i64 = 18;
 const CATCH_UP_BATCH: usize = 500;
 /// A session's read position is forgotten after this long without a move.
 pub const SESSION_POSITION_RETENTION: jiff::SignedDuration =
@@ -39,10 +39,19 @@ CREATE TABLE IF NOT EXISTS threads (
     posts INTEGER NOT NULL DEFAULT 0,
     task TEXT,
     task_set_at TEXT,
-    task_note TEXT
+    task_note TEXT,
+    project TEXT,
+    type TEXT,
+    pinned INTEGER NOT NULL DEFAULT 0,
+    archived_seq INTEGER,
+    archived_by TEXT,
+    starter_json TEXT NOT NULL DEFAULT '{}',
+    title_start TEXT
 );
 CREATE INDEX IF NOT EXISTS threads_topic ON threads (topic, state, last_seq);
 CREATE INDEX IF NOT EXISTS threads_task ON threads (task, last_seq);
+CREATE INDEX IF NOT EXISTS threads_project ON threads (project, last_seq);
+CREATE INDEX IF NOT EXISTS threads_pinned ON threads (pinned);
 CREATE TABLE IF NOT EXISTS participants (
     thread TEXT NOT NULL,
     address TEXT NOT NULL,
@@ -100,6 +109,12 @@ CREATE TABLE IF NOT EXISTS thread_read_counts (
     hour TEXT NOT NULL,
     count INTEGER NOT NULL,
     PRIMARY KEY (principal, hour)
+);
+CREATE TABLE IF NOT EXISTS meta_counts (
+    grant_key TEXT NOT NULL,
+    hour TEXT NOT NULL,
+    count INTEGER NOT NULL,
+    PRIMARY KEY (grant_key, hour)
 );
 CREATE TABLE IF NOT EXISTS grant_names (
     grant_key TEXT PRIMARY KEY,
@@ -168,6 +183,7 @@ const TABLES: &[&str] = &[
     "positions",
     "thread_positions",
     "thread_read_counts",
+    "meta_counts",
     "grant_names",
     "subscriptions",
     "subscription_terms",
@@ -221,6 +237,16 @@ pub struct IndexedThread {
     /// The fingerprint of the note whoever set the reference could read
     /// then ([`super::tasks::note_fingerprint`]); `None` when not vetted.
     pub task_note: Option<String>,
+    /// The thread's own project (`docs/specs/hub-rethink.md` §4).
+    pub project: Option<String>,
+    /// The stored type; `None` is `chat`.
+    pub thread_type: Option<String>,
+    pub pinned: bool,
+    /// Who archived the thread (a participant key or `human:<name>`), while
+    /// it is archived.
+    pub archived_by: Option<String>,
+    /// Who started the thread; `None` for an index row without one.
+    pub starter: Option<Sender>,
 }
 
 pub struct HubIndex {
@@ -499,6 +525,9 @@ fn prune_positions(connection: &Connection, now: jiff::Timestamp) -> Result<(), 
             [&counted_from],
         )
         .map_err(sql)?;
+    connection
+        .execute("DELETE FROM meta_counts WHERE hour < ?1", [&counted_from])
+        .map_err(sql)?;
     Ok(())
 }
 
@@ -599,6 +628,9 @@ fn fold(transaction: &Transaction<'_>, sequence: u64, record: &HubRecord) -> Res
         }
         Some(HubEvent::ThreadTaskSet(data)) => {
             fold_thread_task(transaction, sequence, record, &data)
+        }
+        Some(HubEvent::ThreadMetaSet(data)) => {
+            fold_thread_meta(transaction, sequence, record, &data)
         }
         Some(HubEvent::Migration(data)) => {
             let key = format!("{}_migration_seq", data.migration);
@@ -1002,13 +1034,16 @@ fn fold_post(
         }
     }
     if let Some(start) = &post.start {
+        let starter = serde_json::to_string(&post.sender)
+            .map_err(|error| HubError::Internal(error.to_string()))?;
         transaction
             .execute(
                 "INSERT OR IGNORE INTO threads
                     (id, topic, title, started_for, state, created_seq, last_seq, created_at,
-                     updated_at, task, task_set_at, task_note)
+                     updated_at, task, task_set_at, task_note, project, type, starter_json,
+                     title_start)
                  VALUES (?1, ?2, ?3, ?4, 'open', ?5, ?5, ?6, ?6, ?7,
-                         CASE WHEN ?7 IS NULL THEN NULL ELSE ?6 END, ?8)",
+                         CASE WHEN ?7 IS NULL THEN NULL ELSE ?6 END, ?8, ?9, ?10, ?11, ?3)",
                 params![
                     post.thread,
                     start.topic,
@@ -1020,7 +1055,16 @@ fn fold_post(
                         .task
                         .as_deref()
                         .filter(|slug| vulcan_core::tasknotes::valid_task_slug(slug)),
-                    start.task.as_ref().and(start.task_note.as_ref())
+                    start.task.as_ref().and(start.task_note.as_ref()),
+                    start
+                        .project
+                        .as_deref()
+                        .and_then(super::meta::clean_project),
+                    start
+                        .thread_type
+                        .as_deref()
+                        .and_then(super::meta::clean_thread_type),
+                    starter
                 ],
             )
             .map_err(sql)?;
@@ -1041,6 +1085,7 @@ fn fold_post(
         // than invent a thread.
         return Ok(());
     }
+    unarchive_on_post(transaction, &post.thread, &post.sender)?;
     for address in &post.participants {
         transaction
             .execute(
@@ -1179,6 +1224,13 @@ pub(super) fn thread_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Index
             (None, _) => None,
         },
         task_note: row.get("task_note")?,
+        project: row.get("project")?,
+        thread_type: row.get("type")?,
+        pinned: row.get("pinned")?,
+        archived_by: row
+            .get::<_, Option<i64>>("archived_seq")?
+            .and(row.get::<_, Option<String>>("archived_by")?),
+        starter: serde_json::from_str(&row.get::<_, String>("starter_json")?).ok(),
     })
 }
 
@@ -1290,6 +1342,203 @@ fn fold_thread_task(
             params![data.thread, data.task, record.time, note],
         )
         .map_err(sql)?;
+    Ok(())
+}
+
+/// The participant key a sender is compared by for archive and starter
+/// checks: `human:<name>`, or `grant:<key>` for a grant and every session
+/// of it.
+fn sender_principal(sender: &Sender) -> String {
+    match &sender.human {
+        Some(human) => format!("human:{human}"),
+        None => format!("grant:{}", sender.grant_key),
+    }
+}
+
+/// A post by anyone but the archiver brings an archived thread back
+/// (`docs/specs/hub-rethink.md` §4.1): derived in stream order, so no
+/// record un-archives and a rebuild agrees.
+fn unarchive_on_post(
+    transaction: &Transaction<'_>,
+    thread: &str,
+    sender: &Sender,
+) -> Result<(), HubError> {
+    let archived_by: Option<String> = transaction
+        .query_row(
+            "SELECT archived_by FROM threads WHERE id = ?1 AND archived_seq IS NOT NULL",
+            [thread],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql)?
+        .flatten();
+    let Some(archived_by) = archived_by else {
+        return Ok(());
+    };
+    if super::meta::principal_key(&archived_by) != sender_principal(sender) {
+        transaction
+            .execute(
+                "UPDATE threads SET archived_seq = NULL, archived_by = NULL WHERE id = ?1",
+                [thread],
+            )
+            .map_err(sql)?;
+    }
+    Ok(())
+}
+
+/// Counts a `thread.meta_set` record against its grant's hourly limit,
+/// which the writer reads; a person's records are not counted.
+fn count_meta(transaction: &Transaction<'_>, record: &HubRecord, by: &str) -> Result<(), HubError> {
+    let principal = super::meta::principal_key(by);
+    let Some(grant) = principal.strip_prefix("grant:") else {
+        return Ok(());
+    };
+    let hour = record
+        .time
+        .parse::<jiff::Timestamp>()
+        .map_or_else(|_| record.time.chars().take(13).collect(), read_hour);
+    transaction
+        .execute(
+            "INSERT INTO meta_counts (grant_key, hour, count) VALUES (?1, ?2, 1)
+             ON CONFLICT (grant_key, hour) DO UPDATE SET count = count + 1",
+            params![grant, hour],
+        )
+        .map_err(sql)?;
+    Ok(())
+}
+
+/// Folds a `thread.meta_set` record latest-per-key (§4.1). Each key is
+/// checked on its own, from the stream alone; a key that fails is skipped
+/// and the record's other keys still apply:
+///
+/// - `project` and `type`: a person (`human:<name>`), `as_triage`, or a
+///   participant key with a post in the thread before this record
+///   ([`posted_as`]);
+/// - `title`: a person, `as_triage`, or the thread's starter (any session
+///   of the starting grant);
+/// - `archived` and `pinned`: a person or `as_triage`.
+///
+/// `human:` and `as_triage` apply as written: which people are declared and
+/// who holds a triage role is configuration the fold does not read, so it
+/// trusts the hub that wrote the record, as for `operator:` task references.
+/// Values are cleaned again so a foreign stream cannot inject a line break
+/// or a reserved type (`main`).
+#[allow(clippy::too_many_lines)] // one key after another, each checked on its own
+fn fold_thread_meta(
+    transaction: &Transaction<'_>,
+    sequence: u64,
+    record: &HubRecord,
+    data: &super::meta::ThreadMetaSetData,
+) -> Result<(), HubError> {
+    use super::meta::{meta_right, MetaRight};
+    let Some(thread) = transaction
+        .query_row(
+            "SELECT starter_json FROM threads WHERE id = ?1",
+            [&data.thread],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(sql)?
+    else {
+        return Ok(());
+    };
+    count_meta(transaction, record, &data.by)?;
+    let trusted = data.by.starts_with("human:") || data.as_triage;
+    let by = super::meta::principal_key(&data.by);
+    let starter = serde_json::from_str::<Sender>(&thread)
+        .is_ok_and(|starter| sender_principal(&starter) == by);
+    let mut poster = None;
+    let mut allowed = |key: &str| -> Result<bool, HubError> {
+        if trusted {
+            return Ok(true);
+        }
+        Ok(match meta_right(key) {
+            MetaRight::Triage => false,
+            MetaRight::Starter => starter,
+            MetaRight::Poster => {
+                if poster.is_none() {
+                    poster = Some(posted_as(transaction, &data.thread, &data.by, sequence)?);
+                }
+                poster == Some(true)
+            }
+        })
+    };
+    let fields = &data.fields;
+    for (key, column, value, clean) in [
+        (
+            "project",
+            "project",
+            &fields.project,
+            super::meta::clean_project as fn(&str) -> Option<String>,
+        ),
+        (
+            "type",
+            "type",
+            &fields.thread_type,
+            super::meta::clean_thread_type,
+        ),
+    ] {
+        let Some(value) = value else {
+            continue;
+        };
+        if !allowed(key)? {
+            continue;
+        }
+        // `null` clears; a value that cleans to nothing is skipped.
+        let value = match value.as_deref() {
+            None => Some(None),
+            Some(text) => clean(text).map(Some),
+        };
+        if let Some(value) = value {
+            transaction
+                .execute(
+                    &format!("UPDATE threads SET {column} = ?2 WHERE id = ?1"),
+                    params![data.thread, value],
+                )
+                .map_err(sql)?;
+        }
+    }
+    if let Some(title) = &fields.title {
+        if allowed("title")? {
+            match title.as_deref() {
+                None => transaction.execute(
+                    "UPDATE threads SET title = COALESCE(title_start, title) WHERE id = ?1",
+                    params![data.thread],
+                ),
+                Some(text) => match super::meta::clean_title(text) {
+                    Some(text) => transaction.execute(
+                        "UPDATE threads SET title = ?2 WHERE id = ?1",
+                        params![data.thread, text],
+                    ),
+                    None => Ok(0),
+                },
+            }
+            .map_err(sql)?;
+        }
+    }
+    if let Some(archived) = fields.archived {
+        if allowed("archived")? {
+            transaction
+                .execute(
+                    "UPDATE threads SET
+                        archived_seq = CASE WHEN ?2 THEN ?3 ELSE NULL END,
+                        archived_by = CASE WHEN ?2 THEN ?4 ELSE NULL END
+                     WHERE id = ?1",
+                    params![data.thread, archived, sequence, data.by],
+                )
+                .map_err(sql)?;
+        }
+    }
+    if let Some(pinned) = fields.pinned {
+        if allowed("pinned")? {
+            transaction
+                .execute(
+                    "UPDATE threads SET pinned = ?2 WHERE id = ?1",
+                    params![data.thread, pinned],
+                )
+                .map_err(sql)?;
+        }
+    }
     Ok(())
 }
 

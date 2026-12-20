@@ -3326,3 +3326,6 @@ mod ask_tests;
 
 #[path = "tests_reads.rs"]
 mod read_tests;
+
+#[path = "tests_meta.rs"]
+mod meta_tests;

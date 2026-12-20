@@ -48,6 +48,10 @@ pub const TYPE_ASK_LEASE: &str = "dev.tionis.vulcan.hub.ask.lease.v1";
 /// A thread's task reference set or cleared after it started (§6.2).
 /// Readers before task references skip it and show the thread without one.
 pub const TYPE_THREAD_TASK_SET: &str = "dev.tionis.vulcan.hub.thread.task_set.v1";
+/// A thread's metadata (project, type, title, archived, pinned) changed
+/// (`docs/specs/hub-rethink.md` §4.1). Readers before it skip it and show
+/// the thread as it started.
+pub const TYPE_THREAD_META_SET: &str = "dev.tionis.vulcan.hub.thread.meta_set.v1";
 /// A one-time migration ran (§9.2): the first such record of a name marks
 /// the stream position the migration covers, so it never reaches threads
 /// started later, also after an index rebuild. Readers before it skip it.
@@ -175,6 +179,9 @@ impl HubRecord {
             TYPE_THREAD_TASK_SET => HubEvent::ThreadTaskSet(
                 serde_json::from_value(self.data.clone()).map_err(|_| parse("thread task"))?,
             ),
+            TYPE_THREAD_META_SET => HubEvent::ThreadMetaSet(
+                serde_json::from_value(self.data.clone()).map_err(|_| parse("thread meta"))?,
+            ),
             TYPE_HUB_MIGRATION => HubEvent::Migration(
                 serde_json::from_value(self.data.clone()).map_err(|_| parse("migration"))?,
             ),
@@ -210,6 +217,7 @@ pub enum HubEvent {
     AskAttached(super::asks::AskAttachedData),
     AskLease(super::asks::AskLeaseData),
     ThreadTaskSet(super::tasks::ThreadTaskSetData),
+    ThreadMetaSet(super::meta::ThreadMetaSetData),
     Migration(HubMigrationData),
 }
 
@@ -350,6 +358,13 @@ pub struct ThreadStart {
     /// while the slug still names exactly that note.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_note: Option<String>,
+    /// The project the thread starts in (`docs/specs/hub-rethink.md` §4).
+    /// Readers before thread metadata ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// The type the thread starts with; none is `chat`.
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub thread_type: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
