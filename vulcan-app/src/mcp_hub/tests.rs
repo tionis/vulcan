@@ -653,4 +653,19 @@ fn thread_set_changes_a_thread_and_post_starts_one_with_a_project() {
     )
     .unwrap();
     assert!(format!("{reply:?}").contains("thread_set"), "{reply:?}");
+
+    // A misspelt key is refused, not taken for "nothing to change".
+    let misspelt = call_hub_tool(
+        &paths,
+        &profile,
+        "writer",
+        &agent,
+        "thread_set",
+        &args(&json!({"thread": thread, "fields": {"pined": true}})),
+    )
+    .unwrap();
+    assert!(
+        format!("{misspelt:?}").contains("unknown thread field `pined`"),
+        "{misspelt:?}"
+    );
 }

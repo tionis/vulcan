@@ -910,6 +910,7 @@ struct PostArgs {
 #[serde(deny_unknown_fields)]
 struct ThreadSetArgs {
     thread: String,
+    #[serde(deserialize_with = "crate::hub::ThreadMetaFields::deserialize_strict")]
     fields: crate::hub::ThreadMetaFields,
     #[serde(default)]
     dry_run: bool,

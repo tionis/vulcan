@@ -63,6 +63,38 @@ pub struct ThreadMetaFields {
 }
 
 impl ThreadMetaFields {
+    /// The keys a caller may send.
+    pub const KEYS: [&'static str; 5] = ["project", "type", "title", "archived", "pinned"];
+
+    /// Reads the fields a caller sent (REST, MCP), refusing keys this
+    /// version does not know: a misspelt key must not pass as "nothing to
+    /// change". Records stay lenient, for streams from newer versions.
+    ///
+    /// # Errors
+    ///
+    /// When `fields` is not an object, holds an unknown key, or a value of
+    /// the wrong type.
+    pub fn deserialize_strict<'de, D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        use serde::de::Error as _;
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let object = value
+            .as_object()
+            .ok_or_else(|| D::Error::custom("`fields` must be an object"))?;
+        if let Some(key) = object
+            .keys()
+            .find(|key| !Self::KEYS.contains(&key.as_str()))
+        {
+            return Err(D::Error::custom(format!(
+                "unknown thread field `{key}`; expected one of {}",
+                Self::KEYS.join(", ")
+            )));
+        }
+        serde_json::from_value(value).map_err(D::Error::custom)
+    }
+
     /// Whether the record changes nothing.
     #[must_use]
     pub fn is_empty(&self) -> bool {

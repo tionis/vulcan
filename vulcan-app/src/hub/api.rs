@@ -746,6 +746,7 @@ struct PostBody {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ThreadMetaBody {
+    #[serde(deserialize_with = "super::ThreadMetaFields::deserialize_strict")]
     fields: super::ThreadMetaFields,
     #[serde(default)]
     dry_run: bool,
@@ -971,6 +972,10 @@ mod tests {
 
         // A dry run reports the change; the call makes it.
         let path = format!("threads/{other_id}/meta");
+        // A misspelt key is refused.
+        let misspelt = call(&paths, "POST", &path, "", r#"{"fields":{"archive":true}}"#);
+        assert_eq!(misspelt.status, 400, "{}", misspelt.body);
+        assert!(misspelt.body.to_string().contains("unknown thread field"));
         let dry = call(
             &paths,
             "POST",
