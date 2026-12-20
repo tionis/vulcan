@@ -28,6 +28,7 @@ Related specifications: [unified hosting](unified-hosting.md), [device identity]
 
 - [Committed-history-only sync](git-sync/none-mode.md): the short contract for sync
 - [Daemon runtime, services, packaging, and companion transports](git-sync/daemon-runtime.md)
+- [Sync notices](git-sync/sync-notices.md): per-wiki problems, when a person hears of them, and their words
 - [Git engine, ref namespace, and device safety state](git-sync/engine-and-refs.md)
 - [Branch lane, safety gates, status, identity, and repository checks](git-sync/branch-lane.md)
 - [Legacy conflict records](git-sync/conflicts.md) (read and archive only)

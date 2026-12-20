@@ -19785,6 +19785,10 @@ fn init_agent_files_writes_agents_template_and_default_skills() {
     assert!(sync_skill.contains("vulcan device key status --output json"));
     assert!(sync_skill.contains("`vulcan device key verify` proves possession"));
     assert!(sync_skill.contains("branch_paused"));
+    assert!(sync_skill.contains("--transient-minutes"));
+    assert!(sync_skill.contains("sync_reminder"));
+    assert!(sync_skill.contains("open problems with their fix line"));
+    assert!(sync_skill.contains("mirror_config"));
     assert!(sync_skill.contains("vulcan device show --output json"));
     assert!(sync_skill.contains("vulcan device init --dry-run"));
     assert!(sync_skill.contains("vulcan devices list --output json"));

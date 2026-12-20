@@ -49,7 +49,7 @@ network_failure_minutes = 30            # local value wins over the profile
 - **An allowlist of keys,** checked when the profile is read. A key outside it is ignored with a
   `plan` warning and a daemon log line, never an error that stops the daemon. First list:
   - `[notifications]`: `network_mode`, `network_failure_count`, `network_failure_minutes`,
-    `desktop`;
+    `transient_minutes`, `reminders`, `desktop`;
   - `[embedding]`: `max_batch_size`, `max_concurrency` (batching and parallelism only).
 
   Never allowed: `bind` and other listeners, `[[mcp_remote]]`, anything naming a token, key or

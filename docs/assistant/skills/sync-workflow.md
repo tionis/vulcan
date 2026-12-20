@@ -1,7 +1,7 @@
 ---
 name: sync-workflow
 description: Synchronize one or more Vulcan wikis safely, tune how often the daemon checks remotes, inspect daemon or direct-mode state, diagnose Git-backed sync, inspect retained conflict records, recover detached Android layouts, or recover another device's backup. Use this whenever a user asks about `vulcan sync`, multi-device vault updates, how quickly other devices' changes arrive, the Vulcan daemon or Obsidian companion, Termux sync, sync conflicts, paused branches, or interrupted synchronization. Do not use it for ordinary human-authored Git commits with no device-sync concern; use git-workflow for that.
-version: 42
+version: 43
 metadata:
   vulcan:
     managed: true
@@ -307,7 +307,9 @@ left on a remote by older versions are ignored harmlessly.
   date: after a healthy cycle each receives the tip the primary remote has, fast-forward only and
   never forced. `branch.mirrors` reports `pushed`, `up_to_date`, `rejected` (the mirror has commits
   of its own; reconcile it by hand), or `failed` per mirror without failing the cycle, and the
-  daemon alerts `sync_mirror_behind` after 30 minutes. In a Git LFS clone, sync first fetches from the primary the LFS
+  daemon notifies `sync_mirror_behind` once a mirror has failed for 30 minutes over two cycles. A
+  name in `sync.mirrors` that is not a remote of the clone, or is the primary remote, shows in the
+  lane's `mirror_config` every cycle and notifies at once; add the remote or remove the name. In a Git LFS clone, sync first fetches from the primary the LFS
   objects the mirror's new commits need; a `failed` detail starting "cannot fetch the Git LFS
   objects" means the primary lacks them or is unreachable, not that the mirror refused the push.
 - Caveats: `rebase.autostash` is neutralized (automation never stashes implicitly); a
@@ -452,33 +454,38 @@ it with the repository. Never hand-edit a pointer to name a directory outside th
   print one line per wiki/category state with retryability, a redacted one-line error `detail`,
   and a pointer to `vulcan sync failures <wiki>`, which shows the full error text from the
   device-local failure log (also written by direct `sync run` and Termux jobs, and kept across
-  daemon restarts). A `sync_recovered` notice ("syncs again") follows the first success after a
-  reported failure, so a wiki whose last notice was a failure and that sent no recovery is
-  still failing. Paused
-  jobs emit warning records, failed jobs emit error records, and branch pull-strategy and push
-  failures also keep their specific diagnostic. Attention states deduplicate per wiki until recovery,
-  so installed services make persistent trouble visible without flooding their logs. To add native
-  desktop delivery, preview and apply
-  `vulcan daemon config set-notifications --desktop true --dry-run` and then without `--dry-run`,
-  then restart the daemon. Native desktop/Android daemon notices include the wiki, error category,
-  retryability, job ID, and a status command; the full error remains on authenticated status.
-  Network failures notify only once they have lasted 15 minutes by default
-  (`--network-mode duration --network-minutes 15`). Change that with `--network-mode ignore`,
-  `--network-mode count --network-count 3`, a different `--network-minutes`, or
-  `--network-mode immediate` to hear of every new failure. These settings apply to every sink (desktop,
-  Telegram, webhooks, commands); the journal and `vulcan sync failures` still record every attempt.
-  Count and duration send one notice per observed network outage, nothing per retry, and one
-  `sync_recovered` when it ends; a failure that clears before the threshold sends neither. Notices
-  within 30 seconds of each other are combined, so one forge outage that breaks several wikis is one
-  notice whose `wikis` lists them. Other failures (authentication, conflicts, pauses) notify at once.
-  Duration starts when the daemon first observes the failure, so a restart resets its timer;
-  its delivery worker checks deadlines every 30 seconds. `vulcan daemon alert-status` shows the
-  effective policy. The independently installed `sync termux-install` periodic wrapper still
+  daemon restarts; a paused job's record carries the pause and its detail).
+  Paused jobs emit warning records, failed jobs emit error records, and branch pull-strategy and
+  push failures also keep their specific diagnostic, without flooding the log.
+- **Notices.** The daemon notifies a person about *problems* (one per wiki and cause), not jobs.
+  A problem that needs someone (a paused branch, refused credentials, a non-retryable failure, a
+  mirror without a remote, uncommitted edits holding the branch back for 30 minutes) notifies when
+  its cycle ends. One that fixes itself (files changing during capture, a moved branch, a Git
+  operation in progress, a lost push race, retried failures) notifies only after
+  `transient_minutes` (default 15) over at least two failing cycles, so short busy spells send
+  nothing. Network problems follow `network_mode` (default: after 15 minutes; `count`,
+  `immediate`, or `ignore` instead), and network notices within 30 seconds are combined into one
+  whose `wikis` lists them. A notified problem still open is reminded daily (`sync_reminder`;
+  `--reminders false` turns that off; a paused wiki is not reminded), and when it clears one
+  `sync_recovered` notice ("syncing again (after 2 h)") goes to the sinks that received the
+  first; a problem nobody was told about clears silently. Each cause clears on its own evidence,
+  so a mirror problem stays open while other jobs succeed. Problems survive restarts, so a restart
+  neither repeats nor sends a notice. Notices read `<wiki> on <machine>: <what>` with what is
+  wrong, that nothing is lost, whether it fixes itself, and the one fix; JSON events add
+  `notice_id`, `class`, `cause`, `machine`, `opened_unix_seconds`, `failing_cycles`,
+  `duration_seconds`, and `reminder`. When a user asks about a notice, run `vulcan sync status
+  <wiki>`: it lists the wiki's open problems with their fix line, even with the daemon stopped.
+  Tune with `vulcan daemon config set-notifications --transient-minutes <n> | --reminders
+  true|false | --network-mode … --network-minutes <n> --dry-run`, apply, and restart the daemon;
+  these settings apply to every sink (desktop, Telegram, webhooks, commands), and the journal and
+  `vulcan sync failures` still record every attempt. `vulcan daemon alert-status` shows the
+  effective policy and each notice's id and latest job. To add native desktop delivery, preview
+  and apply `vulcan daemon config set-notifications --desktop true --dry-run` and then without
+  `--dry-run`, then restart the daemon. The independently installed `sync termux-install` periodic wrapper still
   posts on any failed direct run; daemon notification settings do not control that wrapper.
   Desktop delivery is best-effort, timeout-bounded, and never changes the retained sync result;
-  helper or desktop-session failures become warning log records. Its durable
-  delivery identity surfaces a failure that already exists when desktop alerts are first enabled,
-  but suppresses replay after successful delivery on later restarts.
+  helper or desktop-session failures become warning log records. Its durable delivery identity
+  suppresses replay after successful delivery on later restarts.
   For remote delivery, configure a named JSON webhook or ntfy topic with
   `daemon config set-notification-webhook <name> --url <https-url> --format json|ntfy
   [--token-env <name>] --dry-run`. Apply and restart only after the preview is correct. The URL
@@ -487,7 +494,8 @@ it with the repository. Never hand-edit a pointer to name a directory outside th
   local bridge such as the NATS CLI or an email gateway. It requires the wiki profile's execute
   capability; webhooks require network access to their endpoint. Inspect retry attempts and next
   delivery times with `vulcan daemon alert-status`. Remote events are durably retained and retried
-  across daemon restarts, but delivery failure never changes the authoritative sync result.
+  across daemon restarts, deduplicated by `Idempotency-Key: vulcan-sync-notice-<notice id>`, but
+  delivery failure never changes the authoritative sync result.
 - Provision a companion only from a running daemon. `vulcan daemon companion --output json` is
   non-secret; `--reveal-token` transfers bearer authority and must never be copied into a note,
   synchronized plugin settings, logs, or source control.

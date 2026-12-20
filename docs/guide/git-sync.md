@@ -321,11 +321,45 @@ If a finite cycle is interrupted or the network is unavailable, rerun `vulcan sy
 
 ## Background failure notifications
 
-The daemon always writes one structured warning or error record when a registered wiki first
-enters a paused or failed sync state. Repeated automatic attempts in the same state do
-not flood the service log. The first successful cycle afterwards sends `sync_recovered` ("Wiki
-`saga` syncs again.", severity `info`) to the same sinks and resets the notification; a cancelled
-or held-back cycle does neither.
+The daemon tells a person only what needs them, or what has gone on long enough to matter. It
+keeps one *problem* per wiki and cause (a paused branch, files being written during capture, a
+lost push race, network trouble, a failure, a mirror that fails or is not set up) and notifies
+about problems, not jobs:
+
+- **Needs you** (a stuck branch, a refused login, a mirror listed in `sync.mirrors` without a
+  remote, uncommitted edits holding the branch back for 30 minutes): a notice when the cycle
+  that shows it ends.
+- **Fixes itself** (files changing during capture, a moved branch, a Git operation in progress, a
+  lost push race, retried failures): a notice only once the problem has lasted
+  `transient_minutes` (15 by default) over at least two failing cycles. A five-minute busy spell
+  sends nothing.
+- **Network**: as set by `network_mode` (below).
+
+A notice reads like this:
+
+> **grimoire on enterprise: mirror `crucible` is not set up**
+> `sync.mirrors` lists `crucible`, but this clone has no remote of that name, so nothing is
+> mirrored there. The main remote is fine; nothing is lost.
+> Fix: add the remote (`git remote add crucible <url>` in the wiki), or remove it from
+> `sync.mirrors` in `.vulcan/config.local.toml`.
+
+A notified problem still open after a day is reminded once a day ("…, still stuck (3 days)"). When
+it clears, one notice says so ("… syncing again (after 2 h 10 min)", event `sync_recovered`,
+severity `info`), sent only where the first notice arrived; a problem nobody was told about
+clears silently. Each cause clears on its own evidence: a mirror problem stays open while other
+cycles succeed, until that mirror is current or removed from `sync.mirrors`. Cancelled and
+held-back cycles change nothing.
+
+Problems survive restarts (`~/.local/state/vulcan/daemon/problems.json`), so a restart neither
+repeats a notice nor sends one by itself. `vulcan sync status` lists a wiki's open problems with
+their fix line, also while the daemon is stopped. Change the timing with:
+
+```sh
+vulcan daemon config set-notifications --transient-minutes 30 --dry-run
+vulcan daemon config set-notifications --reminders false
+```
+
+The daemon's log still records every attention state once, without flooding the service log.
 
 Every alert and log record carries `detail`: one line of the error, with credentials redacted
 (URL user info and query strings, well-known token formats, `token=` and `Bearer` values), the
@@ -341,21 +375,24 @@ vulcan sync failures saga       # one wiki
 vulcan sync failures --job <id> # the job an alert names
 ```
 
-Unlike retained job status, which the daemon keeps in memory, the log survives restarts.
+Unlike retained job status, which the daemon keeps in memory, the log survives restarts. A
+paused job's record carries the pause and its detail, so the log never shows a bare code.
 
-A paused branch is announced too: when local commits could not be combined with the upstream, the
-alert carries `reason: "branch_paused"` and `branch_pause`, which says why:
+A paused branch needs you: when local commits could not be combined with the upstream, the
+notice's JSON carries `reason: "branch_paused"` and `branch_pause`, which says why:
 `fast_forward_only` (diverged under fast-forward-only pulls), `interactive_rebase`
 (`pull.rebase=interactive`), `shared_commits` or `merge_commits` (a guarded rebase would strand
 another branch or flatten merges), `rebase_conflict` / `merge_conflict` (the attempt conflicted
 and was undone), or `unrelated_history` (the upstream history was rewritten and force-pushed, for
 example by `git lfs migrate`, so the branch and the upstream share no commit; nothing is tried). The message gives the matching fix (rebasing, merging instead, or resolving the
-conflict by hand), then `vulcan sync refresh <wiki>`. The next cycle after that push clears it.
+conflict by hand). The next cycle after that push clears it.
 
 Jobs held back on purpose raise nothing: a paused registration (`vulcan sync pause`) or this device's
-background policy (battery, metered network) needs nobody. A device backup that keeps receiving
-history another checkout wrote raises `reason: "shared_device_identity"` once it has happened three
-times in a daemon run: an extra checkout or a copied device key syncs under this device's ID.
+background policy (battery, metered network) needs nobody, and a paused wiki's open problems are
+not reminded. A device backup that keeps receiving history another checkout wrote raises
+`reason: "shared_device_identity"` once it has happened three times in a daemon run (an extra
+checkout or a copied device key syncs under this device's ID); it clears a day after the last
+time.
 
 Network failures are often a blip: a forge restarting, a laptop changing networks. By default
 the daemon waits until one has lasted 15 minutes before anyone hears of it (`network_mode =
@@ -373,10 +410,10 @@ Restart the daemon afterwards; `vulcan daemon alert-status` shows the policy in 
 Under `duration` or `count`, a failure that clears before the threshold sends nothing, not even
 `sync_recovered`; one that persists sends one notice, nothing per retry, and one `sync_recovered`
 when it ends. Network notices within 30 seconds of each other are combined, so a forge outage that
-breaks five wikis is one notice ("Wikis `comics`, `games`, … sync failed (network)") whose JSON
-carries `wikis`. `immediate` notifies on every new failure and `ignore` never
-notifies of network failures. Authentication, conflict, and pause notices always go out at once,
-and the journal and `vulcan sync failures` record every attempt either way.
+breaks five wikis is one notice ("comics, games and 3 more on enterprise: cannot reach the
+remote") whose JSON carries `wikis`. `immediate` notifies of a network failure at once and
+`ignore` never does; `ignore` exists for network trouble only, since every other cause eventually
+matters. The journal and `vulcan sync failures` record every attempt either way.
 
 Native desktop notifications are opt-in and require a daemon restart after configuration:
 
@@ -390,9 +427,8 @@ vulcan daemon start --detach
 Vulcan uses `notify-send` on Linux, `osascript` on macOS, and PowerShell on Windows without a shell.
 Delivery runs on a bounded worker with a five-second helper timeout. If the helper or graphical
 session is unavailable, the daemon logs that delivery failure and leaves the authoritative sync
-result unchanged. Desktop attempts use the durable alert ledger too: enabling the setting after a
-retained failure delivers that current state once, while later daemon restarts do not repeat an
-already delivered alert. Disable it with `set-notifications --desktop false`.
+result unchanged. Desktop attempts use the durable notice ledger too, so daemon restarts do not
+repeat an already delivered notice. Disable it with `set-notifications --desktop false`.
 
 For ntfy, configure the full non-secret topic endpoint and keep an optional access token in
 `daemon.env`:
@@ -407,7 +443,10 @@ vulcan daemon config set-notification-webhook phone \
 
 The default `json` format POSTs the versioned event to a generic webhook, with a readable `title`
 and `body` (the same text desktop and ntfy alerts show) beside the codes, which can route to an
-email service or another notification system. URLs must use HTTPS (or loopback HTTP), may not embed
+email service or another notification system. Besides `event`, `wiki_id`, and the latest
+`job_id`, a sync notice carries `notice_id`, `class` (`needs-you` or `persisting`), `cause`,
+`machine`, `opened_unix_seconds`, `failing_cycles`, `duration_seconds`, and on a reminder
+(`sync_reminder`) its number in `reminder`. URLs must use HTTPS (or loopback HTTP), may not embed
 credentials/query/fragment data, and redirects are not followed. The affected wiki's permission
 profile must allow network access to the endpoint.
 
@@ -438,9 +477,12 @@ last failure), without exposing endpoint, program, or token details:
 vulcan daemon alert-status
 ```
 
-Remote deliveries are recorded under the device state directory before dispatch, retried with
-bounded exponential backoff across restarts, and identified by the durable sync job ID. Receivers
-should deduplicate on the `Idempotency-Key` header or JSON `job_id`.
+Remote deliveries are recorded under the device state directory
+(`~/.local/state/vulcan/daemon/notices.json`) before dispatch, retried with bounded exponential
+backoff across restarts, and identified by the notice ID (`<problem>:opened`, `:reminder-N`,
+`:fixed`), which `alert-status` shows with the latest job ID. Receivers should deduplicate on the
+`Idempotency-Key` header (`vulcan-sync-notice-<id>`) or JSON `notice_id`; one job can open one
+problem and fix another, so `job_id` is not unique.
 
 Webhooks and commands receive sync alerts unless they list other events with repeated `--event`
 flags: `sync`, `integration_route_completed`, or `integration_route_failed` (see the information

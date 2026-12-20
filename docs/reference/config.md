@@ -116,6 +116,22 @@ simultaneously. Both foreground and resident hosts support multiple vaults per r
 
 Issuer keys and confidential client secrets use device-local SecretStore references with protected-file custody. For legacy named remotes, stop the listener and preview `vulcan mcp remote migrate-credentials <name> --dry-run` before applying. See `vulcan help mcp-remotes` for setup, consent, credential recovery, and indeterminate write handling.
 
+### Device-global sync notifications
+
+Sync notices are device settings, kept under `[notifications]` in this device's `daemon.toml`
+(also through declarative device configuration, `vulcan daemon plan|apply`). Set them with
+`vulcan daemon config set-notifications`; restart the daemon afterwards, and see the policy in
+effect with `vulcan daemon alert-status`. See `docs/guide/git-sync.md` for what each notice says.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `desktop` | `false` | Native desktop notifications (`--desktop`). |
+| `transient_minutes` | `15` | How long a sync problem that fixes itself (files changing during capture, a lost push race, retried failures) must last, over at least two failing cycles, before it notifies; 1–1440 (`--transient-minutes`). Problems that need someone notify at once. |
+| `reminders` | `true` | Remind once a day of a notified problem still open (`--reminders`). |
+| `network_mode` | `"duration"` | When network problems notify: `duration`, `count`, `immediate`, or `ignore` (`--network-mode`). |
+| `network_failure_count` | `3` | Failed jobs before a network notice under `count`; 2–100 (`--network-count`). |
+| `network_failure_minutes` | `15` | Minutes of network failure before a notice under `duration`; 1–1440 (`--network-minutes`). |
+
 Derived from Vulcan's config descriptor registry. `config set`, `config unset`, `config list`, the settings TUI, and this help surface share the same supported key metadata.
 
 Precedence: `.vulcan/config.local.toml` > `.vulcan/config.toml` > `.obsidian/*` imports > built-in defaults.

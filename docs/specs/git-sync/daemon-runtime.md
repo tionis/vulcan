@@ -47,29 +47,45 @@ Part of the [Git synchronization and daemon architecture](../git-sync-architectu
   source-snippet lines dropped, and at most 240 characters. Every attention job, including
   repeats the deduplication suppresses, is appended with its full redacted error text to the
   device-local failure log `<state>/vulcan/sync/failures.jsonl` (newest 500 records, owner-only),
-  which direct `vulcan sync run` also writes and `vulcan sync failures` reads. The first successful
-  job after a reported attention state emits `sync_recovered` (severity `info`) through the same
-  sinks; cancelled and held-back jobs neither announce recovery nor clear the reported state. Native desktop delivery is an opt-in consumer
-  of the same attention event. A device-local policy can ignore network failures or delay a single
-  notice until a failed-job count or observed duration, for every sink (desktop, Telegram,
-  webhooks, commands). Under count or duration a recovery is announced only for an outage that
-  was, and network notices within 30 seconds are combined into one whose `wikis` names every
-  affected wiki (`wiki_id` and `job_id` are the first's; each sink's permission check and each
-  Telegram user's wiki list apply to every named wiki). Operational logs and the failure log record
-  every attempt. Native notices identify the wiki, category, retryability,
-  and the one-line `detail`; the full error text stays in the failure log. It runs on a bounded background
-  queue, invokes the platform helper without a shell, times the helper out, and reports delivery
-  failure without delaying or rewriting synchronization results. Remote JSON webhooks, ntfy
-  publishing, and local command adapters consume the same versioned event (JSON receivers also get
-  the notice's `title` and `body`, the text desktop and ntfy alerts show) through a bounded
-  device-state ledger: the daemon persists intended targets before dispatch, reconciles retained
-  terminal jobs at startup, uses stable job identities for receiver idempotency, retries with
-  bounded exponential backoff, and retains completed records to suppress replay. HTTP follows no
+  which direct `vulcan sync run` also writes and `vulcan sync failures` reads. Notices to a
+  person come from a per-wiki problem tracker, not from single jobs
+  ([sync-notices.md](sync-notices.md)): a problem is one wiki and one cause (a paused branch, a
+  changing tree, a lost push race, network trouble, a failure category, a mirror that fails or is
+  not set up), classified from typed fields only, and resolved by its own evidence, so a mirror
+  problem outlives succeeding jobs. What needs someone notifies when the cycle that shows it ends;
+  what heals itself notifies only once it lasts `transient_minutes` (default 15) over at least two
+  failing cycles; network problems keep `network_mode` (ignore, immediate, a failed-job count, or by
+  default a 15-minute duration on a 30-second tick), and network notices within 30 seconds are
+  combined into one whose `wikis` names every affected wiki (each sink's permission check and each
+  Telegram user's wiki list apply to every named wiki). A notified problem that stays open is
+  reminded every 24 hours (`sync_reminder`, unless `reminders = false` or the wiki is paused by
+  request), and one that clears sends one fixed notice (`sync_recovered`, severity `info`) saying
+  how long it lasted, only to the sinks that received its opening; an unnotified one is dropped.
+  Problems persist in `<state>/vulcan/daemon/problems.json` (owner-only, written atomically), so a
+  restart neither repeats nor loses a notice; a missing file is seeded from retained jobs as
+  already notified, and problems of unregistered wikis are dropped. `vulcan sync status` lists the
+  open problems with their fix line. Cancelled and held-back jobs change no problem. Notices read
+  `<wiki> on <machine>: <what>` with up to four short lines (what is wrong, that nothing is lost,
+  whether it fixes itself, the one thing to do) and carry no codes; the full error text stays in
+  the failure log. Native desktop delivery is an opt-in consumer of the same notices. It runs on a
+  bounded background queue, invokes the platform helper without a shell, times the helper out, and
+  reports delivery failure without delaying or rewriting synchronization results. Remote JSON
+  webhooks, ntfy publishing, and local command adapters consume the same versioned event (JSON
+  receivers also get the notice's `title` and `body`, the text desktop and ntfy alerts show; event
+  version 1 gains the optional `notice_id`, `class`, `cause`, `machine`, `opened_unix_seconds`,
+  `failing_cycles`, `duration_seconds`, and `reminder`) through a bounded device-state ledger,
+  `<state>/vulcan/daemon/notices.json`, keyed by notice id (`<problem>:opened|reminder-N|fixed`):
+  the daemon records a notice before its problem counts as notified, records again at startup an
+  opening of the last ten minutes the ledger lacks, uses the notice id for receiver idempotency
+  (`Idempotency-Key: vulcan-sync-notice-<id>`), retries with
+  bounded exponential backoff, and retains completed records to suppress replay (never the opening
+  of a problem still open). `alert-delivery.json` keeps route-run events and the sync records older
+  daemons wrote and takes no new sync records, so a rolled-back binary still reads it. HTTP follows no
   redirects, accepts only HTTPS or loopback HTTP, and reads optional bearer values from named
   environment variables; local adapters receive JSON on stdin through an absolute executable without
   a shell. Every delivery re-applies the affected wiki's network or execute permission. Sink failure
-  is visible through rate-limited warning logs and `daemon alert-status` but never changes sync
-  state. `daemon config
+  is visible through rate-limited warning logs and `daemon alert-status` (which names each sync
+  notice's id and latest job) but never changes sync state. `daemon config
   show/set-bind/set-agent/clear-agent/set-notifications/set-notification-webhook/set-notification-command/remove-notification-sink`
   atomically manages non-secret device configuration with dry-run previews: agent entries contain
   only a validated OpenAI-compatible base URL, explicit model, and optional environment-variable

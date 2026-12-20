@@ -1,6 +1,7 @@
 # Sync notices: tell a person only what needs them, in their words
 
-Status: draft 3 (2026-12-20), after two adversarial reviews against the code. It revises the
+Status: implemented (2026-12-20; draft 3 after two adversarial reviews against the code); §13
+records where the implementation chose among readings. It revises the
 attention notices of [daemon-runtime.md](daemon-runtime.md): the paragraph on quiet daemons,
 `sync_recovered` and the network policy. The delivery ledger changes its key (§7). Sinks,
 permission checks and retries are unchanged.
@@ -292,3 +293,20 @@ outage on a laptop is not news, but every other cause eventually is.
 - `daemon config set-notifications` flags for `transient_minutes` and `reminders`;
 - the declarative device config (`daemon plan|apply`, `managed_by`) fields;
 - `daemon alert-status` output.
+
+## 13. Implementation notes
+
+- `vulcan-daemon/src/problems.rs` holds the tracker, `notice_text.rs` the words, and
+  `alert_delivery.rs` the notices ledger. The executors and the delivery worker share one tracker.
+- A pause that an older daemon retained without its typed fields is the cause `paused`
+  (`persisting`), since its reason cannot be read without parsing text.
+- `mirror-config:<name>` notices use the event `sync_mirror_behind`, the mirror event §7 names.
+- Every notice carries `duration_seconds` (how long the problem has lasted so far), not only fixed
+  ones; the body's "For 20 min" uses it.
+- A reminder's title keeps the few words: `<wiki> on <machine>: branch needs you, still stuck (3 days)`.
+- The fixed notice of a problem seeded at startup, or opened by a record an older daemon wrote, goes
+  to every sync sink, since no record says which sinks received the opening.
+- Reminders are sent as one notice per problem, also for a grouped network outage.
+- `vulcan sync status` lists open problems in its human output only; its JSON stays the sync report.
+- ntfy sequence ids replace the `:` of a notice id with `_`.
+- With no sink configured, a notice is only logged, and counts as given so it is logged once.

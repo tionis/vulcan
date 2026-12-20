@@ -42,11 +42,17 @@ rely on.
    `refs/remotes/<mirror>/<branch>` after a successful push, and a
    mirror already at the tip costs no round trip. Each mirror reports `pushed`, `up_to_date`,
    `rejected` (it has commits the primary lacks), or `failed` in `branch.mirrors`; none of them fails
-   the cycle, and the daemon alerts `sync_mirror_behind` once some mirror has not been current for
-   30 minutes. Naming the upstream's own remote is reported as a failed mirror. Dry runs (and so
-   `sync status`) contact no mirror: they report `planned` when the mirror's recorded tip differs
-   from the upstream tracking ref and `up_to_date` otherwise. `sync doctor` reports `git.mirrors`,
-   an error when a listed name is not a remote of the clone or is the primary remote.
+   the cycle. Each mirror is its own problem for the daemon's notices
+   ([sync-notices.md](sync-notices.md)): `sync_mirror_behind` goes out once a mirror has failed or
+   refused over at least two cycles and 30 minutes, and the fixed notice once that mirror is current
+   or removed from `sync.mirrors`, whatever other jobs do meanwhile. Naming the upstream's own
+   remote is reported as a failed mirror. Dry runs (and so `sync status`) contact no mirror: they
+   report `planned` when the mirror's recorded tip differs from the upstream tracking ref and
+   `up_to_date` otherwise. Every cycle, failed ones included, also checks the configuration: the
+   lane's `mirror_config` lists each name in `sync.mirrors` that is not a remote of the clone
+   (`missing_remote`) or is the primary remote (`primary_remote`), and the daemon notifies such a
+   mirror at once as needing someone, until the remote exists or the name is removed. `sync doctor`
+   reports the same check as `git.mirrors`, an error.
 
 Device-registration refs are observed in the same remote query as the device backup and upstream
 tips, so an unchanged cycle costs one remote round trip.
