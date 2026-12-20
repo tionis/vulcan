@@ -594,6 +594,86 @@ fn open_reading_shows_permission_asks_whole_to_every_reader() {
 }
 
 #[test]
+fn a_read_only_thread_refuses_subscribing_and_answering_as_read_only() {
+    let mut config = config();
+    config.open_reading = true;
+    let fixture = fixture(config);
+    let hub = &fixture.hub;
+    let agent = asker("01AGENT");
+    let other = asker("01OTHER");
+    hub.note_grant_name("01AGENT", "agent-01AGENT@host", now())
+        .unwrap();
+    // An ordinary ask from one agent to another, in their direct thread.
+    let asked = hub
+        .ask(
+            &agent,
+            &ask_request("human:eric", AskType::Question, "Which branch"),
+            now(),
+        )
+        .unwrap();
+    let thread = asked.ask.thread.clone();
+    assert!(
+        hub.thread(&other, &thread, None, 10, now())
+            .unwrap()
+            .read_only
+    );
+    let read_only = |error: HubError| {
+        assert!(
+            matches!(error, HubError::PermissionDenied(ref message) if message.contains("read-only")),
+            "{error:?}"
+        );
+    };
+    read_only(
+        hub.subscribe(
+            &other,
+            &subscribe(|r| r.threads = vec![thread.clone()]),
+            now(),
+        )
+        .unwrap_err(),
+    );
+    read_only(
+        hub.answer_ask(
+            &other,
+            &asked.ask.id,
+            &AnswerInput {
+                choice: None,
+                text: Some("main".to_string()),
+            },
+            seconds(1),
+        )
+        .unwrap_err(),
+    );
+    read_only(
+        hub.withdraw_ask(&other, &asked.ask.id, None, seconds(1))
+            .unwrap_err(),
+    );
+    read_only(
+        hub.record_outcome(&other, &asked.ask.id, "applied", None, seconds(1))
+            .unwrap_err(),
+    );
+    // A thread nobody may read stays missing.
+    let missing = hub
+        .subscribe(
+            &other,
+            &subscribe(|r| r.threads = vec!["01NOPE".to_string()]),
+            now(),
+        )
+        .unwrap_err();
+    assert!(matches!(missing, HubError::Argument { .. }), "{missing:?}");
+    // The addressee still answers.
+    hub.answer_ask(
+        &web(),
+        &asked.ask.id,
+        &AnswerInput {
+            choice: None,
+            text: Some("main".to_string()),
+        },
+        seconds(2),
+    )
+    .unwrap();
+}
+
+#[test]
 fn forwarding_moves_the_ask_and_keeps_its_deadline() {
     let mut config = config();
     config.humans.insert(

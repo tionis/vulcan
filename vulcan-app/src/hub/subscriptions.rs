@@ -282,12 +282,15 @@ impl Hub {
             }
         }
         for thread in &request.threads {
+            // A thread read only through the operator view or open reading
+            // keeps its read-only refusal.
             self.visible_thread(connection, caller, thread)
-                .map_err(|_| {
-                    HubError::argument(
+                .map_err(|error| match error {
+                    HubError::PermissionDenied(_) => error,
+                    _ => HubError::argument(
                         "threads",
                         format!("no thread `{thread}` visible to this connection"),
-                    )
+                    ),
                 })?;
         }
         let principals = request

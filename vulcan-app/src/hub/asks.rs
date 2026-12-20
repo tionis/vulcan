@@ -1797,8 +1797,13 @@ impl Hub {
     ) -> Result<AskRow, HubError> {
         let missing = || HubError::NotFound(format!("no ask `{id}`"));
         let row = ask_by_id(connection, id)?.ok_or_else(missing)?;
+        // An ask in a thread read only through the operator view or open
+        // reading is refused as read-only, not called missing.
         self.visible_thread(connection, caller, &row.thread)
-            .map_err(|_| missing())?;
+            .map_err(|error| match error {
+                HubError::PermissionDenied(_) => error,
+                _ => missing(),
+            })?;
         Ok(row)
     }
 
