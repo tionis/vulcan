@@ -46,6 +46,8 @@ pub const NETWORK_GROUP_WINDOW_MS: u64 = 30_000;
 /// The suffix of the synthetic notice id a problem seeded from retained jobs
 /// carries: it counts as notified, never as news.
 pub const SEEDED_SUFFIX: &str = ":seeded";
+/// How often a notified problem still open is reminded.
+pub const REMINDER_INTERVAL_MS: u64 = 24 * 60 * MINUTE_MS;
 
 /// Who a problem is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -377,6 +379,9 @@ pub struct ProblemTracker {
     /// when.
     batch: Vec<PendingNotice>,
     batch_since: Option<u64>,
+    /// Wikis whose sync is paused by request: their problems are kept but
+    /// not reminded.
+    paused: BTreeSet<String>,
 }
 
 impl ProblemTracker {
@@ -391,7 +396,13 @@ impl ProblemTracker {
             foreign_bridges: BTreeMap::new(),
             batch: Vec::new(),
             batch_since: None,
+            paused: BTreeSet::new(),
         }
+    }
+
+    /// Names the wikis whose sync is paused by request.
+    pub fn set_paused(&mut self, paused: BTreeSet<String>) {
+        self.paused = paused;
     }
 
     /// The problems under `state_root`, or, when the file is missing or
@@ -619,6 +630,7 @@ impl ProblemTracker {
     /// once it is older than [`NETWORK_GROUP_WINDOW_MS`].
     pub fn due(&mut self, now_ms: u64) -> Vec<PendingNotice> {
         let mut notices = self.expire(now_ms);
+        notices.extend(self.reminders(now_ms));
         if self.policy.network_mode == NetworkNotificationMode::Duration {
             let deadline = u64::from(self.policy.network_failure_minutes) * MINUTE_MS;
             let crossed = self
@@ -650,6 +662,30 @@ impl ProblemTracker {
             }
         }
         notices
+    }
+
+    /// The reminders due: a notified problem still open is reminded every
+    /// [`REMINDER_INTERVAL_MS`] from its last notice, unless reminders are
+    /// off or its wiki is paused by request.
+    fn reminders(&self, now_ms: u64) -> Vec<PendingNotice> {
+        if !self.policy.reminders {
+            return Vec::new();
+        }
+        self.problems
+            .iter()
+            .filter(|problem| !self.paused.contains(&problem.wiki_id))
+            .filter_map(|problem| {
+                problem.notified.as_ref()?;
+                let last = problem.last_reminded_unix_ms.or(problem.notified_unix_ms)?;
+                (now_ms.saturating_sub(last) >= REMINDER_INTERVAL_MS).then(|| {
+                    self.notice(
+                        problem,
+                        NoticeKind::Reminder(problem.reminders.saturating_add(1)),
+                        now_ms,
+                    )
+                })
+            })
+            .collect()
     }
 
     /// Records that `notice` was written to the delivery ledger: an opening
@@ -867,7 +903,7 @@ impl ProblemTracker {
                 machine: Some(self.machine.clone()),
                 opened_unix_seconds: Some(problem.opened_unix_ms / 1000),
                 failing_cycles: Some(problem.failing_cycles),
-                duration_seconds: fixed
+                duration_seconds: (kind != NoticeKind::Opened)
                     .then(|| now_ms.saturating_sub(problem.opened_unix_ms) / 1000),
                 reminder: match kind {
                     NoticeKind::Reminder(number) => Some(number),
@@ -1380,6 +1416,102 @@ mod tests {
     }
 
     #[test]
+    fn a_notified_problem_is_reminded_daily_from_its_last_notice() {
+        const DAY: u64 = REMINDER_INTERVAL_MS;
+        let mut tracker = fresh();
+        let opened = tracker.observe_job(
+            &failed("1", SyncErrorCategory::Authentication, false),
+            None,
+            false,
+            None,
+            MIN,
+        );
+        tracker.commit(&opened[0], MIN);
+        assert!(tracker.due(MIN + DAY - 1).is_empty());
+        let first = tracker.due(MIN + DAY);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].kind, NoticeKind::Reminder(1));
+        assert!(first[0].id().ends_with(":reminder-1"));
+        assert_eq!(first[0].alert.event, crate::alerts::SYNC_REMINDER);
+        assert_eq!(first[0].alert.notice.reminder, Some(1));
+        assert_eq!(first[0].alert.notice.duration_seconds, Some(DAY / 1000));
+        assert_eq!(
+            tracker.due(MIN + DAY + 5 * MIN).len(),
+            1,
+            "an unrecorded reminder is offered again"
+        );
+        tracker.commit(&first[0], MIN + DAY + 5 * MIN);
+        assert!(
+            tracker.due(MIN + 2 * DAY).is_empty(),
+            "counted from the last one"
+        );
+        let second = tracker.due(MIN + 2 * DAY + 5 * MIN);
+        assert_eq!(second[0].kind, NoticeKind::Reminder(2));
+
+        // Paused by request: kept, not reminded.
+        tracker.set_paused(BTreeSet::from(["alpha".to_string()]));
+        assert!(tracker.due(MIN + 10 * DAY).is_empty());
+        assert_eq!(tracker.problems().len(), 1);
+    }
+
+    #[test]
+    fn reminders_survive_a_restart_on_their_own_clock_or_can_be_turned_off() {
+        const DAY: u64 = REMINDER_INTERVAL_MS;
+        let temporary = tempfile::tempdir().expect("temporary directory");
+        let mut first =
+            ProblemTracker::load(temporary.path(), NoticePolicy::default(), "m", &[], None, 0);
+        let opened = first.observe_job(
+            &failed("1", SyncErrorCategory::Authentication, false),
+            None,
+            false,
+            None,
+            0,
+        );
+        first.commit(&opened[0], 0);
+        drop(first);
+        let mut restarted = ProblemTracker::load(
+            temporary.path(),
+            NoticePolicy::default(),
+            "m",
+            &[],
+            None,
+            DAY / 2,
+        );
+        assert!(
+            restarted.due(DAY - 1).is_empty(),
+            "not shifted to the restart"
+        );
+        assert_eq!(restarted.due(DAY).len(), 1);
+
+        let off = NoticePolicy {
+            reminders: false,
+            ..NoticePolicy::default()
+        };
+        let mut quiet = ProblemTracker::load(temporary.path(), off, "m", &[], None, 0);
+        assert!(quiet.due(10 * DAY).is_empty());
+    }
+
+    #[test]
+    fn a_seeded_problem_is_reminded_a_day_after_seeding() {
+        let temporary = tempfile::tempdir().expect("temporary directory");
+        let retained = [SupervisedSyncJob {
+            job: failed("old", SyncErrorCategory::Repository, false),
+            triggers: vec![SyncJobTrigger::Poll],
+            watch: None,
+        }];
+        let mut tracker = ProblemTracker::load(
+            temporary.path(),
+            NoticePolicy::default(),
+            "m",
+            &retained,
+            None,
+            1_000,
+        );
+        assert!(tracker.due(1_000 + REMINDER_INTERVAL_MS - 1).is_empty());
+        assert_eq!(tracker.due(1_000 + REMINDER_INTERVAL_MS).len(), 1);
+    }
+
+    #[test]
     fn cause_keys_round_trip() {
         for cause in [
             Cause::BranchPaused,
@@ -1760,7 +1892,14 @@ mod tests {
 
     #[test]
     fn three_foreign_bridges_open_a_shared_identity_that_expires_a_day_later() {
-        let mut tracker = fresh();
+        // Reminders off, so only the expiry speaks.
+        let mut tracker = ProblemTracker::in_memory(
+            NoticePolicy {
+                reminders: false,
+                ..NoticePolicy::default()
+            },
+            "m",
+        );
         assert!(tracker
             .observe_job(&succeeded("1"), None, true, None, 0)
             .is_empty());

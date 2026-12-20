@@ -720,6 +720,14 @@ fn tick(
             .map(|registration| registration.id.to_string())
             .collect();
         tracker.prune(&registered);
+        tracker.set_paused(
+            config
+                .vaults
+                .iter()
+                .filter(|registration| registration.sync_paused)
+                .map(|registration| registration.id.to_string())
+                .collect(),
+        );
     }
     for notice in tracker.due(now) {
         eprintln!("{}", notice.alert.log_line());
@@ -2245,6 +2253,33 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn reminders_are_recorded_and_survive_a_ledger_reload() {
+        let temporary = tempdir().expect("temporary directory");
+        let path = temporary.path().join(NOTICES_FILE);
+        let (sender, _receiver) = notices_sender(&path, &["desktop"]);
+        let mut problems = tracker();
+        let job = failed_job("alpha", "job-1", SyncErrorCategory::Authentication, false);
+        let notices = problems.observe_job(&job, None, false, None, 0);
+        record_notices(&mut problems, notices, Some(&sender), 0);
+        let reminders = problems.due(crate::problems::REMINDER_INTERVAL_MS);
+        assert_eq!(reminders.len(), 1);
+        let id = reminders[0].id().to_string();
+        record_notices(
+            &mut problems,
+            reminders,
+            Some(&sender),
+            crate::problems::REMINDER_INTERVAL_MS,
+        );
+        assert_eq!(problems.problems()[0].reminders, 1);
+        let reloaded = DeliveryLedger::load_notices(path).expect("reload");
+        assert!(reloaded
+            .state
+            .records
+            .iter()
+            .any(|record| record.event.key() == id && record.event.name() == "sync_reminder"));
     }
 
     #[test]
