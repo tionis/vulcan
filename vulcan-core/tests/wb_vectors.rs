@@ -10,7 +10,7 @@ use std::fs;
 use std::path::Path;
 use vulcan_core::worldbuilding::correlate::{Correlation, TimeWorld};
 use vulcan_core::worldbuilding::distance::{Frame, FrameKind, Point};
-use vulcan_core::worldbuilding::time::{Calendar, Era, TimeContext, TimeValue, Timeline};
+use vulcan_core::worldbuilding::time::{Calendar, Entity, Era, TimeContext, TimeValue, Timeline};
 
 fn load(file: &str) -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -129,6 +129,7 @@ struct Contexts {
     timelines: BTreeMap<String, Timeline>,
     calendars: BTreeMap<String, Calendar>,
     eras: BTreeMap<String, BTreeMap<String, Era>>,
+    entities: BTreeMap<String, Entity>,
 }
 
 impl Contexts {
@@ -137,36 +138,26 @@ impl Contexts {
             timelines: field(file, "timelines"),
             calendars: field(file, "calendars"),
             eras: field(file, "eras"),
+            entities: field(file, "entities"),
         }
     }
 
     fn get(&self, timeline: &str) -> TimeContext<'_> {
         static NONE: BTreeMap<String, Era> = BTreeMap::new();
+        let (code, rules) = self.timelines.get_key_value(timeline).expect("timeline");
         TimeContext {
-            timeline: &self.timelines[timeline],
+            timeline: rules,
+            code,
             calendars: &self.calendars,
             eras: self.eras.get(timeline).unwrap_or(&NONE),
+            entities: &self.entities,
         }
     }
 }
 
-#[test]
-fn resolve_vectors() {
-    let file = load("resolve.json");
-    let contexts = Contexts::new(&file);
-    let mut failures = Vec::new();
-    for case in cases(&file) {
-        let context = contexts.get(case["timeline"].as_str().expect("timeline"));
-        let resolution = context.resolve(&parse::<TimeValue>(&case["value"], "value"));
-        let actual = serde_json::to_value(resolution).expect("serialize");
-        failures.extend(check("resolve", case, &actual, None));
-    }
-    assert_all(&failures, cases(&file).len());
-}
-
-#[test]
-fn compare_vectors() {
-    let file = load("compare.json");
+/// The resolve, before and holds cases of one file.
+fn time_vectors(name: &str) {
+    let file = load(name);
     let contexts = Contexts::new(&file);
     let mut failures = Vec::new();
     for case in cases(&file) {
@@ -174,23 +165,39 @@ fn compare_vectors() {
         let value = |key: &str| -> Option<TimeValue> {
             (!case[key].is_null()).then(|| parse(&case[key], key))
         };
-        let answer = match case["op"].as_str() {
-            Some("before") => context.before(&value("a").expect("a"), &value("b").expect("b")),
-            Some("holds") => context.holds(
+        let actual = match case["op"].as_str() {
+            None | Some("resolve") => {
+                serde_json::to_value(context.resolve(&value("value").expect("value")))
+            }
+            Some("before") => serde_json::to_value(
+                context.before(&value("a").expect("a"), &value("b").expect("b")),
+            ),
+            Some("holds") => serde_json::to_value(context.holds(
                 value("from").as_ref(),
                 value("to").as_ref(),
                 &value("at").expect("at"),
-            ),
+            )),
             other => panic!("unknown op {other:?}"),
-        };
-        failures.extend(check(
-            "compare",
-            case,
-            &serde_json::to_value(answer).expect("serialize"),
-            None,
-        ));
+        }
+        .expect("serialize");
+        failures.extend(check(name, case, &actual, None));
     }
     assert_all(&failures, cases(&file).len());
+}
+
+#[test]
+fn resolve_vectors() {
+    time_vectors("resolve.json");
+}
+
+#[test]
+fn compare_vectors() {
+    time_vectors("compare.json");
+}
+
+#[test]
+fn relative_vectors() {
+    time_vectors("relative.json");
 }
 
 #[test]
@@ -203,6 +210,7 @@ fn correlate_vectors() {
         calendars: &contexts.calendars,
         eras: &contexts.eras,
         correlations: &correlations,
+        entities: &contexts.entities,
     };
     let mut failures = Vec::new();
     for case in cases(&file) {

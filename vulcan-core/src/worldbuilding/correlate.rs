@@ -3,7 +3,8 @@
 
 use super::js;
 use super::time::{
-    holds_bounds, Bounds, Calendar, Comparison, Era, Resolution, TimeContext, TimeValue, Timeline,
+    holds_bounds, Bounds, Calendar, Comparison, Entity, Era, Resolution, TimeContext, TimeValue,
+    Timeline,
 };
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize, Serializer};
@@ -173,6 +174,8 @@ pub struct TimeWorld<'a> {
     pub calendars: &'a BTreeMap<String, Calendar>,
     pub eras: &'a BTreeMap<String, BTreeMap<String, Era>>,
     pub correlations: &'a [Correlation],
+    /// Notes relative values may name.
+    pub entities: &'a BTreeMap<String, Entity>,
 }
 
 static NO_ERAS: BTreeMap<String, Era> = BTreeMap::new();
@@ -188,10 +191,13 @@ impl<'a> TimeWorld<'a> {
     /// The context of one timeline; `None` when the timeline is unknown.
     #[must_use]
     pub fn context(&self, timeline: &str) -> Option<TimeContext<'a>> {
+        let (code, timeline_rules) = self.timelines.get_key_value(timeline)?;
         Some(TimeContext {
-            timeline: self.timelines.get(timeline)?,
+            timeline: timeline_rules,
+            code,
             calendars: self.calendars,
             eras: self.eras.get(timeline).unwrap_or(&NO_ERAS),
+            entities: self.entities,
         })
     }
 
@@ -203,7 +209,7 @@ impl<'a> TimeWorld<'a> {
         };
         let bounds = match context.resolve(value) {
             Resolution::Bounds(bounds) => bounds,
-            Resolution::Unknown(why) => return Answer::unknown(why),
+            Resolution::Unknown(why) | Resolution::Unsupported(why) => return Answer::unknown(why),
         };
         if from == to {
             return Answer::Value {
@@ -237,7 +243,7 @@ impl<'a> TimeWorld<'a> {
         };
         let bounds = match context.resolve(at) {
             Resolution::Bounds(bounds) => bounds,
-            Resolution::Unknown(why) => return Answer::unknown(why),
+            Resolution::Unknown(why) | Resolution::Unsupported(why) => return Answer::unknown(why),
         };
         if from == to {
             return Answer::Value {
@@ -283,7 +289,7 @@ impl<'a> TimeWorld<'a> {
                     answer @ (Comparison::Yes | Comparison::Possibly) => {
                         selected.push((piece, answer));
                     }
-                    Comparison::No | Comparison::Unknown(_) => {}
+                    Comparison::No | Comparison::Unknown(_) | Comparison::Unsupported(_) => {}
                 },
                 None => unmappable.push(piece),
             }

@@ -1,0 +1,919 @@
+{
+  "group": "relative",
+  "spec": "5.4; algorithms A.3.2, A.4",
+  "description": "Relative time values (relative to another note's span), their resolution, and comparison through shared entity edges.",
+  "timelines": {
+    "ygg": {
+      "unit": "a",
+      "default_precision": "a",
+      "present": 1000,
+      "approx_margin": 10,
+      "notation": {
+        "model": "linear"
+      }
+    },
+    "earth": {
+      "unit": "a",
+      "default_precision": "a"
+    },
+    "days": {
+      "unit": "d",
+      "default_precision": "d"
+    },
+    "ord": {
+      "unit": "ordinal"
+    }
+  },
+  "calendars": {},
+  "entities": {
+    "Fall Askias": {
+      "type": "event",
+      "span": {
+        "from": {
+          "kind": "exact",
+          "t": 0
+        }
+      }
+    },
+    "Erstkontakt": {
+      "type": "event",
+      "span": {
+        "from": {
+          "kind": "approx",
+          "t": 1000
+        }
+      }
+    },
+    "Krieg": {
+      "type": "event",
+      "span": {
+        "from": {
+          "kind": "exact",
+          "t": 700
+        },
+        "to": {
+          "kind": "exact",
+          "t": 710
+        }
+      }
+    },
+    "Nachkontakt": {
+      "type": "event",
+      "span": {
+        "from": {
+          "kind": "relative",
+          "ref": "[[Erstkontakt]]",
+          "rel": "after",
+          "offset": 3
+        }
+      }
+    },
+    "Baalthasar": {
+      "type": "npc",
+      "span": {
+        "from": {
+          "kind": "approx",
+          "t": 280
+        }
+      }
+    },
+    "Mira": {
+      "type": "npc",
+      "span": {
+        "from": {
+          "kind": "exact",
+          "t": 500
+        },
+        "to": {
+          "kind": "unknown",
+          "why": "deliberate"
+        }
+      }
+    },
+    "Thaumatek": {
+      "type": "faction",
+      "span": {
+        "from": {
+          "kind": "approx",
+          "t": 430
+        }
+      }
+    },
+    "Schleife A": {
+      "type": "event",
+      "span": {
+        "from": {
+          "kind": "relative",
+          "ref": "[[Schleife B]]",
+          "rel": "after"
+        }
+      }
+    },
+    "Schleife B": {
+      "type": "event",
+      "span": {
+        "from": {
+          "kind": "relative",
+          "ref": "[[Schleife A]]",
+          "rel": "after"
+        }
+      }
+    },
+    "Gaia": {
+      "type": "location",
+      "timeline": "earth",
+      "span": {
+        "from": {
+          "kind": "exact",
+          "t": 1
+        }
+      }
+    }
+  },
+  "eras": {
+    "ygg": {
+      "ERA-60": {
+        "span": {
+          "from": {
+            "kind": "approx",
+            "t": 590
+          },
+          "to": {
+            "kind": "relative",
+            "ref": "[[Erstkontakt]]",
+            "rel": "start_of"
+          }
+        }
+      },
+      "ERA-70": {
+        "span": {
+          "from": {
+            "kind": "relative",
+            "ref": "[[Erstkontakt]]",
+            "rel": "start_of"
+          }
+        }
+      }
+    }
+  },
+  "cases": [
+    {
+      "name": "resolve ygg: {kind:relative,ref:[[Fall Askias]],rel:start_of}",
+      "op": "resolve",
+      "timeline": "ygg",
+      "value": {
+        "kind": "relative",
+        "ref": "[[Fall Askias]]",
+        "rel": "start_of"
+      },
+      "expect": {
+        "lo": 0,
+        "hi": 1,
+        "core": 0,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "resolve ygg: {kind:relative,ref:[[Fall Askias]],rel:end_of}",
+      "op": "resolve",
+      "timeline": "ygg",
+      "value": {
+        "kind": "relative",
+        "ref": "[[Fall Askias]]",
+        "rel": "end_of"
+      },
+      "expect": {
+        "lo": 0,
+        "hi": 1,
+        "core": 0,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "resolve ygg: {kind:relative,ref:[[Fall Askias]],rel:before}",
+      "op": "resolve",
+      "timeline": "ygg",
+      "value": {
+        "kind": "relative",
+        "ref": "[[Fall Askias]]",
+        "rel": "before"
+      },
+      "expect": {
+        "lo": "-Infinity",
+        "hi": 1,
+        "core": null,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "resolve ygg: {kind:relative,ref:[[Fall Askias]],rel:after}",
+      "op": "resolve",
+      "timeline": "ygg",
+      "value": {
+        "kind": "relative",
+        "ref": "[[Fall Askias]]",
+        "rel": "after"
+      },
+      "expect": {
+        "lo": 0,
+        "hi": "Infinity",
+        "core": null,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "resolve ygg: {kind:relative,ref:[[Fall Askias]],rel:after,offset:3}",
+      "op": "resolve",
+      "timeline": "ygg",
+      "value": {
+        "kind": "relative",
+        "ref": "[[Fall Askias]]",
+        "rel": "after",
+        "offset": 3
+      },
+      "expect": {
+        "lo": 3,
+        "hi": 4,
+        "core": 3,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "resolve ygg: {kind:relative,ref:[[Fall Askias|der Fall]],rel:before,offset:12}",
+      "op": "resolve",
+      "timeline": "ygg",
+      "value": {
+        "kind": "relative",
+        "ref": "[[Fall Askias|der Fall]]",
+        "rel": "before",
+        "offset": 12
+      },
+      "expect": {
+        "lo": -12,
+        "hi": -11,
+        "core": -12,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "resolve ygg: {kind:relative,ref:[[Erstkontakt]],rel:before,offset:10}",
+      "op": "resolve",
+      "timeline": "ygg",
+      "value": {
+        "kind": "relative",
+        "ref": "[[Erstkontakt]]",
+        "rel": "before",
+        "offset": 10
+      },
+      "expect": {
+        "lo": 980,
+        "hi": 1001,
+        "core": 990,
+        "approximate": true,
+        "open": false
+      }
+    },
+    {
+      "name": "resolve ygg: {kind:relative,ref:[[Krieg]],rel:during}",
+      "op": "resolve",
+      "timeline": "ygg",
+      "value": {
+        "kind": "relative",
+        "ref": "[[Krieg]]",
+        "rel": "during"
+      },
+      "expect": {
+        "lo": 700,
+        "hi": 711,
+        "core": 705,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "resolve ygg: {kind:relative,ref:[[Krieg]],rel:at,offset:2}",
+      "op": "resolve",
+      "timeline": "ygg",
+      "value": {
+        "kind": "relative",
+        "ref": "[[Krieg]]",
+        "rel": "at",
+        "offset": 2
+      },
+      "expect": {
+        "lo": 702,
+        "hi": 713,
+        "core": 707,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "resolve ygg: {kind:relative,ref:[[Krieg]],rel:after,offset:365.25,offset_unit:d}",
+      "op": "resolve",
+      "timeline": "ygg",
+      "value": {
+        "kind": "relative",
+        "ref": "[[Krieg]]",
+        "rel": "after",
+        "offset": 365.25,
+        "offset_unit": "d"
+      },
+      "expect": {
+        "lo": 711,
+        "hi": 712,
+        "core": 711,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "resolve ygg: {kind:relative,ref:[[Krieg]],rel:after,offset:2,offset_unit:km}",
+      "op": "resolve",
+      "timeline": "ygg",
+      "value": {
+        "kind": "relative",
+        "ref": "[[Krieg]]",
+        "rel": "after",
+        "offset": 2,
+        "offset_unit": "km"
+      },
+      "expect": {
+        "unknown": "missing"
+      }
+    },
+    {
+      "name": "resolve ygg: {kind:relative,ref:[[Krieg]],rel:after,offset:1,offset_calendar:greg}",
+      "op": "resolve",
+      "timeline": "ygg",
+      "value": {
+        "kind": "relative",
+        "ref": "[[Krieg]]",
+        "rel": "after",
+        "offset": 1,
+        "offset_calendar": "greg"
+      },
+      "expect": {
+        "unsupported": "offset_calendar"
+      }
+    },
+    {
+      "name": "resolve ygg: {kind:relative,ref:[[Baalthasar]],rel:start_of}",
+      "op": "resolve",
+      "timeline": "ygg",
+      "value": {
+        "kind": "relative",
+        "ref": "[[Baalthasar]]",
+        "rel": "start_of"
+      },
+      "expect": {
+        "lo": 270,
+        "hi": 291,
+        "core": 280,
+        "approximate": true,
+        "open": false
+      }
+    },
+    {
+      "name": "resolve ygg: {kind:relative,ref:[[Baalthasar]],rel:end_of}",
+      "op": "resolve",
+      "timeline": "ygg",
+      "value": {
+        "kind": "relative",
+        "ref": "[[Baalthasar]]",
+        "rel": "end_of"
+      },
+      "expect": {
+        "unknown": "missing"
+      }
+    },
+    {
+      "name": "resolve ygg: {kind:relative,ref:[[Mira]],rel:after}",
+      "op": "resolve",
+      "timeline": "ygg",
+      "value": {
+        "kind": "relative",
+        "ref": "[[Mira]]",
+        "rel": "after"
+      },
+      "expect": {
+        "unknown": "deliberate"
+      }
+    },
+    {
+      "name": "resolve ygg: {kind:relative,ref:[[Thaumatek]],rel:end_of}",
+      "op": "resolve",
+      "timeline": "ygg",
+      "value": {
+        "kind": "relative",
+        "ref": "[[Thaumatek]]",
+        "rel": "end_of"
+      },
+      "expect": {
+        "lo": 1000,
+        "hi": "Infinity",
+        "core": 1000,
+        "approximate": false,
+        "open": true
+      }
+    },
+    {
+      "name": "resolve ygg: {kind:relative,ref:[[Thaumatek]],rel:during}",
+      "op": "resolve",
+      "timeline": "ygg",
+      "value": {
+        "kind": "relative",
+        "ref": "[[Thaumatek]]",
+        "rel": "during"
+      },
+      "expect": {
+        "lo": 420,
+        "hi": "Infinity",
+        "core": 715,
+        "approximate": true,
+        "open": true
+      }
+    },
+    {
+      "name": "resolve ygg: {kind:relative,ref:[[Nachkontakt]],rel:start_of}",
+      "op": "resolve",
+      "timeline": "ygg",
+      "value": {
+        "kind": "relative",
+        "ref": "[[Nachkontakt]]",
+        "rel": "start_of"
+      },
+      "expect": {
+        "lo": 993,
+        "hi": 1014,
+        "core": 1003,
+        "approximate": true,
+        "open": false
+      }
+    },
+    {
+      "name": "resolve ygg: {kind:relative,ref:[[Schleife A]],rel:start_of}",
+      "op": "resolve",
+      "timeline": "ygg",
+      "value": {
+        "kind": "relative",
+        "ref": "[[Schleife A]]",
+        "rel": "start_of"
+      },
+      "expect": {
+        "unknown": "missing"
+      }
+    },
+    {
+      "name": "resolve ygg: {kind:relative,ref:[[Niemand]],rel:start_of}",
+      "op": "resolve",
+      "timeline": "ygg",
+      "value": {
+        "kind": "relative",
+        "ref": "[[Niemand]]",
+        "rel": "start_of"
+      },
+      "expect": {
+        "unknown": "missing"
+      }
+    },
+    {
+      "name": "resolve ygg: {kind:relative,ref:[[Gaia]],rel:start_of}",
+      "op": "resolve",
+      "timeline": "ygg",
+      "value": {
+        "kind": "relative",
+        "ref": "[[Gaia]]",
+        "rel": "start_of"
+      },
+      "expect": {
+        "unsupported": "relative across timelines"
+      }
+    },
+    {
+      "name": "resolve ygg: {kind:era,era:ERA-60,edge:end}",
+      "op": "resolve",
+      "timeline": "ygg",
+      "value": {
+        "kind": "era",
+        "era": "ERA-60",
+        "edge": "end"
+      },
+      "expect": {
+        "lo": 990,
+        "hi": 1011,
+        "core": 1000,
+        "approximate": true,
+        "open": false
+      }
+    },
+    {
+      "name": "resolve ygg: {kind:era,era:ERA-60}",
+      "op": "resolve",
+      "timeline": "ygg",
+      "value": {
+        "kind": "era",
+        "era": "ERA-60"
+      },
+      "expect": {
+        "lo": 580,
+        "hi": 1011,
+        "core": 795,
+        "approximate": true,
+        "open": false
+      }
+    },
+    {
+      "name": "resolve days: {kind:relative,ref:[[Fall Askias]],rel:after,offset:1,offset_unit:a}",
+      "op": "resolve",
+      "timeline": "days",
+      "value": {
+        "kind": "relative",
+        "ref": "[[Fall Askias]]",
+        "rel": "after",
+        "offset": 1,
+        "offset_unit": "a"
+      },
+      "expect": {
+        "lo": 365.25,
+        "hi": 366.25,
+        "core": 365.25,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "resolve ord: {kind:relative,ref:[[Fall Askias]],rel:after,offset:1,offset_unit:a}",
+      "op": "resolve",
+      "timeline": "ord",
+      "value": {
+        "kind": "relative",
+        "ref": "[[Fall Askias]]",
+        "rel": "after",
+        "offset": 1,
+        "offset_unit": "a"
+      },
+      "expect": {
+        "unknown": "missing"
+      }
+    },
+    {
+      "name": "ygg: {kind:relative,ref:[[Fall Askias]],rel:before} before {kind:relative,ref:[[Fall Askias]],rel:start_of}",
+      "op": "before",
+      "timeline": "ygg",
+      "a": {
+        "kind": "relative",
+        "ref": "[[Fall Askias]]",
+        "rel": "before"
+      },
+      "b": {
+        "kind": "relative",
+        "ref": "[[Fall Askias]]",
+        "rel": "start_of"
+      },
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "ygg: {kind:relative,ref:[[Fall Askias]],rel:before} before {kind:exact,t:0}",
+      "op": "before",
+      "timeline": "ygg",
+      "a": {
+        "kind": "relative",
+        "ref": "[[Fall Askias]]",
+        "rel": "before"
+      },
+      "b": {
+        "kind": "exact",
+        "t": 0
+      },
+      "expect": {
+        "status": "possibly"
+      }
+    },
+    {
+      "name": "ygg: {kind:relative,ref:[[Fall Askias]],rel:before} before {kind:exact,t:1}",
+      "op": "before",
+      "timeline": "ygg",
+      "a": {
+        "kind": "relative",
+        "ref": "[[Fall Askias]]",
+        "rel": "before"
+      },
+      "b": {
+        "kind": "exact",
+        "t": 1
+      },
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "ygg: {kind:relative,ref:[[Fall Askias]],rel:after} before {kind:relative,ref:[[Fall Askias]],rel:before}",
+      "op": "before",
+      "timeline": "ygg",
+      "a": {
+        "kind": "relative",
+        "ref": "[[Fall Askias]]",
+        "rel": "after"
+      },
+      "b": {
+        "kind": "relative",
+        "ref": "[[Fall Askias]]",
+        "rel": "before"
+      },
+      "expect": {
+        "status": "no"
+      }
+    },
+    {
+      "name": "ygg: {kind:relative,ref:[[Fall Askias]],rel:start_of} before {kind:relative,ref:[[Fall Askias]],rel:end_of}",
+      "op": "before",
+      "timeline": "ygg",
+      "a": {
+        "kind": "relative",
+        "ref": "[[Fall Askias]]",
+        "rel": "start_of"
+      },
+      "b": {
+        "kind": "relative",
+        "ref": "[[Fall Askias]]",
+        "rel": "end_of"
+      },
+      "expect": {
+        "status": "no"
+      }
+    },
+    {
+      "name": "ygg: {kind:relative,ref:[[Fall Askias]],rel:end_of} before {kind:relative,ref:[[Fall Askias]],rel:start_of}",
+      "op": "before",
+      "timeline": "ygg",
+      "a": {
+        "kind": "relative",
+        "ref": "[[Fall Askias]]",
+        "rel": "end_of"
+      },
+      "b": {
+        "kind": "relative",
+        "ref": "[[Fall Askias]]",
+        "rel": "start_of"
+      },
+      "expect": {
+        "status": "no"
+      }
+    },
+    {
+      "name": "ygg: {kind:relative,ref:[[Fall Askias]],rel:before} before {kind:relative,ref:[[Fall Askias]],rel:after}",
+      "op": "before",
+      "timeline": "ygg",
+      "a": {
+        "kind": "relative",
+        "ref": "[[Fall Askias]]",
+        "rel": "before"
+      },
+      "b": {
+        "kind": "relative",
+        "ref": "[[Fall Askias]]",
+        "rel": "after"
+      },
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "ygg: {kind:relative,ref:[[Krieg]],rel:during} before {kind:relative,ref:[[Krieg]],rel:after}",
+      "op": "before",
+      "timeline": "ygg",
+      "a": {
+        "kind": "relative",
+        "ref": "[[Krieg]]",
+        "rel": "during"
+      },
+      "b": {
+        "kind": "relative",
+        "ref": "[[Krieg]]",
+        "rel": "after"
+      },
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "ygg: {kind:relative,ref:[[Erstkontakt]],rel:before} before {kind:era,era:ERA-70,edge:start}",
+      "op": "before",
+      "timeline": "ygg",
+      "a": {
+        "kind": "relative",
+        "ref": "[[Erstkontakt]]",
+        "rel": "before"
+      },
+      "b": {
+        "kind": "era",
+        "era": "ERA-70",
+        "edge": "start"
+      },
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "ygg: {kind:era,era:ERA-60,edge:end} before {kind:era,era:ERA-70,edge:start}",
+      "op": "before",
+      "timeline": "ygg",
+      "a": {
+        "kind": "era",
+        "era": "ERA-60",
+        "edge": "end"
+      },
+      "b": {
+        "kind": "era",
+        "era": "ERA-70",
+        "edge": "start"
+      },
+      "expect": {
+        "status": "no"
+      }
+    },
+    {
+      "name": "ygg: {kind:relative,ref:[[Erstkontakt]],rel:before,offset:0} before {kind:relative,ref:[[Erstkontakt]],rel:start_of}",
+      "op": "before",
+      "timeline": "ygg",
+      "a": {
+        "kind": "relative",
+        "ref": "[[Erstkontakt]]",
+        "rel": "before",
+        "offset": 0
+      },
+      "b": {
+        "kind": "relative",
+        "ref": "[[Erstkontakt]]",
+        "rel": "start_of"
+      },
+      "expect": {
+        "status": "no"
+      }
+    },
+    {
+      "name": "ygg: {kind:relative,ref:[[Erstkontakt]],rel:start_of} before {kind:relative,ref:[[Nachkontakt]],rel:start_of}",
+      "op": "before",
+      "timeline": "ygg",
+      "a": {
+        "kind": "relative",
+        "ref": "[[Erstkontakt]]",
+        "rel": "start_of"
+      },
+      "b": {
+        "kind": "relative",
+        "ref": "[[Nachkontakt]]",
+        "rel": "start_of"
+      },
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "ygg: {kind:relative,ref:[[Baalthasar]],rel:end_of} before {kind:exact,t:2000}",
+      "op": "before",
+      "timeline": "ygg",
+      "a": {
+        "kind": "relative",
+        "ref": "[[Baalthasar]]",
+        "rel": "end_of"
+      },
+      "b": {
+        "kind": "exact",
+        "t": 2000
+      },
+      "expect": {
+        "status": "unknown",
+        "why": "missing"
+      }
+    },
+    {
+      "name": "ygg: {kind:relative,ref:[[Gaia]],rel:start_of} before {kind:exact,t:2000}",
+      "op": "before",
+      "timeline": "ygg",
+      "a": {
+        "kind": "relative",
+        "ref": "[[Gaia]]",
+        "rel": "start_of"
+      },
+      "b": {
+        "kind": "exact",
+        "t": 2000
+      },
+      "expect": {
+        "status": "unsupported",
+        "what": "relative across timelines"
+      }
+    },
+    {
+      "name": "ygg: [{kind:relative,ref:[[Krieg]],rel:start_of}, {kind:relative,ref:[[Krieg]],rel:end_of}) holds at {kind:exact,t:705}",
+      "op": "holds",
+      "timeline": "ygg",
+      "from": {
+        "kind": "relative",
+        "ref": "[[Krieg]]",
+        "rel": "start_of"
+      },
+      "to": {
+        "kind": "relative",
+        "ref": "[[Krieg]]",
+        "rel": "end_of"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 705
+      },
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "ygg: [{kind:approx,t:590}, {kind:relative,ref:[[Erstkontakt]],rel:start_of}) holds at {kind:exact,t:1000}",
+      "op": "holds",
+      "timeline": "ygg",
+      "from": {
+        "kind": "approx",
+        "t": 590
+      },
+      "to": {
+        "kind": "relative",
+        "ref": "[[Erstkontakt]]",
+        "rel": "start_of"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "expect": {
+        "status": "possibly"
+      }
+    },
+    {
+      "name": "ygg: [{kind:approx,t:590}, {kind:relative,ref:[[Erstkontakt]],rel:start_of}) holds at {kind:exact,t:950}",
+      "op": "holds",
+      "timeline": "ygg",
+      "from": {
+        "kind": "approx",
+        "t": 590
+      },
+      "to": {
+        "kind": "relative",
+        "ref": "[[Erstkontakt]]",
+        "rel": "start_of"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 950
+      },
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "ygg: [{kind:relative,ref:[[Erstkontakt]],rel:start_of}, null) holds at {kind:exact,t:1050}",
+      "op": "holds",
+      "timeline": "ygg",
+      "from": {
+        "kind": "relative",
+        "ref": "[[Erstkontakt]]",
+        "rel": "start_of"
+      },
+      "to": null,
+      "at": {
+        "kind": "exact",
+        "t": 1050
+      },
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "ygg: [{kind:relative,ref:[[Gaia]],rel:start_of}, null) holds at {kind:exact,t:1050}",
+      "op": "holds",
+      "timeline": "ygg",
+      "from": {
+        "kind": "relative",
+        "ref": "[[Gaia]]",
+        "rel": "start_of"
+      },
+      "to": null,
+      "at": {
+        "kind": "exact",
+        "t": 1050
+      },
+      "expect": {
+        "status": "unsupported",
+        "what": "relative across timelines"
+      }
+    }
+  ]
+}

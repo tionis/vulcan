@@ -123,6 +123,56 @@ pub enum TimeValue {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         why: Option<String>,
     },
+    /// A value relative to another note's span (A.3.2).
+    Relative {
+        /// A reference to the note: `[[Name]]` or `[[Name|shown]]`.
+        #[serde(rename = "ref")]
+        reference: String,
+        rel: Rel,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset_unit: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset_calendar: Option<String>,
+    },
+}
+
+/// How a relative value relates to its note's span (A.3.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Rel {
+    StartOf,
+    EndOf,
+    Before,
+    After,
+    At,
+    During,
+}
+
+/// A note a relative value may name: its type, span and timeline (absent:
+/// the value's timeline).
+#[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
+pub struct Entity {
+    #[serde(rename = "type")]
+    pub type_name: String,
+    #[serde(default)]
+    pub span: Span,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeline: Option<String>,
+}
+
+/// Types whose missing end is `open` (spec 12 `existence_default_end`).
+const OPEN_END_TYPES: &[&str] = &["location", "faction", "frame", "map", "connection"];
+
+/// The name a reference names: the part before any `|`, without brackets.
+fn reference_name(reference: &str) -> &str {
+    let inner = reference
+        .trim()
+        .strip_prefix("[[")
+        .and_then(|rest| rest.strip_suffix("]]"))
+        .unwrap_or(reference);
+    inner.split('|').next().unwrap_or(inner).trim()
 }
 
 /// `year_zero` of a linear calendar.
@@ -853,6 +903,8 @@ impl Bounds {
 pub enum Resolution {
     Bounds(Bounds),
     Unknown(String),
+    /// A form these algorithms do not cover yet (A.3).
+    Unsupported(String),
 }
 
 impl Serialize for Resolution {
@@ -862,6 +914,11 @@ impl Serialize for Resolution {
             Self::Unknown(why) => {
                 let mut map = serializer.serialize_map(Some(1))?;
                 map.serialize_entry("unknown", why)?;
+                map.end()
+            }
+            Self::Unsupported(what) => {
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry("unsupported", what)?;
                 map.end()
             }
         }
@@ -876,22 +933,98 @@ pub enum Comparison {
     No,
     Possibly,
     Unknown(String),
+    /// A value of a form these algorithms do not cover yet.
+    Unsupported(String),
 }
 
 impl Serialize for Comparison {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let (status, why) = match self {
+        let (status, detail) = match self {
             Self::Yes => ("yes", None),
             Self::No => ("no", None),
             Self::Possibly => ("possibly", None),
-            Self::Unknown(why) => ("unknown", Some(why)),
+            Self::Unknown(why) => ("unknown", Some(("why", why))),
+            Self::Unsupported(what) => ("unsupported", Some(("what", what))),
         };
         let mut map = serializer.serialize_map(None)?;
         map.serialize_entry("status", status)?;
-        if let Some(why) = why {
-            map.serialize_entry("why", why)?;
+        if let Some((key, value)) = detail {
+            map.serialize_entry(key, value)?;
         }
         map.end()
+    }
+}
+
+/// A root edge of an order term (A.3.2, C19): the start or end of a note.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Edge {
+    start: bool,
+    note: String,
+}
+
+impl Edge {
+    /// `self ≤ other` for every placement of the edges: the same edge, or
+    /// the start and the end of one note.
+    fn not_after(&self, other: &Self) -> bool {
+        self == other || (self.start && !other.start && self.note == other.note)
+    }
+}
+
+/// `edge + x`, or strictly before or after it.
+#[derive(Debug, Clone, PartialEq)]
+struct Term {
+    edge: Edge,
+    x: f64,
+    strict: bool,
+}
+
+/// A value's lower and upper order terms; an exact term is both.
+#[derive(Debug, Clone, Default)]
+struct Terms {
+    lower: Option<Term>,
+    upper: Option<Term>,
+}
+
+impl Terms {
+    fn exact(term: Term) -> Self {
+        Self {
+            lower: Some(term.clone()),
+            upper: Some(term),
+        }
+    }
+
+    fn as_exact(&self) -> Option<Term> {
+        match (&self.lower, &self.upper) {
+            (Some(lower), Some(upper)) if lower == upper && !lower.strict => Some(lower.clone()),
+            _ => None,
+        }
+    }
+}
+
+/// `shift(B, x)` (A.3.2).
+fn shift(bounds: Bounds, x: f64) -> Bounds {
+    Bounds {
+        lo: bounds.lo + x,
+        hi: bounds.hi + x,
+        core: bounds.core.map(|core| core + x),
+        ..bounds
+    }
+}
+
+/// An era's `within`, or a relative value's `at` and `during`.
+fn within(from: Bounds, to: Bounds) -> Bounds {
+    let core = match (from.core, to.core) {
+        (Some(start), Some(end)) if start.is_finite() && end.is_finite() => {
+            Some((start + end) / 2.0)
+        }
+        _ => from.core,
+    };
+    Bounds {
+        lo: from.lo,
+        hi: to.hi,
+        core,
+        approximate: from.approximate || to.approximate,
+        open: to.open,
     }
 }
 
@@ -906,13 +1039,26 @@ pub(crate) fn holds_bounds(from: &Bounds, to: &Bounds, at: &Bounds) -> Compariso
     }
 }
 
-/// What a computation on one timeline needs: the timeline, the calendars
-/// values may name, and the timeline's eras.
+/// What a computation on one timeline needs: the timeline and its code,
+/// the calendars values may name, the timeline's eras, and the notes
+/// relative values may name.
 #[derive(Debug, Clone, Copy)]
 pub struct TimeContext<'a> {
     pub timeline: &'a Timeline,
+    /// The timeline's code: a note on another timeline is not resolved.
+    pub code: &'a str,
     pub calendars: &'a BTreeMap<String, Calendar>,
     pub eras: &'a BTreeMap<String, Era>,
+    pub entities: &'a BTreeMap<String, Entity>,
+}
+
+/// The seconds of the time units of the unit registry (A.3.2, C18).
+fn time_unit_seconds(unit: &str) -> Option<f64> {
+    match unit {
+        "week" => Some(604_800.0),
+        "month" => None,
+        other => seconds(other),
+    }
 }
 
 impl TimeContext<'_> {
@@ -922,24 +1068,43 @@ impl TimeContext<'_> {
         self.resolve_with(value, true)
     }
 
-    /// `before(a, b)` (A.4).
+    /// `before(a, b)` (A.4), with the order terms of C19.
     #[must_use]
     pub fn before(&self, a: &TimeValue, b: &TimeValue) -> Comparison {
-        let a = match self.resolve(a) {
-            Resolution::Bounds(bounds) => bounds,
-            Resolution::Unknown(why) => return Comparison::Unknown(why),
-        };
-        let b = match self.resolve(b) {
-            Resolution::Bounds(bounds) => bounds,
-            Resolution::Unknown(why) => return Comparison::Unknown(why),
-        };
-        if a.hi <= b.lo {
-            Comparison::Yes
-        } else if a.lo >= b.hi {
-            Comparison::No
-        } else {
-            Comparison::Possibly
+        let (resolved_a, resolved_b) = (self.resolve(a), self.resolve(b));
+        for resolution in [&resolved_a, &resolved_b] {
+            if let Resolution::Unsupported(what) = resolution {
+                return Comparison::Unsupported(what.clone());
+            }
         }
+        let (bounds_a, bounds_b) = match (resolved_a, resolved_b) {
+            (Resolution::Bounds(a), Resolution::Bounds(b)) => (a, b),
+            (Resolution::Unknown(why), _) | (_, Resolution::Unknown(why)) => {
+                return Comparison::Unknown(why)
+            }
+            _ => unreachable!("unsupported answers returned above"),
+        };
+        if bounds_a.hi <= bounds_b.lo {
+            return Comparison::Yes;
+        }
+        if bounds_a.lo >= bounds_b.hi {
+            return Comparison::No;
+        }
+        let (terms_a, terms_b) = (self.terms(a), self.terms(b));
+        if let (Some(upper), Some(lower)) = (&terms_a.upper, &terms_b.lower) {
+            #[allow(clippy::float_cmp)] // Equal offsets are an exact tie.
+            let before =
+                upper.x < lower.x || (upper.x == lower.x && (upper.strict || lower.strict));
+            if upper.edge.not_after(&lower.edge) && before {
+                return Comparison::Yes;
+            }
+        }
+        if let (Some(upper), Some(lower)) = (&terms_b.upper, &terms_a.lower) {
+            if upper.edge.not_after(&lower.edge) && upper.x <= lower.x {
+                return Comparison::No;
+            }
+        }
+        Comparison::Possibly
     }
 
     /// `holds(from, to, at)` (A.4): a missing `from` or `to` is open on its
@@ -951,16 +1116,23 @@ impl TimeContext<'_> {
         to: Option<&TimeValue>,
         at: &TimeValue,
     ) -> Comparison {
-        let at = match self.resolve(at) {
+        let resolved_at = self.resolve(at);
+        for value in [from, to].into_iter().flatten() {
+            if let Resolution::Unsupported(what) = self.resolve(value) {
+                return Comparison::Unsupported(what);
+            }
+        }
+        let at = match resolved_at {
             Resolution::Bounds(bounds) => bounds,
             Resolution::Unknown(why) => return Comparison::Unknown(why),
+            Resolution::Unsupported(what) => return Comparison::Unsupported(what),
         };
         let (from, to) = self.window(from, to);
         holds_bounds(&from, &to, &at)
     }
 
     /// The bounds of a validity's edges as `holds` reads them: a missing
-    /// edge at ±∞, an unknown edge anywhere.
+    /// edge at ±∞, an unknown (or unsupported) edge anywhere.
     pub(crate) fn window(
         &self,
         from: Option<&TimeValue>,
@@ -971,7 +1143,7 @@ impl TimeContext<'_> {
         {
             None => Bounds::edge(missing),
             Some(Resolution::Bounds(bounds)) => bounds,
-            Some(Resolution::Unknown(_)) => Bounds {
+            Some(Resolution::Unknown(_) | Resolution::Unsupported(_)) => Bounds {
                 lo: f64::NEG_INFINITY,
                 hi: f64::INFINITY,
                 core: None,
@@ -980,6 +1152,227 @@ impl TimeContext<'_> {
             },
         };
         (edge(from, f64::NEG_INFINITY), edge(to, f64::INFINITY))
+    }
+
+    /// The offset of a relative value in timeline units (C18); `None` when
+    /// the units cannot be converted.
+    fn offset(&self, offset: f64, unit: Option<&str>) -> Option<f64> {
+        match unit {
+            None => Some(offset),
+            Some(unit) if unit == self.timeline.unit => Some(offset),
+            Some(unit) => {
+                let from = time_unit_seconds(unit)?;
+                let to = time_unit_seconds(&self.timeline.unit)?;
+                Some((offset * from) / to)
+            }
+        }
+    }
+
+    /// The note a relative value names, if it is on this timeline.
+    fn entity<'r>(&self, reference: &'r str) -> Result<(&'r str, &Entity), Resolution> {
+        let name = reference_name(reference);
+        let entity = self
+            .entities
+            .get(name)
+            .ok_or_else(|| Resolution::Unknown("missing".to_string()))?;
+        if entity
+            .timeline
+            .as_deref()
+            .is_some_and(|timeline| timeline != self.code)
+        {
+            return Err(Resolution::Unsupported(
+                "relative across timelines".to_string(),
+            ));
+        }
+        Ok((name, entity))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_relative(
+        &self,
+        reference: &str,
+        rel: Rel,
+        offset: Option<f64>,
+        offset_unit: Option<&str>,
+        offset_calendar: Option<&str>,
+        era_margins: bool,
+        stack: &mut Vec<String>,
+    ) -> Resolution {
+        let (name, entity) = match self.entity(reference) {
+            Ok(found) => found,
+            Err(answer) => return answer,
+        };
+        if offset_calendar.is_some() {
+            return Resolution::Unsupported("offset_calendar".to_string());
+        }
+        let offset = match offset {
+            None => None,
+            Some(offset) => match self.offset(offset, offset_unit) {
+                Some(offset) => Some(offset),
+                None => return Resolution::Unknown("missing".to_string()),
+            },
+        };
+        if stack.iter().any(|visited| visited == name) {
+            return Resolution::Unknown("missing".to_string());
+        }
+        stack.push(name.to_string());
+        let start = match &entity.span.from {
+            Some(value) => self.resolve_in(value, era_margins, stack),
+            None => Resolution::Unknown("missing".to_string()),
+        };
+        let end = match &entity.span.to {
+            Some(value) => self.resolve_in(value, era_margins, stack),
+            None if OPEN_END_TYPES.contains(&entity.type_name.as_str()) => {
+                self.resolve_in(&TimeValue::Open, era_margins, stack)
+            }
+            None if entity.type_name == "event" => start.clone(),
+            None => Resolution::Unknown("missing".to_string()),
+        };
+        stack.pop();
+        let need = |resolution: Resolution| match resolution {
+            Resolution::Bounds(bounds) => Ok(bounds),
+            other => Err(other),
+        };
+        let result = match rel {
+            Rel::StartOf => need(start).map(|s| offset.map_or(s, |d| shift(s, d))),
+            Rel::EndOf => need(end).map(|e| offset.map_or(e, |d| shift(e, d))),
+            Rel::Before => need(start).map(|s| match offset {
+                Some(d) => shift(s, -d),
+                None => Bounds {
+                    lo: f64::NEG_INFINITY,
+                    hi: s.hi,
+                    core: None,
+                    approximate: s.approximate,
+                    open: false,
+                },
+            }),
+            Rel::After => need(end).map(|e| match offset {
+                Some(d) => shift(e, d),
+                None => Bounds {
+                    lo: e.lo,
+                    hi: f64::INFINITY,
+                    core: None,
+                    approximate: e.approximate,
+                    open: false,
+                },
+            }),
+            Rel::At | Rel::During => need(start).and_then(|s| {
+                need(end).map(|e| {
+                    let both = within(s, e);
+                    offset.map_or(both, |d| shift(both, d))
+                })
+            }),
+        };
+        match result {
+            Ok(bounds) => Resolution::Bounds(bounds),
+            Err(answer) => answer,
+        }
+    }
+
+    /// A value's order terms (A.3.2, C19).
+    fn terms(&self, value: &TimeValue) -> Terms {
+        self.terms_in(value, &mut Vec::new())
+    }
+
+    fn terms_in(&self, value: &TimeValue, visited: &mut Vec<String>) -> Terms {
+        match value {
+            TimeValue::Relative {
+                reference,
+                rel,
+                offset,
+                offset_unit,
+                offset_calendar: None,
+            } => {
+                let Ok((name, _)) = self.entity(reference) else {
+                    return Terms::default();
+                };
+                let offset = match offset {
+                    None => None,
+                    Some(offset) => match self.offset(*offset, offset_unit.as_deref()) {
+                        Some(offset) => Some(offset),
+                        None => return Terms::default(),
+                    },
+                };
+                let plus = |term: Term, d: f64| Term {
+                    x: term.x + d,
+                    ..term
+                };
+                let start = self.root(name, true, visited);
+                let end = self.root(name, false, visited);
+                match (rel, offset) {
+                    (Rel::StartOf, d) => Terms::exact(plus(start, d.unwrap_or(0.0))),
+                    (Rel::EndOf, d) => Terms::exact(plus(end, d.unwrap_or(0.0))),
+                    (Rel::Before, Some(d)) => Terms::exact(plus(start, -d)),
+                    (Rel::Before, None) => Terms {
+                        lower: None,
+                        upper: Some(Term {
+                            strict: true,
+                            ..start
+                        }),
+                    },
+                    (Rel::After, Some(d)) => Terms::exact(plus(end, d)),
+                    (Rel::After, None) => Terms {
+                        lower: Some(Term {
+                            strict: true,
+                            ..end
+                        }),
+                        upper: None,
+                    },
+                    (Rel::At | Rel::During, d) => Terms {
+                        lower: Some(plus(start, d.unwrap_or(0.0))),
+                        upper: Some(plus(end, d.unwrap_or(0.0))),
+                    },
+                }
+            }
+            TimeValue::Era {
+                era,
+                edge: edge @ (EraEdge::Start | EraEdge::End),
+            } => {
+                let Some(era) = self.eras.get(era) else {
+                    return Terms::default();
+                };
+                let value = if *edge == EraEdge::Start {
+                    era.span.from.as_ref()
+                } else {
+                    era.span.to.as_ref()
+                };
+                value.map_or_else(Terms::default, |value| self.terms_in(value, visited))
+            }
+            _ => Terms::default(),
+        }
+    }
+
+    /// `root_start(R)` or `root_end(R)` (C19): the exact term of the note's
+    /// span edge, followed through further notes at most once each, else
+    /// the edge itself.
+    fn root(&self, name: &str, start: bool, visited: &mut Vec<String>) -> Term {
+        let own = Term {
+            edge: Edge {
+                start,
+                note: name.to_string(),
+            },
+            x: 0.0,
+            strict: false,
+        };
+        let key = format!("{}:{name}", if start { "start" } else { "end" });
+        if visited.contains(&key) {
+            return own;
+        }
+        let Some(entity) = self.entities.get(name) else {
+            return own;
+        };
+        visited.push(key);
+        let value = if start {
+            entity.span.from.as_ref()
+        } else {
+            entity.span.to.as_ref()
+        };
+        let term = match value {
+            Some(value) => self.terms_in(value, visited).as_exact(),
+            None if !start && entity.type_name == "event" => Some(self.root(name, true, visited)),
+            None => None,
+        };
+        term.unwrap_or(own)
     }
 
     fn calendar(&self, name: Option<&str>) -> Option<&Calendar> {
@@ -1007,6 +1400,15 @@ impl TimeContext<'_> {
     }
 
     fn resolve_with(&self, value: &TimeValue, era_margins: bool) -> Resolution {
+        self.resolve_in(value, era_margins, &mut Vec::new())
+    }
+
+    fn resolve_in(
+        &self,
+        value: &TimeValue,
+        era_margins: bool,
+        stack: &mut Vec<String>,
+    ) -> Resolution {
         match value {
             TimeValue::Exact {
                 t,
@@ -1054,7 +1456,22 @@ impl TimeContext<'_> {
                 approximate: *approx,
                 open: false,
             }),
-            TimeValue::Era { era, edge } => self.resolve_era(era, *edge),
+            TimeValue::Era { era, edge } => self.resolve_era(era, *edge, stack),
+            TimeValue::Relative {
+                reference,
+                rel,
+                offset,
+                offset_unit,
+                offset_calendar,
+            } => self.resolve_relative(
+                reference,
+                *rel,
+                *offset,
+                offset_unit.as_deref(),
+                offset_calendar.as_deref(),
+                era_margins,
+                stack,
+            ),
             TimeValue::Open => {
                 let present = self.timeline.present;
                 Resolution::Bounds(Bounds {
@@ -1073,48 +1490,30 @@ impl TimeContext<'_> {
 
     /// An era's edges, resolved without era margins (A.3.1); a missing edge
     /// at ±∞.
-    fn era_edges(&self, era: &Era) -> (Resolution, Resolution) {
-        let edge = |value: Option<&TimeValue>, missing: f64| match value {
-            Some(value) => self.resolve_with(value, false),
+    fn era_edges(&self, era: &Era, stack: &mut Vec<String>) -> (Resolution, Resolution) {
+        let mut edge = |value: Option<&TimeValue>, missing: f64| match value {
+            Some(value) => self.resolve_in(value, false, stack),
             None => Resolution::Bounds(Bounds::edge(missing)),
         };
-        (
-            edge(era.span.from.as_ref(), f64::NEG_INFINITY),
-            edge(era.span.to.as_ref(), f64::INFINITY),
-        )
+        let from = edge(era.span.from.as_ref(), f64::NEG_INFINITY);
+        let to = edge(era.span.to.as_ref(), f64::INFINITY);
+        (from, to)
     }
 
-    fn resolve_era(&self, name: &str, edge: EraEdge) -> Resolution {
+    fn resolve_era(&self, name: &str, edge: EraEdge, stack: &mut Vec<String>) -> Resolution {
         let Some(era) = self.eras.get(name) else {
             return Resolution::Unknown("missing".to_string());
         };
-        let (from, to) = self.era_edges(era);
+        let (from, to) = self.era_edges(era, stack);
         match edge {
             EraEdge::Start => from,
             EraEdge::End => to,
-            EraEdge::Within => {
-                let from = match from {
-                    Resolution::Bounds(bounds) => bounds,
-                    unknown @ Resolution::Unknown(_) => return unknown,
-                };
-                let to = match to {
-                    Resolution::Bounds(bounds) => bounds,
-                    unknown @ Resolution::Unknown(_) => return unknown,
-                };
-                let core = match (from.core, to.core) {
-                    (Some(start), Some(end)) if start.is_finite() && end.is_finite() => {
-                        Some((start + end) / 2.0)
-                    }
-                    _ => from.core,
-                };
-                Resolution::Bounds(Bounds {
-                    lo: from.lo,
-                    hi: to.hi,
-                    core,
-                    approximate: from.approximate || to.approximate,
-                    open: to.open,
-                })
-            }
+            EraEdge::Within => match (from, to) {
+                (Resolution::Bounds(from), Resolution::Bounds(to)) => {
+                    Resolution::Bounds(within(from, to))
+                }
+                (Resolution::Bounds(_), other) | (other, _) => other,
+            },
         }
     }
 
@@ -1130,7 +1529,9 @@ impl TimeContext<'_> {
                 let Some(margin) = era.approx_margin else {
                     continue;
                 };
-                let (Resolution::Bounds(from), Resolution::Bounds(to)) = self.era_edges(era) else {
+                let (Resolution::Bounds(from), Resolution::Bounds(to)) =
+                    self.era_edges(era, &mut Vec::new())
+                else {
                     continue;
                 };
                 if !(from.hi <= t && t < to.lo) {
