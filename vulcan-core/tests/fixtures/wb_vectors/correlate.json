@@ -43,6 +43,34 @@
       "derived_from": "earth",
       "rate": 2,
       "offset": -4000
+    },
+    "alpha": {
+      "unit": "a",
+      "default_precision": "a"
+    },
+    "beta": {
+      "unit": "a",
+      "default_precision": "a"
+    },
+    "gamma": {
+      "unit": "a",
+      "default_precision": "a"
+    },
+    "delta": {
+      "unit": "a",
+      "default_precision": "a"
+    },
+    "eps": {
+      "unit": "a",
+      "default_precision": "a"
+    },
+    "zeta": {
+      "unit": "a",
+      "default_precision": "a"
+    },
+    "omega": {
+      "unit": "a",
+      "default_precision": "a"
     }
   },
   "correlations": [
@@ -171,6 +199,134 @@
           "mapping": "affine",
           "rate": 0.5,
           "offset_why": "undecided"
+        }
+      ]
+    },
+    {
+      "a": "alpha",
+      "b": "beta",
+      "tags": [
+        "audience/players"
+      ],
+      "pieces": [
+        {
+          "key": "ab",
+          "on": "a",
+          "mapping": "affine",
+          "rate": 1,
+          "offset": 10
+        }
+      ]
+    },
+    {
+      "a": "alpha",
+      "b": "gamma",
+      "tags": [
+        "audience/players"
+      ],
+      "pieces": [
+        {
+          "key": "ag",
+          "on": "a",
+          "mapping": "affine",
+          "rate": 1,
+          "offset": 10
+        }
+      ]
+    },
+    {
+      "a": "beta",
+      "b": "delta",
+      "tags": [
+        "audience/players"
+      ],
+      "pieces": [
+        {
+          "key": "bd",
+          "on": "a",
+          "mapping": "affine",
+          "rate": 1,
+          "offset": 0
+        }
+      ]
+    },
+    {
+      "a": "gamma",
+      "b": "delta",
+      "tags": [
+        "audience/players"
+      ],
+      "pieces": [
+        {
+          "key": "gd",
+          "on": "a",
+          "mapping": "affine",
+          "rate": 1,
+          "offset": 1
+        }
+      ]
+    },
+    {
+      "a": "beta",
+      "b": "eps",
+      "tags": [
+        "audience/players"
+      ],
+      "pieces": [
+        {
+          "key": "be",
+          "on": "a",
+          "mapping": "affine",
+          "rate": 2,
+          "offset": 0
+        }
+      ]
+    },
+    {
+      "a": "gamma",
+      "b": "eps",
+      "tags": [
+        "audience/players"
+      ],
+      "pieces": [
+        {
+          "key": "ge",
+          "on": "a",
+          "mapping": "affine",
+          "rate": 2,
+          "offset": 0
+        }
+      ]
+    },
+    {
+      "a": "eps",
+      "b": "zeta",
+      "tags": [
+        "audience/gm"
+      ],
+      "pieces": [
+        {
+          "key": "ez",
+          "on": "a",
+          "mapping": "affine",
+          "rate": 1,
+          "offset": 100
+        }
+      ]
+    },
+    {
+      "a": "zeta",
+      "b": "omega",
+      "tags": [
+        "audience/players"
+      ],
+      "pieces": [
+        {
+          "key": "zo",
+          "on": "a",
+          "mapping": "affine",
+          "rate": 1,
+          "offset": 1
         }
       ]
     }
@@ -584,6 +740,296 @@
       }
     },
     {
+      "name": "ygg → dream: {kind:exact,t:975}",
+      "op": "convert",
+      "from": "ygg",
+      "to": "dream",
+      "value": {
+        "kind": "exact",
+        "t": 975
+      },
+      "expect": {
+        "status": "value",
+        "value": {
+          "lo": 10,
+          "hi": 30,
+          "core": 10
+        },
+        "approximate": true,
+        "via": [
+          "ygg",
+          "earth",
+          "dream"
+        ]
+      }
+    },
+    {
+      "name": "ygg → dream: {kind:exact,t:990}",
+      "op": "convert",
+      "from": "ygg",
+      "to": "dream",
+      "value": {
+        "kind": "exact",
+        "t": 990
+      },
+      "expect": {
+        "status": "value",
+        "value": {
+          "lo": 30,
+          "hi": 35,
+          "core": 32.5
+        },
+        "approximate": true,
+        "via": [
+          "ygg",
+          "earth",
+          "dream"
+        ]
+      }
+    },
+    {
+      "name": "child → ygg: {kind:exact,t:0}",
+      "op": "convert",
+      "from": "child",
+      "to": "ygg",
+      "value": {
+        "kind": "exact",
+        "t": 0
+      },
+      "expect": {
+        "status": "value",
+        "value": {
+          "lo": 975,
+          "hi": 975.5,
+          "core": 975
+        },
+        "approximate": false,
+        "via": [
+          "child",
+          "earth",
+          "ygg"
+        ]
+      }
+    },
+    {
+      "name": "dream → ygg: {kind:exact,t:20}",
+      "op": "convert",
+      "from": "dream",
+      "to": "ygg",
+      "value": {
+        "kind": "exact",
+        "t": 20
+      },
+      "expect": {
+        "status": "value",
+        "value": {
+          "lo": 975,
+          "hi": 985,
+          "core": 980
+        },
+        "approximate": true,
+        "via": [
+          "dream",
+          "earth",
+          "ygg"
+        ]
+      }
+    },
+    {
+      "name": "mirror → ygg: {kind:exact,t:2050}",
+      "op": "convert",
+      "from": "mirror",
+      "to": "ygg",
+      "value": {
+        "kind": "exact",
+        "t": 2050
+      },
+      "expect": {
+        "status": "unknown",
+        "why": "deliberate",
+        "via": [
+          "mirror",
+          "earth",
+          "ygg"
+        ]
+      }
+    },
+    {
+      "name": "mirror → ygg: {kind:exact,t:2000}",
+      "op": "convert",
+      "from": "mirror",
+      "to": "ygg",
+      "value": {
+        "kind": "exact",
+        "t": 2000
+      },
+      "expect": {
+        "status": "value",
+        "value": {
+          "lo": 974,
+          "hi": 975,
+          "core": 975
+        },
+        "approximate": false,
+        "via": [
+          "mirror",
+          "earth",
+          "ygg"
+        ]
+      }
+    },
+    {
+      "name": "alpha → delta: {kind:exact,t:5}",
+      "op": "convert",
+      "from": "alpha",
+      "to": "delta",
+      "value": {
+        "kind": "exact",
+        "t": 5
+      },
+      "expect": {
+        "status": "possibly",
+        "readings": [
+          {
+            "piece": null,
+            "via": [
+              "alpha",
+              "beta",
+              "delta"
+            ],
+            "status": "value",
+            "value": {
+              "lo": 15,
+              "hi": 16,
+              "core": 15
+            },
+            "approximate": false
+          },
+          {
+            "piece": null,
+            "via": [
+              "alpha",
+              "gamma",
+              "delta"
+            ],
+            "status": "value",
+            "value": {
+              "lo": 16,
+              "hi": 17,
+              "core": 16
+            },
+            "approximate": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "alpha → eps: {kind:exact,t:5}",
+      "op": "convert",
+      "from": "alpha",
+      "to": "eps",
+      "value": {
+        "kind": "exact",
+        "t": 5
+      },
+      "expect": {
+        "status": "value",
+        "value": {
+          "lo": 30,
+          "hi": 32,
+          "core": 30
+        },
+        "approximate": false,
+        "via": [
+          "alpha",
+          "beta",
+          "eps"
+        ]
+      }
+    },
+    {
+      "name": "alpha → omega: {kind:exact,t:5}",
+      "op": "convert",
+      "from": "alpha",
+      "to": "omega",
+      "value": {
+        "kind": "exact",
+        "t": 5
+      },
+      "expect": {
+        "status": "value",
+        "value": {
+          "lo": 131,
+          "hi": 133,
+          "core": 131
+        },
+        "approximate": false,
+        "via": [
+          "alpha",
+          "beta",
+          "eps",
+          "zeta",
+          "omega"
+        ]
+      }
+    },
+    {
+      "name": "alpha → omega: {kind:exact,t:5} for gm",
+      "op": "convert",
+      "from": "alpha",
+      "to": "omega",
+      "value": {
+        "kind": "exact",
+        "t": 5
+      },
+      "audience": "gm",
+      "expect": {
+        "status": "value",
+        "value": {
+          "lo": 131,
+          "hi": 133,
+          "core": 131
+        },
+        "approximate": false,
+        "via": [
+          "alpha",
+          "beta",
+          "eps",
+          "zeta",
+          "omega"
+        ]
+      }
+    },
+    {
+      "name": "alpha → omega: {kind:exact,t:5} for players",
+      "op": "convert",
+      "from": "alpha",
+      "to": "omega",
+      "value": {
+        "kind": "exact",
+        "t": 5
+      },
+      "audience": "players",
+      "expect": {
+        "status": "unknown",
+        "why": "missing"
+      }
+    },
+    {
+      "name": "ygg → alpha: {kind:exact,t:975}",
+      "op": "convert",
+      "from": "ygg",
+      "to": "alpha",
+      "value": {
+        "kind": "exact",
+        "t": 975
+      },
+      "expect": {
+        "status": "unknown",
+        "why": "missing"
+      }
+    },
+    {
       "name": "earth → rate_only: duration 10 at {kind:exact,t:2000}",
       "op": "duration",
       "from": "earth",
@@ -717,6 +1163,89 @@
             "value": 3,
             "approximate": false
           }
+        ]
+      }
+    },
+    {
+      "name": "child → ygg: duration 10 at {kind:exact,t:0}",
+      "op": "duration",
+      "from": "child",
+      "to": "ygg",
+      "duration": 10,
+      "at": {
+        "kind": "exact",
+        "t": 0
+      },
+      "expect": {
+        "status": "value",
+        "value": 5,
+        "approximate": false,
+        "via": [
+          "child",
+          "earth",
+          "ygg"
+        ]
+      }
+    },
+    {
+      "name": "alpha → eps: duration 3 at {kind:exact,t:5}",
+      "op": "duration",
+      "from": "alpha",
+      "to": "eps",
+      "duration": 3,
+      "at": {
+        "kind": "exact",
+        "t": 5
+      },
+      "expect": {
+        "status": "value",
+        "value": 6,
+        "approximate": false,
+        "via": [
+          "alpha",
+          "beta",
+          "eps"
+        ]
+      }
+    },
+    {
+      "name": "mirror → rate_only: duration 10 at {kind:exact,t:2000}",
+      "op": "duration",
+      "from": "mirror",
+      "to": "rate_only",
+      "duration": 10,
+      "at": {
+        "kind": "exact",
+        "t": 2000
+      },
+      "expect": {
+        "status": "value",
+        "value": 5,
+        "approximate": false,
+        "via": [
+          "mirror",
+          "earth",
+          "rate_only"
+        ]
+      }
+    },
+    {
+      "name": "ygg → dream: duration 1 at {kind:exact,t:975}",
+      "op": "duration",
+      "from": "ygg",
+      "to": "dream",
+      "duration": 1,
+      "at": {
+        "kind": "exact",
+        "t": 975
+      },
+      "expect": {
+        "status": "unknown",
+        "why": "missing",
+        "via": [
+          "ygg",
+          "earth",
+          "dream"
         ]
       }
     }

@@ -76,13 +76,7 @@ impl Note {
             .flatten()
             .filter_map(Value::as_str)
             .collect();
-        if tags.contains(&"audience/players") {
-            Audience::Players
-        } else if tags.contains(&"audience/gm") {
-            Audience::Gm
-        } else {
-            Audience::Private
-        }
+        Audience::of_tags(&tags)
     }
 
     pub(crate) fn is_prep(&self) -> bool {
@@ -131,6 +125,17 @@ pub enum Audience {
 }
 
 impl Audience {
+    /// A note's audience from its tags: untagged notes are private.
+    pub(crate) fn of_tags(tags: &[&str]) -> Self {
+        if tags.contains(&"audience/players") {
+            Self::Players
+        } else if tags.contains(&"audience/gm") {
+            Self::Gm
+        } else {
+            Self::Private
+        }
+    }
+
     pub(crate) fn sees(self, note: Audience) -> bool {
         match self {
             Self::Players => note == Self::Players,

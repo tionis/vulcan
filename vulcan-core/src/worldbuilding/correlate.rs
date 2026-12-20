@@ -2,13 +2,14 @@
 //! durations through affine, anchor and unknown pieces.
 
 use super::js;
+use super::overlay::Audience;
 use super::time::{
     holds_bounds, Bounds, Calendar, Comparison, Entity, Era, Resolution, TimeContext, TimeValue,
     Timeline,
 };
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize, Serializer};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The side of a correlation a piece's window is written on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
@@ -40,7 +41,10 @@ pub enum Interpolate {
 /// One piece of a correlation (spec 5.9).
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct Piece {
-    pub key: String,
+    /// The piece's key; the shorthand piece of a `derived_from` timeline
+    /// has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
     #[serde(default)]
     pub on: Side,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -82,6 +86,16 @@ pub struct Correlation {
     /// to every anchor piece.
     #[serde(default)]
     pub anchors: Vec<Anchor>,
+    /// The correlation note's tags: its audience (spec 5.9, C50).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+}
+
+impl Correlation {
+    fn audience(&self) -> Audience {
+        let tags: Vec<&str> = self.tags.iter().map(String::as_str).collect();
+        Audience::of_tags(&tags)
+    }
 }
 
 /// Converted bounds.
@@ -95,25 +109,115 @@ pub struct Converted {
     pub core: Option<f64>,
 }
 
-/// An answer of spec 7.2: a value, several readings, or unknown.
+/// An answer of spec 7.2: a value, several readings, or unknown. `via` is
+/// the chain of timelines a conversion went through (A.5.1).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Answer<T> {
-    Value { value: T, approximate: bool },
-    Possibly { readings: Vec<Reading<T>> },
-    Unknown { why: String },
+    Value {
+        value: T,
+        approximate: bool,
+        via: Option<Vec<String>>,
+    },
+    Possibly {
+        readings: Vec<Reading<T>>,
+    },
+    Unknown {
+        why: String,
+        via: Option<Vec<String>>,
+    },
 }
 
-/// One reading of a `possibly` answer: the piece it came from and its own
-/// answer.
+/// One reading of a `possibly` answer: the pieces it came from (keys
+/// joined by `>` along a chain), its chain and its own answer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Reading<T> {
-    pub piece: String,
+    pub piece: Option<String>,
+    pub via: Option<Vec<String>>,
     pub answer: Answer<T>,
 }
 
 impl<T> Answer<T> {
     fn unknown(why: impl Into<String>) -> Self {
-        Self::Unknown { why: why.into() }
+        Self::Unknown {
+            why: why.into(),
+            via: None,
+        }
+    }
+
+    fn value(value: T, approximate: bool) -> Self {
+        Self::Value {
+            value,
+            approximate,
+            via: None,
+        }
+    }
+
+    fn with_via(self, chain: &[String]) -> Self {
+        match self {
+            Self::Value {
+                value, approximate, ..
+            } => Self::Value {
+                value,
+                approximate,
+                via: Some(chain.to_vec()),
+            },
+            Self::Unknown { why, .. } => Self::Unknown {
+                why,
+                via: Some(chain.to_vec()),
+            },
+            possibly @ Self::Possibly { .. } => possibly,
+        }
+    }
+
+    /// The readings of an answer: a value or unknown is one reading
+    /// without a piece.
+    fn readings(self) -> Vec<(Option<String>, Answer<T>)> {
+        match self {
+            Self::Possibly { readings } => readings
+                .into_iter()
+                .map(|reading| (reading.piece, reading.answer))
+                .collect(),
+            other => vec![(None, other)],
+        }
+    }
+}
+
+/// A duration along a chain: its joined piece keys, the answer so far and
+/// `at` on the current timeline (or why it is unknown).
+type DurationReading = (Option<String>, Answer<Duration>, Result<Bounds, String>);
+
+/// Piece keys along a chain: `p>q`, null keys left out.
+fn join_piece(first: Option<String>, next: Option<String>) -> Option<String> {
+    match (first, next) {
+        (Some(first), Some(next)) => Some(format!("{first}>{next}")),
+        (first, None) => first,
+        (None, next) => next,
+    }
+}
+
+/// The answer of a chained conversion (A.5.1 step 3).
+fn combine<T: PartialEq>(
+    chains: &[Vec<String>],
+    all: Vec<(Option<String>, Answer<T>, Vec<String>)>,
+) -> Answer<T> {
+    if all.len() == 1 {
+        let (_, answer, via) = all.into_iter().next().expect("one reading");
+        return answer.with_via(&via);
+    }
+    let identical = all.windows(2).all(|pair| pair[0].1 == pair[1].1);
+    if chains.len() > 1 && identical && all.len() == chains.len() {
+        let (_, answer, _) = all.into_iter().next().expect("readings");
+        return answer.with_via(&chains[0]);
+    }
+    Answer::Possibly {
+        readings: all
+            .into_iter()
+            .map(|(piece, answer, via)| Reading {
+                piece,
+                via: Some(via),
+                answer,
+            })
+            .collect(),
     }
 }
 
@@ -132,18 +236,28 @@ fn serialize_answer_entries<T: Serialize, M: SerializeMap>(
     map: &mut M,
 ) -> Result<(), M::Error> {
     match answer {
-        Answer::Value { value, approximate } => {
+        Answer::Value {
+            value,
+            approximate,
+            via,
+        } => {
             map.serialize_entry("status", "value")?;
             map.serialize_entry("value", value)?;
             map.serialize_entry("approximate", approximate)?;
+            if let Some(via) = via {
+                map.serialize_entry("via", via)?;
+            }
         }
         Answer::Possibly { readings } => {
             map.serialize_entry("status", "possibly")?;
             map.serialize_entry("readings", readings)?;
         }
-        Answer::Unknown { why } => {
+        Answer::Unknown { why, via } => {
             map.serialize_entry("status", "unknown")?;
             map.serialize_entry("why", why)?;
+            if let Some(via) = via {
+                map.serialize_entry("via", via)?;
+            }
         }
     }
     Ok(())
@@ -161,6 +275,9 @@ impl<T: Serialize> Serialize for Reading<T> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(None)?;
         map.serialize_entry("piece", &self.piece)?;
+        if let Some(via) = &self.via {
+            map.serialize_entry("via", via)?;
+        }
         serialize_answer_entries(&self.answer, &mut map)?;
         map.end()
     }
@@ -176,6 +293,9 @@ pub struct TimeWorld<'a> {
     pub correlations: &'a [Correlation],
     /// Notes relative values may name.
     pub entities: &'a BTreeMap<String, Entity>,
+    /// The caller's audience: only the correlations it may read count;
+    /// `None` counts every correlation (C50).
+    pub audience: Option<Audience>,
 }
 
 static NO_ERAS: BTreeMap<String, Era> = BTreeMap::new();
@@ -201,7 +321,7 @@ impl<'a> TimeWorld<'a> {
         })
     }
 
-    /// `convert(v, X, Y)` (A.5).
+    /// `convert(v, X, Y)` (A.5, A.5.1).
     #[must_use]
     pub fn convert(&self, value: &TimeValue, from: &str, to: &str) -> Answer<Converted> {
         let Some(context) = self.context(from) else {
@@ -211,25 +331,63 @@ impl<'a> TimeWorld<'a> {
             Resolution::Bounds(bounds) => bounds,
             Resolution::Unknown(why) | Resolution::Unsupported(why) => return Answer::unknown(why),
         };
+        self.convert_bounds(&bounds, from, to)
+    }
+
+    /// `convert` on resolved bounds on X.
+    #[must_use]
+    pub fn convert_bounds(&self, bounds: &Bounds, from: &str, to: &str) -> Answer<Converted> {
+        if from == to || self.correlation(from, to).is_some() {
+            return self.step(bounds, from, to);
+        }
+        let chains = self.chains(from, to);
+        if chains.is_empty() {
+            return Answer::unknown("missing");
+        }
+        let mut all = Vec::new();
+        for chain in &chains {
+            let mut current = vec![(None, converted(bounds))];
+            for pair in chain.windows(2) {
+                let mut next = Vec::new();
+                for (piece, answer) in current {
+                    let Answer::Value {
+                        value, approximate, ..
+                    } = answer
+                    else {
+                        next.push((piece, answer));
+                        continue;
+                    };
+                    let bounds = bounds_of(&value, approximate);
+                    for (step_piece, step) in self.step(&bounds, &pair[0], &pair[1]).readings() {
+                        next.push((join_piece(piece.clone(), step_piece), step));
+                    }
+                }
+                current = next;
+            }
+            all.extend(
+                current
+                    .into_iter()
+                    .map(|(piece, answer)| (piece, answer, chain.clone())),
+            );
+        }
+        combine(&chains, all)
+    }
+
+    /// One direct step: X = Y, or the correlation between them (A.5
+    /// steps 1, 3–5).
+    fn step(&self, bounds: &Bounds, from: &str, to: &str) -> Answer<Converted> {
         if from == to {
-            return Answer::Value {
-                value: Converted {
-                    lo: bounds.lo,
-                    hi: bounds.hi,
-                    core: bounds.core,
-                },
-                approximate: bounds.approximate,
-            };
+            return converted(bounds);
         }
         let Some(directed) = self.correlation(from, to) else {
             return Answer::unknown("missing");
         };
-        self.answer(&directed, &bounds, from, to, |piece| {
-            convert_through(piece, &directed, &bounds)
+        self.answer(&directed, bounds, from, to, |piece| {
+            convert_through(piece, &directed, bounds)
         })
     }
 
-    /// `duration(d, at, X, Y)` (A.5).
+    /// `duration(d, at, X, Y)` (A.5, A.5.1).
     #[must_use]
     pub fn duration(
         &self,
@@ -245,31 +403,154 @@ impl<'a> TimeWorld<'a> {
             Resolution::Bounds(bounds) => bounds,
             Resolution::Unknown(why) | Resolution::Unsupported(why) => return Answer::unknown(why),
         };
+        if from == to || self.correlation(from, to).is_some() {
+            return self.duration_step(duration, &bounds, from, to);
+        }
+        let chains = self.chains(from, to);
+        if chains.is_empty() {
+            return Answer::unknown("missing");
+        }
+        let mut all = Vec::new();
+        for chain in &chains {
+            // Each step selects its pieces by `at` converted along the
+            // same chain (C49).
+            let mut current: Vec<DurationReading> =
+                vec![(None, Answer::value(Duration(duration), false), Ok(bounds))];
+            for (index, pair) in chain.windows(2).enumerate() {
+                let last = index + 2 == chain.len();
+                let mut next = Vec::new();
+                for (piece, answer, at) in current {
+                    let (Answer::Value { value, .. }, Ok(at)) = (&answer, &at) else {
+                        next.push((piece, answer, at));
+                        continue;
+                    };
+                    let durations = self
+                        .duration_step(value.0, at, &pair[0], &pair[1])
+                        .readings();
+                    let moments = self.step(at, &pair[0], &pair[1]).readings();
+                    for (step_piece, step) in durations {
+                        let moment = moments
+                            .iter()
+                            .find(|(other, _)| *other == step_piece)
+                            .or(moments.first())
+                            .map(|(_, moment)| moment);
+                        let at = match moment {
+                            Some(Answer::Value {
+                                value, approximate, ..
+                            }) => Ok(bounds_of(value, *approximate)),
+                            Some(Answer::Unknown { why, .. }) => Err(why.clone()),
+                            _ => Err("missing".to_string()),
+                        };
+                        let step = match &at {
+                            Err(why) if !last => Answer::unknown(why.clone()),
+                            _ => step,
+                        };
+                        next.push((join_piece(piece.clone(), step_piece), step, at));
+                    }
+                }
+                current = next;
+            }
+            all.extend(
+                current
+                    .into_iter()
+                    .map(|(piece, answer, _)| (piece, answer, chain.clone())),
+            );
+        }
+        combine(&chains, all)
+    }
+
+    /// A duration through one direct step, its pieces selected by `at`.
+    fn duration_step(&self, duration: f64, at: &Bounds, from: &str, to: &str) -> Answer<Duration> {
         if from == to {
-            return Answer::Value {
-                value: Duration(duration),
-                approximate: false,
-            };
+            return Answer::value(Duration(duration), false);
         }
         let Some(directed) = self.correlation(from, to) else {
             return Answer::unknown("missing");
         };
         let forward = directed.forward;
-        self.answer(&directed, &bounds, from, to, |piece| match piece.mapping {
+        self.answer(&directed, at, from, to, |piece| match piece.mapping {
             Mapping::Affine => match piece.rate {
-                Some(rate) => Answer::Value {
-                    value: Duration(if forward {
+                Some(rate) => Answer::value(
+                    Duration(if forward {
                         rate.abs() * duration
                     } else {
                         duration / rate.abs()
                     }),
-                    approximate: false,
-                },
+                    false,
+                ),
                 None => Answer::unknown(piece.rate_why.as_deref().unwrap_or("missing")),
             },
             Mapping::Anchors => Answer::unknown("missing"),
             Mapping::Unknown => Answer::unknown(piece.why.as_deref().unwrap_or("missing")),
         })
+    }
+
+    /// The correlations the caller may use, in list order, then the
+    /// shorthand correlations of `derived_from` timelines (C50).
+    fn usable(&self) -> Vec<std::borrow::Cow<'a, Correlation>> {
+        let mut list: Vec<std::borrow::Cow<'a, Correlation>> = self
+            .correlations
+            .iter()
+            .filter(|correlation| {
+                self.audience
+                    .is_none_or(|audience| audience.sees(correlation.audience()))
+            })
+            .map(std::borrow::Cow::Borrowed)
+            .collect();
+        for (code, timeline) in self.timelines {
+            if let Some(parent) = &timeline.derived_from {
+                list.push(std::borrow::Cow::Owned(derived(parent, code, timeline)));
+            }
+        }
+        list
+    }
+
+    /// All shortest chains of correlated timelines from X to Y (A.5.1).
+    fn chains(&self, from: &str, to: &str) -> Vec<Vec<String>> {
+        let usable = self.usable();
+        let neighbours = |node: &str| {
+            let mut out: Vec<String> = Vec::new();
+            for correlation in &usable {
+                let other = if correlation.a == node {
+                    &correlation.b
+                } else if correlation.b == node {
+                    &correlation.a
+                } else {
+                    continue;
+                };
+                if !out.contains(other) {
+                    out.push(other.clone());
+                }
+            }
+            out
+        };
+        let mut frontier = vec![vec![from.to_string()]];
+        let mut seen: BTreeSet<String> = BTreeSet::from([from.to_string()]);
+        while !frontier.is_empty() {
+            let done: Vec<Vec<String>> = frontier
+                .iter()
+                .filter(|chain| chain.last().is_some_and(|last| last == to))
+                .cloned()
+                .collect();
+            if !done.is_empty() {
+                return done;
+            }
+            let mut level = Vec::new();
+            let mut reached = BTreeSet::new();
+            for chain in &frontier {
+                for next in neighbours(chain.last().expect("non-empty chain")) {
+                    if !seen.contains(&next) {
+                        let mut longer = chain.clone();
+                        longer.push(next.clone());
+                        level.push(longer);
+                        reached.insert(next);
+                    }
+                }
+            }
+            seen.extend(reached);
+            frontier = level;
+        }
+        Vec::new()
     }
 
     /// Selects pieces (A.5 step 4) and assembles the answer (step 5).
@@ -311,6 +592,7 @@ impl<'a> TimeWorld<'a> {
                     .iter()
                     .map(|(piece, _)| Reading {
                         piece: piece.key.clone(),
+                        via: None,
                         answer: convert(piece),
                     })
                     .collect(),
@@ -318,53 +600,23 @@ impl<'a> TimeWorld<'a> {
         }
     }
 
-    /// The correlation between X and Y in either direction, else the one a
-    /// `derived_from` timeline contributes.
+    /// The usable correlation between X and Y in either direction (a
+    /// `derived_from` timeline's included).
     fn correlation(&self, from: &str, to: &str) -> Option<Directed<'a>> {
-        for correlation in self.correlations {
+        self.usable().into_iter().find_map(|correlation| {
             if correlation.a == from && correlation.b == to {
-                return Some(Directed {
-                    correlation: std::borrow::Cow::Borrowed(correlation),
+                Some(Directed {
+                    correlation,
                     forward: true,
-                });
-            }
-            if correlation.a == to && correlation.b == from {
-                return Some(Directed {
-                    correlation: std::borrow::Cow::Borrowed(correlation),
+                })
+            } else if correlation.a == to && correlation.b == from {
+                Some(Directed {
+                    correlation,
                     forward: false,
-                });
+                })
+            } else {
+                None
             }
-        }
-        let derived = |parent: &str, child: &str| {
-            let timeline = self.timelines.get(child)?;
-            (timeline.derived_from.as_deref() == Some(parent)).then(|| Correlation {
-                a: parent.to_string(),
-                b: child.to_string(),
-                pieces: vec![Piece {
-                    key: "derived_from".to_string(),
-                    on: Side::A,
-                    from: None,
-                    to: None,
-                    mapping: Mapping::Affine,
-                    rate: Some(timeline.rate.unwrap_or(1.0)),
-                    offset: Some(timeline.offset.unwrap_or(0.0)),
-                    rate_why: None,
-                    offset_why: None,
-                    why: None,
-                    interpolate: Interpolate::Monotonic,
-                }],
-                anchors: Vec::new(),
-            })
-        };
-        if let Some(correlation) = derived(from, to) {
-            return Some(Directed {
-                correlation: std::borrow::Cow::Owned(correlation),
-                forward: true,
-            });
-        }
-        derived(to, from).map(|correlation| Directed {
-            correlation: std::borrow::Cow::Owned(correlation),
-            forward: false,
         })
     }
 
@@ -395,6 +647,53 @@ impl<'a> TimeWorld<'a> {
             }
         };
         Some((map(start), map(end)))
+    }
+}
+
+/// The shorthand correlation of a `derived_from` timeline: one affine
+/// piece without a key or window.
+fn derived(parent: &str, child: &str, timeline: &Timeline) -> Correlation {
+    Correlation {
+        a: parent.to_string(),
+        b: child.to_string(),
+        pieces: vec![Piece {
+            key: None,
+            on: Side::A,
+            from: None,
+            to: None,
+            mapping: Mapping::Affine,
+            rate: Some(timeline.rate.unwrap_or(1.0)),
+            offset: Some(timeline.offset.unwrap_or(0.0)),
+            rate_why: None,
+            offset_why: None,
+            why: None,
+            interpolate: Interpolate::Monotonic,
+        }],
+        anchors: Vec::new(),
+        tags: Vec::new(),
+    }
+}
+
+/// Bounds as a value answer.
+fn converted(bounds: &Bounds) -> Answer<Converted> {
+    Answer::value(
+        Converted {
+            lo: bounds.lo,
+            hi: bounds.hi,
+            core: bounds.core,
+        },
+        bounds.approximate,
+    )
+}
+
+/// A converted value as bounds for the next step.
+fn bounds_of(value: &Converted, approximate: bool) -> Bounds {
+    Bounds {
+        lo: value.lo,
+        hi: value.hi,
+        core: value.core,
+        approximate,
+        open: false,
     }
 }
 
@@ -435,7 +734,7 @@ fn anchor_pairs(piece: &Piece, directed: &Directed<'_>) -> Vec<(f64, f64)> {
             anchor
                 .scope
                 .as_deref()
-                .is_none_or(|scope| scope == piece.key)
+                .is_none_or(|scope| Some(scope) == piece.key.as_deref())
         })
         .map(|anchor| {
             if directed.forward {
@@ -472,14 +771,14 @@ fn convert_through(piece: &Piece, directed: &Directed<'_>, bounds: &Bounds) -> A
             if rate < 0.0 {
                 std::mem::swap(&mut lo, &mut hi);
             }
-            Answer::Value {
-                value: Converted {
+            Answer::value(
+                Converted {
                     lo,
                     hi,
                     core: bounds.core.map(map),
                 },
-                approximate: bounds.approximate,
-            }
+                bounds.approximate,
+            )
         }
         Mapping::Anchors => {
             let pairs = anchor_pairs(piece, directed);
@@ -493,14 +792,14 @@ fn convert_through(piece: &Piece, directed: &Directed<'_>, bounds: &Bounds) -> A
                 .core
                 .and_then(|core| anchor_image(&pairs, piece.interpolate, core));
             let between = low.between || high.between || core.is_some_and(|core| core.between);
-            Answer::Value {
-                value: Converted {
+            Answer::value(
+                Converted {
                     lo: low.lo.min(high.lo),
                     hi: low.hi.max(high.hi),
                     core: core.map(|core| core.core),
                 },
-                approximate: bounds.approximate || between,
-            }
+                bounds.approximate || between,
+            )
         }
         Mapping::Unknown => Answer::unknown(piece.why.as_deref().unwrap_or("missing")),
     }

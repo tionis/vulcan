@@ -11,7 +11,7 @@ use std::path::Path;
 use vulcan_core::worldbuilding::correlate::{Correlation, TimeWorld};
 use vulcan_core::worldbuilding::distance::{Frame, FrameKind, Point};
 use vulcan_core::worldbuilding::explain::Query;
-use vulcan_core::worldbuilding::overlay::{Assembly, Note, OverlayRules, View};
+use vulcan_core::worldbuilding::overlay::{Assembly, Audience, Note, OverlayRules, View};
 use vulcan_core::worldbuilding::position::PositionContext;
 use vulcan_core::worldbuilding::space::{PathParams, SpaceContext, Unit};
 use vulcan_core::worldbuilding::time::{
@@ -248,15 +248,19 @@ fn correlate_vectors() {
     let file = load("correlate.json");
     let contexts = Contexts::new(&file);
     let correlations: Vec<Correlation> = field(&file, "correlations");
-    let world = TimeWorld {
-        timelines: &contexts.timelines,
-        calendars: &contexts.calendars,
-        eras: &contexts.eras,
-        correlations: &correlations,
-        entities: &contexts.entities,
-    };
     let mut failures = Vec::new();
     for case in cases(&file) {
+        // Cases with an audience use only the correlations it may read.
+        let world = TimeWorld {
+            timelines: &contexts.timelines,
+            calendars: &contexts.calendars,
+            eras: &contexts.eras,
+            correlations: &correlations,
+            entities: &contexts.entities,
+            audience: case
+                .get("audience")
+                .map(|audience| parse::<Audience>(audience, "audience")),
+        };
         let (from, to) = (
             case["from"].as_str().expect("from"),
             case["to"].as_str().expect("to"),
