@@ -26,8 +26,15 @@ pub(crate) fn print_bases_report(
     use_color: bool,
     export: Option<&ResolvedExport>,
 ) -> Result<(), CliError> {
-    let rows = bases_rows(report);
+    // JSON carries the full `wb` object; human output, `--fields` and CSV
+    // its flat columns (spec 11.2).
+    let rows = bases_rows(report, output != OutputFormat::Json);
     let visible_rows = paginated_items(&rows, list_controls);
+    let export_rows_all = bases_rows(
+        report,
+        export.is_some_and(|export| export.format == crate::SavedExportFormat::Csv),
+    );
+    let export_rows_visible = paginated_items(&export_rows_all, list_controls);
     let palette = AnsiPalette::new(use_color);
 
     match output {
@@ -66,11 +73,11 @@ pub(crate) fn print_bases_report(
                 }
             }
 
-            export_rows(visible_rows, list_controls.fields.as_deref(), export)?;
+            export_rows(export_rows_visible, list_controls.fields.as_deref(), export)?;
             Ok(())
         }
         OutputFormat::Json => {
-            export_rows(visible_rows, list_controls.fields.as_deref(), export)?;
+            export_rows(export_rows_visible, list_controls.fields.as_deref(), export)?;
             if list_controls.fields.is_some() {
                 print_json_lines(visible_rows.to_vec(), list_controls.fields.as_deref())
             } else {
@@ -152,13 +159,39 @@ pub(crate) fn print_bases_create_report(
     }
 }
 
-pub(crate) fn bases_rows(report: &BasesEvalReport) -> Vec<Value> {
+/// The flat worldbuilding columns of a row (spec 11.2): the `exists`
+/// status, the direct container's name and the converted span start.
+pub(crate) const WB_FLAT_COLUMNS: [&str; 3] = ["wb.exists", "wb.within", "wb.sort"];
+
+fn wb_flat(wb: &Value, column: &str) -> Value {
+    match column {
+        "wb.exists" => wb["exists"]["status"].clone(),
+        "wb.within" => wb["position"]["within_chain"]
+            .get(0)
+            .cloned()
+            .unwrap_or(Value::Null),
+        "wb.sort" if wb["sort"]["status"] == "value" => {
+            let value = &wb["sort"]["value"];
+            value
+                .get("core")
+                .filter(|core| !core.is_null())
+                .or_else(|| value.get("lo"))
+                .cloned()
+                .unwrap_or(Value::Null)
+        }
+        _ => Value::Null,
+    }
+}
+
+/// One flat record per row; `flat_wb` puts the worldbuilding answers in
+/// their flat columns instead of the full `wb` object.
+pub(crate) fn bases_rows(report: &BasesEvalReport, flat_wb: bool) -> Vec<Value> {
     report
         .views
         .iter()
         .flat_map(|view| {
-            view.rows.iter().map(|row| {
-                serde_json::json!({
+            view.rows.iter().map(move |row| {
+                let mut record = serde_json::json!({
                     "file": report.file,
                     "view_name": view.name,
                     "view_type": view.view_type,
@@ -175,7 +208,17 @@ pub(crate) fn bases_rows(report: &BasesEvalReport) -> Vec<Value> {
                     "properties": row.properties,
                     "formulas": row.formulas,
                     "cells": row.cells,
-                })
+                });
+                if let Some(wb) = &row.wb {
+                    if flat_wb {
+                        for column in WB_FLAT_COLUMNS {
+                            record[column] = wb_flat(wb, column);
+                        }
+                    } else {
+                        record["wb"] = wb.clone();
+                    }
+                }
+                record
             })
         })
         .collect()
@@ -291,6 +334,19 @@ fn render_bases_table_markdown(
     if columns.is_empty() {
         columns = view.columns.iter().collect();
     }
+    let wb_columns: Vec<vulcan_core::BasesColumn> = if view.rows.iter().any(|row| row.wb.is_some())
+    {
+        WB_FLAT_COLUMNS
+            .iter()
+            .map(|key| vulcan_core::BasesColumn {
+                key: (*key).to_string(),
+                display_name: (*key).to_string(),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    columns.extend(wb_columns.iter());
 
     let mut sections = Vec::new();
     if view.group_by.is_some() {
@@ -360,6 +416,9 @@ fn bases_cell_text(row: &vulcan_core::BasesRow, key: &str) -> String {
 }
 
 fn bases_value_for_key(row: &vulcan_core::BasesRow, key: &str) -> Option<Value> {
+    if WB_FLAT_COLUMNS.contains(&key) {
+        return row.wb.as_ref().map(|wb| wb_flat(wb, key));
+    }
     if let Some(value) = row.cells.get(key) {
         return Some(value.clone());
     }
@@ -415,12 +474,23 @@ pub(crate) fn handle_bases_command(
         BasesCommand::Eval {
             file,
             explain,
+            at,
+            timeline,
+            players,
             export,
         } => {
             let file = &vault_base_path(paths, file);
             let guard = crate::selected_permission_guard(cli, paths)?;
-            let report = vulcan_app::browse::evaluate_base_file_with_guard_and_plan(
-                paths, file, &guard, *explain,
+            let report = vulcan_app::worldbuilding::evaluate_base_file_with_wb(
+                paths,
+                file,
+                &guard,
+                *explain,
+                &vulcan_app::worldbuilding::WbBasesOptions {
+                    at: at.clone(),
+                    timeline: timeline.clone(),
+                    players: *players,
+                },
             )
             .map_err(CliError::operation)?;
             let export = crate::resolve_cli_export(export)?;

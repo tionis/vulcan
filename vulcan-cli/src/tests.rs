@@ -5674,6 +5674,9 @@ fn parses_links_and_backlinks_commands() {
             command: BasesCommand::Eval {
                 file: "release.base".to_string(),
                 explain: false,
+                at: None,
+                timeline: None,
+                players: false,
                 export: ExportArgs::default(),
             },
         }

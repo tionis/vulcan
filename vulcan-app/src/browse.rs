@@ -210,6 +210,81 @@ pub fn evaluate_base_file_in(
     report.map_err(AppError::operation)
 }
 
+/// [`evaluate_base_file_with_guard_and_plan`] in the players' view of a
+/// worldbuilding collection (spec 11.2): only the notes in `players` (those
+/// tagged `audience/players`) are read, so a note players may not see never
+/// becomes a row, nor counts in a chart, calendar or canvas.
+pub(crate) fn evaluate_base_file_for_players(
+    paths: &VaultPaths,
+    path: &str,
+    guard: &ProfilePermissionGuard,
+    explain: bool,
+    players: &BTreeSet<String>,
+) -> Result<BasesEvalReport, AppError> {
+    recheck_read_authority(paths, guard, "bases")?;
+    let policy = guard.snapshot_read_policy().map_err(AppError::operation)?;
+    recheck_read_authority(paths, &policy, "bases")?;
+    let narrowed = PlayersGuard {
+        inner: &policy,
+        players,
+    };
+    let report = {
+        let _read_guard = vulcan_core::ordinary_write::acquire_consistent_ordinary_read(paths)
+            .map_err(|error| AppError::operation_with_code(error.code, error.message))?;
+        vulcan_core::bases::evaluate_base_file_with_guard_and_plan(paths, path, &narrowed, explain)
+    };
+    recheck_read_authority(paths, &policy, "bases")?;
+    report.map_err(AppError::operation)
+}
+
+/// A guard that reads only the players' notes among Markdown files, and
+/// otherwise decides as `inner` does.
+struct PlayersGuard<'g> {
+    inner: &'g ProfilePermissionGuard,
+    players: &'g BTreeSet<String>,
+}
+
+impl vulcan_core::PermissionGuard for PlayersGuard<'_> {
+    fn profile_name(&self) -> &str {
+        self.inner.profile_name()
+    }
+
+    fn grant(&self) -> &vulcan_core::permissions::PermissionGrant {
+        self.inner.grant()
+    }
+
+    fn has_policy_hook(&self) -> bool {
+        true
+    }
+
+    fn check_policy_decision(
+        &self,
+        action: &'static str,
+        resource: Option<&str>,
+    ) -> Result<(), vulcan_core::PermissionError> {
+        if let Some(path) = resource.filter(|path| {
+            action == "read"
+                && std::path::Path::new(path)
+                    .extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
+        }) {
+            if !self.players.contains(path) {
+                return Err(vulcan_core::PermissionError::PolicyHookDenied {
+                    profile: self.inner.profile_name().to_string(),
+                    action,
+                    resource: Some(path.to_string()),
+                    reason: "not a players' note (audience/players)".to_string(),
+                });
+            }
+        }
+        self.inner.check_policy_decision(action, resource)
+    }
+
+    fn path_tags(&self, path: &str) -> Option<Vec<String>> {
+        self.inner.path_tags(path)
+    }
+}
+
 /// Reject a guard whose profile selection or policy snapshot is no longer
 /// current. `subject` names the read surface in the error message.
 pub(crate) fn recheck_read_authority(

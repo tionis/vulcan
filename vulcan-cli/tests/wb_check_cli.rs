@@ -217,3 +217,163 @@ fn a_profile_that_hides_gm_notes_gets_the_players_view() {
     );
     assert_eq!(table["result"]["answer"]["value"], "active", "{table}");
 }
+
+const PEOPLE_BASE: &str = "filters:\n  and:\n    - file.inFolder(\"pilot\")\nviews:\n  - type: table\n    name: Personen\n    filters:\n      and:\n        - 'type == \"npc\"'\n    order:\n      - file.name\n      - status\n";
+
+/// The pilot with a base over its people, one GM-only person and an index.
+fn people_vault() -> tempfile::TempDir {
+    let dir = vault();
+    fs::write(dir.path().join("Leute.base"), PEOPLE_BASE).unwrap();
+    fs::write(
+        dir.path().join("pilot/Verborgen.md"),
+        "---\ntype: npc\nschema: 1\ncanon: table\nuniverse: Chronicles\ntags:\n  - audience/gm\nworld: \"[[Yggdrasil]]\"\nstatus: active\n---\n",
+    )
+    .unwrap();
+    let (code, out) = vulcan(dir.path(), &["init"]);
+    assert_eq!(code, Some(0), "{out}");
+    dir
+}
+
+fn eval_json(root: &Path, args: &[&str]) -> Value {
+    let mut all = vec!["--output", "json", "bases", "eval", "Leute.base"];
+    all.extend(args);
+    let (code, out) = vulcan(root, &all);
+    assert_eq!(code, Some(0), "{out}");
+    serde_json::from_str(out.lines().find(|line| line.starts_with('{')).unwrap()).unwrap()
+}
+
+fn row<'r>(report: &'r Value, path: &str) -> Option<&'r Value> {
+    report["views"][0]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["document_path"] == path)
+}
+
+#[test]
+fn bases_eval_adds_the_worldbuilding_answers() {
+    let dir = people_vault();
+    let timeline = ["--timeline", "Yggdrasil – Zeitlinie"];
+    let report = eval_json(dir.path(), &timeline);
+    assert_eq!(
+        report["wb"]["timeline"], "Yggdrasil – Zeitlinie",
+        "{report}"
+    );
+    assert_eq!(
+        report["wb"]["at"],
+        serde_json::json!({"kind": "approx", "t": 1000})
+    );
+    assert_eq!(report["wb"]["view"]["audience"], "gm");
+    let baalthasar = &row(&report, "pilot/Baalthasar.md").unwrap()["wb"];
+    assert_eq!(baalthasar["exists"]["status"], "yes", "{baalthasar}");
+    assert_eq!(baalthasar["sort"]["value"]["core"], 280);
+    assert_eq!(baalthasar["values"]["status"]["value"], "active");
+    assert!(
+        row(&report, "pilot/Verborgen.md").is_some(),
+        "the GM sees it"
+    );
+
+    // The players' view leaves out what players may not see.
+    let players = eval_json(
+        dir.path(),
+        &["--timeline", "Yggdrasil – Zeitlinie", "--players"],
+    );
+    assert_eq!(players["wb"]["view"]["audience"], "players");
+    assert!(row(&players, "pilot/Verborgen.md").is_none(), "{players}");
+    assert!(row(&players, "pilot/Baalthasar.md").is_some());
+
+    // Human output adds the flat columns.
+    let (code, out) = vulcan(
+        dir.path(),
+        &[
+            "bases",
+            "eval",
+            "Leute.base",
+            "--timeline",
+            "Yggdrasil – Zeitlinie",
+            "--at",
+            "700",
+        ],
+    );
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("| wb.exists | wb.within | wb.sort |"), "{out}");
+    assert!(
+        out.contains("| Thaulmar | active | yes | Laselion | 600 |"),
+        "{out}"
+    );
+
+    // CSV carries the flat columns, JSONL the full object.
+    let csv = dir.path().join("out.csv");
+    let jsonl = dir.path().join("out.jsonl");
+    for (format, path) in [("csv", &csv), ("jsonl", &jsonl)] {
+        let (code, out) = vulcan(
+            dir.path(),
+            &[
+                "bases",
+                "eval",
+                "Leute.base",
+                "--timeline",
+                "Yggdrasil – Zeitlinie",
+                "--export",
+                format,
+                "--export-path",
+                path.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(code, Some(0), "{out}");
+    }
+    let csv = fs::read_to_string(csv).unwrap();
+    assert!(csv.lines().next().unwrap().contains("wb.exists"), "{csv}");
+    assert!(!csv.lines().next().unwrap().contains(",wb,"), "{csv}");
+    let first: Value =
+        serde_json::from_str(fs::read_to_string(jsonl).unwrap().lines().next().unwrap()).unwrap();
+    assert!(first["wb"]["exists"].is_object(), "{first}");
+
+    // Without options a missing present is a warning, not a failure.
+    let (code, out) = vulcan(dir.path(), &["bases", "eval", "Leute.base"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("worldbuilding answers left out"), "{out}");
+    assert!(!out.contains("wb.exists"), "{out}");
+    // With one, it refuses.
+    let (code, out) = vulcan(dir.path(), &["bases", "eval", "Leute.base", "--players"]);
+    assert_ne!(code, Some(0));
+    assert!(out.contains("has no `present`"), "{out}");
+}
+
+#[test]
+fn bases_eval_follows_the_profile_and_leaves_other_vaults_alone() {
+    let dir = people_vault();
+    fs::write(
+        dir.path().join(".vulcan/config.local.toml"),
+        "[permissions.profiles.table]\nread = { allow = [\"folder:**\"], deny = [\"tag:audience/gm\"] }\n",
+    )
+    .unwrap();
+    let report = eval_json(
+        dir.path(),
+        &[
+            "--permissions",
+            "table",
+            "--timeline",
+            "Yggdrasil – Zeitlinie",
+        ],
+    );
+    assert_eq!(report["wb"]["view"]["audience"], "players", "{report}");
+    assert!(row(&report, "pilot/Verborgen.md").is_none());
+
+    // A vault without the model: rows unchanged, options refused.
+    let plain = tempfile::tempdir().unwrap();
+    fs::write(plain.path().join("A.md"), "---\nstatus: active\n---\n").unwrap();
+    fs::write(
+        plain.path().join("Leute.base"),
+        "views:\n  - type: table\n    name: Alle\n    order:\n      - file.name\n",
+    )
+    .unwrap();
+    let (code, out) = vulcan(plain.path(), &["init"]);
+    assert_eq!(code, Some(0), "{out}");
+    let report = eval_json(plain.path(), &[]);
+    assert!(report.get("wb").is_none(), "{report}");
+    assert!(row(&report, "A.md").unwrap().get("wb").is_none());
+    let (code, out) = vulcan(plain.path(), &["bases", "eval", "Leute.base", "--at", "5"]);
+    assert_ne!(code, Some(0));
+    assert!(out.contains("need a worldbuilding collection"), "{out}");
+}

@@ -1,7 +1,7 @@
 ---
 name: mdbase-collections
 description: Inspect, query, and safely edit an mdbase typed-Markdown collection (a folder with mdbase.yaml), including saved views and effective schemas.
-version: 10
+version: 11
 tools:
   - help
   - wb_check
@@ -71,6 +71,15 @@ the collection keep their normal Vulcan behavior; use the other skills for them.
    or a time value object), optional `op`, `field`, `branch`, `canon_floor` and `audience`. Left
    out, `audience` is the GM's view when the profile can read every GM note, else the players';
    pass `audience: "players"` before writing anything players will read.
+9. For a table of worldbuilding entities at one time, run
+   `vulcan bases eval <file.base> --timeline <timeline note> [--at <time>] [--players] --output json`.
+   Each model-note row gets `wb`: `exists` (the full exists answer), `position` (the main track,
+   plus `within_chain`, outermost last, when it is a single value), `span` (resolved bounds and
+   their timeline), `sort` (the span start on the reference timeline, `null` when no correlation
+   connects them) and `values` (the temporal fields the view shows, after SL notes). `--at`
+   defaults to the timeline's `present`; `report.wb` says which timeline, time and view answered.
+   In the players' view only notes tagged `audience/players` become rows. Prefer it to Bases
+   formulas for positions at a time, `within` chains and order across timelines.
 
 ## Guardrails
 

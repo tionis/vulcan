@@ -112,6 +112,10 @@ pub struct BasesEvalReport {
     /// this device's replicas and when they were last refreshed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub non_reproducible: bool,
+    /// The reference timeline, time and view the rows' `wb` answers were
+    /// computed for (spec 11.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wb: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -202,6 +206,10 @@ pub struct BasesRow {
     pub formulas: BTreeMap<String, Value>,
     pub cells: BTreeMap<String, Value>,
     pub group_value: Option<Value>,
+    /// The worldbuilding answers for a model note (spec 11.2), added by
+    /// `vulcan bases eval` in a worldbuilding collection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wb: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -589,6 +597,7 @@ impl BasesEvaluator {
             non_reproducible: crate::pim::bases::is_pim_source_type(&normalize_source_type(
                 &source.source_type,
             )),
+            wb: None,
         })
     }
 
@@ -1541,6 +1550,7 @@ fn evaluate_base_view(
             formulas,
             cells,
             group_value,
+            wb: None,
         }
     };
     // Formulas evaluate for every row, since they report diagnostics. With a

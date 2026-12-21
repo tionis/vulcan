@@ -1455,6 +1455,21 @@ pub enum BasesCommand {
             help = "Report each view's note plan: candidates, decisions, hydration, timings"
         )]
         explain: bool,
+        #[arg(
+            long,
+            help = "Worldbuilding collections: the time the rows' `wb` answers are for, in the reference timeline's notation, a number or a time value as JSON (default: the timeline's present)"
+        )]
+        at: Option<String>,
+        #[arg(
+            long,
+            help = "Worldbuilding collections: the reference timeline, a timeline note or a model note on one (default: the base's this note, else the universe's default_timeline)"
+        )]
+        timeline: Option<String>,
+        #[arg(
+            long,
+            help = "Worldbuilding collections: the players' view; only notes tagged audience/players become rows (default when the permission profile cannot read every GM note)"
+        )]
+        players: bool,
         #[command(flatten)]
         export: ExportArgs,
     },

@@ -218,3 +218,172 @@ pub fn build_wb_explanation(
     )
     .map_err(|error| AppError::operation(error.to_string()))
 }
+
+/// What `vulcan bases eval` asks of the worldbuilding model (spec 11.2).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WbBasesOptions {
+    /// `--at`; `None` for the reference timeline's `present`.
+    pub at: Option<String>,
+    /// `--timeline`.
+    pub timeline: Option<String>,
+    /// `--players`.
+    pub players: bool,
+}
+
+impl WbBasesOptions {
+    fn asked(&self) -> bool {
+        self.at.is_some() || self.timeline.is_some() || self.players
+    }
+}
+
+/// `vulcan bases eval` with the worldbuilding answers (spec 11.2). Outside a
+/// worldbuilding collection it is the plain evaluation. Inside one, each
+/// row that is a model note gets its `wb` object, and in the players' view
+/// (asked for, or the profile cannot read every GM note) only notes tagged
+/// `audience/players` become rows. When the answers cannot be computed and
+/// none of the options was given, the rows stay plain and a warning says
+/// why.
+///
+/// # Errors
+///
+/// Fails as the plain evaluation does, when an option is given outside a
+/// worldbuilding collection, or when an option is given and the answers
+/// cannot be computed (no reference timeline, no `present`, an unreadable
+/// time).
+pub fn evaluate_base_file_with_wb(
+    paths: &VaultPaths,
+    file: &str,
+    guard: &vulcan_core::ProfilePermissionGuard,
+    explain: bool,
+    options: &WbBasesOptions,
+) -> Result<vulcan_core::BasesEvalReport, AppError> {
+    use vulcan_core::worldbuilding::check::{wb_rows, WbRowQuery, WbRowsRequest};
+    use vulcan_core::worldbuilding::overlay::Audience;
+
+    if !is_worldbuilding_vault(paths) {
+        if options.asked() {
+            return Err(AppError::operation(
+                "--at, --timeline and --players need a worldbuilding collection (an `mdbase.yaml` with `_worldbuilding/pack.yaml`)",
+            ));
+        }
+        return crate::browse::evaluate_base_file_with_guard_and_plan(paths, file, guard, explain);
+    }
+    let scope = wb_read_scope(paths, guard)?;
+    let audience = if options.players || scope.hides_gm_notes {
+        Audience::Players
+    } else {
+        Audience::Gm
+    };
+    let (collection, types, records, files) =
+        crate::mdbase::load_worldbuilding_inputs(paths, Some(&scope.filter))?;
+    let pack = WbPack::load(&collection.root)
+        .map_err(|error| AppError::operation(format!("not a worldbuilding collection: {error}")))?;
+    let mut report = if audience == Audience::Players {
+        let players = players_notes(&records);
+        crate::browse::evaluate_base_file_for_players(paths, file, guard, explain, &players)?
+    } else {
+        crate::browse::evaluate_base_file_with_guard_and_plan(paths, file, guard, explain)?
+    };
+
+    let shown: Vec<Vec<String>> = report
+        .views
+        .iter()
+        .map(|view| {
+            view.columns
+                .iter()
+                .map(|column| column.key.clone())
+                .collect()
+        })
+        .collect();
+    let queries: Vec<WbRowQuery<'_>> = report
+        .views
+        .iter()
+        .zip(&shown)
+        .flat_map(|(view, shown)| {
+            view.rows.iter().map(move |row| WbRowQuery {
+                path: &row.document_path,
+                shown,
+            })
+        })
+        .collect();
+    let answered = wb_rows(
+        &WbCheckInput {
+            types: &types,
+            records: &records,
+            pack: &pack,
+            root: &collection.root,
+            files: &files,
+        },
+        &WbRowsRequest {
+            at: options.at.clone(),
+            timeline: options.timeline.clone(),
+            this: Some(file.to_string()),
+            audience,
+        },
+        &queries,
+    );
+    let answered = match answered {
+        Ok(answered) => answered,
+        Err(error) if !options.asked() => {
+            report.diagnostics.push(vulcan_core::BasesDiagnostic {
+                severity: vulcan_core::BasesDiagnosticSeverity::Warning,
+                path: None,
+                message: format!("worldbuilding answers left out: {error}"),
+            });
+            return Ok(report);
+        }
+        Err(error) => return Err(AppError::operation(error.to_string())),
+    };
+    apply_wb_rows(&mut report, answered.rows);
+    report.wb = Some(serde_json::json!({
+        "timeline": answered.timeline,
+        "at": answered.at,
+        "view": answered.view,
+    }));
+    Ok(report)
+}
+
+/// The notes tagged `audience/players`: the only Markdown rows of the
+/// players' view.
+fn players_notes(records: &vulcan_core::mdbase::MdbaseRecordSet) -> BTreeSet<String> {
+    records
+        .records
+        .iter()
+        .filter(|record| {
+            record
+                .frontmatter
+                .get("tags")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|tags| {
+                    tags.iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .any(|tag| tag.trim_start_matches('#') == "audience/players")
+                })
+        })
+        .map(|record| record.path.clone())
+        .collect()
+}
+
+/// Puts each model row's `wb` object on it and drops the rows the view may
+/// not show; `outcomes` lists the rows of every view in order.
+fn apply_wb_rows(
+    report: &mut vulcan_core::BasesEvalReport,
+    outcomes: Vec<vulcan_core::worldbuilding::check::WbRow>,
+) {
+    use vulcan_core::worldbuilding::check::WbRow;
+    let mut outcomes = outcomes.into_iter();
+    for view in &mut report.views {
+        let rows = std::mem::take(&mut view.rows);
+        view.rows = rows
+            .into_iter()
+            .filter_map(|mut row| match outcomes.next() {
+                Some(WbRow::Drop) => None,
+                Some(WbRow::Model(wb)) => {
+                    row.wb = Some(wb);
+                    Some(row)
+                }
+                Some(WbRow::Keep) | None => Some(row),
+            })
+            .collect();
+    }
+}

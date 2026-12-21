@@ -562,3 +562,138 @@ fn explain_refuses_what_it_cannot_read() {
         WbExplainError::Time(_)
     ));
 }
+
+#[test]
+fn rows_answer_model_notes_on_the_reference_timeline() {
+    use vulcan_core::worldbuilding::check::{
+        wb_rows, WbRow, WbRowQuery, WbRowsError, WbRowsRequest,
+    };
+    let hidden = "---\ntype: npc\nschema: 1\ncanon: table\nuniverse: Chronicles\nworld: \"[[Yggdrasil]]\"\n---\n";
+    let vault = vault(&["pilot"], &[("x/Verborgen.md", hidden)]);
+    let status = vec!["note.status".to_string()];
+    let none: Vec<String> = Vec::new();
+    let query = |path| WbRowQuery {
+        path,
+        shown: &status,
+    };
+    let rows = [
+        query("pilot/Baalthasar.md"),
+        query("pilot/Jolrog der Befreier.md"),
+        WbRowQuery {
+            path: "pilot/Fall Askias.md",
+            shown: &none,
+        },
+        query("pilot/Baalthasar (Ideen).md"),
+        query("x/Verborgen.md"),
+        query("Leute.base"),
+    ];
+    let request = |at: Option<&str>, timeline: Option<&str>, audience| WbRowsRequest {
+        at: at.map(str::to_string),
+        timeline: timeline.map(str::to_string),
+        this: Some("Leute.base".to_string()),
+        audience,
+    };
+    let model = |row: &WbRow| match row {
+        WbRow::Model(wb) => wb.clone(),
+        other => panic!("not a model row: {other:?}"),
+    };
+
+    // The universe's default timeline has no present to default to.
+    assert_eq!(
+        wb_rows(&vault.input(), &request(None, None, Audience::Gm), &rows),
+        Err(WbRowsError::NoPresent("Erde – Zeitlinie".to_string()))
+    );
+    assert_eq!(
+        wb_rows(
+            &vault.input(),
+            &request(None, Some("Niemand"), Audience::Gm),
+            &rows
+        ),
+        Err(WbRowsError::UnknownTimeline("Niemand".to_string()))
+    );
+
+    // A model note stands for its timeline; `present` is the default time.
+    let gm = wb_rows(
+        &vault.input(),
+        &request(None, Some("Baalthasar"), Audience::Gm),
+        &rows,
+    )
+    .expect("answered");
+    assert_eq!(gm.timeline.as_deref(), Some("Yggdrasil – Zeitlinie"));
+    assert_eq!(
+        serde_json::to_value(&gm.at).unwrap(),
+        json!({"kind": "approx", "t": 1000})
+    );
+    let baalthasar = model(&gm.rows[0]);
+    assert_eq!(baalthasar["exists"], json!({"status": "yes"}));
+    assert_eq!(baalthasar["sort"]["value"]["core"], 280, "{baalthasar}");
+    assert_eq!(baalthasar["span"]["timeline"], "Yggdrasil – Zeitlinie");
+    assert_eq!(baalthasar["span"]["from"]["core"], 280);
+    assert_eq!(baalthasar["values"]["status"]["value"], "active");
+    let jolrog = model(&gm.rows[1]);
+    assert_eq!(jolrog["exists"]["status"], "possibly");
+    assert_eq!(
+        jolrog["position"]["within_chain"],
+        json!(["Midgard", "Yggdrasil"])
+    );
+    assert_eq!(jolrog["sort"], json!(null), "no span start");
+    // The whole chain, outermost last; no shown temporal field, no values.
+    let fall = model(&gm.rows[2]);
+    assert_eq!(
+        fall["position"]["within_chain"],
+        json!(["Askia", "Das verlorene Land", "Midgard", "Yggdrasil"])
+    );
+    assert_eq!(fall["values"], json!({}));
+    // SL notes and other files keep their rows unchanged.
+    assert_eq!(gm.rows[3], WbRow::Keep);
+    assert_eq!(gm.rows[5], WbRow::Keep);
+    assert!(matches!(gm.rows[4], WbRow::Model(_)));
+
+    // `--at` in the reference timeline's notation.
+    let at = wb_rows(
+        &vault.input(),
+        &request(Some("700"), Some("Yggdrasil – Zeitlinie"), Audience::Gm),
+        &rows,
+    )
+    .expect("answered");
+    assert_eq!(
+        serde_json::to_value(&at.at).unwrap(),
+        json!({"kind": "exact", "t": 700})
+    );
+}
+
+#[test]
+fn rows_in_the_players_view_drop_what_players_may_not_see() {
+    use vulcan_core::worldbuilding::check::{wb_rows, WbRow, WbRowQuery, WbRowsRequest};
+    let hidden = "---\ntype: npc\nschema: 1\ncanon: table\nuniverse: Chronicles\n---\n";
+    let vault = vault(&["pilot"], &[("x/Verborgen.md", hidden)]);
+    let status = vec!["note.status".to_string()];
+    let rows: Vec<WbRowQuery<'_>> = [
+        "pilot/Baalthasar.md",
+        "pilot/Baalthasar (Ideen).md",
+        "x/Verborgen.md",
+        "Leute.base",
+    ]
+    .into_iter()
+    .map(|path| WbRowQuery {
+        path,
+        shown: &status,
+    })
+    .collect();
+    let players = wb_rows(
+        &vault.input(),
+        &WbRowsRequest {
+            at: Some("700".to_string()),
+            timeline: Some("Yggdrasil – Zeitlinie".to_string()),
+            this: None,
+            audience: Audience::Players,
+        },
+        &rows,
+    )
+    .expect("answered");
+    assert!(matches!(players.rows[0], WbRow::Model(_)));
+    assert_eq!(players.rows[1], WbRow::Drop);
+    assert_eq!(players.rows[2], WbRow::Drop);
+    // Files other than notes keep their rows.
+    assert_eq!(players.rows[3], WbRow::Keep);
+}

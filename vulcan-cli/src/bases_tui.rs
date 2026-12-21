@@ -1260,6 +1260,7 @@ mod tests {
         assert!(screen.contains("Rows"), "{screen}");
     }
 
+    #[allow(clippy::too_many_lines)] // One fixture literal.
     fn sample_state() -> BasesTuiState {
         let temp_dir = TempDir::new().expect("temp dir should be created");
         let vault_root = temp_dir.path().join("vault");
@@ -1272,6 +1273,7 @@ mod tests {
             .expect("c note should write");
         let report = BasesEvalReport {
             non_reproducible: false,
+            wb: None,
             file: "Indexes/Gear.base".to_string(),
             views: vec![
                 BasesEvaluatedView {
@@ -1308,6 +1310,7 @@ mod tests {
                                 ("rating".to_string(), json!(2)),
                             ]),
                             group_value: Some(json!("Armor")),
+                            wb: None,
                         },
                         BasesRow {
                             document_path: "Gear/B.md".to_string(),
@@ -1321,6 +1324,7 @@ mod tests {
                                 ("rating".to_string(), json!(5)),
                             ]),
                             group_value: Some(json!("Weapons")),
+                            wb: None,
                         },
                     ],
                     plan: None,
@@ -1346,6 +1350,7 @@ mod tests {
                         formulas: BTreeMap::new(),
                         cells: BTreeMap::from([("rating".to_string(), json!(3))]),
                         group_value: None,
+                        wb: None,
                     }],
                     plan: None,
                     ..BasesEvaluatedView::default()

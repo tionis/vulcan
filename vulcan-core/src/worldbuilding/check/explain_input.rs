@@ -129,51 +129,16 @@ pub fn explain(
         canon_floor: request.canon_floor.clone(),
     };
 
-    let overlay_note = |note: &super::Note<'_>| {
-        let mut entries = vec![(
-            "$note".to_string(),
-            Value::String(link_name(note.path()).to_string()),
-        )];
-        entries.extend(
-            note.value
-                .iter()
-                .map(|(key, value)| (key.clone(), value.clone())),
-        );
-        overlay::Note(entries)
-    };
-    let sl_notes: Vec<&super::Note<'_>> = world
-        .overlays
-        .get(subject.path())
-        .into_iter()
-        .flatten()
-        .map(|&index| &world.notes[index])
-        .collect();
-    let sls: Vec<overlay::Note> = sl_notes.iter().map(|note| overlay_note(note)).collect();
-    let sl_refs: Vec<&overlay::Note> = sls.iter().collect();
-    let rules = OverlayRules {
-        merge: &subject.rules.overlay.merge,
-        temporal: &subject.rules.temporal,
-    };
-
     let frames = frames(&world);
     let correlations = correlations(&world);
-    let default_timeline = TimeModel::universe(&world, subject)
-        .and_then(|universe| model.universes.get(universe))
-        .and_then(|universe| universe.default_timeline.as_deref());
-    let position = PositionContext {
-        time: model.context(&timeline_name, timeline),
+    let asker = Asker {
+        world: &world,
+        model: &model,
         frames: &frames,
-        world: TimeWorld {
-            timelines: &model.timelines,
-            calendars: &model.calendars,
-            eras: &model.eras,
-            correlations: &correlations,
-            entities: &model.entities,
-            audience: None,
-        },
-        default_timeline,
+        correlations: &correlations,
     };
-    let result = position.explain(&query, &overlay_note(subject), &sl_refs, &view, rules);
+    let sl_notes = asker.sl_notes(subject);
+    let result = asker.ask(subject, &timeline_name, timeline, &query, &view);
     Ok(WbExplanation {
         path: subject.path().to_string(),
         sls: sl_notes
@@ -187,8 +152,102 @@ pub fn explain(
     })
 }
 
+/// What answering a question about one subject needs, shared across
+/// subjects: the world, its time model, frames and correlations.
+pub(super) struct Asker<'w, 'a> {
+    pub(super) world: &'w World<'a>,
+    pub(super) model: &'w TimeModel,
+    pub(super) frames: &'w Frames,
+    pub(super) correlations: &'w [Correlation],
+}
+
+impl<'a> Asker<'_, 'a> {
+    /// The SL notes about `subject`.
+    pub(super) fn sl_notes(&self, subject: &super::Note<'_>) -> Vec<&super::Note<'a>> {
+        self.world
+            .overlays
+            .get(subject.path())
+            .into_iter()
+            .flatten()
+            .map(|&index| &self.world.notes[index])
+            .collect()
+    }
+
+    /// The overlay rules of `subject`'s type.
+    pub(super) fn rules<'n>(subject: &'n super::Note<'_>) -> OverlayRules<'n> {
+        OverlayRules {
+            merge: &subject.rules.overlay.merge,
+            temporal: &subject.rules.temporal,
+        }
+    }
+
+    /// The position context with `timeline` as the query's timeline.
+    pub(super) fn context<'c>(
+        &'c self,
+        subject: &super::Note<'_>,
+        timeline_name: &'c str,
+        timeline: &'c Timeline,
+    ) -> PositionContext<'c> {
+        let default_timeline = TimeModel::universe(self.world, subject)
+            .and_then(|universe| self.model.universes.get(universe))
+            .and_then(|universe| universe.default_timeline.as_deref());
+        PositionContext {
+            time: self.model.context(timeline_name, timeline),
+            frames: self.frames,
+            world: TimeWorld {
+                timelines: &self.model.timelines,
+                calendars: &self.model.calendars,
+                eras: &self.model.eras,
+                correlations: self.correlations,
+                entities: &self.model.entities,
+                audience: None,
+            },
+            default_timeline,
+        }
+    }
+
+    /// `explain` (A.9) of `query` about `subject`, `query.at` read on
+    /// `timeline`.
+    pub(super) fn ask(
+        &self,
+        subject: &super::Note<'_>,
+        timeline_name: &str,
+        timeline: &Timeline,
+        query: &Query,
+        view: &View,
+    ) -> Value {
+        let sls: Vec<overlay::Note> = self
+            .sl_notes(subject)
+            .iter()
+            .map(|note| overlay_note(note))
+            .collect();
+        let sl_refs: Vec<&overlay::Note> = sls.iter().collect();
+        self.context(subject, timeline_name, timeline).explain(
+            query,
+            &overlay_note(subject),
+            &sl_refs,
+            view,
+            Self::rules(subject),
+        )
+    }
+}
+
+/// A note as the overlay functions read it, with its name as `$note`.
+pub(super) fn overlay_note(note: &super::Note<'_>) -> overlay::Note {
+    let mut entries = vec![(
+        "$note".to_string(),
+        Value::String(link_name(note.path()).to_string()),
+    )];
+    entries.extend(
+        note.value
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone())),
+    );
+    overlay::Note(entries)
+}
+
 /// A note by collection-relative path (`.md` optional) or by name.
-fn find(world: &World<'_>, note: &str) -> Option<String> {
+pub(super) fn find(world: &World<'_>, note: &str) -> Option<String> {
     let note = note.trim();
     for path in [note.to_string(), format!("{note}.md")] {
         if world.note_index.contains_key(path.as_str()) {
@@ -203,7 +262,7 @@ fn find(world: &World<'_>, note: &str) -> Option<String> {
 }
 
 /// `at` as JSON, a number on the axis, or text in the timeline's notation.
-fn parse_time(text: &str, timeline: &Timeline) -> Result<TimeValue, WbExplainError> {
+pub(super) fn parse_time(text: &str, timeline: &Timeline) -> Result<TimeValue, WbExplainError> {
     let text = text.trim();
     if text.starts_with('{') {
         return serde_json::from_str(text)
@@ -229,7 +288,7 @@ fn parse_time(text: &str, timeline: &Timeline) -> Result<TimeValue, WbExplainErr
 }
 
 /// Frame notes by name; a map stands for the frame it renders.
-fn frames(world: &World<'_>) -> Frames {
+pub(super) fn frames(world: &World<'_>) -> Frames {
     let mut frames = Frames::new();
     for note in world.notes.iter().filter(|note| !note.is_sl()) {
         if note.base_type() == "frame" {
@@ -255,7 +314,7 @@ fn frames(world: &World<'_>) -> Frames {
 
 /// Correlation notes, their timelines by name and their tags kept for the
 /// audience filter (C50).
-fn correlations(world: &World<'_>) -> Vec<Correlation> {
+pub(super) fn correlations(world: &World<'_>) -> Vec<Correlation> {
     let mut out = Vec::new();
     for note in world.notes.iter().filter(|note| !note.is_sl()) {
         if note.base_type() != "correlation" {

@@ -4169,6 +4169,42 @@
                 ]
               },
               {
+                "help": "Worldbuilding collections: the time the rows' `wb` answers are for, in the reference timeline's notation, a number or a time value as JSON (default: the timeline's present)",
+                "id": "at",
+                "long": "at",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "AT"
+                ]
+              },
+              {
+                "help": "Worldbuilding collections: the reference timeline, a timeline note or a model note on one (default: the base's this note, else the universe's default_timeline)",
+                "id": "timeline",
+                "long": "timeline",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "TIMELINE"
+                ]
+              },
+              {
+                "help": "Worldbuilding collections: the players' view; only notes tagged audience/players become rows (default when the permission profile cannot read every GM note)",
+                "id": "players",
+                "long": "players",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "PLAYERS"
+                ]
+              },
+              {
                 "help": "Write query rows to a CSV or JSONL file",
                 "id": "export",
                 "long": "export",

@@ -1965,6 +1965,7 @@ mod tests {
                 other => panic!("cells must be an object: {other}"),
             },
             group_value: group,
+            wb: None,
         }
     }
 

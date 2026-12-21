@@ -4451,7 +4451,7 @@ fn saved_execution_rows(execution: &SavedExecution, controls: &ListOutputControl
             note_rows(report, paginated_items(&report.notes, controls))
         }
         SavedExecution::Bases(report) => {
-            let rows = bases_rows(report);
+            let rows = bases_rows(report, false);
             let start = controls.offset.min(rows.len());
             let end = controls.limit.map_or(rows.len(), |limit| {
                 start.saturating_add(limit).min(rows.len())
