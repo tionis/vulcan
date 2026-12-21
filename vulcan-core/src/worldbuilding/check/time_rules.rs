@@ -431,6 +431,7 @@ impl World<'_> {
                     .and_then(|span| serde_json::from_value(span.clone()).ok())
                     .unwrap_or_default();
                 rules.eras(&context, name, &span, &validities);
+                rules.floruit(&context, name, &span, &validities);
                 rules.track_overlap(&context, name, &span, &validities);
                 rules.open_dated_status(&context);
                 let functional: BTreeSet<&str> = self
@@ -840,6 +841,45 @@ impl Rules<'_, '_> {
                 let message = format!("the entity's span cannot overlap `{code}`");
                 self.push("time.eraOutsideSpan", &at, message);
             }
+        }
+    }
+
+    /// A `floruit` that certainly begins before the span or ends after it
+    /// (spec 5.6). Floruit never bounds existence, so this only warns, and
+    /// only for values on the note's timeline.
+    fn floruit(
+        &mut self,
+        context: &TimeContext<'_>,
+        name: &str,
+        span: &Span,
+        validities: &[Validity<'_>],
+    ) {
+        let on_note_timeline = |at: &str| {
+            validities
+                .iter()
+                .find(|validity| validity.at == at)
+                .is_some_and(|validity| validity.timeline.as_deref() == Some(name))
+        };
+        let Some(floruit) = self
+            .note
+            .value
+            .get("floruit")
+            .and_then(|floruit| serde_json::from_value::<Span>(floruit.clone()).ok())
+        else {
+            return;
+        };
+        if !on_note_timeline("floruit") || !on_note_timeline("span") {
+            return;
+        }
+        let (born, died) = context.window(span.from.as_ref(), span.to.as_ref());
+        let (start, end) = context.window(floruit.from.as_ref(), floruit.to.as_ref());
+        if floruit.from.is_some() && start.hi <= born.lo {
+            let message = "the floruit begins before the entity's span".to_string();
+            self.push("time.floruitOutsideSpan", "floruit.from", message);
+        }
+        if floruit.to.is_some() && end.lo >= died.hi {
+            let message = "the floruit ends after the entity's span".to_string();
+            self.push("time.floruitOutsideSpan", "floruit.to", message);
         }
     }
 

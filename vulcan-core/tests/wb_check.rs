@@ -193,6 +193,13 @@ fn each_rule_reports_its_code() {
             "x/Zeitalter.md",
             "---\ntype: calendar\nschema: 1\ncanon: table\nuniverse: Chronicles\nmodel: era_prefixed\ntimeline: \"[[Yggdrasil – Zeitlinie]]\"\nepochs:\n  - {prefix: ZA1, start: 0}\n  - {prefix: ZA1, start: 1000}\n---\n".to_string(),
         ),
+        (
+            "x/Festkalender.md",
+            "---\ntype: calendar\nschema: 1\ncanon: table\nuniverse: Chronicles\nmodel: cycle\ntimeline: \"[[Yggdrasil – Zeitlinie]]\"\nmonths:\n  - {code: m1, days: 30}\nintercalary:\n  - {code: fest, after_month: m1, days: 1}\n  - {code: nacht, after_month: m9, days: 1}\nleap:\n  - {every: 4, add_days: 1, after_month: fest}\n  - {every: 8, add_days: 1, after_month: xx}\n---\n".to_string(),
+        ),
+        ("x/Wirken.md", npc("world: \"[[Yggdrasil]]\"\nspan:\n  from: {kind: exact, t: 600}\n  to: {kind: exact, t: 700}\nfloruit:\n  from: {kind: exact, t: 550}\n  to: {kind: exact, t: 750}\n")),
+        ("x/Innen.md", npc("world: \"[[Yggdrasil]]\"\nspan:\n  from: {kind: exact, t: 600}\n  to: {kind: exact, t: 700}\nfloruit:\n  from: {kind: approx, t: 620, pm: 10}\n  to: {kind: exact, t: 700}\n  note: belegt\n")),
+        ("x/Offen.md", npc("world: \"[[Yggdrasil]]\"\nspan:\n  to: {kind: unknown, why: undecided}\nfloruit:\n  from: {kind: exact, t: 100}\n  to: {kind: exact, t: 900}\n")),
         ("x/Late.md", npc("world: \"[[Yggdrasil]]\"\nspan:\n  from: {kind: exact, t: 500}\n  to: {kind: exact, t: 400}\n")),
         (
             "x/Leer – Zeitlinie.md",
@@ -315,6 +322,30 @@ fn each_rule_reports_its_code() {
             "days_per_year",
         ),
         key(Warning, "calendar.epochs", "x/Zeitalter.md", "epochs"),
+        key(
+            Error,
+            "code.unknown",
+            "x/Festkalender.md",
+            "intercalary[1].after_month",
+        ),
+        key(
+            Error,
+            "code.unknown",
+            "x/Festkalender.md",
+            "leap[1].after_month",
+        ),
+        key(
+            Warning,
+            "time.floruitOutsideSpan",
+            "x/Wirken.md",
+            "floruit.from",
+        ),
+        key(
+            Warning,
+            "time.floruitOutsideSpan",
+            "x/Wirken.md",
+            "floruit.to",
+        ),
         key(Error, "name.duplicate", "x/Ref.md", "species"),
         key(Error, "time.fromAfterTo", "x/Late.md", "span"),
         key(

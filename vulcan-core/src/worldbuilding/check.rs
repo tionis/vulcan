@@ -580,6 +580,14 @@ impl<'a> World<'a> {
                 format!("`days_per_year` is {declared}, but a common year has {length} days"),
             ));
         }
+        for (at, code) in calendar.cycle_unknown_period_codes() {
+            found.push(diagnostic(
+                note,
+                "code.unknown",
+                &at,
+                format!("`after_month` names `{code}`, which is no period of this calendar"),
+            ));
+        }
         if calendar.epochs_collide() {
             found.push(diagnostic(
                 note,
@@ -1118,6 +1126,7 @@ fn diagnostic(note: &Note<'_>, code: &str, at: &str, message: String) -> WbDiagn
         | "calendar.epochs"
         | "time.timelineDisagrees"
         | "time.eraOutsideSpan"
+        | "time.floruitOutsideSpan"
         | "time.staleSortDerived"
         | "time.fractionWithoutCalendar"
         | "time.eraMarginTie"

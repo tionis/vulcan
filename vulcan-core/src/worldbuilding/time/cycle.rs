@@ -378,6 +378,33 @@ impl Calendar {
         let length = self.cycle_year(common).length;
         (i64::from(declared) != length).then_some((declared, length))
     }
+
+    /// The `after_month` codes that name no period (`code.unknown`), with
+    /// their item paths: an intercalary period follows a month, and a leap
+    /// rule lengthens a month or an intercalary period (A.2.5).
+    #[must_use]
+    pub fn cycle_unknown_period_codes(&self) -> Vec<(String, String)> {
+        let month = |code: &str| self.months.iter().any(|month| month.code == code);
+        let mut unknown = Vec::new();
+        for (index, intercalary) in self.intercalary.iter().enumerate() {
+            if !month(&intercalary.after_month) {
+                unknown.push((
+                    format!("intercalary[{index}].after_month"),
+                    intercalary.after_month.clone(),
+                ));
+            }
+        }
+        for (index, rule) in self.leap.iter().enumerate() {
+            let Some(code) = &rule.after_month else {
+                continue;
+            };
+            let intercalary = self.intercalary.iter().any(|period| &period.code == code);
+            if !month(code) && !intercalary {
+                unknown.push((format!("leap[{index}].after_month"), code.clone()));
+            }
+        }
+        unknown
+    }
 }
 
 /// Matches `body` against a template with one name substituted; the day
@@ -465,5 +492,51 @@ mod tests {
             ..Calendar::default()
         };
         assert_eq!(calendar.cycle_days_per_year_mismatch(), Some((366, 365)));
+    }
+
+    #[test]
+    fn after_month_codes_must_name_a_period() {
+        let month = |code: &str| Month {
+            code: code.to_string(),
+            name: None,
+            days: 30,
+        };
+        let festival = |code: &str, after: &str| Intercalary {
+            code: code.to_string(),
+            name: None,
+            after_month: after.to_string(),
+            days: 1,
+            leap: false,
+        };
+        let rule = |after: Option<&str>| LeapRule {
+            every: 4,
+            after_month: after.map(str::to_string),
+            ..LeapRule::default()
+        };
+        let calendar = Calendar {
+            model: "cycle".to_string(),
+            months: vec![month("m1"), month("m2")],
+            intercalary: vec![
+                festival("f1", "m1"),
+                // An intercalary period follows a month, not another festival.
+                festival("f2", "f1"),
+                festival("f3", "m9"),
+            ],
+            leap: vec![
+                rule(None),
+                rule(Some("m2")),
+                rule(Some("f1")),
+                rule(Some("x")),
+            ],
+            ..Calendar::default()
+        };
+        assert_eq!(
+            calendar.cycle_unknown_period_codes(),
+            vec![
+                ("intercalary[1].after_month".to_string(), "f1".to_string()),
+                ("intercalary[2].after_month".to_string(), "m9".to_string()),
+                ("leap[3].after_month".to_string(), "x".to_string()),
+            ]
+        );
     }
 }
