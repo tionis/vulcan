@@ -594,3 +594,29 @@ fn a_replayed_create_never_overwrites_an_app_edit() {
         "A GM rewrote Zeta.\n"
     );
 }
+
+#[test]
+fn a_body_that_still_opens_with_a_rule_is_not_pushed() {
+    let (_dir, paths) = vault();
+    lore(&paths);
+    write(
+        &paths,
+        "Lore/Doubled.md",
+        "---\ntags: [audience/players]\n---\n---\ntype: npc\n---\nBody.\n",
+    );
+    let engine = engine();
+    let report = push(&paths, &engine);
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.kind == "frontmatter-in-body"
+                && diagnostic.path == "Lore/Doubled.md"),
+        "{report:#?}"
+    );
+    assert!(engine
+        .pages()
+        .iter()
+        .all(|page| !page.markdown.contains("type: npc")));
+    assert_eq!(report.created, 4, "{report:#?}");
+}

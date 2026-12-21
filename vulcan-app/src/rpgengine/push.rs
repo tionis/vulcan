@@ -25,7 +25,7 @@
 //! recognises its own echoes, and learns of app edits, "Keep mine" and "Use
 //! the vault's", App leads, detaching, and pages trashed in the app.
 
-use super::outbound::{project, LinkTarget, Projection, ProjectionContext};
+use super::outbound::{opens_with_rule, project, LinkTarget, Projection, ProjectionContext};
 use super::state::{load_state, local_hash, save_state, PushMapping, RouteState};
 use super::{
     check_push_capabilities, new_page_id, CreatePage, FeedResult, PageFile, PageResult, Refusal,
@@ -1794,6 +1794,24 @@ pub fn push_rpgengine(
                         continue;
                     }
                 }
+            }
+            if target
+                .projection
+                .as_ref()
+                .is_some_and(|projection| opens_with_rule(&projection.markdown))
+            {
+                run.report.diagnostic(
+                    &target.path,
+                    "frontmatter-in-body",
+                    "the body still starts with a `---` line after its frontmatter; rpg-engine would show it as text, so the note is not pushed (start it with something else, or write a rule as `***`)",
+                );
+                run.report.action(
+                    RpgPushActionKind::Skip,
+                    &target.path,
+                    &target.id,
+                    Some("its body starts with `---`".to_string()),
+                );
+                continue;
             }
             let mapping = run.state.pushed.get(&target.path).cloned();
             match decide(mapping.as_ref(), &target) {

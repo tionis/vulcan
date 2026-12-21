@@ -162,7 +162,10 @@ route's own integration (an older body from the run cut short), the note is push
 update (`create-replayed`); when someone else wrote it since, that is a `conflict` and the app's
 version stands, as for any app edit.
 
-**Body.** Frontmatter and a leading `# <title>` are dropped. Links become id links
+**Body.** Frontmatter and a leading `# <title>` are dropped. A body that still opens with a
+`---` line after that (a second YAML-looking block, or a thematic break written as `---`) is not
+pushed (`frontmatter-in-body`, the note skipped): rpg-engine's v1 would turn it into visible text
+around thematic breaks without a diagnostic. Links become id links
 `[text](rpg:page:<id>#slug)` when the target note is pushed by the route and its readers can
 open it; otherwise they become their text (`link-redacted` for the audience's redaction or a GM
 target from a players' page, `link-dropped` for notes the route does not push, detached ones

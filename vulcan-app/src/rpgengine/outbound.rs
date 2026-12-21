@@ -66,6 +66,18 @@ fn body_start(content: &str) -> usize {
     0
 }
 
+/// Whether a projected body still opens with a `---` line. rpg-engine's
+/// v1 turns such a block into thematic breaks around a visible paragraph,
+/// with no diagnostic (its sync-v1 evaluation, 2.2), so a body that still
+/// starts this way after frontmatter is stripped is not pushed.
+pub(super) fn opens_with_rule(markdown: &str) -> bool {
+    markdown
+        .trim_start_matches(['\n', '\r'])
+        .lines()
+        .next()
+        .is_some_and(|line| line.trim_end() == "---")
+}
+
 /// The body without a leading `# <title>` and the blank lines after it.
 fn strip_title_heading(body: &str, title: &str) -> String {
     let trimmed = body.trim_start_matches(['\n', '\r']);
