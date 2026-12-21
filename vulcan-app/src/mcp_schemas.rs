@@ -1036,6 +1036,83 @@ pub fn wb_check_input_schema() -> Value {
     )
 }
 
+pub fn wb_explain_input_schema() -> Value {
+    schema_object(
+        vec![
+            (
+                "note",
+                schema_string("Collection-relative path (`.md` optional) or name of the note; an SL note stands for its subject."),
+            ),
+            (
+                "at",
+                serde_json::json!({
+                    "description": "The time asked about: text in the timeline's notation (`\"500 n. A.\"`), a number on its axis, or a time value object such as `{\"kind\": \"exact\", \"t\": 500}`.",
+                    "type": ["string", "number", "object"]
+                }),
+            ),
+            (
+                "op",
+                schema_string_enum("The question (default `exists`).", &["exists", "value", "position"]),
+            ),
+            (
+                "field",
+                schema_string("The field `value` reads (default `status`)."),
+            ),
+            ("branch", schema_string("Answer on this branch of the timeline.")),
+            (
+                "audience",
+                schema_string_enum(
+                    "Whose view: `players` leaves out SL notes and GM-only correlations. Omitted, the GM's view when the profile can read every GM note, else the players'. `gm` is refused when it cannot.",
+                    &["gm", "players"],
+                ),
+            ),
+            (
+                "canon_floor",
+                schema_string_enum(
+                    "Ignore notes below this canon (default `personal` for the GM, `idea` for players).",
+                    &["idea", "personal", "table"],
+                ),
+            ),
+        ],
+        &["note", "at"],
+    )
+}
+
+pub fn wb_explain_output_schema() -> Value {
+    output_object(
+        vec![
+            (
+                "path",
+                schema_string("The subject's collection-relative path."),
+            ),
+            (
+                "sls",
+                schema_array(
+                    serde_json::json!({"type": "string"}),
+                    "The readable SL notes about the subject.",
+                ),
+            ),
+            (
+                "timeline",
+                serde_json::json!({"type": ["string", "null"], "description": "The subject's timeline; null for the implicit one."}),
+            ),
+            (
+                "query",
+                serde_json::json!({"type": "object", "description": "The question as asked: op, at, field, branch."}),
+            ),
+            (
+                "view",
+                serde_json::json!({"type": "object", "description": "The view that answered: audience and canon floor."}),
+            ),
+            (
+                "result",
+                serde_json::json!({"type": "object", "description": "`answer`, `sources`, `claims`, `suggestions`, `warnings` and `trace`."}),
+            ),
+        ],
+        &["path", "sls", "query", "view", "result"],
+    )
+}
+
 pub fn wb_check_output_schema() -> Value {
     output_object(
         vec![

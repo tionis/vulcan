@@ -16,7 +16,7 @@ use crate::mcp_protocol::{
     McpSyncConflictsArgs, McpSyncDoctorArgs, McpSyncTargetArgs, McpTaskCompleteArgs,
     McpTaskCreateArgs, McpTaskLogArgs, McpTaskQueryArgs, McpTaskReminderAddArgs,
     McpTaskReminderRemoveArgs, McpTaskRescheduleArgs, McpTaskSetArgs, McpWbCheckArgs,
-    McpWebFetchArgs, McpWebSearchArgs,
+    McpWbExplainArgs, McpWebFetchArgs, McpWebSearchArgs,
 };
 use crate::{
     browse, mcp_changesets, mcp_config, mcp_custom, mcp_files, mcp_git, mcp_graph, mcp_notes,
@@ -225,6 +225,13 @@ impl McpToolExecution<'_> {
                     self.value(
                         tool.name,
                         mcp_worldbuilding::wb_check(self.paths, self.guard, &args)?,
+                    )
+                }
+                McpToolId::WbExplain => {
+                    let args: McpWbExplainArgs = parse(arguments)?;
+                    self.value(
+                        tool.name,
+                        mcp_worldbuilding::wb_explain(self.paths, self.guard, &args)?,
                     )
                 }
                 McpToolId::TaskQuery => {

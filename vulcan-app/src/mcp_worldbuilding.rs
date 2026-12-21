@@ -1,13 +1,15 @@
 //! Worldbuilding tools for MCP: `wb_check`, the rule layer over the
-//! collection, paged and permission-filtered.
+//! collection, paged and permission-filtered, and `wb_explain`, one answer
+//! of the model with its reasons.
 
 use serde_json::Value;
-use vulcan_core::worldbuilding::check::WbSeverity;
+use vulcan_core::worldbuilding::check::{WbExplainRequest, WbSeverity, WB_EXPLAIN_OPS};
+use vulcan_core::worldbuilding::overlay::Audience;
 use vulcan_core::{PermissionGuard, ProfilePermissionGuard, VaultPaths};
 
 use crate::mcp_paging::{check_limit, decode_cursor, page_bounds, page_json};
-use crate::mcp_protocol::{McpMethodError, McpWbCheckArgs};
-use crate::worldbuilding::{build_wb_check_report, wb_read_scope};
+use crate::mcp_protocol::{McpMethodError, McpWbCheckArgs, McpWbExplainArgs};
+use crate::worldbuilding::{build_wb_check_report, build_wb_explanation, wb_read_scope};
 
 const DEFAULT_LIMIT: usize = 100;
 const MAX_LIMIT: usize = 500;
@@ -59,6 +61,84 @@ pub fn wb_check(
         serde_json::to_value(&report).map_err(|error| McpMethodError::tool(error.to_string()))?;
     value["page"] = page_json(limit, start, end, Some(total), end < total);
     Ok(value)
+}
+
+/// Run `wb explain` for one MCP authority. Only readable notes shape the
+/// answer. Without `audience` it is the GM's view when the profile can read
+/// every note tagged `audience/gm`, else the players'; asking for the GM's
+/// view such a profile cannot give is refused rather than answered from
+/// part of the GM's notes.
+pub fn wb_explain(
+    paths: &VaultPaths,
+    guard: &ProfilePermissionGuard,
+    args: &McpWbExplainArgs,
+) -> Result<Value, McpMethodError> {
+    let invalid = |message: String, field: &str| {
+        McpMethodError::invalid_argument(message, Some(field.to_string()))
+    };
+    let op = args.op.clone().unwrap_or_else(|| "exists".to_string());
+    if !WB_EXPLAIN_OPS.contains(&op.as_str()) {
+        return Err(invalid(
+            format!(
+                "unsupported `wb_explain.op`: {op}; use {}",
+                WB_EXPLAIN_OPS.join(", ")
+            ),
+            "op",
+        ));
+    }
+    if let Some(floor) = args.canon_floor.as_deref() {
+        if !["idea", "personal", "table"].contains(&floor) {
+            return Err(invalid(
+                format!(
+                    "unsupported `wb_explain.canon_floor`: {floor}; use idea, personal or table"
+                ),
+                "canon_floor",
+            ));
+        }
+    }
+    let at = match &args.at {
+        Value::String(text) => text.clone(),
+        Value::Number(_) | Value::Object(_) => args.at.to_string(),
+        _ => {
+            return Err(invalid(
+                "`wb_explain.at` must be text, a number or a time value object".to_string(),
+                "at",
+            ))
+        }
+    };
+    let scope =
+        wb_read_scope(paths, guard).map_err(|error| McpMethodError::tool(error.to_string()))?;
+    let audience = match (args.audience.as_deref(), scope.hides_gm_notes) {
+        (None | Some("gm"), false) => Audience::Gm,
+        (None, true) | (Some("players"), _) => Audience::Players,
+        (Some("gm"), true) => {
+            return Err(invalid(
+                format!(
+                    "profile `{}` cannot read every GM note (tagged `audience/gm`), so it cannot give the GM's view; ask for `players`",
+                    guard.profile_name()
+                ),
+                "audience",
+            ))
+        }
+        (Some(other), _) => {
+            return Err(invalid(
+                format!("unsupported `wb_explain.audience`: {other}; use `gm` or `players`"),
+                "audience",
+            ))
+        }
+    };
+    let request = WbExplainRequest {
+        note: args.note.clone(),
+        op,
+        at,
+        field: args.field.clone(),
+        branch: args.branch.clone(),
+        audience,
+        canon_floor: args.canon_floor.clone(),
+    };
+    let explanation = build_wb_explanation(paths, &request, Some(&scope.filter))
+        .map_err(|error| McpMethodError::tool(error.to_string()))?;
+    serde_json::to_value(&explanation).map_err(|error| McpMethodError::tool(error.to_string()))
 }
 
 #[cfg(test)]
@@ -151,6 +231,90 @@ mod tests {
             let report = wb_check(&paths, &guard(&paths, profile), &args(json!({}))).unwrap();
             assert_eq!(report["valid"], false, "{report}");
         }
+    }
+
+    fn explain_args(value: Value) -> McpWbExplainArgs {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn wb_explain_answers_in_the_view_the_profile_allows() {
+        let vault = gm_vault();
+        let paths = VaultPaths::new(vault.path());
+        let ask = |profile: &str, extra: Value| {
+            let mut value = json!({"note": "Baalthasar", "op": "value", "at": 950});
+            value
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            wb_explain(&paths, &guard(&paths, profile), &explain_args(value))
+        };
+        let gm = ask("readonly", json!({})).unwrap();
+        assert_eq!(gm["view"]["audience"], "gm", "{gm}");
+        assert_eq!(gm["result"]["answer"]["value"], "dead", "{gm}");
+        assert_eq!(gm["path"], "pilot/Baalthasar.md");
+        let players = ask("readonly", json!({"audience": "players"})).unwrap();
+        assert_eq!(players["result"]["answer"]["value"], "active", "{players}");
+        for profile in ["table", "pathless"] {
+            let answer = ask(profile, json!({})).unwrap();
+            assert_eq!(answer["view"]["audience"], "players", "{profile}: {answer}");
+            assert_eq!(answer["result"]["answer"]["value"], "active", "{answer}");
+            assert!(!answer["sls"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("pilot/Baalthasar (SL).md")));
+            let Err(McpMethodError::Tool { message, .. }) = ask(profile, json!({"audience": "gm"}))
+            else {
+                panic!("{profile} cannot give the GM's view");
+            };
+            assert!(message.contains("cannot read every GM note"), "{message}");
+            // The hidden note cannot be asked about either.
+            assert!(wb_explain(
+                &paths,
+                &guard(&paths, profile),
+                &explain_args(json!({"note": "pilot/Baalthasar (SL).md", "at": 950}))
+            )
+            .is_err());
+        }
+        // Text and time value objects work as `at`.
+        let text = wb_explain(
+            &paths,
+            &guard(&paths, "readonly"),
+            &explain_args(json!({"note": "Baalthasar", "at": "500 n. A."})),
+        )
+        .unwrap();
+        assert_eq!(text["result"]["answer"]["status"], "yes", "{text}");
+        let object = wb_explain(
+            &paths,
+            &guard(&paths, "readonly"),
+            &explain_args(json!({"note": "Baalthasar", "at": {"kind": "exact", "t": 500}})),
+        )
+        .unwrap();
+        assert_eq!(object["result"]["answer"], text["result"]["answer"]);
+    }
+
+    #[test]
+    fn wb_explain_rejects_bad_arguments() {
+        let vault = gm_vault();
+        let paths = VaultPaths::new(vault.path());
+        let readonly = guard(&paths, "readonly");
+        for bad in [
+            json!({"note": "Baalthasar", "at": 500, "op": "when"}),
+            json!({"note": "Baalthasar", "at": 500, "audience": "everyone"}),
+            json!({"note": "Baalthasar", "at": 500, "canon_floor": "rumour"}),
+            json!({"note": "Baalthasar", "at": true}),
+            json!({"note": "Niemand", "at": 500}),
+            json!({"note": "Baalthasar", "at": "irgendwann"}),
+        ] {
+            assert!(
+                matches!(
+                    wb_explain(&paths, &readonly, &explain_args(bad.clone())),
+                    Err(McpMethodError::Tool { .. })
+                ),
+                "{bad}"
+            );
+        }
+        assert!(serde_json::from_value::<McpWbExplainArgs>(json!({"note": "x"})).is_err());
     }
 
     #[test]

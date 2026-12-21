@@ -228,6 +228,7 @@ skill command tools is listed with the first 64 by name and a diagnostic.
 | `link_suggestions` | read | ro, idem | Ranked suggestions; paging |
 | `link_suggestion_resolve` | write | – | Accept or reject one suggestion (split out of `suggest_links`, which wrote behind a read-only annotation) |
 | `wb_check` | read | ro, idem | The worldbuilding rule layer over a collection with the worldbuilding pack; diagnostics filtered by `severity` and code family, paged; only readable notes are checked. Listed only in a worldbuilding collection (`mdbase.yaml` and `_worldbuilding/pack.yaml` at the vault root), refused elsewhere |
+| `wb_explain` | read | ro, idem | One answer of the worldbuilding model (`exists`, `value` or `position` of a note at a time) with its sources, claims, suggestions and trace, as `vulcan wb explain --output json` gives it. Only readable notes shape it; tag rules are applied note by note. Without `audience` it answers in the GM's view when the profile can read every note tagged `audience/gm`, else in the players' view; `audience: "gm"` is refused for a profile that cannot. Listed like `wb_check` |
 | `status` | read | ro, idem | Vault, index and server state; the caller's effective permissions; replaces `capabilities` |
 | `index_scan` | index | – | Task-capable |
 | `web_search` | network | ro, open | |

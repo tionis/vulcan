@@ -25,8 +25,9 @@ use crate::mcp_schemas::{
     task_create_input_schema, task_log_input_schema, task_query_input_schema,
     task_reminder_add_input_schema, task_reminder_remove_input_schema,
     task_reschedule_input_schema, task_set_input_schema, wb_check_input_schema,
-    wb_check_output_schema, web_fetch_input_schema, web_fetch_output_schema,
-    web_search_input_schema, web_search_output_schema,
+    wb_check_output_schema, wb_explain_input_schema, wb_explain_output_schema,
+    web_fetch_input_schema, web_fetch_output_schema, web_search_input_schema,
+    web_search_output_schema,
 };
 use crate::mcp_schemas::{
     empty_input_schema, file_get_input_schema, file_put_input_schema, operation_get_input_schema,
@@ -76,6 +77,7 @@ pub enum McpToolId {
     LinkSuggestions,
     LinkSuggestionResolve,
     WbCheck,
+    WbExplain,
     SyncStatus,
     SyncDoctor,
     SyncConflicts,
@@ -282,6 +284,22 @@ pub const MCP_TOOL_CATALOG: &[McpToolCatalogEntry] = &[
         input_schema: wb_check_input_schema,
         output_schema: Some(wb_check_output_schema),
         examples: &["wb_check {\"severity\":\"error\"}", "vulcan wb check pilot/Askia.md"],
+    },
+    McpToolCatalogEntry {
+        id: McpToolId::WbExplain,
+        name: "wb_explain",
+        title: "Explain A Worldbuilding Answer",
+        description: "Answer whether a worldbuilding entity exists, what a field's value is, or where it is at a time, with the sources, competing claims, suggestions and a trace. Applies SL notes, margins, eras, branches and timeline conversions. Answers in the GM's view when the profile can read every GM note, else in the players' view; pass `audience: \"players\"` before telling players anything.",
+        visibility: McpVisibilityRequirement::Read,
+        destructive: false,
+        annotations: mcp_annotations(true, false, true, false),
+        input_schema: wb_explain_input_schema,
+        output_schema: Some(wb_explain_output_schema),
+        examples: &[
+            "wb_explain {\"note\":\"Baalthasar\",\"at\":\"500 n. A.\"}",
+            "wb_explain {\"note\":\"Baalthasar\",\"op\":\"value\",\"field\":\"status\",\"at\":950,\"audience\":\"players\"}",
+            "vulcan wb explain Baalthasar --at \"500 n. A.\"",
+        ],
     },
     McpToolCatalogEntry {
         id: McpToolId::TaskQuery,
@@ -929,7 +947,9 @@ pub fn visible_tool_catalog(profile: &PermissionProfile) -> Vec<&'static McpTool
 #[must_use]
 pub fn vault_offers(tool: &McpToolCatalogEntry, paths: &VaultPaths) -> bool {
     match tool.id {
-        McpToolId::WbCheck => crate::worldbuilding::is_worldbuilding_vault(paths),
+        McpToolId::WbCheck | McpToolId::WbExplain => {
+            crate::worldbuilding::is_worldbuilding_vault(paths)
+        }
         _ => true,
     }
 }
@@ -1017,14 +1037,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn wb_check_is_listed_only_in_worldbuilding_collections() {
+    fn wb_tools_are_listed_only_in_worldbuilding_collections() {
         let dir = tempfile::tempdir().unwrap();
         let paths = VaultPaths::new(dir.path());
         let profile = PermissionProfile::readonly();
         let listed = |paths: &VaultPaths| {
-            active_tool_names_in(paths, &profile)
-                .iter()
-                .any(|name| name == "wb_check")
+            let names = active_tool_names_in(paths, &profile);
+            let has = |tool: &str| names.iter().any(|name| name == tool);
+            assert_eq!(has("wb_check"), has("wb_explain"));
+            has("wb_check")
         };
         // The profile alone would show it; the vault does not offer it.
         assert!(active_tool_names(&profile)
@@ -1043,7 +1064,7 @@ mod tests {
                 &profile
             )
             .len(),
-            active_tool_names(&profile).len() - 1
+            active_tool_names(&profile).len() - 2
         );
     }
 

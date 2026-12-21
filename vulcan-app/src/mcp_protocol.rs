@@ -774,6 +774,23 @@ pub struct McpLinkSuggestionsArgs {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct McpWbExplainArgs {
+    pub note: String,
+    pub at: Value,
+    #[serde(default)]
+    pub op: Option<String>,
+    #[serde(default)]
+    pub field: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub audience: Option<String>,
+    #[serde(default)]
+    pub canon_floor: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct McpWbCheckArgs {
     #[serde(default)]
     pub path: Option<String>,

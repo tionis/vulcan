@@ -1,10 +1,11 @@
 ---
 name: mdbase-collections
 description: Inspect, query, and safely edit an mdbase typed-Markdown collection (a folder with mdbase.yaml), including saved views and effective schemas.
-version: 9
+version: 10
 tools:
   - help
   - wb_check
+  - wb_explain
 metadata:
   vulcan:
     managed: true
@@ -66,6 +67,10 @@ the collection keep their normal Vulcan behavior; use the other skills for them.
    the `answer`, the `sources` it comes from, `claims` beside it, `suggestions` from notes the view
    does not apply, `warnings` and a `trace` of every item considered. Answer from it instead of
    reading the notes' dates yourself: it applies margins, eras, branches and timeline conversions.
+   Over MCP it is the `wb_explain` tool (listed like `wb_check`): `note` and `at` (text, a number
+   or a time value object), optional `op`, `field`, `branch`, `canon_floor` and `audience`. Left
+   out, `audience` is the GM's view when the profile can read every GM note, else the players';
+   pass `audience: "players"` before writing anything players will read.
 
 ## Guardrails
 
