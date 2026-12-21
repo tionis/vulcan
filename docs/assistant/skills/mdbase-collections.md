@@ -1,7 +1,7 @@
 ---
 name: mdbase-collections
 description: Inspect, query, and safely edit an mdbase typed-Markdown collection (a folder with mdbase.yaml), including saved views and effective schemas.
-version: 11
+version: 12
 tools:
   - help
   - wb_check
@@ -78,7 +78,9 @@ the collection keep their normal Vulcan behavior; use the other skills for them.
    their timeline), `sort` (the span start on the reference timeline, `null` when no correlation
    connects them) and `values` (the temporal fields the view shows, after SL notes). `--at`
    defaults to the timeline's `present`; `report.wb` says which timeline, time and view answered.
-   In the players' view only notes tagged `audience/players` become rows. Prefer it to Bases
+   In the players' view only player-visible notes (tagged `audience/players`, no SL form, canon
+   `personal` or `table`, `gm_status` neither `prepared` nor `triggered`) and the files they
+   reference become rows. Prefer it to Bases
    formulas for positions at a time, `within` chains and order across timelines.
 
 ## Guardrails

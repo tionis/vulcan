@@ -229,6 +229,11 @@ fn people_vault() -> tempfile::TempDir {
         "---\ntype: npc\nschema: 1\ncanon: table\nuniverse: Chronicles\ntags:\n  - audience/gm\nworld: \"[[Yggdrasil]]\"\nstatus: active\n---\n",
     )
     .unwrap();
+    fs::write(
+        dir.path().join("pilot/Vorbereitet.md"),
+        "---\ntype: npc\nschema: 1\ncanon: table\ngm_status: prepared\nuniverse: Chronicles\ntags:\n  - audience/players\nworld: \"[[Yggdrasil]]\"\n---\n",
+    )
+    .unwrap();
     let (code, out) = vulcan(dir.path(), &["init"]);
     assert_eq!(code, Some(0), "{out}");
     dir
@@ -280,6 +285,9 @@ fn bases_eval_adds_the_worldbuilding_answers() {
     );
     assert_eq!(players["wb"]["view"]["audience"], "players");
     assert!(row(&players, "pilot/Verborgen.md").is_none(), "{players}");
+    // Prepared for the table, though tagged for players (spec 8.4).
+    assert!(row(&report, "pilot/Vorbereitet.md").is_some());
+    assert!(row(&players, "pilot/Vorbereitet.md").is_none());
     assert!(row(&players, "pilot/Baalthasar.md").is_some());
 
     // Human output adds the flat columns.

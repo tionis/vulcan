@@ -664,15 +664,57 @@ fn rows_answer_model_notes_on_the_reference_timeline() {
 
 #[test]
 fn rows_in_the_players_view_drop_what_players_may_not_see() {
-    use vulcan_core::worldbuilding::check::{wb_rows, WbRow, WbRowQuery, WbRowsRequest};
-    let hidden = "---\ntype: npc\nschema: 1\ncanon: table\nuniverse: Chronicles\n---\n";
-    let vault = vault(&["pilot"], &[("x/Verborgen.md", hidden)]);
+    use vulcan_core::worldbuilding::check::{
+        players_visible, wb_rows, WbRow, WbRowQuery, WbRowsRequest,
+    };
+    let npc = |extra: &str| {
+        format!("---\ntype: npc\nschema: 1\nuniverse: Chronicles\ntags:\n  - audience/players\n{extra}---\n")
+    };
+    let untagged =
+        "---\ntype: npc\nschema: 1\ncanon: table\nuniverse: Chronicles\n---\n".to_string();
+    let notes = [
+        ("x/Verborgen.md", untagged),
+        ("x/Idee.md", npc("canon: idea\n")),
+        ("x/Ohne.md", npc("")),
+        ("x/Falsch.md", npc("canon: rumour\n")),
+        ("x/Vorbereitet.md", npc("canon: table\ngm_status: prepared\n")),
+        ("x/Offen.md", npc("canon: table\nportrait: \"[[Karte.png]]\"\n")),
+        (
+            "x/Baalthasar (Spieler).md",
+            "---\ntype: npc-sl\nschema: 1\ncanon: table\ntags:\n  - audience/players\nabout: \"[[Baalthasar]]\"\n---\n".to_string(),
+        ),
+        ("img/Karte.png", "png".to_string()),
+        ("img/Geheim.png", "png".to_string()),
+    ];
+    let extra: Vec<(&str, &str)> = notes
+        .iter()
+        .map(|(path, text)| (*path, text.as_str()))
+        .collect();
+    let vault = vault(&["pilot"], &extra);
+    let visible = players_visible(&vault.input());
+    for path in ["pilot/Baalthasar.md", "x/Offen.md", "img/Karte.png"] {
+        assert!(visible.contains(path), "{path}: {visible:?}");
+    }
+    for path in [
+        "x/Verborgen.md",
+        "x/Idee.md",
+        "x/Ohne.md",
+        "x/Falsch.md",
+        "x/Vorbereitet.md",
+        "x/Baalthasar (Spieler).md",
+        "pilot/Baalthasar (Ideen).md",
+        "img/Geheim.png",
+        "Leute.base",
+    ] {
+        assert!(!visible.contains(path), "{path}");
+    }
+
     let status = vec!["note.status".to_string()];
     let rows: Vec<WbRowQuery<'_>> = [
         "pilot/Baalthasar.md",
-        "pilot/Baalthasar (Ideen).md",
-        "x/Verborgen.md",
-        "Leute.base",
+        "x/Vorbereitet.md",
+        "img/Karte.png",
+        "img/Geheim.png",
     ]
     .into_iter()
     .map(|path| WbRowQuery {
@@ -693,7 +735,7 @@ fn rows_in_the_players_view_drop_what_players_may_not_see() {
     .expect("answered");
     assert!(matches!(players.rows[0], WbRow::Model(_)));
     assert_eq!(players.rows[1], WbRow::Drop);
-    assert_eq!(players.rows[2], WbRow::Drop);
-    // Files other than notes keep their rows.
-    assert_eq!(players.rows[3], WbRow::Keep);
+    // A file a player note references keeps its row; another does not.
+    assert_eq!(players.rows[2], WbRow::Keep);
+    assert_eq!(players.rows[3], WbRow::Drop);
 }

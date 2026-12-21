@@ -1467,7 +1467,7 @@ pub enum BasesCommand {
         timeline: Option<String>,
         #[arg(
             long,
-            help = "Worldbuilding collections: the players' view; only notes tagged audience/players become rows (default when the permission profile cannot read every GM note)"
+            help = "Worldbuilding collections: the players' view; only player-visible notes (spec 8.1, 8.4) and the files they reference become rows (default when the permission profile cannot read every GM note)"
         )]
         players: bool,
         #[command(flatten)]

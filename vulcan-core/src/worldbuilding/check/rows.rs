@@ -127,15 +127,14 @@ pub fn wb_rows(
         frames: &frames,
         correlations: &correlations,
     };
+    let visible = (request.audience == Audience::Players).then(|| world.players_visible());
     let answered = rows
         .iter()
         .map(|row| {
-            let players_hide = request.audience == Audience::Players
-                && std::path::Path::new(row.path)
-                    .extension()
-                    .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
-                && !world.record_players.get(row.path).copied().unwrap_or(false);
-            if players_hide {
+            if visible
+                .as_ref()
+                .is_some_and(|visible| !visible.contains(row.path))
+            {
                 return WbRow::Drop;
             }
             let Some(subject) = world

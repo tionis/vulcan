@@ -239,8 +239,8 @@ impl WbBasesOptions {
 /// `vulcan bases eval` with the worldbuilding answers (spec 11.2). Outside a
 /// worldbuilding collection it is the plain evaluation. Inside one, each
 /// row that is a model note gets its `wb` object, and in the players' view
-/// (asked for, or the profile cannot read every GM note) only notes tagged
-/// `audience/players` become rows. When the answers cannot be computed and
+/// (asked for, or the profile cannot read every GM note) only player-visible
+/// notes (spec 8.1, 8.4) and the files they reference become rows. When the answers cannot be computed and
 /// none of the options was given, the rows stay plain and a warning says
 /// why.
 ///
@@ -278,8 +278,15 @@ pub fn evaluate_base_file_with_wb(
         crate::mdbase::load_worldbuilding_inputs(paths, Some(&scope.filter))?;
     let pack = WbPack::load(&collection.root)
         .map_err(|error| AppError::operation(format!("not a worldbuilding collection: {error}")))?;
+    let input = WbCheckInput {
+        types: &types,
+        records: &records,
+        pack: &pack,
+        root: &collection.root,
+        files: &files,
+    };
     let mut report = if audience == Audience::Players {
-        let players = players_notes(&records);
+        let players = vulcan_core::worldbuilding::check::players_visible(&input);
         crate::browse::evaluate_base_file_for_players(paths, file, guard, explain, &players)?
     } else {
         crate::browse::evaluate_base_file_with_guard_and_plan(paths, file, guard, explain)?
@@ -307,13 +314,7 @@ pub fn evaluate_base_file_with_wb(
         })
         .collect();
     let answered = wb_rows(
-        &WbCheckInput {
-            types: &types,
-            records: &records,
-            pack: &pack,
-            root: &collection.root,
-            files: &files,
-        },
+        &input,
         &WbRowsRequest {
             at: options.at.clone(),
             timeline: options.timeline.clone(),
@@ -341,27 +342,6 @@ pub fn evaluate_base_file_with_wb(
         "view": answered.view,
     }));
     Ok(report)
-}
-
-/// The notes tagged `audience/players`: the only Markdown rows of the
-/// players' view.
-fn players_notes(records: &vulcan_core::mdbase::MdbaseRecordSet) -> BTreeSet<String> {
-    records
-        .records
-        .iter()
-        .filter(|record| {
-            record
-                .frontmatter
-                .get("tags")
-                .and_then(serde_json::Value::as_array)
-                .is_some_and(|tags| {
-                    tags.iter()
-                        .filter_map(serde_json::Value::as_str)
-                        .any(|tag| tag.trim_start_matches('#') == "audience/players")
-                })
-        })
-        .map(|record| record.path.clone())
-        .collect()
 }
 
 /// Puts each model row's `wb` object on it and drops the rows the view may

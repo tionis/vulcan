@@ -336,6 +336,13 @@ fn link_name(path: &str) -> &str {
     }
 }
 
+/// The paths the players' view of the collection shows (spec 11.2): see
+/// [`World::players_visible`].
+#[must_use]
+pub fn players_visible(input: &WbCheckInput<'_>) -> BTreeSet<String> {
+    World::new(input).players_visible()
+}
+
 fn record_tags_players(record: &MdbaseRecordDocument) -> bool {
     let from_frontmatter = record
         .frontmatter
@@ -452,6 +459,46 @@ impl<'a> World<'a> {
         } else {
             Target::Attachment(path)
         })
+    }
+
+    /// The files the players' view shows (spec 8.1, 8.4, 11.2): Markdown
+    /// notes tagged `audience/players` that are no SL form, not `canon:
+    /// idea` (a missing or invalid canon counts as idea, C60) and not
+    /// `gm_status` `prepared` or `triggered`; and every other file such a
+    /// note references (2.3).
+    fn players_visible(&self) -> BTreeSet<String> {
+        let mut visible = BTreeSet::new();
+        let mut files = BTreeSet::new();
+        for record in &self.input.records.records {
+            let path = record.path.as_str();
+            if !self.record_players.get(path).copied().unwrap_or(false) {
+                continue;
+            }
+            if let Some(&index) = self.note_index.get(path) {
+                if self.notes[index].is_sl() {
+                    continue;
+                }
+            }
+            let field = |key: &str| record.frontmatter.get(key).and_then(Value::as_str);
+            if !matches!(field("canon"), Some("personal" | "table")) {
+                continue;
+            }
+            if matches!(field("gm_status"), Some("prepared" | "triggered")) {
+                continue;
+            }
+            visible.insert(path.to_string());
+            let mut references = Vec::new();
+            if let Value::Object(frontmatter) = &record.frontmatter {
+                collect_references(frontmatter, "", &mut references);
+            }
+            for (_, reference) in references {
+                if let Some(Target::Attachment(file)) = self.resolve(&reference) {
+                    files.insert(file.to_string());
+                }
+            }
+        }
+        visible.extend(files);
+        visible
     }
 
     fn target_type(&self, path: &str) -> Option<&str> {

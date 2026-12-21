@@ -211,9 +211,10 @@ pub fn evaluate_base_file_in(
 }
 
 /// [`evaluate_base_file_with_guard_and_plan`] in the players' view of a
-/// worldbuilding collection (spec 11.2): only the notes in `players` (those
-/// tagged `audience/players`) are read, so a note players may not see never
-/// becomes a row, nor counts in a chart, calendar or canvas.
+/// worldbuilding collection (spec 11.2): only the files in `players` (the
+/// player-visible notes and the files they reference) are read, besides the
+/// base itself, so nothing players may not see becomes a row or counts in a
+/// chart, calendar or canvas.
 pub(crate) fn evaluate_base_file_for_players(
     paths: &VaultPaths,
     path: &str,
@@ -227,6 +228,7 @@ pub(crate) fn evaluate_base_file_for_players(
     let narrowed = PlayersGuard {
         inner: &policy,
         players,
+        base: path,
     };
     let report = {
         let _read_guard = vulcan_core::ordinary_write::acquire_consistent_ordinary_read(paths)
@@ -237,11 +239,12 @@ pub(crate) fn evaluate_base_file_for_players(
     report.map_err(AppError::operation)
 }
 
-/// A guard that reads only the players' notes among Markdown files, and
-/// otherwise decides as `inner` does.
+/// A guard that reads only the players' files and the base, and otherwise
+/// decides as `inner` does.
 struct PlayersGuard<'g> {
     inner: &'g ProfilePermissionGuard,
     players: &'g BTreeSet<String>,
+    base: &'g str,
 }
 
 impl vulcan_core::PermissionGuard for PlayersGuard<'_> {
@@ -262,18 +265,13 @@ impl vulcan_core::PermissionGuard for PlayersGuard<'_> {
         action: &'static str,
         resource: Option<&str>,
     ) -> Result<(), vulcan_core::PermissionError> {
-        if let Some(path) = resource.filter(|path| {
-            action == "read"
-                && std::path::Path::new(path)
-                    .extension()
-                    .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
-        }) {
+        if let Some(path) = resource.filter(|path| action == "read" && *path != self.base) {
             if !self.players.contains(path) {
                 return Err(vulcan_core::PermissionError::PolicyHookDenied {
                     profile: self.inner.profile_name().to_string(),
                     action,
                     resource: Some(path.to_string()),
-                    reason: "not a players' note (audience/players)".to_string(),
+                    reason: "not player-visible (spec 8.1, 8.4)".to_string(),
                 });
             }
         }
