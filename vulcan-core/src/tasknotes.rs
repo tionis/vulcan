@@ -1498,10 +1498,9 @@ pub fn tasknote_paths_by_title(
     title: &str,
     filter: Option<&crate::permissions::PermissionFilter>,
 ) -> Result<Vec<String>, rusqlite::Error> {
-    if !paths.cache_db().exists() {
+    let Some(connection) = indexed_connection(paths)? else {
         return Ok(Vec::new());
-    }
-    let connection = crate::open_cache_connection(paths)?;
+    };
     let candidates = connection
         .prepare(
             "SELECT documents.path FROM tasknotes_tasks
@@ -1661,15 +1660,33 @@ pub fn tasknote_paths_by_slug(
     id_property: &str,
     slug: &str,
 ) -> Result<Vec<String>, rusqlite::Error> {
-    if !paths.cache_db().exists() {
+    let Some(connection) = indexed_connection(paths)? else {
         return Ok(Vec::new());
-    }
-    let connection = crate::open_cache_connection(paths)?;
+    };
     Ok(tasknote_identities(&connection, id_property)?
         .into_iter()
         .filter(|identity| identity.slug.as_deref() == Some(slug))
         .map(|identity| identity.path)
         .collect())
+}
+
+/// A connection to the cache once its task-note table exists, else `None`:
+/// the file can exist before its schema does, while another process
+/// creates the cache, and an unindexed vault has no task notes to find.
+fn indexed_connection(
+    paths: &crate::paths::VaultPaths,
+) -> Result<Option<rusqlite::Connection>, rusqlite::Error> {
+    if !paths.cache_db().exists() {
+        return Ok(None);
+    }
+    let connection = crate::open_cache_connection(paths)?;
+    let ready = rusqlite::OptionalExtension::optional(connection.query_row(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tasknotes_tasks'",
+        [],
+        |_| Ok(()),
+    ))?
+    .is_some();
+    Ok(ready.then_some(connection))
 }
 
 /// Every indexed `TaskNotes` task note that has a slug, with it, by path.
@@ -1681,10 +1698,9 @@ pub fn tasknote_slugs(
     paths: &crate::paths::VaultPaths,
     id_property: &str,
 ) -> Result<Vec<(String, String)>, rusqlite::Error> {
-    if !paths.cache_db().exists() {
+    let Some(connection) = indexed_connection(paths)? else {
         return Ok(Vec::new());
-    }
-    let connection = crate::open_cache_connection(paths)?;
+    };
     Ok(tasknote_identities(&connection, id_property)?
         .into_iter()
         .filter_map(|identity| identity.slug.map(|slug| (identity.path, slug)))
@@ -1693,6 +1709,18 @@ pub fn tasknote_slugs(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lookups_treat_a_cache_without_its_schema_as_empty() {
+        // Another process has created the file but not yet its tables.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = crate::paths::VaultPaths::new(dir.path());
+        std::fs::create_dir_all(paths.vulcan_dir()).expect("vulcan dir");
+        rusqlite::Connection::open(paths.cache_db()).expect("empty cache file");
+        assert!(tasknote_paths_by_title(&paths, "Review", None)
+            .expect("no error")
+            .is_empty());
+        assert!(tasknote_slugs(&paths, "id").expect("no error").is_empty());
+    }
 
     #[test]
     fn reminder_specs_become_tasknotes_reminder_objects() {
