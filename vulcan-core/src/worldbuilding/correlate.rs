@@ -654,7 +654,8 @@ impl<'a> TimeWorld<'a> {
 /// piece without a key or window.
 fn derived(parent: &str, child: &str, timeline: &Timeline) -> Correlation {
     Correlation {
-        a: parent.to_string(),
+        // A note writes the parent as a reference (`[[Weltzeit]]`).
+        a: crate::worldbuilding::time::reference_name(parent).to_string(),
         b: child.to_string(),
         pieces: vec![Piece {
             key: None,
@@ -852,4 +853,43 @@ fn anchor_image(pairs: &[(f64, f64)], interpolate: Interpolate, x: f64) -> Optio
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_derived_timeline_converts_when_its_parent_is_a_reference() {
+        // A timeline note writes `derived_from: "[[Weltzeit]]"`.
+        let timeline = |value| serde_json::from_value::<Timeline>(value).expect("timeline");
+        let timelines = BTreeMap::from([
+            ("Weltzeit".to_string(), timeline(json!({"unit": "a"}))),
+            (
+                "Sternzeit".to_string(),
+                timeline(
+                    json!({"unit": "a", "derived_from": "[[Weltzeit]]", "rate": 1, "offset": 100}),
+                ),
+            ),
+        ]);
+        let world = TimeWorld {
+            timelines: &timelines,
+            calendars: &BTreeMap::new(),
+            eras: &BTreeMap::new(),
+            correlations: &[],
+            entities: &BTreeMap::new(),
+            audience: None,
+        };
+        let value: TimeValue =
+            serde_json::from_value(json!({"kind": "exact", "t": 1090})).expect("t");
+        assert!(
+            matches!(
+                world.convert(&value, "Sternzeit", "Weltzeit"),
+                Answer::Value { .. }
+            ),
+            "{:?}",
+            world.convert(&value, "Sternzeit", "Weltzeit")
+        );
+    }
 }
