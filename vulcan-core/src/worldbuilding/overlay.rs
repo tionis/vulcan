@@ -56,14 +56,18 @@ impl Note {
         self.string("$note").unwrap_or("")
     }
 
-    pub(crate) fn canon(&self) -> Option<&str> {
-        self.string("canon")
+    /// The note's canon; a missing or invalid one counts as `idea` (C60).
+    pub(crate) fn canon(&self) -> &str {
+        match self.string("canon") {
+            Some(canon @ ("idea" | "personal" | "table")) => canon,
+            _ => "idea",
+        }
     }
 
     pub(crate) fn source(&self, layer: &str) -> Source {
         Source {
             note: self.name().to_string(),
-            canon: self.canon().map(str::to_string),
+            canon: Some(self.canon().to_string()),
             layer: layer.to_string(),
         }
     }
@@ -216,8 +220,8 @@ const GM_KEYS: &[&str] = &["gm_status", "gm_disposition", "campaigns", "plot_hoo
 /// The marker of an undated SL item until step 8 dates it.
 const UNDATED: &str = "\u{0}undated";
 
-fn below(canon: Option<&str>, floor: &str) -> bool {
-    match (canon.and_then(canon_rank), canon_rank(floor)) {
+fn below(canon: &str, floor: &str) -> bool {
+    match (canon_rank(canon), canon_rank(floor)) {
         (Some(canon), Some(floor)) => canon < floor,
         _ => false,
     }
@@ -249,7 +253,7 @@ impl TimeContext<'_> {
         });
         let visible = |note: &Note| {
             view.audience.sees(note.audience())
-                && !(view.audience == Audience::Players && note.canon() == Some("idea"))
+                && !(view.audience == Audience::Players && note.canon() == "idea")
         };
         if !visible(subject) {
             return Assembly::Hidden("audience");
@@ -280,10 +284,10 @@ impl TimeContext<'_> {
         } else {
             sls.iter().copied().filter(|note| visible(note)).collect()
         };
-        layers.sort_by_key(|note| note.canon().and_then(canon_rank).unwrap_or(0));
+        layers.sort_by_key(|note| canon_rank(note.canon()).unwrap_or(0));
         for sl in layers {
             let source = source_value(&sl.source("sl"));
-            let reason = if sl.canon() == Some("idea") {
+            let reason = if sl.canon() == "idea" {
                 Some("idea")
             } else if sl.is_prep() {
                 Some("prepared")

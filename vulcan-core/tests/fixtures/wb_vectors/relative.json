@@ -349,6 +349,21 @@
       }
     },
     {
+      "name": "resolve ygg: {kind:relative,ref:[[Krieg]],rel:after,offset:2,offset_unit:toString}",
+      "op": "resolve",
+      "timeline": "ygg",
+      "value": {
+        "kind": "relative",
+        "ref": "[[Krieg]]",
+        "rel": "after",
+        "offset": 2,
+        "offset_unit": "toString"
+      },
+      "expect": {
+        "unknown": "missing"
+      }
+    },
+    {
       "name": "resolve ygg: {kind:relative,ref:[[Krieg]],rel:after,offset:1,offset_calendar:greg}",
       "op": "resolve",
       "timeline": "ygg",

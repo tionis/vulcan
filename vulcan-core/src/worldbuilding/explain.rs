@@ -234,10 +234,10 @@ impl PositionContext<'_> {
                 .copied()
                 .filter(|note| {
                     view.audience.sees(note.audience())
-                        && note.canon() != Some("idea")
+                        && note.canon() != "idea"
                         && !note.is_prep()
                         && matches!(
-                            (note.canon().and_then(canon_rank), canon_rank(floor)),
+                            (canon_rank(note.canon()), canon_rank(floor)),
                             (Some(rank), Some(floor)) if rank >= floor
                         )
                 })

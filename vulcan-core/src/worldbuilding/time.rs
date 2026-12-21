@@ -28,6 +28,10 @@ pub enum Precision {
     Min,
     /// Seconds: a plain length only, never calendar arithmetic.
     S,
+    /// A code the table does not have: length 1, no calendar arithmetic
+    /// (C57).
+    #[serde(other)]
+    Unknown,
 }
 
 impl Precision {
@@ -40,6 +44,7 @@ impl Precision {
             Self::H => "h",
             Self::Min => "min",
             Self::S => "s",
+            Self::Unknown => "unknown",
         }
     }
 }
@@ -89,8 +94,10 @@ pub enum EraEdge {
 
 /// A time value (spec 5.4). Keys the computations do not read, such as
 /// `display`, are ignored. `calendar` names a calendar of the context.
+/// A `kind` the algorithms do not know is kept as [`TimeValue::Unsupported`]
+/// and answered `{unsupported: <kind>}` (A.10, C58–C59).
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(remote = "Self", tag = "kind", rename_all = "snake_case")]
 pub enum TimeValue {
     Exact {
         #[serde(serialize_with = "js::number")]
@@ -147,6 +154,42 @@ pub enum TimeValue {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         offset_calendar: Option<String>,
     },
+    /// A kind these algorithms do not know, read so that it can be answered
+    /// unsupported instead of refused.
+    #[serde(skip)]
+    Unsupported {
+        kind: String,
+    },
+}
+
+/// The kinds of spec 5.4.
+const TIME_KINDS: &[&str] = &[
+    "exact", "approx", "range", "era", "open", "unknown", "relative",
+];
+
+impl Serialize for TimeValue {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Unsupported { kind } => {
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry("kind", kind)?;
+                map.end()
+            }
+            known => Self::serialize(known, serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for TimeValue {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        match value.get("kind").and_then(serde_json::Value::as_str) {
+            Some(kind) if !TIME_KINDS.contains(&kind) => Ok(Self::Unsupported {
+                kind: kind.to_string(),
+            }),
+            _ => Self::deserialize(value).map_err(serde::de::Error::custom),
+        }
+    }
 }
 
 /// How a relative value relates to its note's span (A.3.2).
@@ -865,8 +908,8 @@ mod gregorian {
         let next_year = || timeline_value(year + 1, 0, 0);
         let year_minutes = year_length(year) * MINUTES_PER_DAY;
         Some(match precision {
-            // Seconds take the plain length (A.1.2).
-            Precision::S => return None,
+            // Seconds and unknown codes take the plain length (A.1.2, C57).
+            Precision::S | Precision::Unknown => return None,
             Precision::A => next_year(),
             Precision::Month if month == 12 => next_year(),
             Precision::Month => timeline_value(year, day_index_of(year, month + 1), 0),
@@ -1693,6 +1736,7 @@ impl TimeContext<'_> {
                     open: true,
                 })
             }
+            TimeValue::Unsupported { kind } => Resolution::Unsupported(kind.clone()),
             TimeValue::Unknown { why } => {
                 Resolution::Unknown(why.clone().unwrap_or_else(|| "undecided".to_string()))
             }

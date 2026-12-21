@@ -290,6 +290,12 @@
           "start": 500
         }
       ]
+    },
+    "leer": {
+      "model": "cycle",
+      "year_zero": true,
+      "format_positive": "{y} L.",
+      "months": []
     }
   },
   "cases": [
@@ -2196,6 +2202,39 @@
         "t": 499.9
       },
       "expect": "Ä 399"
+    },
+    {
+      "name": "format leer: {kind:exact,t:5.5,precision:d}",
+      "op": "format",
+      "calendar": "leer",
+      "value": {
+        "kind": "exact",
+        "t": 5.5,
+        "precision": "d"
+      },
+      "expect": null
+    },
+    {
+      "name": "format leer: {kind:exact,t:5.5,precision:month}",
+      "op": "format",
+      "calendar": "leer",
+      "value": {
+        "kind": "exact",
+        "t": 5.5,
+        "precision": "month"
+      },
+      "expect": null
+    },
+    {
+      "name": "format leer: {kind:exact,t:5,precision:a}",
+      "op": "format",
+      "calendar": "leer",
+      "value": {
+        "kind": "exact",
+        "t": 5,
+        "precision": "a"
+      },
+      "expect": "5 L."
     }
   ]
 }

@@ -174,6 +174,24 @@
         }
       ]
     },
+    "Wirt": {
+      "$note": "Wirt",
+      "type": "npc",
+      "canon": "tisch",
+      "tags": [
+        "audience/players"
+      ],
+      "summary": "Wirt im Hafen."
+    },
+    "Mara (ohne)": {
+      "$note": "Mara (ohne)",
+      "type": "npc-sl",
+      "about": "[[Mara]]",
+      "tags": [
+        "audience/gm"
+      ],
+      "summary": "Ohne canon."
+    },
     "Mara (Idee)": {
       "$note": "Mara (Idee)",
       "type": "npc-sl",
@@ -1548,6 +1566,202 @@
       "expect": {
         "status": "unknown",
         "why": "missing"
+      }
+    },
+    {
+      "name": "Wirt for players over []",
+      "op": "assemble",
+      "timeline": "welt",
+      "subject": "Wirt",
+      "sls": [],
+      "view": {
+        "audience": "players"
+      },
+      "expect": {
+        "visible": false,
+        "reason": "audience"
+      }
+    },
+    {
+      "name": "Wirt for gm over []",
+      "op": "assemble",
+      "timeline": "welt",
+      "subject": "Wirt",
+      "sls": [],
+      "view": {
+        "audience": "gm"
+      },
+      "expect": {
+        "visible": false,
+        "reason": "canon"
+      }
+    },
+    {
+      "name": "Wirt for gm, floor idea over []",
+      "op": "assemble",
+      "timeline": "welt",
+      "subject": "Wirt",
+      "sls": [],
+      "view": {
+        "audience": "gm",
+        "canon_floor": "idea"
+      },
+      "expect": {
+        "visible": true,
+        "entity": {
+          "$note": "Wirt",
+          "type": "npc",
+          "canon": "tisch",
+          "tags": [
+            "audience/players"
+          ],
+          "summary": "Wirt im Hafen."
+        },
+        "suggestions": [],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Mara for gm over [Mara (SL), Mara (ohne)]",
+      "op": "assemble",
+      "timeline": "welt",
+      "subject": "Mara",
+      "sls": [
+        "Mara (SL)",
+        "Mara (ohne)"
+      ],
+      "view": {
+        "audience": "gm"
+      },
+      "expect": {
+        "visible": true,
+        "entity": {
+          "$note": "Mara",
+          "type": "npc",
+          "canon": "table",
+          "tags": [
+            "audience/players"
+          ],
+          "name": "Mara die Fährfrau",
+          "summary": "Fährfrau und Spionin des Ordens.",
+          "aliases": [
+            "Fährfrau",
+            "Die Stimme"
+          ],
+          "status": "alive",
+          "gm_disposition": "freundlich",
+          "span": {
+            "from": {
+              "kind": "exact",
+              "t": 950
+            }
+          },
+          "placements": [
+            {
+              "within": "[[Hafenstadt]]",
+              "from": {
+                "kind": "exact",
+                "t": 980
+              },
+              "key": "p1",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            {
+              "within": "[[Turm]]",
+              "from": {
+                "kind": "exact",
+                "t": 960
+              },
+              "to": {
+                "kind": "exact",
+                "t": 970
+              },
+              "key": "p0",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            {
+              "within": "[[Turm]]",
+              "key": "s1",
+              "source": {
+                "note": "Mara (SL)",
+                "canon": "personal",
+                "layer": "sl"
+              },
+              "from": {
+                "kind": "exact",
+                "t": 980
+              },
+              "implied_from": true
+            }
+          ],
+          "relations": [
+            {
+              "kind": "member_of",
+              "target": "[[Fährgilde]]",
+              "key": "r1",
+              "cites": [
+                "[[Sitzung 3]]",
+                "[[Sitzung 3 (SL)]]"
+              ],
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              },
+              "annotations": [
+                "Beitritt war Tarnung."
+              ]
+            },
+            {
+              "kind": "member_of",
+              "target": "[[Orden]]",
+              "key": "s2",
+              "source": {
+                "note": "Mara (SL)",
+                "canon": "personal",
+                "layer": "sl"
+              }
+            }
+          ],
+          "states": [
+            {
+              "status": "undercover",
+              "source": {
+                "note": "Mara (SL)",
+                "canon": "personal",
+                "layer": "sl"
+              }
+            }
+          ]
+        },
+        "suggestions": [
+          {
+            "path": "summary",
+            "value": "Ohne canon.",
+            "source": {
+              "note": "Mara (ohne)",
+              "canon": "idea",
+              "layer": "sl"
+            },
+            "reason": "idea"
+          }
+        ],
+        "warnings": [
+          {
+            "code": "overlay.unknownKey",
+            "note": "Mara (SL)",
+            "path": "relations",
+            "key": "r9"
+          }
+        ]
       }
     }
   ]

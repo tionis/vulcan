@@ -286,14 +286,15 @@ impl Calendar {
     /// The year, its periods and the day index containing `t` (A.2.3).
     #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     fn cycle_locate(&self, t: f64) -> Option<(i64, Year<'_>, i64)> {
-        if !t.is_finite() || t.abs() > 1e15 || self.months.is_empty() {
+        if !t.is_finite() || t.abs() > 1e15 {
             return None;
         }
         let mut year = t.floor() as i64;
         let mut concrete = self.cycle_year(year);
         let minutes = (concrete.length * MINUTES_PER_DAY) as f64;
         let mut n = ((t - year as f64) * minutes).round() as i64;
-        if n >= concrete.length * MINUTES_PER_DAY {
+        // A year without days never rolls over (C56).
+        if concrete.length > 0 && n >= concrete.length * MINUTES_PER_DAY {
             year += 1;
             concrete = self.cycle_year(year);
             n = 0;
@@ -347,15 +348,14 @@ impl Calendar {
         let next_year = || Self::cycle_value(year + 1, 0, 1);
         let next_day = match precision {
             Precision::A => return Some(next_year()),
-            Precision::Month => {
-                let period = concrete
-                    .periods
-                    .iter()
-                    .find(|period| period.start <= day && day < period.start + period.days)?;
-                period.start + period.days
-            }
+            // A day in no period steps one day (C56).
+            Precision::Month => concrete
+                .periods
+                .iter()
+                .find(|period| period.start <= day && day < period.start + period.days)
+                .map_or(day + 1, |period| period.start + period.days),
             Precision::D => day + 1,
-            Precision::H | Precision::Min | Precision::S => return None,
+            Precision::H | Precision::Min | Precision::S | Precision::Unknown => return None,
         };
         Some(if next_day >= concrete.length {
             next_year()

@@ -652,6 +652,36 @@
       "expect": {
         "status": "yes"
       }
+    },
+    {
+      "name": "caer: Aldric exists at {kind:wobbly,t:1055}",
+      "op": "exists",
+      "timeline": "caer",
+      "entity": "Aldric",
+      "at": {
+        "kind": "wobbly",
+        "t": 1055
+      },
+      "branch": null,
+      "expect": {
+        "status": "unsupported",
+        "what": "wobbly"
+      }
+    },
+    {
+      "name": "caer: Aldric exists at {kind:wobbly,t:1055} in broken",
+      "op": "exists",
+      "timeline": "caer",
+      "entity": "Aldric",
+      "at": {
+        "kind": "wobbly",
+        "t": 1055
+      },
+      "branch": "broken",
+      "expect": {
+        "status": "unsupported",
+        "what": "wobbly"
+      }
     }
   ]
 }

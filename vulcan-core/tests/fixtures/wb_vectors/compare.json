@@ -1008,6 +1008,32 @@
         "status": "unknown",
         "why": "missing"
       }
+    },
+    {
+      "name": "ygg: [{kind:exact,t:100}, {kind:exact,t:200}) recur {every:7,unit:toString,phase:3} holds at {kind:exact,t:115}",
+      "op": "holds",
+      "timeline": "ygg",
+      "from": {
+        "kind": "exact",
+        "t": 100
+      },
+      "to": {
+        "kind": "exact",
+        "t": 200
+      },
+      "recur": {
+        "every": 7,
+        "unit": "toString",
+        "phase": 3
+      },
+      "at": {
+        "kind": "exact",
+        "t": 115
+      },
+      "expect": {
+        "status": "unknown",
+        "why": "missing"
+      }
     }
   ]
 }

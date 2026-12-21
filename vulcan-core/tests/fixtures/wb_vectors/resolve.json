@@ -35,6 +35,15 @@
     },
     "ord": {
       "unit": "ordinal"
+    },
+    "leer": {
+      "unit": "a",
+      "default_precision": "a",
+      "notation": {
+        "model": "cycle",
+        "year_zero": true,
+        "months": []
+      }
     }
   },
   "calendars": {
@@ -266,6 +275,19 @@
             "t": 600
           }
         }
+      },
+      "ERA-X": {
+        "span": {
+          "from": {
+            "kind": "wobbly",
+            "t": 600
+          },
+          "to": {
+            "kind": "exact",
+            "t": 700
+          }
+        },
+        "approx_margin": 3
       }
     }
   },
@@ -1090,6 +1112,80 @@
         "hi": 1412,
         "core": 1411.5,
         "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "leer: {kind:exact,t:5,precision:month}",
+      "timeline": "leer",
+      "value": {
+        "kind": "exact",
+        "t": 5,
+        "precision": "month"
+      },
+      "expect": {
+        "lo": 5,
+        "hi": 6,
+        "core": 5,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "plain: {kind:exact,t:5,precision:toString}",
+      "timeline": "plain",
+      "value": {
+        "kind": "exact",
+        "t": 5,
+        "precision": "toString"
+      },
+      "expect": {
+        "lo": 5,
+        "hi": 6,
+        "core": 5,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "ygg: {kind:era,era:ERA-X}",
+      "timeline": "ygg",
+      "value": {
+        "kind": "era",
+        "era": "ERA-X"
+      },
+      "expect": {
+        "unsupported": "wobbly"
+      }
+    },
+    {
+      "name": "ygg: {kind:era,era:ERA-X,edge:end}",
+      "timeline": "ygg",
+      "value": {
+        "kind": "era",
+        "era": "ERA-X",
+        "edge": "end"
+      },
+      "expect": {
+        "lo": 700,
+        "hi": 701,
+        "core": 700,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "ygg: {kind:approx,t:650}",
+      "timeline": "ygg",
+      "value": {
+        "kind": "approx",
+        "t": 650
+      },
+      "expect": {
+        "lo": 649,
+        "hi": 652,
+        "core": 650,
+        "approximate": true,
         "open": false
       }
     }
