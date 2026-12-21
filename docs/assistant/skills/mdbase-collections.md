@@ -1,7 +1,7 @@
 ---
 name: mdbase-collections
 description: Inspect, query, and safely edit an mdbase typed-Markdown collection (a folder with mdbase.yaml), including saved views and effective schemas.
-version: 12
+version: 13
 tools:
   - help
   - wb_check
@@ -60,8 +60,10 @@ the collection keep their normal Vulcan behavior; use the other skills for them.
    `vulcan wb explain <note> --at <time> [--op exists|value|position] [--field status]
    [--branch <code>] [--players] --output json`. `--at` takes text in the timeline's notation
    (`"500 n. A."`), a number on its axis, or a JSON time value; an SL note stands for its subject.
-   The default is the GM's view (SL notes applied); `--players` answers as players see it, without
-   SL notes or GM-only correlations, so check it before telling players anything. A permission
+   The default is the GM's view (SL notes applied); `--players` answers as players see it: only
+   player-visible notes count (no SL notes, GM-only timelines, places or correlations), and a
+   reference to a note players cannot see reads `#unresolved`, so check it before telling players
+   anything. A permission
    profile that cannot read every GM note (tagged `audience/gm`) gets the players' view by default;
    `view.audience` in the result says which view answered. The result has
    the `answer`, the `sources` it comes from, `claims` beside it, `suggestions` from notes the view

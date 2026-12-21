@@ -501,7 +501,8 @@ fn explain_answers_over_the_pilot() {
     assert_eq!(path, "pilot/Baalthasar.md");
     assert_eq!(exists, json!({"status": "yes"}));
     assert_eq!(out.timeline.as_deref(), Some("Yggdrasil – Zeitlinie"));
-    assert_eq!(out.sls, ["pilot/Baalthasar (Ideen).md"]);
+    // The players' view drops SL notes before anything is computed (C62).
+    assert!(out.sls.is_empty(), "{:?}", out.sls);
     assert_eq!(out.result["sources"][0]["note"], "Baalthasar");
     let (_, exists, _) = answer(ask("Baalthasar", "exists", "285", Audience::Gm));
     assert_eq!(exists, json!({"status": "possibly"}));
@@ -766,4 +767,29 @@ fn eras_whose_spans_name_each_other_are_a_cycle() {
             show(&found)
         );
     }
+}
+
+#[test]
+fn the_players_view_never_names_a_gm_only_place() {
+    // C62: a note the players' view does not see is not used at all, and a
+    // reference to it reads as unresolved.
+    let place = "---\ntype: location\nschema: 1\ncanon: table\nuniverse: Chronicles\ntags:\n  - audience/gm\nworld: \"[[Yggdrasil]]\"\n---\n";
+    let wanderer = "---\ntype: npc\nschema: 1\ncanon: table\nuniverse: Chronicles\ntags:\n  - audience/players\nworld: \"[[Yggdrasil]]\"\nplacements:\n  - within: \"[[Geheimort]]\"\n    from:\n      kind: exact\n      t: 600\n    key: w1\n---\n";
+    let vault = vault(
+        &["pilot"],
+        &[("x/Geheimort.md", place), ("x/Wanderer.md", wanderer)],
+    );
+    let position = |audience| {
+        let out = explain(
+            &vault.input(),
+            &ask("Wanderer", "position", "700", audience),
+        )
+        .expect("explained");
+        out.result["answer"].to_string()
+    };
+    let gm = position(Audience::Gm);
+    assert!(gm.contains("Geheimort"), "{gm}");
+    let players = position(Audience::Players);
+    assert!(!players.contains("Geheimort"), "{players}");
+    assert!(players.contains("#unresolved"), "{players}");
 }

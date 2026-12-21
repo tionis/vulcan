@@ -95,6 +95,14 @@ pub fn explain(
     if !WB_EXPLAIN_OPS.contains(&request.op.as_str()) {
         return Err(WbExplainError::UnknownOp(request.op.clone()));
     }
+    // The view drops what its kind does not see before anything is
+    // computed (C62).
+    let (records, files) = super::view::narrow(input, request.audience);
+    let input = &WbCheckInput {
+        records: &records,
+        files: &files,
+        ..*input
+    };
     let world = World::new(input);
     let model = TimeModel::new(&world);
     let path = find(&world, &request.note)
@@ -138,7 +146,7 @@ pub fn explain(
         correlations: &correlations,
     };
     let sl_notes = asker.sl_notes(subject);
-    let result = asker.ask(subject, &timeline_name, timeline, &query, &view);
+    let result = super::view::shown(asker.ask(subject, &timeline_name, timeline, &query, &view));
     Ok(WbExplanation {
         path: subject.path().to_string(),
         sls: sl_notes

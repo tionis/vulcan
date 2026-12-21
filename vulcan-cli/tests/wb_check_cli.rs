@@ -211,10 +211,8 @@ fn a_profile_that_hides_gm_notes_gets_the_players_view() {
     // The tag deny keeps the SL note out, and the view follows.
     let table = explain(&["--permissions", "table"]);
     assert_eq!(table["view"]["audience"], "players", "{table}");
-    assert_eq!(
-        table["sls"],
-        serde_json::json!(["pilot/Baalthasar (Ideen).md"])
-    );
+    // SL notes are no player-visible notes: the players' view drops them.
+    assert_eq!(table["sls"], serde_json::json!([]));
     assert_eq!(table["result"]["answer"]["value"], "active", "{table}");
 }
 

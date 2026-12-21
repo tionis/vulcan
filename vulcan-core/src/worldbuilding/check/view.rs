@@ -126,6 +126,24 @@ fn narrowed(world: &World<'_>, kept: &BTreeSet<String>) -> (MdbaseRecordSet, Vec
     (MdbaseRecordSet { records }, files)
 }
 
+/// The records and file listing `audience`'s view keeps (C62), for the
+/// collection-level ops that take no `readable` list: what the reader may
+/// read was already left out when the collection was loaded.
+pub(super) fn narrow(
+    input: &WbCheckInput<'_>,
+    audience: Audience,
+) -> (MdbaseRecordSet, Vec<String>) {
+    let full = World::new(input);
+    let kept = kept(
+        &full,
+        &WbView {
+            audience,
+            readable: None,
+        },
+    );
+    narrowed(&full, &kept)
+}
+
 /// Replaces each whole-reference string for which `replace` gives a
 /// replacement, at any depth.
 fn rewrite_references(value: &mut Value, replace: &mut dyn FnMut(&str) -> Option<String>) {
@@ -147,7 +165,7 @@ fn rewrite_references(value: &mut Value, replace: &mut dyn FnMut(&str) -> Option
 
 /// An answer as a reader sees it: a reference by its note's name, and an
 /// unresolved one as [`UNRESOLVED`].
-fn shown(value: Value) -> Value {
+pub(super) fn shown(value: Value) -> Value {
     match value {
         Value::String(text) if text.contains(PLACEHOLDER) => Value::String(UNRESOLVED.to_string()),
         Value::String(text) => match reference_name(&text) {

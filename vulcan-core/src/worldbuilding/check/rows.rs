@@ -100,6 +100,16 @@ pub fn wb_rows(
     request: &WbRowsRequest,
     rows: &[WbRowQuery<'_>],
 ) -> Result<WbRows, WbRowsError> {
+    // Rows players may not see are dropped; the answers are computed over
+    // what the view keeps (C62).
+    let visible =
+        (request.audience == Audience::Players).then(|| World::new(input).players_visible());
+    let (records, files) = super::view::narrow(input, request.audience);
+    let input = &WbCheckInput {
+        records: &records,
+        files: &files,
+        ..*input
+    };
     let world = World::new(input);
     let model = TimeModel::new(&world);
     let view = View {
@@ -127,7 +137,6 @@ pub fn wb_rows(
         frames: &frames,
         correlations: &correlations,
     };
-    let visible = (request.audience == Audience::Players).then(|| world.players_visible());
     let answered = rows
         .iter()
         .map(|row| {
@@ -145,9 +154,9 @@ pub fn wb_rows(
             else {
                 return WbRow::Keep;
             };
-            WbRow::Model(answer(
+            WbRow::Model(super::view::shown(answer(
                 &asker, subject, &reference, timeline, &at, &view, row.shown,
-            ))
+            )))
         })
         .collect();
     Ok(WbRows {
