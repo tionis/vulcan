@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "vitest";
-import { codeText, enhance, reveal } from "./enhance";
+import { codeText, enhance, foldState, restoreFolds, reveal } from "./enhance";
 
 const HTML = [
   "<h2 id='intro'>Intro</h2>",
@@ -104,5 +104,32 @@ describe("enhance", () => {
     expect(reveal(heading)).toBe(true);
     expect(root.querySelector<HTMLElement>(".callout-content")!.hidden).toBe(false);
     expect(reveal(heading)).toBe(false);
+  });
+
+  it("keeps the callouts the reader opened or folded across a new pass", () => {
+    const root = document.createElement("article");
+    const html =
+      "<blockquote><p>[!tip]- One</p><p>a</p></blockquote>" +
+      "<blockquote><p>[!note]+ Two</p><p>b</p></blockquote>";
+    root.innerHTML = html;
+    document.body.append(root);
+    let cleanup = enhance(root);
+    expect(foldState(root)).toEqual([false, true]);
+    for (const button of root.querySelectorAll<HTMLButtonElement>(".callout-fold")) button.click();
+    const state = foldState(root);
+    expect(state).toEqual([true, false]);
+    cleanup();
+    root.innerHTML = html;
+    cleanup = enhance(root);
+    expect(foldState(root)).toEqual([false, true]);
+    restoreFolds(root, state);
+    expect(foldState(root)).toEqual([true, false]);
+    const [first, second] = root.querySelectorAll(".callout-fold");
+    expect(first!.getAttribute("aria-expanded")).toBe("true");
+    expect(second!.getAttribute("aria-expanded")).toBe("false");
+    // A note that changed shape keeps its callouts as written.
+    restoreFolds(root, [false]);
+    expect(foldState(root)).toEqual([true, false]);
+    cleanup();
   });
 });

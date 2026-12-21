@@ -4,7 +4,7 @@
   // other H1 made an H2 under the title block's, and the
   // behaviour of `enhance()` attached, undone before the HTML changes.
   import { untrack } from "svelte";
-  import { enhance } from "../lib/enhance";
+  import { enhance, foldState, restoreFolds } from "../lib/enhance";
   import { keepSite, router } from "../lib/router.svelte";
   import { demoteHeadings, leadingTitle } from "../lib/titles";
 
@@ -22,6 +22,9 @@
   } = $props();
 
   let root = $state<HTMLElement | null>(null);
+  // The callouts the reader opened or folded, kept while the HTML is
+  // replaced (a live change reloads the note) and put back after.
+  let folds: boolean[] | null = null;
 
   $effect(() => {
     const element = root;
@@ -34,8 +37,12 @@
     demoteHeadings(element, hidden);
     keepSite(element);
     const cleanup = enhance(element);
+    if (folds) restoreFolds(element, folds);
     untrack(() => onready?.(element, hidden?.id ?? null));
-    return cleanup;
+    return () => {
+      folds = foldState(element);
+      cleanup();
+    };
   });
 </script>
 

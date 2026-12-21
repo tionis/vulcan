@@ -193,6 +193,28 @@ function foldable(quote: HTMLElement, title: HTMLElement, content: HTMLElement, 
   set(!folded);
 }
 
+/** Whether each foldable callout below `root` is open, in document order. */
+export function foldState(root: Element): boolean[] {
+  return [...root.querySelectorAll(".callout.is-collapsible")].map(
+    (quote) => !quote.classList.contains("is-collapsed"),
+  );
+}
+
+/**
+ * Opens and folds the foldable callouts below `root` as `state` (from
+ * {@link foldState}) says, so a note shown again after a live change keeps
+ * the callouts the reader opened or folded. A different number of foldable
+ * callouts means the note changed shape: then they stay as written.
+ */
+export function restoreFolds(root: Element, state: readonly boolean[]): void {
+  const quotes = [...root.querySelectorAll(".callout.is-collapsible")];
+  if (quotes.length !== state.length) return;
+  quotes.forEach((quote, index) => {
+    if (quote.classList.contains("is-collapsed") !== state[index]) return;
+    quote.querySelector<HTMLButtonElement>(":scope > .callout-title > .callout-fold")?.click();
+  });
+}
+
 /**
  * Opens the folded callouts around `element`, so a link to a heading inside
  * one shows it. Returns whether any was opened.
