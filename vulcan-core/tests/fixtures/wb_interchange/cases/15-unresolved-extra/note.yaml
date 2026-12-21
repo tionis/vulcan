@@ -1,0 +1,5 @@
+type: npc
+name: Unresolved extra
+member_of:
+  $unresolved: true
+  name: Hidden Name

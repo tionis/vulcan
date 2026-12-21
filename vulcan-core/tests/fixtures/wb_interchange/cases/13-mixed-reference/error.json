@@ -1,0 +1,7 @@
+{
+  "error": "props.mixedReference",
+  "keys": [
+    "$id",
+    "$note"
+  ]
+}

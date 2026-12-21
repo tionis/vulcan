@@ -8,8 +8,10 @@
 //!   kept) and turns whole-value note references into their interchange
 //!   forms: `{"$id"}` for a typed note, `{"$file", "hash"}` for an
 //!   attachment, `{"$page"}` for a synced untyped page, `{"$note"}` for
-//!   anything else, each with `"shown"` for display text. Integer-like
-//!   top-level keys refuse the note (`props.integerKey`).
+//!   anything else, each with `"shown"` for display text. Frontmatter that
+//!   breaks the structural rules of [`crate::props_shape`] is refused before
+//!   anything else walks it, with the first of `props.tooDeep`,
+//!   `props.protoKey`, `props.integerKey` and `props.mixedReference`.
 //! - [`props_to_frontmatter`] turns the references back into wikilinks and
 //!   writes the canonical layout with [`crate::frontmatter_yaml`], the bytes
 //!   Obsidian's `processFrontMatter` writes.
@@ -23,7 +25,7 @@
 //! spec repository's `fixtures/interchange` pins every output.
 
 use crate::frontmatter_yaml::{
-    array_index, javascript_key, javascript_number_to_string, javascript_object_entries,
+    array_index, javascript_number_to_string, javascript_object_entries,
 };
 use regex::Regex;
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
@@ -249,8 +251,17 @@ pub enum InterchangeError {
     Yaml(String),
     /// The frontmatter is not a mapping.
     NotAnObject,
-    /// Integer-like top-level keys, which JavaScript objects would reorder.
+    /// Nested deeper than [`crate::props_shape::MAX_DEPTH`] levels.
+    TooDeep,
+    /// `__proto__` keys at any depth, which JavaScript hosts would treat as
+    /// the object's prototype.
+    ProtoKey { keys: Vec<String> },
+    /// Integer-like keys at any depth, which JavaScript objects would
+    /// reorder.
     IntegerKey { keys: Vec<String> },
+    /// Reference objects holding a second reference key or a key outside
+    /// their form, or the reserved `$rule`: the reference keys they hold.
+    MixedReference { keys: Vec<String> },
     /// A value JSON or the canonical layout cannot carry: a YAML tag, a
     /// collection used as a key, or a non-finite number.
     Unsupported { path: String, reason: &'static str },
@@ -265,7 +276,10 @@ impl InterchangeError {
         match self {
             Self::Yaml(_) => "props.yaml",
             Self::NotAnObject => "props.notAnObject",
+            Self::TooDeep => "props.tooDeep",
+            Self::ProtoKey { .. } => "props.protoKey",
             Self::IntegerKey { .. } => "props.integerKey",
+            Self::MixedReference { .. } => "props.mixedReference",
             Self::Unsupported { .. } => "props.unsupported",
             Self::UnknownReference { .. } => "props.unknownReference",
         }
@@ -279,12 +293,20 @@ impl fmt::Display for InterchangeError {
                 write!(f, "{}: frontmatter is not valid YAML: {error}", self.code())
             }
             Self::NotAnObject => write!(f, "{}: frontmatter is not a mapping", self.code()),
-            Self::IntegerKey { keys } => write!(
+            Self::TooDeep => write!(
                 f,
-                "{}: integer-like top-level keys would be reordered: {}",
+                "{}: frontmatter nested deeper than {} levels",
                 self.code(),
-                keys.join(", ")
+                crate::props_shape::MAX_DEPTH
             ),
+            Self::ProtoKey { keys } | Self::IntegerKey { keys } | Self::MixedReference { keys } => {
+                let what = match self {
+                    Self::ProtoKey { .. } => "`__proto__` keys",
+                    Self::IntegerKey { .. } => "integer-like keys would be reordered",
+                    _ => "reference objects holding more than their form",
+                };
+                write!(f, "{}: {what}: {}", self.code(), keys.join(", "))
+            }
             Self::Unsupported { path, reason } => {
                 write!(f, "{}: {reason} at {path}", self.code())
             }
@@ -306,7 +328,8 @@ impl std::error::Error for InterchangeError {}
 ///
 /// # Errors
 ///
-/// See [`InterchangeError`]; `props.integerKey` lists every offending key.
+/// See [`InterchangeError`]; the structural refusals list the offending
+/// keys in document order.
 pub fn frontmatter_to_props(
     source: &str,
     context: &InterchangeContext,
@@ -330,17 +353,8 @@ pub fn frontmatter_value_to_props(
         YamlValue::Mapping(mapping) => mapping,
         _ => return Err(InterchangeError::NotAnObject),
     };
+    structural(value)?;
     check_keys(mapping, "")?;
-    // In source order, as the reference lists them.
-    let mut keys: Vec<String> = Vec::new();
-    for key in mapping.keys().map(javascript_key) {
-        if is_integer_key(&key) && !keys.contains(&key) {
-            keys.push(key);
-        }
-    }
-    if !keys.is_empty() {
-        return Err(InterchangeError::IntegerKey { keys });
-    }
     mapping_to_props(mapping, "", context)
 }
 
@@ -351,12 +365,16 @@ pub fn frontmatter_value_to_props(
 ///
 /// # Errors
 ///
-/// Returns `props.unknownReference` for a reference the context cannot name,
-/// and `props.unsupported` for a non-finite number.
+/// Returns the structural refusals of [`frontmatter_to_props`],
+/// `props.unknownReference` for a reference the context cannot name, and
+/// `props.unsupported` for a non-finite number.
 pub fn props_to_frontmatter(
     props: &PropObject,
     context: &InterchangeContext,
 ) -> Result<String, InterchangeError> {
+    // Props from elsewhere obey the same structural rules: a mixed
+    // reference would otherwise pass its other keys through.
+    structural(&PropValue::Object(props.clone()))?;
     let value = object_to_yaml(props, "", context)?;
     // Props hold only strings, numbers, booleans, nulls and string-keyed
     // collections, which the writer always represents.
@@ -366,12 +384,45 @@ pub fn props_to_frontmatter(
     })
 }
 
-/// `^(0|[1-9][0-9]*)$`, the integer-like keys the spec refuses at the top
-/// level.
-fn is_integer_key(key: &str) -> bool {
-    key == "0"
-        || (key.starts_with(|ch: char| ('1'..='9').contains(&ch))
-            && key.bytes().all(|byte| byte.is_ascii_digit()))
+impl crate::props_shape::ShapeNode for PropValue {
+    fn entries(&self) -> Option<Vec<(String, &Self)>> {
+        match self {
+            Self::Object(object) => Some(
+                object
+                    .iter()
+                    .map(|(key, value)| (key.to_string(), value))
+                    .collect(),
+            ),
+            _ => None,
+        }
+    }
+
+    fn items(&self) -> Option<Vec<&Self>> {
+        match self {
+            Self::Array(items) => Some(items.iter().collect()),
+            _ => None,
+        }
+    }
+
+    fn is_string(&self) -> bool {
+        matches!(self, Self::String(_))
+    }
+
+    fn is_true(&self) -> bool {
+        matches!(self, Self::Bool(true))
+    }
+}
+
+/// The structural refusals of [`crate::props_shape`], first match by the
+/// spec's order.
+fn structural<N: crate::props_shape::ShapeNode>(value: &N) -> Result<(), InterchangeError> {
+    match crate::props_shape::inspect(value).refusal() {
+        None => Ok(()),
+        Some(("props.tooDeep", _)) => Err(InterchangeError::TooDeep),
+        Some(("props.protoKey", keys)) => Err(InterchangeError::ProtoKey { keys }),
+        Some(("props.integerKey", keys)) => Err(InterchangeError::IntegerKey { keys }),
+        Some((_, keys)) => Err(InterchangeError::MixedReference { keys }),
+    }
 }
 
 fn check_keys(mapping: &yaml_serde::Mapping, path: &str) -> Result<(), InterchangeError> {
@@ -818,7 +869,21 @@ mod tests {
 
     #[test]
     fn nested_objects_follow_javascript_property_order() {
-        let props = props("outer:\n  b: 1\n  \"10\": 2\n  a: 3\n  \"2\": 4\n");
+        // Frontmatter may not hold integer-like keys at any depth (spec 2.2)...
+        let error = frontmatter_to_props(
+            "outer:\n  b: 1\n  \"10\": 2\n  a: 3\n  \"2\": 4\n",
+            &InterchangeContext::default(),
+        )
+        .expect_err("nested integer keys");
+        assert_eq!(
+            error,
+            InterchangeError::IntegerKey {
+                keys: vec!["10".to_string(), "2".to_string()]
+            }
+        );
+        // ...but props read from JSON still follow JavaScript's order.
+        let props: PropObject =
+            serde_json::from_str(r#"{"outer":{"b":1,"10":2,"a":3,"2":4}}"#).expect("props");
         assert_eq!(props.to_json(), r#"{"outer":{"2":4,"10":2,"b":1,"a":3}}"#);
     }
 

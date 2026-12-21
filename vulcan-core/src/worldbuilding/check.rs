@@ -210,6 +210,7 @@ pub fn check(input: &WbCheckInput<'_>) -> Vec<WbDiagnostic> {
         world.check_note(note, &time, &mut diagnostics);
         world.space_rules(&space, &time, note, &mut diagnostics);
     }
+    diagnostics.extend(world.blocked.values().flatten().cloned());
     world.check_collection(&mut diagnostics);
     world.relative_cycles(&time, &mut diagnostics);
     world.space_collection_rules(&space, &mut diagnostics);
@@ -230,6 +231,9 @@ struct Note<'a> {
     value: Map<String, Value>,
     /// Item paths of `null`s inside lists.
     list_nulls: Vec<String>,
+    /// Structural diagnostics that do not block computations
+    /// (`shape.integerKey`, `shape.mixedReference`): code, path, message.
+    shape_issues: Vec<(&'static str, String, String)>,
 }
 
 impl Note<'_> {
@@ -306,6 +310,10 @@ struct World<'a> {
     basenames: BTreeMap<String, Vec<String>>,
     /// Subject path → the SL notes about it.
     overlays: BTreeMap<String, Vec<usize>>,
+    /// Records that break the structural rules computations depend on
+    /// (`shape.tooDeep`, `shape.protoKey`), with their only diagnostics:
+    /// they are no model notes.
+    blocked: BTreeMap<&'a str, Vec<WbDiagnostic>>,
 }
 
 fn is_markdown(path: &str) -> bool {
@@ -366,6 +374,7 @@ impl<'a> World<'a> {
         let mut notes = Vec::new();
         let mut record_types = BTreeMap::new();
         let mut record_players = BTreeMap::new();
+        let mut blocked = BTreeMap::new();
         for record in &input.records.records {
             record_types.insert(
                 record.path.as_str(),
@@ -386,6 +395,15 @@ impl<'a> World<'a> {
             }) else {
                 continue;
             };
+            // The structural rules first, on the raw frontmatter (before
+            // nulls are dropped), iteratively; nothing else walks a note
+            // that is too deep or has a `__proto__` key (spec 2.2).
+            let shape = crate::props_shape::inspect(&record.frontmatter);
+            if shape.blocks() {
+                blocked.insert(record.path.as_str(), blocked_diagnostics(record, &shape));
+                continue;
+            }
+            let shape_issues = shape_issues(&shape);
             let mut list_nulls = Vec::new();
             let value = match &record.frontmatter {
                 Value::Object(object) => normalise_object(object, "", &mut list_nulls),
@@ -397,6 +415,7 @@ impl<'a> World<'a> {
                 rules,
                 value,
                 list_nulls,
+                shape_issues,
             });
         }
         let note_index = notes
@@ -436,6 +455,7 @@ impl<'a> World<'a> {
             names,
             basenames,
             overlays: BTreeMap::new(),
+            blocked,
         };
         let mut overlays: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         for (index, note) in world.notes.iter().enumerate() {
@@ -473,7 +493,9 @@ impl<'a> World<'a> {
         let mut files = BTreeSet::new();
         for record in &self.input.records.records {
             let path = record.path.as_str();
-            if !self.record_players.get(path).copied().unwrap_or(false) {
+            if !self.record_players.get(path).copied().unwrap_or(false)
+                || self.blocked.contains_key(path)
+            {
                 continue;
             }
             if let Some(&index) = self.note_index.get(path) {
@@ -517,6 +539,10 @@ impl<'a> World<'a> {
         let push = |found: &mut Vec<WbDiagnostic>, code: &str, at: &str, message: String| {
             found.push(diagnostic(note, code, at, message));
         };
+
+        for (code, at, message) in &note.shape_issues {
+            push(&mut found, code, at, message.clone());
+        }
 
         for at in &note.list_nulls {
             push(
@@ -1168,6 +1194,73 @@ fn normalise_relative(path: &Path) -> std::path::PathBuf {
         }
     }
     out
+}
+
+/// The only diagnostics of a record computations skip: `shape.tooDeep`, or
+/// one `shape.protoKey` per key.
+fn blocked_diagnostics(
+    record: &MdbaseRecordDocument,
+    shape: &crate::props_shape::Shape,
+) -> Vec<WbDiagnostic> {
+    let one = |code: &str, at: String, message: String| WbDiagnostic {
+        code: code.to_string(),
+        severity: WbSeverity::Error,
+        path: record.path.clone(),
+        at,
+        label: None,
+        message,
+        related_paths: Vec::new(),
+    };
+    if shape.too_deep {
+        return vec![one(
+            "shape.tooDeep",
+            String::new(),
+            format!(
+                "frontmatter nested deeper than {} levels; nothing below is checked",
+                crate::props_shape::MAX_DEPTH
+            ),
+        )];
+    }
+    shape
+        .proto_keys
+        .iter()
+        .map(|path| {
+            one(
+                "shape.protoKey",
+                crate::props_shape::display_path(path),
+                "a `__proto__` key; nothing else in the note is checked".to_string(),
+            )
+        })
+        .collect()
+}
+
+/// `shape.integerKey` per integer-like key and `shape.mixedReference` per
+/// mixed reference object.
+fn shape_issues(shape: &crate::props_shape::Shape) -> Vec<(&'static str, String, String)> {
+    use crate::props_shape::{display_path, Step};
+    let mut issues = Vec::new();
+    for path in &shape.integer_keys {
+        let key = match path.last() {
+            Some(Step::Key(key)) => key.as_str(),
+            _ => "",
+        };
+        issues.push((
+            "shape.integerKey",
+            display_path(path),
+            format!("the integer-like key `{key}`, which JavaScript objects would reorder"),
+        ));
+    }
+    for (path, keys) in &shape.mixed_references {
+        issues.push((
+            "shape.mixedReference",
+            display_path(path),
+            format!(
+                "a reference object ({}) holding more than its form",
+                keys.join(", ")
+            ),
+        ));
+    }
+    issues
 }
 
 fn diagnostic(note: &Note<'_>, code: &str, at: &str, message: String) -> WbDiagnostic {

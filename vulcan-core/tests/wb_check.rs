@@ -793,3 +793,59 @@ fn the_players_view_never_names_a_gm_only_place() {
     assert!(!players.contains("Geheimort"), "{players}");
     assert!(players.contains("#unresolved"), "{players}");
 }
+
+#[test]
+fn structural_rules_are_checked_before_anything_else() {
+    // Spec 2.2 and 11.3: integer-like and `__proto__` keys at any depth,
+    // mixed reference objects, and a nesting limit of 32 levels.
+    let head =
+        "---\ntype: npc\nschema: 1\ncanon: table\nuniverse: Chronicles\nworld: \"[[Yggdrasil]]\"\n";
+    let ranks = format!("{head}ranks:\n  \"2\": second\n  \"010\": fine\n  \"1\": null\n---\n");
+    let proto = format!("{head}traits:\n  __proto__:\n    polluted: true\n---\n");
+    let mixed = format!(
+        "{head}relations:\n  - kind: ally_of\n    target:\n      $id: 0190f2a1-0000-7000-8000-000000000001\n      $note: Hidden Name\n---\n"
+    );
+    let mut deep = format!("{head}deep:\n");
+    for level in 1..32 {
+        deep.push_str(&"  ".repeat(level));
+        deep.push_str("a:\n");
+    }
+    deep.push_str(&"  ".repeat(32));
+    deep.push_str("leaf: 1\n---\n");
+    let vault = vault(
+        &["pilot"],
+        &[
+            ("x/Ranks.md", &ranks),
+            ("x/Proto.md", &proto),
+            ("x/Mixed.md", &mixed),
+            ("x/Deep.md", &deep),
+        ],
+    );
+    let diagnostics = check(&vault.input());
+    let of = |path: &str| {
+        diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.path == path)
+            .map(|diagnostic| (diagnostic.code.as_str(), diagnostic.at.as_str()))
+            .collect::<Vec<_>>()
+    };
+    let ranks = of("x/Ranks.md");
+    assert!(
+        ranks.contains(&("shape.integerKey", "ranks.2")),
+        "{ranks:?}"
+    );
+    // A key whose value is null is still in the data.
+    assert!(
+        ranks.contains(&("shape.integerKey", "ranks.1")),
+        "{ranks:?}"
+    );
+    assert!(!ranks.iter().any(|(_, at)| *at == "ranks.010"), "{ranks:?}");
+    // A `__proto__` key and too deep a note get only that diagnostic.
+    assert_eq!(of("x/Proto.md"), [("shape.protoKey", "traits.__proto__")]);
+    assert_eq!(of("x/Deep.md"), [("shape.tooDeep", "")]);
+    let mixed = of("x/Mixed.md");
+    assert!(
+        mixed.contains(&("shape.mixedReference", "relations[0].target")),
+        "{mixed:?}"
+    );
+}

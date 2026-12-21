@@ -1,0 +1,5 @@
+type: npc
+name: Prototype
+traits:
+  __proto__:
+    polluted: true

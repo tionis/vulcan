@@ -1,0 +1,6 @@
+{
+  "error": "props.mixedReference",
+  "keys": [
+    "$unresolved"
+  ]
+}

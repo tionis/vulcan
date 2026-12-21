@@ -113,6 +113,7 @@ pub mod pim;
 pub mod plan;
 pub(crate) mod predicate;
 pub mod properties;
+pub mod props_shape;
 pub mod query;
 pub mod refactor;
 pub mod render;

@@ -1,0 +1,10 @@
+type: event
+name: Nested bad keys
+ranks:
+  "2": second
+  "1": first
+  "010": a key with a leading zero is not integer-like
+placements:
+  - within: "[[Askia]]"
+    floors:
+      "0": cellar

@@ -122,7 +122,10 @@ fn refusals_match_error_json() {
         let error = frontmatter_to_props(&read(&case, "note.yaml"), &context)
             .expect_err("the note must be refused");
         assert_eq!(error.code(), expected["error"], "{}", case.display());
-        let InterchangeError::IntegerKey { keys } = error else {
+        let (InterchangeError::ProtoKey { keys }
+        | InterchangeError::IntegerKey { keys }
+        | InterchangeError::MixedReference { keys }) = error
+        else {
             panic!("{}: unexpected error {error}", case.display());
         };
         assert_eq!(
@@ -133,5 +136,34 @@ fn refusals_match_error_json() {
         );
         checked += 1;
     }
-    assert!(checked >= 1, "the fixture has refusal cases");
+    assert!(checked >= 4, "the fixture has refusal cases");
+}
+
+#[test]
+fn deep_frontmatter_is_refused_before_anything_walks_it() {
+    let context = context();
+    let yaml = |levels: usize| {
+        // `levels` maps, the outermost the frontmatter mapping.
+        let mut text = String::from("type: npc\n");
+        for level in 1..levels {
+            text.push_str(&"  ".repeat(level - 1));
+            text.push_str("a:\n");
+        }
+        text.push_str(&"  ".repeat(levels - 1));
+        text.push_str("leaf: 1\n");
+        text
+    };
+    assert!(frontmatter_to_props(&yaml(32), &context).is_ok());
+    let error = frontmatter_to_props(&yaml(33), &context).expect_err("too deep");
+    assert_eq!(error.code(), "props.tooDeep");
+}
+
+#[test]
+fn props_with_a_mixed_reference_are_not_written_back() {
+    let context = context();
+    let props: vulcan_core::interchange_props::PropObject =
+        serde_json::from_str(r#"{"type":"npc","target":{"$note":"Visible","secret":"hidden"}}"#)
+            .expect("props");
+    let error = props_to_frontmatter(&props, &context).expect_err("mixed");
+    assert_eq!(error.code(), "props.mixedReference");
 }

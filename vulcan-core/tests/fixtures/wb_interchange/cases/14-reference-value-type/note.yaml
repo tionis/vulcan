@@ -1,0 +1,4 @@
+type: npc
+name: Number id
+member_of:
+  $id: 7

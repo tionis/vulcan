@@ -1,0 +1,7 @@
+type: npc
+name: Mixed
+relations:
+  - kind: ally_of
+    target:
+      $id: 0190f2a1-0000-7000-8000-000000000001
+      $note: Hidden Name

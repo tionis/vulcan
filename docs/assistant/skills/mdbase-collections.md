@@ -1,7 +1,7 @@
 ---
 name: mdbase-collections
 description: Inspect, query, and safely edit an mdbase typed-Markdown collection (a folder with mdbase.yaml), including saved views and effective schemas.
-version: 13
+version: 14
 tools:
   - help
   - wb_check
@@ -45,7 +45,12 @@ the collection keep their normal Vulcan behavior; use the other skills for them.
 
 7. Worldbuilding collections (a `_worldbuilding/pack.yaml` beside `_types/`, the worldbuilding
    model's type pack) have a stricter verdict than `mdbase validate`: run
-   `vulcan wb check [path] --output json` after editing their notes. It drops `null` keys, runs the
+   `vulcan wb check [path] --output json` after editing their notes. It first checks the
+   frontmatter's structure: at most 32 levels deep (`shape.tooDeep`), no `__proto__` key
+   (`shape.protoKey`; either makes it the note's only diagnostic), no integer-like key such as
+   `"2"` at any depth (`shape.integerKey`), and no map mixing reference keys such as `$id` and
+   `$note` (`shape.mixedReference`). Fix these before publishing: a sync refuses such a note. It
+   then drops `null` keys, runs the
    type schema, then the model's rules (required keys, link target types, audience and overlay
    rules, duplicate ids and names, and time: the timeline each value resolves on, era, branch and
    continuity codes, `from` after `to`, overlapping track items, stale `sort_derived`; space:
