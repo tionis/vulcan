@@ -51,7 +51,12 @@ test("Threads groups by project and Make task links a task note", async ({ page,
 
   // Pinning from the menu (the connection holds a triage role) marks the row pinned.
   await page.locator(".menu summary").click();
+  // Wait for the pin to be written: navigating at once can cut the request off.
+  const pinned = page.waitForResponse(
+    (response) => response.request().method() === "POST" && /\/threads\/[^/]+\/meta/.test(response.url()),
+  );
   await page.getByRole("button", { name: "Pin" }).click();
+  expect((await pinned).status()).toBe(200);
   await page.goto(`${VAULT}/hub/threads`);
   await expect(row.locator(".tag", { hasText: /^pinned$/ })).toHaveCount(1);
   expect(problems).toEqual([]);
