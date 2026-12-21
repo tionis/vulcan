@@ -1759,7 +1759,16 @@ impl TimeContext<'_> {
         let Some(era) = self.eras.get(name) else {
             return Resolution::Unknown("missing".to_string());
         };
+        // An era met again while resolving its own span is unknown(missing),
+        // as a relative cycle is (C61). Eras and notes share the stack, so
+        // a cycle through both is caught too.
+        let key = format!("era:{name}");
+        if stack.contains(&key) {
+            return Resolution::Unknown("missing".to_string());
+        }
+        stack.push(key);
         let (from, to) = self.era_edges(era, stack);
+        stack.pop();
         match edge {
             EraEdge::Start => from,
             EraEdge::End => to,

@@ -44,6 +44,10 @@
         "year_zero": true,
         "months": []
       }
+    },
+    "zyklus": {
+      "unit": "a",
+      "default_precision": "a"
     }
   },
   "calendars": {
@@ -288,6 +292,34 @@
           }
         },
         "approx_margin": 3
+      }
+    },
+    "zyklus": {
+      "Z-A": {
+        "span": {
+          "from": {
+            "kind": "era",
+            "era": "Z-B",
+            "edge": "end"
+          },
+          "to": {
+            "kind": "exact",
+            "t": 50
+          }
+        }
+      },
+      "Z-B": {
+        "span": {
+          "from": {
+            "kind": "exact",
+            "t": 0
+          },
+          "to": {
+            "kind": "era",
+            "era": "Z-A",
+            "edge": "start"
+          }
+        }
       }
     }
   },
@@ -1186,6 +1218,60 @@
         "hi": 652,
         "core": 650,
         "approximate": true,
+        "open": false
+      }
+    },
+    {
+      "name": "zyklus: {kind:era,era:Z-A}",
+      "timeline": "zyklus",
+      "value": {
+        "kind": "era",
+        "era": "Z-A"
+      },
+      "expect": {
+        "unknown": "missing"
+      }
+    },
+    {
+      "name": "zyklus: {kind:era,era:Z-B,edge:start}",
+      "timeline": "zyklus",
+      "value": {
+        "kind": "era",
+        "era": "Z-B",
+        "edge": "start"
+      },
+      "expect": {
+        "lo": 0,
+        "hi": 1,
+        "core": 0,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "zyklus: {kind:era,era:Z-B}",
+      "timeline": "zyklus",
+      "value": {
+        "kind": "era",
+        "era": "Z-B"
+      },
+      "expect": {
+        "unknown": "missing"
+      }
+    },
+    {
+      "name": "zyklus: {kind:era,era:Z-A,edge:end}",
+      "timeline": "zyklus",
+      "value": {
+        "kind": "era",
+        "era": "Z-A",
+        "edge": "end"
+      },
+      "expect": {
+        "lo": 50,
+        "hi": 51,
+        "core": 50,
+        "approximate": false,
         "open": false
       }
     }

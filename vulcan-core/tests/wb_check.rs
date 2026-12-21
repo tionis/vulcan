@@ -739,3 +739,31 @@ fn rows_in_the_players_view_drop_what_players_may_not_see() {
     assert_eq!(players.rows[2], WbRow::Keep);
     assert_eq!(players.rows[3], WbRow::Drop);
 }
+
+#[test]
+fn eras_whose_spans_name_each_other_are_a_cycle() {
+    // C61: the check finishes, and both eras are reported.
+    let era = |code: &str, other: &str| {
+        format!(
+            "---\ntype: era\nschema: 1\ncanon: table\nuniverse: Chronicles\ntags:\n  - audience/players\nworld: \"[[Yggdrasil]]\"\ntimeline: \"[[Yggdrasil – Zeitlinie]]\"\ncode: {code}\nspan:\n  from:\n    kind: era\n    era: {other}\n    edge: end\n  to:\n    kind: approx\n    t: 900\n---\n"
+        )
+    };
+    let first = era("ERA-91", "ERA-92");
+    let second = era("ERA-92", "ERA-91");
+    let found = run(
+        &["pilot"],
+        &[
+            ("x/ERA-91 – Vor.md", &first),
+            ("x/ERA-92 – Nach.md", &second),
+        ],
+    );
+    for path in ["x/ERA-91 – Vor.md", "x/ERA-92 – Nach.md"] {
+        assert!(
+            found
+                .iter()
+                .any(|d| d.code == "time.relativeCycle" && d.path == path),
+            "{path}: {}",
+            show(&found)
+        );
+    }
+}
