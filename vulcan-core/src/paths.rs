@@ -833,8 +833,33 @@ where
         .set_permissions(metadata.permissions())?;
     temporary.as_file().sync_all()?;
     before_publish()?;
-    temporary.persist(target).map_err(|error| error.error)?;
-    Ok(())
+    persist_retrying(temporary, &target)
+}
+
+/// Replacing a file another process has open (a reader, an editor, the
+/// indexer) is briefly refused on Windows. Retry for a moment before failing,
+/// since the caller (a live session, an auto-commit) would otherwise give up.
+#[cfg(not(unix))]
+fn persist_retrying(
+    mut temporary: tempfile::NamedTempFile,
+    target: &Path,
+) -> Result<(), std::io::Error> {
+    const RETRIES: u64 = 10;
+    let mut attempt = 0;
+    loop {
+        match temporary.persist(target) {
+            Ok(_) => return Ok(()),
+            Err(error)
+                if error.error.kind() == std::io::ErrorKind::PermissionDenied
+                    && attempt < RETRIES =>
+            {
+                attempt += 1;
+                temporary = error.file;
+                std::thread::sleep(std::time::Duration::from_millis(10 * attempt));
+            }
+            Err(error) => return Err(error.error),
+        }
+    }
 }
 
 /// Atomically writes a regular file below `root` without following
@@ -1819,6 +1844,23 @@ mod tests {
                 .expect("symlink");
             assert!(secure_replace(temporary.path(), Path::new("linked.md"), "new").is_err());
         }
+    }
+
+    /// A reader holding the note open for a moment delays the replacement
+    /// instead of failing it (Windows refuses the rename meanwhile).
+    #[test]
+    fn secure_replace_waits_out_a_reader_holding_the_file() {
+        let temporary = TempDir::new().expect("temporary root");
+        let path = temporary.path().join("held.md");
+        fs::write(&path, "old").expect("seed");
+        let reader = fs::File::open(&path).expect("open");
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            drop(reader);
+        });
+        secure_replace(temporary.path(), Path::new("held.md"), "new").expect("replaced");
+        holder.join().expect("holder");
+        assert_eq!(fs::read_to_string(&path).expect("read"), "new");
     }
 
     #[test]
