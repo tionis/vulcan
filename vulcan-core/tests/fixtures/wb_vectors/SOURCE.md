@@ -12,8 +12,9 @@ C56–C60); `position.json` at `e7f033f` (part 4: position, C27–C30);
 `space.json` at `1e4db4e` (part 6: embeddings, distance across frames, path
 costs, C36–C42); `correlate.json` and `explain.json` at `f63a19e` (part 7:
 explain, C43–C47; part 8: correlation chains, audience, tracks on their own
-timeline, C48–C52); `resolve.json` at `d19e546` (the parts above plus
-the era-cycle cases, C61). `spec/algorithms.md` there is normative: update these
+timeline, C48–C52); `resolve.json` and `view.json` at `d19e546` (the
+parts above plus the era-cycle cases, C61; the ops under a view and their
+closures, C62–C64, checked by `vulcan-core/tests/wb_view_vectors.rs`). `spec/algorithms.md` there is normative: update these
 files from it, never by hand.
 `vulcan-core/tests/wb_vectors.rs` checks `vulcan_core::worldbuilding`
 against every case.

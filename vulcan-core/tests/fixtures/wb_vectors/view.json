@@ -1,0 +1,2180 @@
+{
+  "group": "view",
+  "spec": "8.1; RFC 0004 §5, §6",
+  "description": "The ops for one entity over a whole collection under a view (RFC 0004 §5), and the closure an op reads (§6). Notes are keyed by name and reference each other by wikilink; a runner builds its index with entity id = note name. `view.readable`, when present, is the list of names the reader may read; the runner turns it into the predicate. A note the view's kind does not see (spec 8.1) or that `readable` leaves out is not used at all: references to it are unresolved. Closure cases carry the op's answer, which the op must give over the whole collection, over the closure's notes alone, and (when `readable` is given) over the reader's projection, the notes in `readable` with `readable` dropped from the view.",
+  "merge": {
+    "name": "replace",
+    "summary": "replace",
+    "aliases": "union",
+    "tags": "ignore",
+    "canon": "ignore",
+    "id": "ignore",
+    "schema": "ignore",
+    "about": "ignore"
+  },
+  "temporal": [
+    "status",
+    "gm_disposition"
+  ],
+  "notes": {
+    "Welt": {
+      "$note": "Welt",
+      "type": "universe",
+      "canon": "table",
+      "tags": [
+        "audience/players"
+      ],
+      "code": "w",
+      "default_timeline": "[[Weltzeit]]"
+    },
+    "Weltzeit": {
+      "$note": "Weltzeit",
+      "type": "timeline",
+      "canon": "table",
+      "tags": [
+        "audience/players"
+      ],
+      "universe": "w",
+      "code": "wz",
+      "unit": "a",
+      "default_precision": "a",
+      "present": 1000
+    },
+    "Sternzeit": {
+      "$note": "Sternzeit",
+      "type": "timeline",
+      "canon": "table",
+      "tags": [
+        "audience/players"
+      ],
+      "universe": "w",
+      "code": "sz",
+      "unit": "a",
+      "default_precision": "a",
+      "derived_from": "[[Weltzeit]]",
+      "rate": 1,
+      "offset": 100
+    },
+    "Geheimzeit": {
+      "$note": "Geheimzeit",
+      "type": "timeline",
+      "canon": "table",
+      "tags": [
+        "audience/gm"
+      ],
+      "universe": "w",
+      "code": "gz",
+      "unit": "a",
+      "derived_from": "[[Weltzeit]]",
+      "rate": 1,
+      "offset": -50
+    },
+    "Leerzeit": {
+      "$note": "Leerzeit",
+      "type": "timeline",
+      "canon": "table",
+      "tags": [
+        "audience/players"
+      ],
+      "universe": "w",
+      "code": "lz",
+      "unit": "a"
+    },
+    "Ära der Fähren": {
+      "$note": "Ära der Fähren",
+      "type": "era",
+      "canon": "table",
+      "tags": [
+        "audience/players"
+      ],
+      "universe": "w",
+      "code": "faehren",
+      "timeline": "[[Weltzeit]]",
+      "span": {
+        "from": {
+          "kind": "exact",
+          "t": 900
+        },
+        "to": {
+          "kind": "exact",
+          "t": 1100
+        }
+      }
+    },
+    "Kalender": {
+      "$note": "Kalender",
+      "type": "calendar",
+      "canon": "table",
+      "tags": [
+        "audience/players"
+      ],
+      "universe": "w",
+      "model": "gregorian",
+      "timeline": "[[Weltzeit]]"
+    },
+    "Kontinent": {
+      "$note": "Kontinent",
+      "type": "location",
+      "canon": "table",
+      "tags": [
+        "audience/players"
+      ],
+      "universe": "w"
+    },
+    "Karte": {
+      "$note": "Karte",
+      "type": "frame",
+      "canon": "table",
+      "tags": [
+        "audience/players"
+      ],
+      "universe": "w",
+      "frame_kind": "plane",
+      "world": "[[Kontinent]]",
+      "unit": "km",
+      "x_min": 0,
+      "x_max": 1000,
+      "y_min": 0,
+      "y_max": 1000
+    },
+    "Hafenstadt": {
+      "$note": "Hafenstadt",
+      "type": "location",
+      "canon": "table",
+      "tags": [
+        "audience/players"
+      ],
+      "universe": "w",
+      "world": "[[Kontinent]]",
+      "placements": [
+        {
+          "x": 120,
+          "y": 210,
+          "key": "h1"
+        }
+      ]
+    },
+    "Versteck": {
+      "$note": "Versteck",
+      "type": "location",
+      "canon": "table",
+      "tags": [
+        "audience/gm"
+      ],
+      "universe": "w",
+      "world": "[[Kontinent]]",
+      "placements": [
+        {
+          "within": "[[Hafenstadt]]",
+          "key": "v1"
+        }
+      ]
+    },
+    "Fährgilde": {
+      "$note": "Fährgilde",
+      "type": "faction",
+      "canon": "table",
+      "tags": [
+        "audience/gm"
+      ],
+      "universe": "w"
+    },
+    "Sitzung 3": {
+      "$note": "Sitzung 3",
+      "type": "source",
+      "canon": "table",
+      "tags": [
+        "audience/players"
+      ],
+      "universe": "w"
+    },
+    "Mara": {
+      "$note": "Mara",
+      "type": "npc",
+      "canon": "table",
+      "tags": [
+        "audience/players"
+      ],
+      "universe": "w",
+      "world": "[[Kontinent]]",
+      "summary": "Fährfrau am Nordhafen.",
+      "status": "alive",
+      "span": {
+        "from": {
+          "kind": "exact",
+          "t": 950
+        }
+      },
+      "eras": [
+        "faehren"
+      ],
+      "placements": [
+        {
+          "within": "[[Hafenstadt]]",
+          "from": {
+            "kind": "exact",
+            "t": 980
+          },
+          "key": "p1"
+        },
+        {
+          "within": "[[Versteck]]",
+          "from": {
+            "kind": "exact",
+            "t": 990
+          },
+          "key": "p2",
+          "cites": [
+            "[[Sitzung 3]]"
+          ]
+        }
+      ],
+      "relations": [
+        {
+          "kind": "member_of",
+          "target": "[[Fährgilde]]",
+          "key": "r1"
+        }
+      ]
+    },
+    "Mara (SL)": {
+      "$note": "Mara (SL)",
+      "type": "npc-sl",
+      "about": "[[Mara]]",
+      "canon": "personal",
+      "tags": [
+        "audience/gm"
+      ],
+      "summary": "Fährfrau und Spionin der Gilde.",
+      "status": "undercover",
+      "placements": [
+        {
+          "within": "[[Versteck]]",
+          "from": {
+            "kind": "exact",
+            "t": 985
+          },
+          "key": "s1"
+        }
+      ]
+    },
+    "Mara (Idee)": {
+      "$note": "Mara (Idee)",
+      "type": "npc-sl",
+      "about": "[[Mara]]",
+      "canon": "idea",
+      "tags": [
+        "audience/gm"
+      ],
+      "status": "dead"
+    },
+    "Zeitbezug": {
+      "$note": "Zeitbezug",
+      "type": "event",
+      "canon": "table",
+      "tags": [
+        "audience/players"
+      ],
+      "universe": "w",
+      "span": {
+        "from": {
+          "kind": "exact",
+          "t": 900
+        }
+      }
+    },
+    "Brok": {
+      "$note": "Brok",
+      "type": "npc",
+      "canon": "table",
+      "tags": [
+        "audience/players"
+      ],
+      "universe": "w",
+      "status": "alive",
+      "span": {
+        "from": {
+          "kind": "relative",
+          "ref": "[[Zeitbezug]]",
+          "rel": "after",
+          "offset": 10
+        }
+      },
+      "states": [
+        {
+          "status": "missing",
+          "from": {
+            "kind": "era",
+            "era": "faehren",
+            "edge": "end"
+          },
+          "key": "b1"
+        }
+      ]
+    },
+    "Sterna": {
+      "$note": "Sterna",
+      "type": "npc",
+      "canon": "table",
+      "tags": [
+        "audience/players"
+      ],
+      "universe": "w",
+      "timeline": "[[Sternzeit]]",
+      "world": "[[Kontinent]]",
+      "placements": [
+        {
+          "within": "[[Hafenstadt]]",
+          "from": {
+            "kind": "exact",
+            "t": 1080
+          },
+          "key": "q1"
+        }
+      ]
+    },
+    "Nachbar": {
+      "$note": "Nachbar",
+      "type": "npc",
+      "canon": "table",
+      "tags": [
+        "audience/players"
+      ],
+      "universe": "w",
+      "world": "[[Kontinent]]",
+      "placements": [
+        {
+          "within": "[[Hafenstadt]]",
+          "key": "n1"
+        }
+      ]
+    },
+    "Ohnezeit": {
+      "$note": "Ohnezeit",
+      "type": "npc",
+      "canon": "table",
+      "tags": [
+        "audience/players"
+      ],
+      "universe": "w",
+      "timeline": "[[Leerzeit]]",
+      "status": "alive"
+    }
+  },
+  "cases": [
+    {
+      "name": "Mara: assemble for gm",
+      "op": "assemble",
+      "subject": "Mara",
+      "view": {
+        "audience": "gm"
+      },
+      "expect": {
+        "visible": true,
+        "entity": {
+          "$note": "Mara",
+          "type": "npc",
+          "canon": "table",
+          "tags": [
+            "audience/players"
+          ],
+          "universe": "w",
+          "world": "Kontinent",
+          "summary": "Fährfrau und Spionin der Gilde.",
+          "status": "alive",
+          "span": {
+            "from": {
+              "kind": "exact",
+              "t": 950
+            }
+          },
+          "eras": [
+            "faehren"
+          ],
+          "placements": [
+            {
+              "within": "Hafenstadt",
+              "from": {
+                "kind": "exact",
+                "t": 980
+              },
+              "key": "p1",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            {
+              "within": "Versteck",
+              "from": {
+                "kind": "exact",
+                "t": 990
+              },
+              "key": "p2",
+              "cites": [
+                "Sitzung 3"
+              ],
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            {
+              "within": "Versteck",
+              "from": {
+                "kind": "exact",
+                "t": 985
+              },
+              "key": "s1",
+              "source": {
+                "note": "Mara (SL)",
+                "canon": "personal",
+                "layer": "sl"
+              }
+            }
+          ],
+          "relations": [
+            {
+              "kind": "member_of",
+              "target": "Fährgilde",
+              "key": "r1",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            }
+          ],
+          "states": [
+            {
+              "status": "undercover",
+              "source": {
+                "note": "Mara (SL)",
+                "canon": "personal",
+                "layer": "sl"
+              }
+            }
+          ]
+        },
+        "suggestions": [
+          {
+            "path": "status",
+            "value": "dead",
+            "source": {
+              "note": "Mara (Idee)",
+              "canon": "idea",
+              "layer": "sl"
+            },
+            "reason": "idea"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Mara: assemble for gm (ohne Versteck)",
+      "op": "assemble",
+      "subject": "Mara",
+      "view": {
+        "audience": "gm",
+        "readable": [
+          "Welt",
+          "Weltzeit",
+          "Sternzeit",
+          "Geheimzeit",
+          "Leerzeit",
+          "Ära der Fähren",
+          "Kalender",
+          "Kontinent",
+          "Karte",
+          "Hafenstadt",
+          "Fährgilde",
+          "Sitzung 3",
+          "Mara",
+          "Mara (Idee)",
+          "Zeitbezug",
+          "Brok",
+          "Sterna",
+          "Nachbar",
+          "Ohnezeit"
+        ]
+      },
+      "expect": {
+        "visible": true,
+        "entity": {
+          "$note": "Mara",
+          "type": "npc",
+          "canon": "table",
+          "tags": [
+            "audience/players"
+          ],
+          "universe": "w",
+          "world": "Kontinent",
+          "summary": "Fährfrau am Nordhafen.",
+          "status": "alive",
+          "span": {
+            "from": {
+              "kind": "exact",
+              "t": 950
+            }
+          },
+          "eras": [
+            "faehren"
+          ],
+          "placements": [
+            {
+              "within": "Hafenstadt",
+              "from": {
+                "kind": "exact",
+                "t": 980
+              },
+              "key": "p1",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            {
+              "within": "#unresolved",
+              "from": {
+                "kind": "exact",
+                "t": 990
+              },
+              "key": "p2",
+              "cites": [
+                "Sitzung 3"
+              ],
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            }
+          ],
+          "relations": [
+            {
+              "kind": "member_of",
+              "target": "Fährgilde",
+              "key": "r1",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            }
+          ]
+        },
+        "suggestions": [
+          {
+            "path": "status",
+            "value": "dead",
+            "source": {
+              "note": "Mara (Idee)",
+              "canon": "idea",
+              "layer": "sl"
+            },
+            "reason": "idea"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Mara: assemble for players",
+      "op": "assemble",
+      "subject": "Mara",
+      "view": {
+        "audience": "players"
+      },
+      "expect": {
+        "visible": true,
+        "entity": {
+          "$note": "Mara",
+          "type": "npc",
+          "canon": "table",
+          "tags": [
+            "audience/players"
+          ],
+          "universe": "w",
+          "world": "Kontinent",
+          "summary": "Fährfrau am Nordhafen.",
+          "status": "alive",
+          "span": {
+            "from": {
+              "kind": "exact",
+              "t": 950
+            }
+          },
+          "eras": [
+            "faehren"
+          ],
+          "placements": [
+            {
+              "within": "Hafenstadt",
+              "from": {
+                "kind": "exact",
+                "t": 980
+              },
+              "key": "p1",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            {
+              "within": "#unresolved",
+              "from": {
+                "kind": "exact",
+                "t": 990
+              },
+              "key": "p2",
+              "cites": [
+                "Sitzung 3"
+              ],
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            }
+          ],
+          "relations": [
+            {
+              "kind": "member_of",
+              "target": "#unresolved",
+              "key": "r1",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            }
+          ]
+        },
+        "suggestions": [],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Mara: assemble for players (ohne Quelle)",
+      "op": "assemble",
+      "subject": "Mara",
+      "view": {
+        "audience": "players",
+        "readable": [
+          "Welt",
+          "Weltzeit",
+          "Sternzeit",
+          "Leerzeit",
+          "Ära der Fähren",
+          "Kalender",
+          "Kontinent",
+          "Karte",
+          "Hafenstadt",
+          "Mara",
+          "Zeitbezug",
+          "Brok",
+          "Sterna",
+          "Nachbar",
+          "Ohnezeit"
+        ]
+      },
+      "expect": {
+        "visible": true,
+        "entity": {
+          "$note": "Mara",
+          "type": "npc",
+          "canon": "table",
+          "tags": [
+            "audience/players"
+          ],
+          "universe": "w",
+          "world": "Kontinent",
+          "summary": "Fährfrau am Nordhafen.",
+          "status": "alive",
+          "span": {
+            "from": {
+              "kind": "exact",
+              "t": 950
+            }
+          },
+          "eras": [
+            "faehren"
+          ],
+          "placements": [
+            {
+              "within": "Hafenstadt",
+              "from": {
+                "kind": "exact",
+                "t": 980
+              },
+              "key": "p1",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            {
+              "within": "#unresolved",
+              "from": {
+                "kind": "exact",
+                "t": 990
+              },
+              "key": "p2",
+              "cites": [
+                "#unresolved"
+              ],
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            }
+          ],
+          "relations": [
+            {
+              "kind": "member_of",
+              "target": "#unresolved",
+              "key": "r1",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            }
+          ]
+        },
+        "suggestions": [],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Mara: assemble for gm (ohne Mara)",
+      "op": "assemble",
+      "subject": "Mara",
+      "view": {
+        "audience": "gm",
+        "readable": [
+          "Welt",
+          "Weltzeit",
+          "Sternzeit",
+          "Leerzeit",
+          "Ära der Fähren",
+          "Kalender",
+          "Kontinent",
+          "Karte",
+          "Hafenstadt",
+          "Versteck",
+          "Mara (SL)",
+          "Sitzung 3",
+          "Zeitbezug",
+          "Brok",
+          "Sterna",
+          "Nachbar"
+        ]
+      },
+      "expect": {
+        "visible": false,
+        "reason": "audience"
+      }
+    },
+    {
+      "name": "Sterna: assemble for gm (ohne Sternzeit)",
+      "op": "assemble",
+      "subject": "Sterna",
+      "view": {
+        "audience": "gm",
+        "readable": [
+          "Welt",
+          "Weltzeit",
+          "Leerzeit",
+          "Ära der Fähren",
+          "Kalender",
+          "Kontinent",
+          "Karte",
+          "Hafenstadt",
+          "Sterna",
+          "Zeitbezug",
+          "Brok"
+        ]
+      },
+      "expect": {
+        "visible": false,
+        "reason": "timeline"
+      }
+    },
+    {
+      "name": "Mara: position at {kind:exact,t:987} for gm",
+      "op": "position",
+      "subject": "Mara",
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 987
+      },
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "x": 120,
+            "y": 210,
+            "within": [
+              "Versteck",
+              "Hafenstadt"
+            ]
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "Mara: position at {kind:exact,t:995} for gm",
+      "op": "position",
+      "subject": "Mara",
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 995
+      },
+      "expect": {
+        "main": {
+          "status": "possibly",
+          "readings": [
+            {
+              "value": {
+                "frame": "Karte",
+                "x": 120,
+                "y": 210,
+                "within": [
+                  "Versteck",
+                  "Hafenstadt"
+                ]
+              },
+              "reason": "validity"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Mara: position at {kind:exact,t:995} for gm (ohne Versteck)",
+      "op": "position",
+      "subject": "Mara",
+      "view": {
+        "audience": "gm",
+        "readable": [
+          "Welt",
+          "Weltzeit",
+          "Sternzeit",
+          "Geheimzeit",
+          "Leerzeit",
+          "Ära der Fähren",
+          "Kalender",
+          "Kontinent",
+          "Karte",
+          "Hafenstadt",
+          "Fährgilde",
+          "Sitzung 3",
+          "Mara",
+          "Mara (Idee)",
+          "Zeitbezug",
+          "Brok",
+          "Sterna",
+          "Nachbar",
+          "Ohnezeit"
+        ]
+      },
+      "at": {
+        "kind": "exact",
+        "t": 995
+      },
+      "expect": {
+        "main": {
+          "status": "possibly",
+          "readings": [
+            {
+              "value": {
+                "frame": null,
+                "within": [
+                  "#unresolved"
+                ]
+              },
+              "reason": "validity"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Mara: position at {kind:exact,t:995} for players",
+      "op": "position",
+      "subject": "Mara",
+      "view": {
+        "audience": "players"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 995
+      },
+      "expect": {
+        "main": {
+          "status": "possibly",
+          "readings": [
+            {
+              "value": {
+                "frame": null,
+                "within": [
+                  "#unresolved"
+                ]
+              },
+              "reason": "validity"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Mara: position at {kind:exact,t:982} for gm (ohne Kontinent)",
+      "op": "position",
+      "subject": "Mara",
+      "view": {
+        "audience": "gm",
+        "readable": [
+          "Welt",
+          "Weltzeit",
+          "Sternzeit",
+          "Ära der Fähren",
+          "Kalender",
+          "Karte",
+          "Hafenstadt",
+          "Versteck",
+          "Mara",
+          "Mara (SL)",
+          "Sitzung 3",
+          "Fährgilde"
+        ]
+      },
+      "at": {
+        "kind": "exact",
+        "t": 982
+      },
+      "expect": {
+        "main": {
+          "status": "unknown",
+          "why": "missing"
+        }
+      }
+    },
+    {
+      "name": "Sterna: position at {kind:exact,t:1090} for gm",
+      "op": "position",
+      "subject": "Sterna",
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1090
+      },
+      "expect": {
+        "main": {
+          "status": "possibly",
+          "readings": [
+            {
+              "value": {
+                "frame": "Karte",
+                "x": 120,
+                "y": 210,
+                "within": [
+                  "Hafenstadt"
+                ]
+              },
+              "reason": "validity"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Sterna: position at {kind:exact,t:1090} for gm (ohne Sternzeit)",
+      "op": "position",
+      "subject": "Sterna",
+      "view": {
+        "audience": "gm",
+        "readable": [
+          "Welt",
+          "Weltzeit",
+          "Leerzeit",
+          "Ära der Fähren",
+          "Kalender",
+          "Kontinent",
+          "Karte",
+          "Hafenstadt",
+          "Sterna",
+          "Zeitbezug",
+          "Brok"
+        ]
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1090
+      },
+      "expect": {
+        "main": {
+          "status": "unknown",
+          "why": "missing"
+        }
+      }
+    },
+    {
+      "name": "Mara: valueAt status at {kind:exact,t:995} for gm",
+      "op": "valueAt",
+      "subject": "Mara",
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 995
+      },
+      "field": "status",
+      "expect": {
+        "status": "value",
+        "value": "undercover",
+        "approximate": false
+      }
+    },
+    {
+      "name": "Mara: valueAt status at {kind:exact,t:995} for gm (ohne Versteck)",
+      "op": "valueAt",
+      "subject": "Mara",
+      "view": {
+        "audience": "gm",
+        "readable": [
+          "Welt",
+          "Weltzeit",
+          "Sternzeit",
+          "Geheimzeit",
+          "Leerzeit",
+          "Ära der Fähren",
+          "Kalender",
+          "Kontinent",
+          "Karte",
+          "Hafenstadt",
+          "Fährgilde",
+          "Sitzung 3",
+          "Mara",
+          "Mara (Idee)",
+          "Zeitbezug",
+          "Brok",
+          "Sterna",
+          "Nachbar",
+          "Ohnezeit"
+        ]
+      },
+      "at": {
+        "kind": "exact",
+        "t": 995
+      },
+      "field": "status",
+      "expect": {
+        "status": "value",
+        "value": "alive",
+        "approximate": false
+      }
+    },
+    {
+      "name": "Brok: valueAt status at {kind:exact,t:1200} for players",
+      "op": "valueAt",
+      "subject": "Brok",
+      "view": {
+        "audience": "players"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1200
+      },
+      "field": "status",
+      "expect": {
+        "status": "value",
+        "value": "missing",
+        "approximate": false
+      }
+    },
+    {
+      "name": "Brok: valueAt status at {kind:exact,t:1200} for players (ohne Ära)",
+      "op": "valueAt",
+      "subject": "Brok",
+      "view": {
+        "audience": "players",
+        "readable": [
+          "Welt",
+          "Weltzeit",
+          "Sternzeit",
+          "Kalender",
+          "Kontinent",
+          "Karte",
+          "Hafenstadt",
+          "Zeitbezug",
+          "Brok"
+        ]
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1200
+      },
+      "field": "status",
+      "expect": {
+        "status": "possibly",
+        "readings": [
+          {
+            "value": "missing",
+            "reason": "validity"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Ohnezeit: valueAt status at {kind:exact,t:5} for players",
+      "op": "valueAt",
+      "subject": "Ohnezeit",
+      "view": {
+        "audience": "players"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 5
+      },
+      "field": "status",
+      "expect": {
+        "status": "value",
+        "value": "alive",
+        "approximate": false
+      }
+    },
+    {
+      "name": "Mara: explain position at {kind:exact,t:995} for gm",
+      "op": "explain",
+      "subject": "Mara",
+      "view": {
+        "audience": "gm"
+      },
+      "query": {
+        "op": "position",
+        "at": {
+          "kind": "exact",
+          "t": 995
+        }
+      },
+      "expect": {
+        "answer": {
+          "main": {
+            "status": "possibly",
+            "readings": [
+              {
+                "value": {
+                  "frame": "Karte",
+                  "x": 120,
+                  "y": 210,
+                  "within": [
+                    "Versteck",
+                    "Hafenstadt"
+                  ]
+                },
+                "reason": "validity"
+              }
+            ]
+          }
+        },
+        "sources": [
+          {
+            "note": "Mara",
+            "key": "p2",
+            "canon": "table",
+            "layer": "subject",
+            "stance": "truth",
+            "cites": [
+              "Sitzung 3"
+            ]
+          }
+        ],
+        "claims": [],
+        "suggestions": [],
+        "warnings": [],
+        "trace": {
+          "tracks": {
+            "main": [
+              {
+                "key": "p1",
+                "source": {
+                  "note": "Mara",
+                  "key": "p1",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "Weltzeit",
+                  "step": 5
+                },
+                "holds": "no",
+                "closed": "next_item",
+                "outcome": "not_valid"
+              },
+              {
+                "key": "s1",
+                "source": {
+                  "note": "Mara (SL)",
+                  "key": "s1",
+                  "canon": "personal",
+                  "layer": "sl",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "Weltzeit",
+                  "step": 5
+                },
+                "holds": "no",
+                "closed": "next_item",
+                "outcome": "not_valid"
+              },
+              {
+                "key": "p2",
+                "source": {
+                  "note": "Mara",
+                  "key": "p2",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth",
+                  "cites": [
+                    "Sitzung 3"
+                  ]
+                },
+                "timeline": {
+                  "timeline": "Weltzeit",
+                  "step": 5
+                },
+                "holds": "possibly",
+                "closed": "open_npc",
+                "outcome": "reading"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "Mara: explain position at {kind:exact,t:995} for gm (ohne Versteck)",
+      "op": "explain",
+      "subject": "Mara",
+      "view": {
+        "audience": "gm",
+        "readable": [
+          "Welt",
+          "Weltzeit",
+          "Sternzeit",
+          "Geheimzeit",
+          "Leerzeit",
+          "Ära der Fähren",
+          "Kalender",
+          "Kontinent",
+          "Karte",
+          "Hafenstadt",
+          "Fährgilde",
+          "Sitzung 3",
+          "Mara",
+          "Mara (Idee)",
+          "Zeitbezug",
+          "Brok",
+          "Sterna",
+          "Nachbar",
+          "Ohnezeit"
+        ]
+      },
+      "query": {
+        "op": "position",
+        "at": {
+          "kind": "exact",
+          "t": 995
+        }
+      },
+      "expect": {
+        "answer": {
+          "main": {
+            "status": "possibly",
+            "readings": [
+              {
+                "value": {
+                  "frame": null,
+                  "within": [
+                    "#unresolved"
+                  ]
+                },
+                "reason": "validity"
+              }
+            ]
+          }
+        },
+        "sources": [
+          {
+            "note": "Mara",
+            "key": "p2",
+            "canon": "table",
+            "layer": "subject",
+            "stance": "truth",
+            "cites": [
+              "Sitzung 3"
+            ]
+          }
+        ],
+        "claims": [],
+        "suggestions": [],
+        "warnings": [],
+        "trace": {
+          "tracks": {
+            "main": [
+              {
+                "key": "p1",
+                "source": {
+                  "note": "Mara",
+                  "key": "p1",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "Weltzeit",
+                  "step": 5
+                },
+                "holds": "no",
+                "closed": "next_item",
+                "outcome": "not_valid"
+              },
+              {
+                "key": "p2",
+                "source": {
+                  "note": "Mara",
+                  "key": "p2",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth",
+                  "cites": [
+                    "Sitzung 3"
+                  ]
+                },
+                "timeline": {
+                  "timeline": "Weltzeit",
+                  "step": 5
+                },
+                "holds": "possibly",
+                "closed": "open_npc",
+                "outcome": "reading"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "Mara: explain value status at {kind:exact,t:995} for gm (ohne Versteck)",
+      "op": "explain",
+      "subject": "Mara",
+      "view": {
+        "audience": "gm",
+        "readable": [
+          "Welt",
+          "Weltzeit",
+          "Sternzeit",
+          "Geheimzeit",
+          "Leerzeit",
+          "Ära der Fähren",
+          "Kalender",
+          "Kontinent",
+          "Karte",
+          "Hafenstadt",
+          "Fährgilde",
+          "Sitzung 3",
+          "Mara",
+          "Mara (Idee)",
+          "Zeitbezug",
+          "Brok",
+          "Sterna",
+          "Nachbar",
+          "Ohnezeit"
+        ]
+      },
+      "query": {
+        "op": "value",
+        "field": "status",
+        "at": {
+          "kind": "exact",
+          "t": 995
+        }
+      },
+      "expect": {
+        "answer": {
+          "status": "value",
+          "value": "alive",
+          "approximate": false
+        },
+        "sources": [
+          {
+            "note": "Mara",
+            "canon": "table",
+            "layer": "subject",
+            "stance": "truth"
+          }
+        ],
+        "claims": [],
+        "suggestions": [
+          {
+            "path": "status",
+            "value": "dead",
+            "source": {
+              "note": "Mara (Idee)",
+              "canon": "idea",
+              "layer": "sl"
+            },
+            "reason": "idea"
+          }
+        ],
+        "warnings": [],
+        "trace": {
+          "items": [
+            {
+              "key": null,
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject",
+                "stance": "truth"
+              },
+              "timeline": {
+                "timeline": "Weltzeit",
+                "step": 5
+              },
+              "holds": "yes",
+              "closed": "undated",
+              "outcome": "chosen"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Brok: explain exists at {kind:exact,t:905} for players",
+      "op": "explain",
+      "subject": "Brok",
+      "view": {
+        "audience": "players"
+      },
+      "query": {
+        "op": "exists",
+        "at": {
+          "kind": "exact",
+          "t": 905
+        }
+      },
+      "expect": {
+        "answer": {
+          "status": "no"
+        },
+        "sources": [
+          {
+            "note": "Brok",
+            "canon": "table",
+            "layer": "subject",
+            "stance": "truth"
+          }
+        ],
+        "claims": [],
+        "suggestions": [],
+        "warnings": [],
+        "trace": {
+          "timeline": {
+            "timeline": "Weltzeit",
+            "step": 5
+          },
+          "from": {
+            "value": {
+              "kind": "relative",
+              "ref": "Zeitbezug",
+              "rel": "after",
+              "offset": 10
+            },
+            "source": {
+              "note": "Brok",
+              "canon": "table",
+              "layer": "subject"
+            }
+          },
+          "to": null
+        }
+      }
+    },
+    {
+      "name": "closure of Mara for assemble, gm",
+      "op": "closure",
+      "of": "assemble",
+      "subject": "Mara",
+      "view": {
+        "audience": "gm"
+      },
+      "expect": [
+        "Fährgilde",
+        "Geheimzeit",
+        "Hafenstadt",
+        "Kalender",
+        "Kontinent",
+        "Mara",
+        "Mara (Idee)",
+        "Mara (SL)",
+        "Sitzung 3",
+        "Sternzeit",
+        "Versteck",
+        "Welt",
+        "Weltzeit",
+        "Ära der Fähren"
+      ],
+      "answer": {
+        "visible": true,
+        "entity": {
+          "$note": "Mara",
+          "type": "npc",
+          "canon": "table",
+          "tags": [
+            "audience/players"
+          ],
+          "universe": "w",
+          "world": "Kontinent",
+          "summary": "Fährfrau und Spionin der Gilde.",
+          "status": "alive",
+          "span": {
+            "from": {
+              "kind": "exact",
+              "t": 950
+            }
+          },
+          "eras": [
+            "faehren"
+          ],
+          "placements": [
+            {
+              "within": "Hafenstadt",
+              "from": {
+                "kind": "exact",
+                "t": 980
+              },
+              "key": "p1",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            {
+              "within": "Versteck",
+              "from": {
+                "kind": "exact",
+                "t": 990
+              },
+              "key": "p2",
+              "cites": [
+                "Sitzung 3"
+              ],
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            {
+              "within": "Versteck",
+              "from": {
+                "kind": "exact",
+                "t": 985
+              },
+              "key": "s1",
+              "source": {
+                "note": "Mara (SL)",
+                "canon": "personal",
+                "layer": "sl"
+              }
+            }
+          ],
+          "relations": [
+            {
+              "kind": "member_of",
+              "target": "Fährgilde",
+              "key": "r1",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            }
+          ],
+          "states": [
+            {
+              "status": "undercover",
+              "source": {
+                "note": "Mara (SL)",
+                "canon": "personal",
+                "layer": "sl"
+              }
+            }
+          ]
+        },
+        "suggestions": [
+          {
+            "path": "status",
+            "value": "dead",
+            "source": {
+              "note": "Mara (Idee)",
+              "canon": "idea",
+              "layer": "sl"
+            },
+            "reason": "idea"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "closure of Mara for position at {kind:exact,t:995}, gm",
+      "op": "closure",
+      "of": "position",
+      "subject": "Mara",
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 995
+      },
+      "expect": [
+        "Fährgilde",
+        "Geheimzeit",
+        "Hafenstadt",
+        "Kalender",
+        "Karte",
+        "Kontinent",
+        "Mara",
+        "Mara (Idee)",
+        "Mara (SL)",
+        "Sitzung 3",
+        "Sternzeit",
+        "Versteck",
+        "Welt",
+        "Weltzeit",
+        "Ära der Fähren"
+      ],
+      "answer": {
+        "main": {
+          "status": "possibly",
+          "readings": [
+            {
+              "value": {
+                "frame": "Karte",
+                "x": 120,
+                "y": 210,
+                "within": [
+                  "Versteck",
+                  "Hafenstadt"
+                ]
+              },
+              "reason": "validity"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "closure of Mara for position at {kind:exact,t:995}, gm (ohne Versteck)",
+      "op": "closure",
+      "of": "position",
+      "subject": "Mara",
+      "view": {
+        "audience": "gm",
+        "readable": [
+          "Welt",
+          "Weltzeit",
+          "Sternzeit",
+          "Geheimzeit",
+          "Leerzeit",
+          "Ära der Fähren",
+          "Kalender",
+          "Kontinent",
+          "Karte",
+          "Hafenstadt",
+          "Fährgilde",
+          "Sitzung 3",
+          "Mara",
+          "Mara (Idee)",
+          "Zeitbezug",
+          "Brok",
+          "Sterna",
+          "Nachbar",
+          "Ohnezeit"
+        ]
+      },
+      "at": {
+        "kind": "exact",
+        "t": 995
+      },
+      "expect": [
+        "Fährgilde",
+        "Geheimzeit",
+        "Hafenstadt",
+        "Kalender",
+        "Karte",
+        "Kontinent",
+        "Mara",
+        "Mara (Idee)",
+        "Sitzung 3",
+        "Sternzeit",
+        "Welt",
+        "Weltzeit",
+        "Ära der Fähren"
+      ],
+      "answer": {
+        "main": {
+          "status": "possibly",
+          "readings": [
+            {
+              "value": {
+                "frame": null,
+                "within": [
+                  "#unresolved"
+                ]
+              },
+              "reason": "validity"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "closure of Mara for position at {kind:exact,t:982}, players (ohne Quelle)",
+      "op": "closure",
+      "of": "position",
+      "subject": "Mara",
+      "view": {
+        "audience": "players",
+        "readable": [
+          "Welt",
+          "Weltzeit",
+          "Sternzeit",
+          "Leerzeit",
+          "Ära der Fähren",
+          "Kalender",
+          "Kontinent",
+          "Karte",
+          "Hafenstadt",
+          "Mara",
+          "Zeitbezug",
+          "Brok",
+          "Sterna",
+          "Nachbar",
+          "Ohnezeit"
+        ]
+      },
+      "at": {
+        "kind": "exact",
+        "t": 982
+      },
+      "expect": [
+        "Hafenstadt",
+        "Kalender",
+        "Karte",
+        "Kontinent",
+        "Mara",
+        "Sternzeit",
+        "Welt",
+        "Weltzeit",
+        "Ära der Fähren"
+      ],
+      "answer": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "x": 120,
+            "y": 210,
+            "within": [
+              "Hafenstadt"
+            ]
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "closure of Mara for valueAt status at {kind:exact,t:995}, gm (ohne Versteck)",
+      "op": "closure",
+      "of": "valueAt",
+      "subject": "Mara",
+      "view": {
+        "audience": "gm",
+        "readable": [
+          "Welt",
+          "Weltzeit",
+          "Sternzeit",
+          "Geheimzeit",
+          "Leerzeit",
+          "Ära der Fähren",
+          "Kalender",
+          "Kontinent",
+          "Karte",
+          "Hafenstadt",
+          "Fährgilde",
+          "Sitzung 3",
+          "Mara",
+          "Mara (Idee)",
+          "Zeitbezug",
+          "Brok",
+          "Sterna",
+          "Nachbar",
+          "Ohnezeit"
+        ]
+      },
+      "at": {
+        "kind": "exact",
+        "t": 995
+      },
+      "field": "status",
+      "expect": [
+        "Fährgilde",
+        "Geheimzeit",
+        "Hafenstadt",
+        "Kalender",
+        "Kontinent",
+        "Mara",
+        "Mara (Idee)",
+        "Sitzung 3",
+        "Sternzeit",
+        "Welt",
+        "Weltzeit",
+        "Ära der Fähren"
+      ],
+      "answer": {
+        "status": "value",
+        "value": "alive",
+        "approximate": false
+      }
+    },
+    {
+      "name": "closure of Mara for explain position at {kind:exact,t:995}, gm",
+      "op": "closure",
+      "of": "explain",
+      "subject": "Mara",
+      "view": {
+        "audience": "gm"
+      },
+      "query": {
+        "op": "position",
+        "at": {
+          "kind": "exact",
+          "t": 995
+        }
+      },
+      "expect": [
+        "Fährgilde",
+        "Geheimzeit",
+        "Hafenstadt",
+        "Kalender",
+        "Karte",
+        "Kontinent",
+        "Mara",
+        "Mara (Idee)",
+        "Mara (SL)",
+        "Sitzung 3",
+        "Sternzeit",
+        "Versteck",
+        "Welt",
+        "Weltzeit",
+        "Ära der Fähren"
+      ],
+      "answer": {
+        "answer": {
+          "main": {
+            "status": "possibly",
+            "readings": [
+              {
+                "value": {
+                  "frame": "Karte",
+                  "x": 120,
+                  "y": 210,
+                  "within": [
+                    "Versteck",
+                    "Hafenstadt"
+                  ]
+                },
+                "reason": "validity"
+              }
+            ]
+          }
+        },
+        "sources": [
+          {
+            "note": "Mara",
+            "key": "p2",
+            "canon": "table",
+            "layer": "subject",
+            "stance": "truth",
+            "cites": [
+              "Sitzung 3"
+            ]
+          }
+        ],
+        "claims": [],
+        "suggestions": [],
+        "warnings": [],
+        "trace": {
+          "tracks": {
+            "main": [
+              {
+                "key": "p1",
+                "source": {
+                  "note": "Mara",
+                  "key": "p1",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "Weltzeit",
+                  "step": 5
+                },
+                "holds": "no",
+                "closed": "next_item",
+                "outcome": "not_valid"
+              },
+              {
+                "key": "s1",
+                "source": {
+                  "note": "Mara (SL)",
+                  "key": "s1",
+                  "canon": "personal",
+                  "layer": "sl",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "Weltzeit",
+                  "step": 5
+                },
+                "holds": "no",
+                "closed": "next_item",
+                "outcome": "not_valid"
+              },
+              {
+                "key": "p2",
+                "source": {
+                  "note": "Mara",
+                  "key": "p2",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth",
+                  "cites": [
+                    "Sitzung 3"
+                  ]
+                },
+                "timeline": {
+                  "timeline": "Weltzeit",
+                  "step": 5
+                },
+                "holds": "possibly",
+                "closed": "open_npc",
+                "outcome": "reading"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "closure of Sterna for position at {kind:exact,t:1090}, gm",
+      "op": "closure",
+      "of": "position",
+      "subject": "Sterna",
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1090
+      },
+      "expect": [
+        "Geheimzeit",
+        "Hafenstadt",
+        "Kalender",
+        "Karte",
+        "Kontinent",
+        "Sterna",
+        "Sternzeit",
+        "Welt",
+        "Weltzeit",
+        "Ära der Fähren"
+      ],
+      "answer": {
+        "main": {
+          "status": "possibly",
+          "readings": [
+            {
+              "value": {
+                "frame": "Karte",
+                "x": 120,
+                "y": 210,
+                "within": [
+                  "Hafenstadt"
+                ]
+              },
+              "reason": "validity"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "closure of Brok for valueAt status at {kind:exact,t:1200}, players",
+      "op": "closure",
+      "of": "valueAt",
+      "subject": "Brok",
+      "view": {
+        "audience": "players"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1200
+      },
+      "field": "status",
+      "expect": [
+        "Brok",
+        "Kalender",
+        "Sternzeit",
+        "Welt",
+        "Weltzeit",
+        "Zeitbezug",
+        "Ära der Fähren"
+      ],
+      "answer": {
+        "status": "value",
+        "value": "missing",
+        "approximate": false
+      }
+    },
+    {
+      "name": "closure of Brok for explain exists at {kind:exact,t:905}, players (ohne Ära)",
+      "op": "closure",
+      "of": "explain",
+      "subject": "Brok",
+      "view": {
+        "audience": "players",
+        "readable": [
+          "Welt",
+          "Weltzeit",
+          "Sternzeit",
+          "Kalender",
+          "Kontinent",
+          "Karte",
+          "Hafenstadt",
+          "Zeitbezug",
+          "Brok"
+        ]
+      },
+      "query": {
+        "op": "exists",
+        "at": {
+          "kind": "exact",
+          "t": 905
+        }
+      },
+      "expect": [
+        "Brok",
+        "Kalender",
+        "Sternzeit",
+        "Welt",
+        "Weltzeit",
+        "Zeitbezug"
+      ],
+      "answer": {
+        "answer": {
+          "status": "no"
+        },
+        "sources": [
+          {
+            "note": "Brok",
+            "canon": "table",
+            "layer": "subject",
+            "stance": "truth"
+          }
+        ],
+        "claims": [],
+        "suggestions": [],
+        "warnings": [],
+        "trace": {
+          "timeline": {
+            "timeline": "Weltzeit",
+            "step": 5
+          },
+          "from": {
+            "value": {
+              "kind": "relative",
+              "ref": "Zeitbezug",
+              "rel": "after",
+              "offset": 10
+            },
+            "source": {
+              "note": "Brok",
+              "canon": "table",
+              "layer": "subject"
+            }
+          },
+          "to": null
+        }
+      }
+    },
+    {
+      "name": "closure of Mara for assemble, gm (ohne Mara)",
+      "op": "closure",
+      "of": "assemble",
+      "subject": "Mara",
+      "view": {
+        "audience": "gm",
+        "readable": [
+          "Welt",
+          "Weltzeit",
+          "Sternzeit",
+          "Leerzeit",
+          "Ära der Fähren",
+          "Kalender",
+          "Kontinent",
+          "Karte",
+          "Hafenstadt",
+          "Versteck",
+          "Mara (SL)",
+          "Sitzung 3",
+          "Zeitbezug",
+          "Brok",
+          "Sterna",
+          "Nachbar"
+        ]
+      },
+      "expect": [],
+      "answer": {
+        "visible": false,
+        "reason": "audience"
+      }
+    }
+  ]
+}

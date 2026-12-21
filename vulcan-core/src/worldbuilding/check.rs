@@ -172,6 +172,7 @@ pub struct WbDiagnostic {
 
 pub use explain_input::{explain, WbExplainError, WbExplainRequest, WbExplanation, WB_EXPLAIN_OPS};
 pub use rows::{wb_rows, WbRow, WbRowQuery, WbRows, WbRowsError, WbRowsRequest};
+pub use view::{wb_closure, wb_view_answer, WbView, WbViewOp, UNRESOLVED};
 
 /// Codes downgraded to warnings on drafts (`canon: idea`).
 mod explain_input;
@@ -179,6 +180,7 @@ mod relation_rules;
 mod rows;
 mod space_rules;
 mod time_rules;
+mod view;
 
 const INCOMPLETE: &[&str] = &["key.required", "schema_required", "schema_any_of"];
 
