@@ -895,6 +895,9 @@ impl Run<'_> {
                 }
                 self.report
                     .action(kind, &target.path, &written.page.id, None);
+                if written.replayed {
+                    self.settle_replay(target, &written)?;
+                }
                 if let Some(old) = replaces {
                     // The server moved the old page's children under the
                     // new one.
@@ -1011,6 +1014,52 @@ impl Run<'_> {
                 Ok(false)
             }
         }
+    }
+
+    /// A create the server answered `replayed`: it kept the page an earlier
+    /// run made and did not compare bodies (sync-v1 evaluation, 2.9 item 4).
+    /// When the body it holds is not the one sent, an earlier body of this
+    /// route's is pushed again as an update; a body someone else wrote
+    /// since stands, as an edit in the app does.
+    fn settle_replay(&mut self, target: &Target, written: &Written) -> Result<(), AppError> {
+        let sent = target
+            .projection
+            .as_ref()
+            .map_or("", |projection| projection.markdown.as_str());
+        if written.markdown == sent {
+            return Ok(());
+        }
+        let ours = written
+            .page
+            .by
+            .as_ref()
+            .and_then(|by| by.integration.as_deref())
+            == Some(self.integration.as_str());
+        if !ours {
+            if let Some(entry) = self.state.pushed.get_mut(&target.path) {
+                entry.remote_edited = true;
+            }
+            self.report.action(
+                RpgPushActionKind::Conflict,
+                &target.path,
+                &written.page.id,
+                Some("the page existed from an earlier run and was edited in rpg-engine since; the app's version stands until the note changes".to_string()),
+            );
+            return Ok(());
+        }
+        self.report.diagnostic(
+            &target.path,
+            "create-replayed",
+            "the page existed from an earlier run with an older body; the note's body is pushed again",
+        );
+        if let Some(entry) = self.state.pushed.get_mut(&target.path) {
+            entry.sent.clear();
+        }
+        let mapping = self.state.pushed.get(&target.path).cloned();
+        if let Decision::Update(update) = decide(mapping.as_ref(), target) {
+            self.update(target, &update, RpgPushActionKind::Update)?;
+        }
+        Ok(())
     }
 
     #[allow(clippy::too_many_lines)]

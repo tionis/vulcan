@@ -155,7 +155,12 @@ vault takes `integration adopt`. Notes whose pages were detached are skipped (`d
 above it that the route pushes (the `local_root` folder note included); notes with none go under
 the shelf. Parents are written before children. Each new page gets a UUIDv7 chosen by the route
 and saved in the route state **before** the create is sent, so a run cut short replays the same
-create (`replayed`) instead of making a duplicate. `audience` is sent on every create.
+create (`replayed`) instead of making a duplicate. `audience` is sent on every create. rpg-engine
+answers a replayed create with the page it holds without comparing bodies, so the route compares
+the returned body with the one it sent: when they differ and the page was last written by the
+route's own integration (an older body from the run cut short), the note is pushed again as an
+update (`create-replayed`); when someone else wrote it since, that is a `conflict` and the app's
+version stands, as for any app edit.
 
 **Body.** Frontmatter and a leading `# <title>` are dropped. Links become id links
 `[text](rpg:page:<id>#slug)` when the target note is pushed by the route and its readers can

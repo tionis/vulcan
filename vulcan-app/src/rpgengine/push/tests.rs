@@ -1,4 +1,4 @@
-use super::super::state::load_state;
+use super::super::state::{load_state, save_state};
 use super::super::{MemoryRpgEngine, Refusal, Shelf, Written};
 use super::*;
 
@@ -539,5 +539,58 @@ fn a_partial_answer_rebaselines_from_the_page_it_returns() {
     assert_eq!(
         engine.page_now(&zeta_id).expect("zeta").markdown,
         "Changed.\n"
+    );
+}
+
+/// A crash after a create but before the state was saved: the mapping
+/// still says the page was never made.
+fn forget_creation(paths: &VaultPaths, path: &str) {
+    let mut state = load_state(paths, "lore").expect("state").expect("saved");
+    state.pushed.get_mut(path).expect("mapped").created = false;
+    save_state(paths, "lore", &state).expect("save");
+}
+
+#[test]
+fn a_replayed_create_with_an_older_body_pushes_the_note_again() {
+    let (_dir, paths) = vault();
+    lore(&paths);
+    let engine = engine();
+    push(&paths, &engine);
+    let zeta = id_of(&paths, "Lore/Zeta.md");
+    forget_creation(&paths, "Lore/Zeta.md");
+    write(
+        &paths,
+        "Lore/Zeta.md",
+        &note("audience/players", "Zeta changed after the crash.\n"),
+    );
+    let report = push(&paths, &engine);
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.kind == "create-replayed"),
+        "{report:#?}"
+    );
+    assert_eq!(
+        engine.page_now(&zeta).expect("zeta").markdown,
+        "Zeta changed after the crash.\n"
+    );
+    assert_eq!(push(&paths, &engine).unchanged, 4);
+}
+
+#[test]
+fn a_replayed_create_never_overwrites_an_app_edit() {
+    let (_dir, paths) = vault();
+    lore(&paths);
+    let engine = engine();
+    push(&paths, &engine);
+    let zeta = id_of(&paths, "Lore/Zeta.md");
+    forget_creation(&paths, "Lore/Zeta.md");
+    engine.edit_from_app(&zeta, "A GM rewrote Zeta.\n");
+    let report = push(&paths, &engine);
+    assert_eq!(report.conflicts, 1, "{report:#?}");
+    assert_eq!(
+        engine.page_now(&zeta).expect("zeta").markdown,
+        "A GM rewrote Zeta.\n"
     );
 }

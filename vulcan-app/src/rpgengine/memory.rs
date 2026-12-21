@@ -191,6 +191,7 @@ impl MemoryRpgEngine {
             page.markdown = markdown.to_string();
             page.entry.hash = canonical_hash(markdown);
             page.entry.rev = rev;
+            page.entry.by = Some(By::user("gm"));
         }
         inner.record_update(id, None, &By::user("gm"));
     }
