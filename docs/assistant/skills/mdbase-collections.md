@@ -1,7 +1,7 @@
 ---
 name: mdbase-collections
 description: Inspect, query, and safely edit an mdbase typed-Markdown collection (a folder with mdbase.yaml), including saved views and effective schemas.
-version: 7
+version: 8
 tools:
   - help
   - wb_check
@@ -55,6 +55,15 @@ the collection keep their normal Vulcan behavior; use the other skills for them.
    missing data. Over MCP the same check is the `wb_check` tool, listed only in worldbuilding collections: pass `path` for one note,
    `severity: "error"` or a code family such as `code: "time"` to narrow the list, and follow
    `page.next_cursor`; `errors` and `warnings` always count every diagnostic.
+8. To answer a question about a worldbuilding entity with its reasons, use
+   `vulcan wb explain <note> --at <time> [--op exists|value|position] [--field status]
+   [--branch <code>] [--players] --output json`. `--at` takes text in the timeline's notation
+   (`"500 n. A."`), a number on its axis, or a JSON time value; an SL note stands for its subject.
+   The default is the GM's view (SL notes applied); `--players` answers as players see it, without
+   SL notes or GM-only correlations, so check it before telling players anything. The result has
+   the `answer`, the `sources` it comes from, `claims` beside it, `suggestions` from notes the view
+   does not apply, `warnings` and a `trace` of every item considered. Answer from it instead of
+   reading the notes' dates yourself: it applies margins, eras, branches and timeline conversions.
 
 ## Guardrails
 

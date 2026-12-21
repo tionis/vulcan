@@ -97,3 +97,79 @@ fn a_collection_without_the_pack_is_refused() {
         "{stderr}"
     );
 }
+
+fn vulcan(root: &Path, args: &[&str]) -> (Option<i32>, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_vulcan"))
+        .arg("--root")
+        .arg(root)
+        .args(args)
+        .output()
+        .unwrap();
+    let mut text = String::from_utf8(output.stdout).unwrap();
+    text.push_str(&String::from_utf8(output.stderr).unwrap());
+    (output.status.code(), text)
+}
+
+#[test]
+fn explain_answers_with_its_sources() {
+    let dir = vault();
+    let (code, out) = vulcan(
+        dir.path(),
+        &[
+            "--output",
+            "json",
+            "wb",
+            "explain",
+            "Baalthasar",
+            "--at",
+            "500 n. A.",
+        ],
+    );
+    assert_eq!(code, Some(0), "{out}");
+    let json: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
+    assert_eq!(json["path"], "pilot/Baalthasar.md");
+    assert_eq!(json["timeline"], "Yggdrasil – Zeitlinie");
+    assert_eq!(json["view"]["audience"], "gm");
+    assert_eq!(json["result"]["answer"]["status"], "yes");
+    assert_eq!(json["result"]["sources"][0]["note"], "Baalthasar");
+
+    let (code, out) = vulcan(
+        dir.path(),
+        &[
+            "wb",
+            "explain",
+            "Jolrog der Befreier",
+            "--op",
+            "position",
+            "--at",
+            "700",
+            "--players",
+        ],
+    );
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("players view"), "{out}");
+    assert!(out.contains("main: within Midgard, Yggdrasil"), "{out}");
+    assert!(
+        out.contains("Jolrog der Befreier [j1] (subject, table, truth)"),
+        "{out}"
+    );
+}
+
+#[test]
+fn explain_lists_claims_and_refuses_unknown_notes() {
+    let dir = vault();
+    fs::write(
+        dir.path().join("pilot/Gerücht.md"),
+        "---\ntype: npc\nschema: 1\ncanon: table\nuniverse: Chronicles\ntags:\n  - audience/players\nworld: \"[[Yggdrasil]]\"\nspan:\n  from: {kind: exact, t: 600}\n  claims:\n    - from: {kind: exact, t: 550}\n      stance: claim\n      by: \"[[Odin]]\"\n      key: c1\n---\n",
+    )
+    .unwrap();
+    let (code, out) = vulcan(dir.path(), &["wb", "explain", "Gerücht", "--at", "620"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(
+        out.contains("from 550: Gerücht [c1] (subject, table, claim, by Odin)"),
+        "{out}"
+    );
+    let (code, out) = vulcan(dir.path(), &["wb", "explain", "Niemand", "--at", "620"]);
+    assert_ne!(code, Some(0));
+    assert!(out.contains("no note `Niemand` in the collection"), "{out}");
+}

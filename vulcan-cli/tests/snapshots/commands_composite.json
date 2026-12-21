@@ -712,6 +712,101 @@
               }
             ],
             "subcommands": []
+          },
+          {
+            "about": "Explain an answer of the worldbuilding model with its sources",
+            "name": "explain",
+            "options": [
+              {
+                "help": "Collection-relative path or note name",
+                "id": "note",
+                "long": null,
+                "possible_values": [],
+                "required": true,
+                "short": null,
+                "value_names": [
+                  "NOTE"
+                ]
+              },
+              {
+                "help": "The time: text in the timeline's notation (\"500 n. A.\"), a number on its axis, or a JSON time value",
+                "id": "at",
+                "long": "at",
+                "possible_values": [],
+                "required": true,
+                "short": null,
+                "value_names": [
+                  "AT"
+                ]
+              },
+              {
+                "help": "The question: exists, value (of --field) or position",
+                "id": "op",
+                "long": "op",
+                "possible_values": [
+                  "exists",
+                  "value",
+                  "position"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "OP"
+                ]
+              },
+              {
+                "help": "The field `value` reads (default: status)",
+                "id": "field",
+                "long": "field",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "FIELD"
+                ]
+              },
+              {
+                "help": "Answer in this branch of a branching timeline",
+                "id": "branch",
+                "long": "branch",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "BRANCH"
+                ]
+              },
+              {
+                "help": "The players' view: no SL notes, no GM-only correlations (default: the GM's view)",
+                "id": "players",
+                "long": "players",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "PLAYERS"
+                ]
+              },
+              {
+                "help": "Ignore notes below this canon (default: personal for the GM, idea for players)",
+                "id": "canon_floor",
+                "long": "canon-floor",
+                "possible_values": [
+                  "idea",
+                  "personal",
+                  "table"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "CANON_FLOOR"
+                ]
+              }
+            ],
+            "subcommands": []
           }
         ]
       },

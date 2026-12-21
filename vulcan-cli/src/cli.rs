@@ -2274,6 +2274,41 @@ pub enum WbCommand {
         #[arg(help = "Report only this collection-relative note's diagnostics")]
         path: Option<String>,
     },
+    #[command(
+        about = "Explain an answer of the worldbuilding model with its sources",
+        long_about = "Answers whether a note's entity exists, the value of a field, or where it is at a time, and says why: the items and notes the answer comes from, claims beside it, suggestions from SL notes the view does not apply, warnings, and a trace of every item considered (the spec's explain, algorithms A.9). An SL note stands for its subject. Only notes the permission profile may read are loaded."
+    )]
+    Explain {
+        #[arg(help = "Collection-relative path or note name")]
+        note: String,
+        #[arg(
+            long,
+            help = "The time: text in the timeline's notation (\"500 n. A.\"), a number on its axis, or a JSON time value"
+        )]
+        at: String,
+        #[arg(
+            long,
+            default_value = "exists",
+            value_parser = ["exists", "value", "position"],
+            help = "The question: exists, value (of --field) or position"
+        )]
+        op: String,
+        #[arg(long, help = "The field `value` reads (default: status)")]
+        field: Option<String>,
+        #[arg(long, help = "Answer in this branch of a branching timeline")]
+        branch: Option<String>,
+        #[arg(
+            long,
+            help = "The players' view: no SL notes, no GM-only correlations (default: the GM's view)"
+        )]
+        players: bool,
+        #[arg(
+            long,
+            value_parser = ["idea", "personal", "table"],
+            help = "Ignore notes below this canon (default: personal for the GM, idea for players)"
+        )]
+        canon_floor: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]

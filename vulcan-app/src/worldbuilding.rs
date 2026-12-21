@@ -4,7 +4,9 @@
 use crate::AppError;
 use serde::Serialize;
 use vulcan_core::permissions::PermissionFilter;
-use vulcan_core::worldbuilding::check::{check, WbCheckInput, WbDiagnostic, WbPack, WbSeverity};
+use vulcan_core::worldbuilding::check::{
+    check, explain, WbCheckInput, WbDiagnostic, WbExplainRequest, WbExplanation, WbPack, WbSeverity,
+};
 use vulcan_core::VaultPaths;
 
 /// Whether the vault is a worldbuilding collection: an mdbase collection
@@ -97,4 +99,40 @@ pub fn build_wb_check_report(
         warnings: diagnostics.len() - errors,
         diagnostics,
     })
+}
+
+/// `vulcan wb explain`: an answer of the model with its reasons (algorithms
+/// A.9). Only the notes `filter` may read are loaded, so an SL note the
+/// profile cannot read never shapes the answer.
+///
+/// # Errors
+///
+/// Fails when the vault is not a worldbuilding collection, the note is
+/// denied, missing or no model note, or the question cannot be read.
+pub fn build_wb_explanation(
+    paths: &VaultPaths,
+    request: &WbExplainRequest,
+    filter: Option<&PermissionFilter>,
+) -> Result<WbExplanation, AppError> {
+    let named = request.note.trim();
+    for path in [named.to_string(), format!("{named}.md")] {
+        if path.contains('/') && filter.is_some_and(|filter| !filter.is_allowed(&path)) {
+            return Err(AppError::operation(format!("permission denied: {path}")));
+        }
+    }
+    let (collection, types, records, files) =
+        crate::mdbase::load_worldbuilding_inputs(paths, filter)?;
+    let pack = WbPack::load(&collection.root)
+        .map_err(|error| AppError::operation(format!("not a worldbuilding collection: {error}")))?;
+    explain(
+        &WbCheckInput {
+            types: &types,
+            records: &records,
+            pack: &pack,
+            root: &collection.root,
+            files: &files,
+        },
+        request,
+    )
+    .map_err(|error| AppError::operation(error.to_string()))
 }

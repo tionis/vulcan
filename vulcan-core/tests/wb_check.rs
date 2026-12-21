@@ -1,11 +1,19 @@
 //! The worldbuilding rule layer over the spec repository's type pack and test
 //! notes (see `tests/fixtures/wb_pack/SOURCE.md`).
 
+use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
-use vulcan_core::mdbase::{load_mdbase_collection, load_mdbase_records, load_mdbase_type_registry};
-use vulcan_core::worldbuilding::check::{check, WbCheckInput, WbDiagnostic, WbPack, WbSeverity};
+use vulcan_core::mdbase::{
+    load_mdbase_collection, load_mdbase_records, load_mdbase_type_registry, MdbaseRecordSet,
+    MdbaseTypeRegistry,
+};
+use vulcan_core::worldbuilding::check::{
+    check, explain, WbCheckInput, WbDiagnostic, WbExplainError, WbExplainRequest, WbPack,
+    WbSeverity,
+};
+use vulcan_core::worldbuilding::overlay::Audience;
 
 const MDBASE_YAML: &str =
     "spec_version: \"0.3.0\"\nsettings:\n  types_folder: _types\n  explicit_type_keys: [type]\n  validation: error\n";
@@ -50,9 +58,33 @@ fn files(root: &Path, at: &str, out: &mut Vec<String>) {
     }
 }
 
-/// A vault with the pack and the given note folders; the diagnostics of a
-/// full check.
+/// A vault with the pack and the given note folders, loaded.
+struct Vault {
+    dir: tempfile::TempDir,
+    types: MdbaseTypeRegistry,
+    records: MdbaseRecordSet,
+    pack: WbPack,
+    listing: Vec<String>,
+}
+
+impl Vault {
+    fn input(&self) -> WbCheckInput<'_> {
+        WbCheckInput {
+            types: &self.types,
+            records: &self.records,
+            pack: &self.pack,
+            root: self.dir.path(),
+            files: &self.listing,
+        }
+    }
+}
+
+/// The diagnostics of a full check over a vault.
 fn run(folders: &[&str], extra: &[(&str, &str)]) -> Vec<WbDiagnostic> {
+    check(&vault(folders, extra).input())
+}
+
+fn vault(folders: &[&str], extra: &[(&str, &str)]) -> Vault {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
     for folder in ["_types", "_schema", "_worldbuilding"] {
@@ -75,13 +107,13 @@ fn run(folders: &[&str], extra: &[(&str, &str)]) -> Vec<WbDiagnostic> {
     let pack = WbPack::load(root).expect("pack");
     let mut listing = Vec::new();
     files(root, "", &mut listing);
-    check(&WbCheckInput {
-        types: &types,
-        records: &records,
-        pack: &pack,
-        root,
-        files: &listing,
-    })
+    Vault {
+        dir,
+        types,
+        records,
+        pack,
+        listing,
+    }
 }
 
 fn show(diagnostics: &[WbDiagnostic]) -> String {
@@ -443,4 +475,90 @@ fn each_rule_reports_its_code() {
         missing.is_empty() && extra.is_empty(),
         "missing {missing:#?}\nextra {extra:#?}"
     );
+}
+
+fn ask(note: &str, op: &str, at: &str, audience: Audience) -> WbExplainRequest {
+    WbExplainRequest {
+        note: note.to_string(),
+        op: op.to_string(),
+        at: at.to_string(),
+        field: None,
+        branch: None,
+        audience,
+        canon_floor: None,
+    }
+}
+
+#[test]
+fn explain_answers_over_the_pilot() {
+    let vault = vault(&["pilot"], &[]);
+    let answer = |request: WbExplainRequest| {
+        let out = explain(&vault.input(), &request).expect("explained");
+        (out.path.clone(), out.result["answer"].clone(), out)
+    };
+    // Text in the timeline's notation, and existence with its margin.
+    let (path, exists, out) = answer(ask("Baalthasar", "exists", "500 n. A.", Audience::Players));
+    assert_eq!(path, "pilot/Baalthasar.md");
+    assert_eq!(exists, json!({"status": "yes"}));
+    assert_eq!(out.timeline.as_deref(), Some("Yggdrasil – Zeitlinie"));
+    assert_eq!(out.sls, ["pilot/Baalthasar (Ideen).md"]);
+    assert_eq!(out.result["sources"][0]["note"], "Baalthasar");
+    let (_, exists, _) = answer(ask("Baalthasar", "exists", "285", Audience::Gm));
+    assert_eq!(exists, json!({"status": "possibly"}));
+    // An SL note stands for its subject.
+    let (path, value, _) = answer(ask(
+        "pilot/Baalthasar (Ideen)",
+        "value",
+        "500",
+        Audience::Gm,
+    ));
+    assert_eq!(path, "pilot/Baalthasar.md");
+    assert_eq!(value["value"], "active");
+    // Containers through placements.
+    let (_, position, _) = answer(ask(
+        "Jolrog der Befreier",
+        "position",
+        "700",
+        Audience::Players,
+    ));
+    assert_eq!(
+        position["main"]["value"]["within"],
+        json!(["Midgard", "Yggdrasil"])
+    );
+}
+
+#[test]
+fn explain_applies_sl_notes_for_the_view() {
+    let sl = "---\ntype: npc-sl\nschema: 1\ncanon: personal\ntags:\n  - audience/gm\nabout: \"[[Baalthasar]]\"\nstates:\n  - status: dead\n    from: {kind: exact, t: 900}\n    key: s1\n---\n";
+    let vault = vault(&["pilot"], &[("x/Baalthasar (SL).md", sl)]);
+    let value = |audience| {
+        explain(&vault.input(), &ask("Baalthasar", "value", "950", audience)).expect("explained")
+    };
+    let gm = value(Audience::Gm);
+    assert_eq!(gm.result["answer"]["value"], "dead", "{}", gm.result);
+    assert_eq!(gm.result["sources"][0]["note"], "Baalthasar (SL)");
+    let players = value(Audience::Players);
+    assert_eq!(
+        players.result["answer"]["value"], "active",
+        "{}",
+        players.result
+    );
+}
+
+#[test]
+fn explain_refuses_what_it_cannot_read() {
+    let vault = vault(&["pilot"], &[]);
+    let refuse = |request| explain(&vault.input(), &request).expect_err("refused");
+    assert_eq!(
+        refuse(ask("Niemand", "exists", "500", Audience::Gm)),
+        WbExplainError::UnknownNote("Niemand".to_string())
+    );
+    assert_eq!(
+        refuse(ask("Baalthasar", "when", "500", Audience::Gm)),
+        WbExplainError::UnknownOp("when".to_string())
+    );
+    assert!(matches!(
+        refuse(ask("Baalthasar", "exists", "irgendwann", Audience::Gm)),
+        WbExplainError::Time(_)
+    ));
 }

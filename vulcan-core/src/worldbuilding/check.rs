@@ -170,7 +170,10 @@ pub struct WbDiagnostic {
     pub related_paths: Vec<String>,
 }
 
+pub use explain_input::{explain, WbExplainError, WbExplainRequest, WbExplanation, WB_EXPLAIN_OPS};
+
 /// Codes downgraded to warnings on drafts (`canon: idea`).
+mod explain_input;
 mod relation_rules;
 mod space_rules;
 mod time_rules;

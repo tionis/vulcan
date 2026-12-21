@@ -1,0 +1,280 @@
+//! `explain` (algorithms A.9) over a collection: the subject, its SL notes,
+//! timelines, correlations and frames read from the vault's notes.
+
+use super::time_rules::TimeModel;
+use super::{link_name, reference_name, Target, WbCheckInput, World};
+use crate::worldbuilding::correlate::{Correlation, TimeWorld};
+use crate::worldbuilding::distance::Frame;
+use crate::worldbuilding::explain::Query;
+use crate::worldbuilding::overlay::{self, Audience, OverlayRules, View};
+use crate::worldbuilding::position::{Frames, PositionContext};
+use crate::worldbuilding::time::{TimeValue, Timeline};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::fmt;
+
+/// The questions `explain` answers.
+pub const WB_EXPLAIN_OPS: &[&str] = &["exists", "value", "position"];
+
+/// What to explain, as a person writes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WbExplainRequest {
+    /// A collection-relative path (with or without `.md`) or a note name.
+    /// An SL note stands for its subject.
+    pub note: String,
+    /// `exists`, `value` or `position`.
+    pub op: String,
+    /// A time value as JSON, a number on the timeline's axis, or text in the
+    /// timeline's notation.
+    pub at: String,
+    /// The field `value` reads (`status` by default).
+    pub field: Option<String>,
+    pub branch: Option<String>,
+    pub audience: Audience,
+    pub canon_floor: Option<String>,
+}
+
+/// An answer with what it was computed from.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WbExplanation {
+    /// The subject's collection-relative path.
+    pub path: String,
+    /// The SL notes about it, collection-relative.
+    pub sls: Vec<String>,
+    /// The subject's timeline (spec 5.2), `None` for the implicit one.
+    pub timeline: Option<String>,
+    pub query: Query,
+    pub view: View,
+    /// `answer`, `sources`, `claims`, `suggestions`, `warnings` and `trace`.
+    pub result: Value,
+}
+
+/// Why a request cannot be explained.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WbExplainError {
+    UnknownNote(String),
+    NotAModelNote(String),
+    NoTimeline(String),
+    UnknownOp(String),
+    Time(String),
+}
+
+impl fmt::Display for WbExplainError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownNote(note) => write!(f, "no note `{note}` in the collection"),
+            Self::NotAModelNote(path) => {
+                write!(
+                    f,
+                    "`{path}` is not a worldbuilding note (or an SL note about one)"
+                )
+            }
+            Self::NoTimeline(path) => write!(f, "`{path}` resolves on no timeline (spec 5.2)"),
+            Self::UnknownOp(op) => write!(
+                f,
+                "unknown question `{op}`: use {}",
+                WB_EXPLAIN_OPS.join(", ")
+            ),
+            Self::Time(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for WbExplainError {}
+
+/// Answers `request` over the collection, with the reasons (A.9).
+///
+/// # Errors
+///
+/// When the note is missing or no model note, the question unknown, the
+/// note on no timeline, or `at` unreadable.
+pub fn explain(
+    input: &WbCheckInput<'_>,
+    request: &WbExplainRequest,
+) -> Result<WbExplanation, WbExplainError> {
+    if !WB_EXPLAIN_OPS.contains(&request.op.as_str()) {
+        return Err(WbExplainError::UnknownOp(request.op.clone()));
+    }
+    let world = World::new(input);
+    let model = TimeModel::new(&world);
+    let path = find(&world, &request.note)
+        .ok_or_else(|| WbExplainError::UnknownNote(request.note.clone()))?;
+    let not_model = || WbExplainError::NotAModelNote(path.clone());
+    let mut subject = world
+        .note_index
+        .get(path.as_str())
+        .map(|&index| &world.notes[index])
+        .ok_or_else(not_model)?;
+    if subject.is_sl() {
+        subject = world.subject(subject).ok_or_else(not_model)?;
+    }
+    let timeline_name = model
+        .note_timeline(&world, subject)
+        .ok_or_else(|| WbExplainError::NoTimeline(subject.path().to_string()))?;
+    let implicit: Timeline = serde_json::from_value(json!({"unit": "a"})).unwrap_or_default();
+    let (timeline, shown) = match model.timelines.get(&timeline_name) {
+        Some(timeline) => (timeline, Some(timeline_name.clone())),
+        None if timeline_name.starts_with('\u{0}') => (&implicit, None),
+        None => return Err(WbExplainError::NoTimeline(subject.path().to_string())),
+    };
+    let at = parse_time(&request.at, timeline)?;
+    let query = Query {
+        op: request.op.clone(),
+        at,
+        field: request.field.clone(),
+        branch: request.branch.clone(),
+    };
+    let view = View {
+        audience: request.audience,
+        canon_floor: request.canon_floor.clone(),
+    };
+
+    let overlay_note = |note: &super::Note<'_>| {
+        let mut entries = vec![(
+            "$note".to_string(),
+            Value::String(link_name(note.path()).to_string()),
+        )];
+        entries.extend(
+            note.value
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone())),
+        );
+        overlay::Note(entries)
+    };
+    let sl_notes: Vec<&super::Note<'_>> = world
+        .overlays
+        .get(subject.path())
+        .into_iter()
+        .flatten()
+        .map(|&index| &world.notes[index])
+        .collect();
+    let sls: Vec<overlay::Note> = sl_notes.iter().map(|note| overlay_note(note)).collect();
+    let sl_refs: Vec<&overlay::Note> = sls.iter().collect();
+    let rules = OverlayRules {
+        merge: &subject.rules.overlay.merge,
+        temporal: &subject.rules.temporal,
+    };
+
+    let frames = frames(&world);
+    let correlations = correlations(&world);
+    let default_timeline = TimeModel::universe(&world, subject)
+        .and_then(|universe| model.universes.get(universe))
+        .and_then(|universe| universe.default_timeline.as_deref());
+    let position = PositionContext {
+        time: model.context(&timeline_name, timeline),
+        frames: &frames,
+        world: TimeWorld {
+            timelines: &model.timelines,
+            calendars: &model.calendars,
+            eras: &model.eras,
+            correlations: &correlations,
+            entities: &model.entities,
+            audience: None,
+        },
+        default_timeline,
+    };
+    let result = position.explain(&query, &overlay_note(subject), &sl_refs, &view, rules);
+    Ok(WbExplanation {
+        path: subject.path().to_string(),
+        sls: sl_notes
+            .iter()
+            .map(|note| note.path().to_string())
+            .collect(),
+        timeline: shown,
+        query,
+        view,
+        result,
+    })
+}
+
+/// A note by collection-relative path (`.md` optional) or by name.
+fn find(world: &World<'_>, note: &str) -> Option<String> {
+    let note = note.trim();
+    for path in [note.to_string(), format!("{note}.md")] {
+        if world.note_index.contains_key(path.as_str()) {
+            return Some(path);
+        }
+    }
+    let name = reference_name(note).unwrap_or(note);
+    match world.resolve(&format!("[[{name}]]"))? {
+        Target::Note(path) => Some(path.to_string()),
+        Target::Attachment(_) => None,
+    }
+}
+
+/// `at` as JSON, a number on the axis, or text in the timeline's notation.
+fn parse_time(text: &str, timeline: &Timeline) -> Result<TimeValue, WbExplainError> {
+    let text = text.trim();
+    if text.starts_with('{') {
+        return serde_json::from_str(text)
+            .map_err(|error| WbExplainError::Time(format!("`{text}` is no time value: {error}")));
+    }
+    if let Ok(t) = text.parse::<f64>() {
+        if t.is_finite() {
+            return Ok(TimeValue::Exact {
+                t,
+                precision: None,
+                calendar: None,
+            });
+        }
+    }
+    let Some(notation) = &timeline.notation else {
+        return Err(WbExplainError::Time(format!(
+            "`{text}` is no number or time value, and the timeline has no notation to read it"
+        )));
+    };
+    notation
+        .parse(text)
+        .map_err(|error| WbExplainError::Time(format!("`{text}`: {error}")))
+}
+
+/// Frame notes by name; a map stands for the frame it renders.
+fn frames(world: &World<'_>) -> Frames {
+    let mut frames = Frames::new();
+    for note in world.notes.iter().filter(|note| !note.is_sl()) {
+        if note.base_type() == "frame" {
+            if let Ok(frame) = serde_json::from_value::<Frame>(Value::Object(note.value.clone())) {
+                frames.insert(link_name(note.path()).to_string(), frame);
+            }
+        }
+    }
+    for note in world.notes.iter().filter(|note| !note.is_sl()) {
+        if note.base_type() != "map" {
+            continue;
+        }
+        let rendered = note
+            .string("frame")
+            .and_then(reference_name)
+            .and_then(|frame| frames.get(frame.trim()).cloned());
+        if let Some(frame) = rendered {
+            frames.insert(link_name(note.path()).to_string(), frame);
+        }
+    }
+    frames
+}
+
+/// Correlation notes, their timelines by name and their tags kept for the
+/// audience filter (C50).
+fn correlations(world: &World<'_>) -> Vec<Correlation> {
+    let mut out = Vec::new();
+    for note in world.notes.iter().filter(|note| !note.is_sl()) {
+        if note.base_type() != "correlation" {
+            continue;
+        }
+        let mut value = note.value.clone();
+        for side in ["a", "b"] {
+            if let Some(name) = value
+                .get(side)
+                .and_then(Value::as_str)
+                .and_then(reference_name)
+            {
+                let name = Value::String(name.trim().to_string());
+                value.insert(side.to_string(), name);
+            }
+        }
+        if let Ok(correlation) = serde_json::from_value::<Correlation>(Value::Object(value)) {
+            out.push(correlation);
+        }
+    }
+    out
+}

@@ -14,13 +14,13 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// The name standing for a universe's implicit timeline (spec 5.2 step 5).
-fn implicit(universe: &str) -> String {
+pub(super) fn implicit(universe: &str) -> String {
     format!("\u{0}implicit:{universe}")
 }
 
 #[derive(Default)]
-struct Universe {
-    default_timeline: Option<String>,
+pub(super) struct Universe {
+    pub(super) default_timeline: Option<String>,
     continuities: BTreeSet<String>,
 }
 
@@ -60,18 +60,18 @@ impl Validity<'_> {
 
 /// The vault's timelines, calendars, eras and entities, for the rules.
 pub(super) struct TimeModel {
-    timelines: BTreeMap<String, Timeline>,
-    calendars: BTreeMap<String, Calendar>,
+    pub(super) timelines: BTreeMap<String, Timeline>,
+    pub(super) calendars: BTreeMap<String, Calendar>,
     /// Timelines a calendar note points at.
     calendared: BTreeSet<String>,
     /// Timeline → era code → era.
-    eras: BTreeMap<String, BTreeMap<String, Era>>,
+    pub(super) eras: BTreeMap<String, BTreeMap<String, Era>>,
     /// Timeline → era code → era note name.
     era_notes: BTreeMap<String, BTreeMap<String, String>>,
     /// Timeline → branch codes (its SL forms' included).
     branches: BTreeMap<String, BTreeSet<String>>,
-    entities: BTreeMap<String, Entity>,
-    universes: BTreeMap<String, Universe>,
+    pub(super) entities: BTreeMap<String, Entity>,
+    pub(super) universes: BTreeMap<String, Universe>,
     /// World note → its timeline.
     worlds: BTreeMap<String, String>,
     /// Frame or map note → (timeline, world).
@@ -240,7 +240,7 @@ impl TimeModel {
     }
 
     /// The universe of a note (its own, else its subject's).
-    fn universe<'w>(world: &'w World<'_>, note: &'w Note<'_>) -> Option<&'w str> {
+    pub(super) fn universe<'w>(world: &'w World<'_>, note: &'w Note<'_>) -> Option<&'w str> {
         note.string("universe").or_else(|| {
             world
                 .subject(note)
@@ -250,7 +250,7 @@ impl TimeModel {
 
     /// Spec 5.2 steps 3–5 for a note (inherited from the subject on SL
     /// forms).
-    fn note_timeline(&self, world: &World<'_>, note: &Note<'_>) -> Option<String> {
+    pub(super) fn note_timeline(&self, world: &World<'_>, note: &Note<'_>) -> Option<String> {
         let subject = world.subject(note);
         let key = |key: &str| {
             reference(note.value.get(key))
@@ -354,7 +354,7 @@ impl TimeModel {
         self.timelines.get(name)
     }
 
-    fn context<'m>(&'m self, name: &'m str, timeline: &'m Timeline) -> TimeContext<'m> {
+    pub(super) fn context<'m>(&'m self, name: &'m str, timeline: &'m Timeline) -> TimeContext<'m> {
         static NONE: BTreeMap<String, Era> = BTreeMap::new();
         TimeContext {
             timeline,
