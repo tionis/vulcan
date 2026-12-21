@@ -1,9 +1,11 @@
 //! `vulcan wb`: the worldbuilding model over an mdbase collection.
 
 use crate::output::print_json;
-use crate::{selected_read_permission_filter, Cli, CliError, OutputFormat, WbCommand};
+use crate::{selected_permission_guard, Cli, CliError, OutputFormat, WbCommand};
 use serde_json::Value;
-use vulcan_app::worldbuilding::{build_wb_check_report, build_wb_explanation, WbCheckReport};
+use vulcan_app::worldbuilding::{
+    build_wb_check_report, build_wb_explanation, wb_read_scope, WbCheckReport,
+};
 use vulcan_core::worldbuilding::check::{WbExplainRequest, WbExplanation, WbSeverity};
 use vulcan_core::worldbuilding::overlay::Audience;
 use vulcan_core::VaultPaths;
@@ -13,10 +15,13 @@ pub(crate) fn handle_wb_command(
     paths: &VaultPaths,
     command: &WbCommand,
 ) -> Result<(), CliError> {
-    let filter = selected_read_permission_filter(cli, paths)?;
+    let scope = wb_read_scope(paths, &selected_permission_guard(cli, paths)?)?;
+    let filter = (!scope.filter.path_permission().is_unrestricted()
+        || scope.filter.has_readable_notes())
+    .then_some(&scope.filter);
     match command {
         WbCommand::Check { path } => {
-            let report = build_wb_check_report(paths, path.as_deref(), filter.as_ref())?;
+            let report = build_wb_check_report(paths, path.as_deref(), filter)?;
             print_check(cli.output, &report)?;
             if report.valid {
                 Ok(())
@@ -42,14 +47,16 @@ pub(crate) fn handle_wb_command(
                 at: at.clone(),
                 field: field.clone(),
                 branch: branch.clone(),
-                audience: if *players {
+                // A profile that cannot read every GM note gets the
+                // players' view: a GM view would be missing them.
+                audience: if *players || scope.hides_gm_notes {
                     Audience::Players
                 } else {
                     Audience::Gm
                 },
                 canon_floor: canon_floor.clone(),
             };
-            let explanation = build_wb_explanation(paths, &request, filter.as_ref())?;
+            let explanation = build_wb_explanation(paths, &request, filter)?;
             if cli.output == OutputFormat::Json {
                 return print_json(&explanation);
             }

@@ -173,3 +173,47 @@ fn explain_lists_claims_and_refuses_unknown_notes() {
     assert_ne!(code, Some(0));
     assert!(out.contains("no note `Niemand` in the collection"), "{out}");
 }
+
+#[test]
+fn a_profile_that_hides_gm_notes_gets_the_players_view() {
+    let dir = vault();
+    fs::write(
+        dir.path().join("pilot/Baalthasar (SL).md"),
+        "---\ntype: npc-sl\nschema: 1\ncanon: personal\ntags:\n  - audience/gm\nabout: \"[[Baalthasar]]\"\nstates:\n  - status: dead\n    from: {kind: exact, t: 900}\n    key: s1\n---\n",
+    )
+    .unwrap();
+    fs::create_dir_all(dir.path().join(".vulcan")).unwrap();
+    fs::write(
+        dir.path().join(".vulcan/config.local.toml"),
+        "[permissions.profiles.table]\nread = { allow = [\"folder:**\"], deny = [\"tag:audience/gm\"] }\n",
+    )
+    .unwrap();
+    let explain = |profile: &[&str]| {
+        let mut args = profile.to_vec();
+        args.extend([
+            "--output",
+            "json",
+            "wb",
+            "explain",
+            "Baalthasar",
+            "--op",
+            "value",
+            "--at",
+            "950",
+        ]);
+        let (code, out) = vulcan(dir.path(), &args);
+        assert_eq!(code, Some(0), "{out}");
+        serde_json::from_str::<Value>(out.lines().next().unwrap()).unwrap()
+    };
+    let gm = explain(&[]);
+    assert_eq!(gm["view"]["audience"], "gm");
+    assert_eq!(gm["result"]["answer"]["value"], "dead", "{gm}");
+    // The tag deny keeps the SL note out, and the view follows.
+    let table = explain(&["--permissions", "table"]);
+    assert_eq!(table["view"]["audience"], "players", "{table}");
+    assert_eq!(
+        table["sls"],
+        serde_json::json!(["pilot/Baalthasar (Ideen).md"])
+    );
+    assert_eq!(table["result"]["answer"]["value"], "active", "{table}");
+}

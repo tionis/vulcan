@@ -7,7 +7,7 @@ use vulcan_core::{PermissionGuard, ProfilePermissionGuard, VaultPaths};
 
 use crate::mcp_paging::{check_limit, decode_cursor, page_bounds, page_json};
 use crate::mcp_protocol::{McpMethodError, McpWbCheckArgs};
-use crate::worldbuilding::build_wb_check_report;
+use crate::worldbuilding::{build_wb_check_report, wb_read_scope};
 
 const DEFAULT_LIMIT: usize = 100;
 const MAX_LIMIT: usize = 500;
@@ -38,8 +38,9 @@ pub fn wb_check(
             McpMethodError::invalid_argument(error.to_string(), Some("path".to_string()))
         })?;
     }
-    let filter = guard.read_filter();
-    let mut report = build_wb_check_report(paths, args.path.as_deref(), Some(&filter))
+    let scope =
+        wb_read_scope(paths, guard).map_err(|error| McpMethodError::tool(error.to_string()))?;
+    let mut report = build_wb_check_report(paths, args.path.as_deref(), Some(&scope.filter))
         .map_err(|error| McpMethodError::tool(error.to_string()))?;
     let matching: Vec<_> = report
         .diagnostics
@@ -107,6 +108,49 @@ mod tests {
 
     fn args(value: Value) -> McpWbCheckArgs {
         serde_json::from_value(value).unwrap()
+    }
+
+    const GM_SL: &str = "---\ntype: npc-sl\nschema: 1\ncanon: personal\ntags:\n  - audience/gm\nabout: \"[[Baalthasar]]\"\nstates:\n  - status: dead\n    from: {kind: exact, t: 900}\n    key: s1\n---\n";
+
+    /// [`vault`] plus a GM-only SL note and two profiles that cannot read
+    /// it: `table` by its tag, `pathless` by its path.
+    fn gm_vault() -> tempfile::TempDir {
+        let vault = vault();
+        fs::write(vault.path().join("pilot/Baalthasar (SL).md"), GM_SL).unwrap();
+        fs::create_dir_all(vault.path().join(".vulcan")).unwrap();
+        fs::write(
+            vault.path().join(".vulcan/config.toml"),
+            "[permissions.profiles.table]\nread = { allow = [\"folder:**\"], deny = [\"tag:audience/gm\"] }\n\n[permissions.profiles.pathless]\nread = { allow = [\"folder:**\"], deny = [\"note:pilot/Baalthasar (SL).md\"] }\n",
+        )
+        .unwrap();
+        vault
+    }
+
+    fn guard(paths: &VaultPaths, profile: &str) -> ProfilePermissionGuard {
+        ProfilePermissionGuard::new(
+            paths,
+            resolve_permission_profile(paths, Some(profile)).unwrap(),
+        )
+    }
+
+    #[test]
+    fn the_read_scope_applies_tag_rules_and_notices_hidden_gm_notes() {
+        let vault = gm_vault();
+        let paths = VaultPaths::new(vault.path());
+        let sl = "pilot/Baalthasar (SL).md";
+        let readonly = wb_read_scope(&paths, &guard(&paths, "readonly")).unwrap();
+        assert!(!readonly.hides_gm_notes);
+        assert!(readonly.filter.is_allowed(sl));
+        for profile in ["table", "pathless"] {
+            let scope = wb_read_scope(&paths, &guard(&paths, profile)).unwrap();
+            assert!(scope.hides_gm_notes, "{profile}");
+            assert!(!scope.filter.is_allowed(sl), "{profile}");
+            assert!(scope.filter.is_allowed("pilot/Baalthasar.md"), "{profile}");
+            assert!(scope.filter.is_allowed("_types/npc.md"), "{profile}");
+            // The controls still load under a tag rule.
+            let report = wb_check(&paths, &guard(&paths, profile), &args(json!({}))).unwrap();
+            assert_eq!(report["valid"], false, "{report}");
+        }
     }
 
     #[test]

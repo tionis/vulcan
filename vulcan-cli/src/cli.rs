@@ -2299,7 +2299,7 @@ pub enum WbCommand {
         branch: Option<String>,
         #[arg(
             long,
-            help = "The players' view: no SL notes, no GM-only correlations (default: the GM's view)"
+            help = "The players' view: no SL notes, no GM-only correlations (default: the GM's view, or the players' when the permission profile cannot read every GM note)"
         )]
         players: bool,
         #[arg(
