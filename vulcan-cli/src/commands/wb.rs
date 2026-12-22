@@ -6,7 +6,7 @@ use serde_json::Value;
 use vulcan_app::worldbuilding::{
     build_wb_check_report, build_wb_explanation, wb_read_scope, WbCheckReport,
 };
-use vulcan_core::worldbuilding::check::{WbExplainRequest, WbExplanation, WbSeverity};
+use vulcan_core::worldbuilding::check::{WbExplainRequest, WbExplanation, WbLabels, WbSeverity};
 use vulcan_core::worldbuilding::overlay::Audience;
 use vulcan_core::VaultPaths;
 
@@ -40,6 +40,7 @@ pub(crate) fn handle_wb_command(
             branch,
             players,
             canon_floor,
+            lang,
         } => {
             let request = WbExplainRequest {
                 note: note.clone(),
@@ -60,38 +61,96 @@ pub(crate) fn handle_wb_command(
             if cli.output == OutputFormat::Json {
                 return print_json(&explanation);
             }
-            print_explanation(&explanation, at);
+            let lang = lang
+                .clone()
+                .or_else(|| explanation.content_lang.clone())
+                .unwrap_or_else(|| "en".to_string());
+            print_explanation(&explanation, at, &lang);
             Ok(())
         }
     }
 }
 
-/// A value or a status as one line of text.
-fn answer_text(answer: &Value) -> String {
+/// Labels from the pack in one language.
+struct Labels<'a> {
+    labels: &'a WbLabels,
+    lang: &'a str,
+}
+
+impl Labels<'_> {
+    fn get(&self, group: &str, code: &str) -> String {
+        self.labels.label(group, code, self.lang, &[])
+    }
+
+    fn with(&self, group: &str, code: &str, params: &[(&str, &str)]) -> String {
+        self.labels.label(group, code, self.lang, params)
+    }
+}
+
+/// A value or a status as one line of text, statuses as the pack's labels
+/// (core's `answerText`).
+fn answer_text(answer: &Value, labels: &Labels<'_>) -> String {
     let compact = |value: &Value| match value {
         Value::String(text) => text.clone(),
         other => other.to_string(),
     };
-    match answer.get("status").and_then(Value::as_str) {
-        Some("value") => {
-            let approximate = if answer["approximate"] == Value::Bool(true) {
-                " (approximate)"
-            } else {
-                ""
-            };
-            let value = &answer["value"];
-            let shown = if value.get("within").is_some() || value.get("frame").is_some() {
-                place_text(value)
-            } else {
-                compact(value)
-            };
-            format!("{shown}{approximate}")
+    let shown = |value: &Value| {
+        if value.get("within").is_some() || value.get("frame").is_some() {
+            place_text(value)
+        } else {
+            compact(value)
         }
-        Some(status) => match answer.get("why").or_else(|| answer.get("what")) {
-            Some(why) => format!("{status} ({})", compact(why)),
-            None => status.to_string(),
-        },
-        None => compact(answer),
+    };
+    let Some(status) = answer.get("status").and_then(Value::as_str) else {
+        return compact(answer);
+    };
+    match status {
+        "value" => {
+            let value = shown(&answer["value"]);
+            if answer["approximate"] == Value::Bool(true) {
+                format!("{value} ({})", labels.get("status", "approximate"))
+            } else {
+                value
+            }
+        }
+        "possibly" => {
+            let readings: Vec<String> = answer["readings"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|reading| shown(&reading["value"]))
+                .collect();
+            let n = readings.len().to_string();
+            format!(
+                "{} ({})",
+                readings.join(" / "),
+                labels.with("status", "possibly", &[("n", &n)])
+            )
+        }
+        "unknown" => {
+            let why = answer["why"]
+                .as_str()
+                .map_or_else(String::new, |why| labels.get("why", why));
+            labels.with("status", "unknown", &[("why", &why)])
+        }
+        "unsupported" => {
+            let what = answer.get("what").map_or_else(String::new, compact);
+            labels.with("status", "unsupported", &[("what", &what)])
+        }
+        "by_branch" => {
+            let branches: Vec<String> = answer["answers"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(branch, answer)| format!("{branch}: {}", answer_text(answer, labels)))
+                .collect();
+            format!(
+                "{} ({})",
+                branches.join("; "),
+                labels.get("status", "by_branch")
+            )
+        }
+        other => labels.get("status", other),
     }
 }
 
@@ -146,20 +205,96 @@ fn claim_text(value: &Value) -> String {
     }
 }
 
-fn source_text(source: &Value) -> String {
+/// A source: note and key, then layer, canon and stance as labels.
+fn source_text(source: &Value, labels: &Labels<'_>) -> String {
     let field = |key: &str| source.get(key).and_then(Value::as_str);
     let key = field("key").map_or_else(String::new, |key| format!(" [{key}]"));
-    let by = field("by").map_or_else(String::new, |by| format!(", by {by}"));
+    let label =
+        |group: &str, key: &str, default: &str| labels.get(group, field(key).unwrap_or(default));
+    let by = field("by").map_or_else(String::new, |by| format!(": {by}"));
     format!(
         "{}{key} ({}, {}, {}{by})",
         field("note").unwrap_or("?"),
-        field("layer").unwrap_or("?"),
-        field("canon").unwrap_or("?"),
-        field("stance").unwrap_or("truth"),
+        label("layer", "layer", "?"),
+        label("canon", "canon", "?"),
+        label("stance", "stance", "truth"),
     )
 }
 
-fn print_explanation(explanation: &WbExplanation, at: &str) {
+/// The trace's lines (core's `traceRows`): a mark, the item, why it
+/// closed, and its outcome.
+fn trace_lines(trace: &Value, labels: &Labels<'_>) -> Vec<String> {
+    if trace.get("visible") == Some(&Value::Bool(false)) {
+        return Vec::new();
+    }
+    let line = |track: Option<&str>, item: &Value| {
+        let outcome = item["outcome"].as_str().unwrap_or_default();
+        let mark = match outcome {
+            "chosen" | "reading" => '●',
+            "retracted" | "replaced" => '✕',
+            "claim" | "variant" => '┄',
+            _ => '○',
+        };
+        let prefix = track.map_or_else(String::new, |name| format!("{name}: "));
+        let source = item
+            .get("source")
+            .map_or_else(String::new, |source| source_text(source, labels));
+        let closed = item["closed"].as_str().map_or_else(String::new, |closed| {
+            format!(" ({})", labels.get("closed", closed))
+        });
+        let by = item
+            .get("by")
+            .filter(|by| by.is_object())
+            .map_or_else(String::new, |by| format!(" {}", source_text(by, labels)));
+        format!(
+            "{mark} {prefix}{source}{closed} → {}{by}",
+            labels.get("outcome", outcome)
+        )
+    };
+    if let Some(items) = trace.get("items").and_then(Value::as_array) {
+        return items.iter().map(|item| line(None, item)).collect();
+    }
+    if trace.get("from").is_some() || trace.get("to").is_some() {
+        // An `exists` trace: the edges of the span and where they come from.
+        return ["from", "to"]
+            .into_iter()
+            .map(|edge| {
+                let Some(found) = trace.get(edge).filter(|found| found.is_object()) else {
+                    return format!("{edge}: –");
+                };
+                let value = &found["value"];
+                let shown = value
+                    .get("display")
+                    .and_then(Value::as_str)
+                    .map_or_else(|| time_text(value), str::to_string);
+                let source = found.get("source").map_or_else(String::new, |source| {
+                    format!(", {}", source_text(source, labels))
+                });
+                format!("{edge}: {shown}{source}")
+            })
+            .collect();
+    }
+    trace
+        .get("tracks")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .flat_map(|(track, items)| {
+            items
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(move |item| (track.as_str(), item))
+        })
+        .map(|(track, item)| line(Some(track), item))
+        .collect()
+}
+
+fn print_explanation(explanation: &WbExplanation, at: &str, lang: &str) {
+    let labels = Labels {
+        labels: &explanation.labels,
+        lang,
+    };
     let result = &explanation.result;
     let view = match explanation.view.audience {
         Audience::Players => "players",
@@ -180,11 +315,11 @@ fn print_explanation(explanation: &WbExplanation, at: &str) {
     if explanation.query.op == "position" && answer.get("status").is_none() {
         if let Some(tracks) = answer.as_object() {
             for (track, answer) in tracks {
-                println!("  {track}: {}", answer_text(answer));
+                println!("  {track}: {}", answer_text(answer, &labels));
             }
         }
     } else {
-        println!("  {}", answer_text(answer));
+        println!("  {}", answer_text(answer, &labels));
     }
     for (title, key) in [("sources", "sources"), ("claims", "claims")] {
         let items = result[key].as_array().map_or(&[][..], Vec::as_slice);
@@ -196,10 +331,17 @@ fn print_explanation(explanation: &WbExplanation, at: &str) {
             match item.get("source") {
                 Some(source) => {
                     let value = item.get("value").unwrap_or(&Value::Null);
-                    println!("  {}: {}", claim_text(value), source_text(source));
+                    println!("  {}: {}", claim_text(value), source_text(source, &labels));
                 }
-                None => println!("  {}", source_text(item)),
+                None => println!("  {}", source_text(item, &labels)),
             }
+        }
+    }
+    let trace = trace_lines(&result["trace"], &labels);
+    if !trace.is_empty() {
+        println!("trace:");
+        for line in trace {
+            println!("  {line}");
         }
     }
     for (title, key) in [("suggestions", "suggestions"), ("warnings", "warnings")] {

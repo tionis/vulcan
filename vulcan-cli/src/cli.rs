@@ -2323,6 +2323,11 @@ pub enum WbCommand {
             help = "Ignore notes below this canon (default: personal for the GM, idea for players)"
         )]
         canon_floor: Option<String>,
+        #[arg(
+            long,
+            help = "Label language for the text output, e.g. de or en (default: the universe's content_lang, else en)"
+        )]
+        lang: Option<String>,
     },
 }
 

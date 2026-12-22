@@ -47,6 +47,12 @@ pub struct WbExplanation {
     pub view: View,
     /// `answer`, `sources`, `claims`, `suggestions`, `warnings` and `trace`.
     pub result: Value,
+    /// The pack's labels, for rendering the result as text.
+    #[serde(skip)]
+    pub labels: super::WbLabels,
+    /// The subject's universe's `content_lang`, the default label language.
+    #[serde(skip)]
+    pub content_lang: Option<String>,
 }
 
 /// Why a request cannot be explained.
@@ -157,6 +163,8 @@ pub fn explain(
         query,
         view,
         result,
+        labels: world.input.pack.labels.clone(),
+        content_lang: world.content_lang(subject),
     })
 }
 

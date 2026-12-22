@@ -1,7 +1,7 @@
 ---
 name: mdbase-collections
 description: Inspect, query, and safely edit an mdbase typed-Markdown collection (a folder with mdbase.yaml), including saved views and effective schemas.
-version: 14
+version: 15
 tools:
   - help
   - wb_check
@@ -74,6 +74,9 @@ the collection keep their normal Vulcan behavior; use the other skills for them.
    the `answer`, the `sources` it comes from, `claims` beside it, `suggestions` from notes the view
    does not apply, `warnings` and a `trace` of every item considered. Answer from it instead of
    reading the notes' dates yourself: it applies margins, eras, branches and timeline conversions.
+   Without `--output json` it prints the answer, sources and trace with the pack's labels
+   (`_worldbuilding/labels.yaml`) in the universe's `content_lang`; `--lang en` picks another
+   language. Parse the JSON, whose codes never change, rather than that text.
    Over MCP it is the `wb_explain` tool (listed like `wb_check`): `note` and `at` (text, a number
    or a time value object), optional `op`, `field`, `branch`, `canon_floor` and `audience`. Left
    out, `audience` is the GM's view when the profile can read every GM note, else the players';

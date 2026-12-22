@@ -804,6 +804,17 @@
                 "value_names": [
                   "CANON_FLOOR"
                 ]
+              },
+              {
+                "help": "Label language for the text output, e.g. de or en (default: the universe's content_lang, else en)",
+                "id": "lang",
+                "long": "lang",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "LANG"
+                ]
               }
             ],
             "subcommands": []

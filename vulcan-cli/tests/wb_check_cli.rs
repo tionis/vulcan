@@ -144,13 +144,21 @@ fn explain_answers_with_its_sources() {
             "--at",
             "700",
             "--players",
+            "--lang",
+            "en",
         ],
     );
     assert_eq!(code, Some(0), "{out}");
     assert!(out.contains("players view"), "{out}");
     assert!(out.contains("main: within Midgard, Yggdrasil"), "{out}");
+    // Layer, canon and stance as the pack's labels (labels.yaml, C44).
     assert!(
-        out.contains("Jolrog der Befreier [j1] (subject, table, truth)"),
+        out.contains("Jolrog der Befreier [j1] (public, table canon, truth)"),
+        "{out}"
+    );
+    // The trace: one line per item, why it closed and its outcome.
+    assert!(
+        out.contains("trace:\n  ● main: Jolrog der Befreier [j1]"),
         "{out}"
     );
 }
@@ -165,10 +173,14 @@ fn explain_lists_claims_and_refuses_unknown_notes() {
     .unwrap();
     let (code, out) = vulcan(dir.path(), &["wb", "explain", "Gerücht", "--at", "620"]);
     assert_eq!(code, Some(0), "{out}");
+    // Labels in the universe's content_lang (the pilot's is `de`).
+    assert!(out.starts_with("pilot/Gerücht.md exists at 620"), "{out}");
+    assert!(out.contains("\n  ja\n"), "{out}");
     assert!(
-        out.contains("from 550: Gerücht [c1] (subject, table, claim, by Odin)"),
+        out.contains("from 550: Gerücht [c1] (Öffentlich, Tischkanon, Behauptung: Odin)"),
         "{out}"
     );
+    assert!(out.contains("trace:\n  from: 600, Gerücht"), "{out}");
     let (code, out) = vulcan(dir.path(), &["wb", "explain", "Niemand", "--at", "620"]);
     assert_ne!(code, Some(0));
     assert!(out.contains("no note `Niemand` in the collection"), "{out}");

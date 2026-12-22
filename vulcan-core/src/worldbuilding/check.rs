@@ -33,6 +33,51 @@ pub struct WbPack {
     pub open_vocabularies: Vec<String>,
     #[serde(skip)]
     pub relation_kinds: BTreeMap<String, RelationKind>,
+    /// The explain vocabulary with labels per language
+    /// (`_worldbuilding/labels.yaml`, algorithms C44), plus the `canon`
+    /// labels from `vocabularies.yaml`.
+    #[serde(skip)]
+    pub labels: WbLabels,
+}
+
+/// Labels per group, code and language: `labels["status"]["unknown"]["de"]`.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(transparent)]
+pub struct WbLabels(pub BTreeMap<String, BTreeMap<String, BTreeMap<String, String>>>);
+
+impl WbLabels {
+    /// The label of `code` in `group` for `lang`, else English, else the
+    /// code itself, with `{name}` placeholders filled from `params`
+    /// (core's `label()`).
+    #[must_use]
+    pub fn label(&self, group: &str, code: &str, lang: &str, params: &[(&str, &str)]) -> String {
+        let entry = self.0.get(group).and_then(|codes| codes.get(code));
+        let text = entry
+            .and_then(|langs| langs.get(lang).or_else(|| langs.get("en")))
+            .map_or(code, String::as_str);
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(open) = rest.find('{') {
+            out.push_str(&rest[..open]);
+            let after = &rest[open + 1..];
+            let name_len = after
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(after.len());
+            let name = &after[..name_len];
+            match params.iter().find(|(key, _)| *key == name) {
+                Some((_, value)) if !name.is_empty() && after[name_len..].starts_with('}') => {
+                    out.push_str(value);
+                    rest = &after[name_len + 1..];
+                }
+                _ => {
+                    out.push('{');
+                    rest = after;
+                }
+            }
+        }
+        out.push_str(rest);
+        out
+    }
 }
 
 /// One relation kind (spec 4.7).
@@ -108,6 +153,33 @@ impl WbPack {
             Err(WbPackError::Read { source, .. })
                 if source.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
+        }
+        for name in ["labels.yaml", "vocabularies.yaml"] {
+            match read(name) {
+                Ok((path, text)) if name == "labels.yaml" => {
+                    let parsed: WbLabels =
+                        yaml_serde::from_str(&text).map_err(|error| parse_error(&path, &error))?;
+                    pack.labels.0.extend(parsed.0);
+                }
+                Ok((_, text)) => {
+                    // Only the canon and stance labels, read leniently: the
+                    // vocabularies themselves are the schemas' business.
+                    let vocabularies: Value = yaml_serde::from_str(&text).unwrap_or(Value::Null);
+                    for group in ["canon", "stance"] {
+                        let Some(codes) = vocabularies
+                            .get(group)
+                            .cloned()
+                            .and_then(|codes| serde_json::from_value(codes).ok())
+                        else {
+                            continue;
+                        };
+                        pack.labels.0.entry(group.to_string()).or_insert(codes);
+                    }
+                }
+                Err(WbPackError::Read { source, .. })
+                    if source.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
         }
         Ok(pack)
     }
@@ -799,6 +871,20 @@ impl<'a> World<'a> {
                     })
             })
             .collect()
+    }
+
+    /// The `content_lang` of the universe `note` belongs to.
+    fn content_lang(&self, note: &Note<'_>) -> Option<String> {
+        let code = note.string("universe")?;
+        self.notes
+            .iter()
+            .find(|universe| {
+                !universe.is_sl()
+                    && universe.base_type() == "universe"
+                    && universe.string("code") == Some(code)
+            })
+            .and_then(|universe| universe.string("content_lang"))
+            .map(str::to_string)
     }
 
     /// Whether a universe with code `code` is marked `played: true`.
@@ -2029,5 +2115,30 @@ mod tests {
             Some("Sitz".to_string())
         );
         assert_eq!(item_label(object, "placements"), None);
+    }
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::WbLabels;
+
+    #[test]
+    fn labels_fall_back_and_fill_placeholders() {
+        let labels: WbLabels = yaml_serde::from_str(
+            "status:\n  unknown:\n    de: unbekannt ({why})\n    en: unknown ({why})\n  yes:\n    en: yes\n",
+        )
+        .unwrap();
+        assert_eq!(
+            labels.label("status", "unknown", "de", &[("why", "bewusst offen")]),
+            "unbekannt (bewusst offen)"
+        );
+        // No label in the language: English; no entry: the code itself.
+        assert_eq!(labels.label("status", "yes", "fr", &[]), "yes");
+        assert_eq!(labels.label("status", "maybe", "de", &[]), "maybe");
+        // A placeholder without a parameter stays as written.
+        assert_eq!(
+            labels.label("status", "unknown", "en", &[]),
+            "unknown ({why})"
+        );
     }
 }
