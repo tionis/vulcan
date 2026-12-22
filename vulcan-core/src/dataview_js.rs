@@ -7721,7 +7721,7 @@ globalThis._error = undefined;
             let eval_result = self
                 .context
                 .with(|ctx| evaluate_value(&ctx, source, strict, &timeout_description));
-            let drain_result = drain_pending_jobs(&self.runtime, &timeout_description);
+            let drain_result = drain_pending_jobs(&self.context, &timeout_description);
             self.runtime.set_interrupt_handler(None);
             drain_result?;
             let value = match eval_result? {
@@ -11738,21 +11738,23 @@ globalThis._error = undefined;
         map_runtime_message(&error.to_string(), timeout_description)
     }
 
+    /// Runs the queued jobs (promise reactions) until none is left, failing
+    /// with the first job's uncaught exception.
     fn drain_pending_jobs(
-        runtime: &Runtime,
+        context: &Context,
         timeout_description: &str,
     ) -> Result<(), DataviewJsError> {
-        while runtime.is_job_pending() {
-            runtime.execute_pending_job().map_err(|error| {
-                error.0.with(|ctx| {
-                    map_caught_runtime_error(
-                        &CaughtError::from_error(&ctx, rquickjs::Error::Exception),
-                        timeout_description,
-                    )
-                })
-            })?;
-        }
-        Ok(())
+        context.with(|ctx| {
+            ctx.drain_jobs().map_err(|failed| {
+                // The failed job's exception, thrown again so it is caught
+                // like any other uncaught exception.
+                let caught = match failed.into_value(&ctx) {
+                    Ok(value) => CaughtError::from_error(&ctx, ctx.throw(value)),
+                    Err(error) => CaughtError::from_error(&ctx, error),
+                };
+                map_caught_runtime_error(&caught, timeout_description)
+            })
+        })
     }
 
     fn compare_json_values(left: &Value, right: &Value) -> i32 {
@@ -13615,6 +13617,38 @@ globalThis._error = undefined;
                 DataviewJsError::Message(message)
                     if message.contains("timed out after 1 second")
             ));
+            assert!(started.elapsed() < Duration::from_secs(5));
+        }
+
+        /// A loop that only starts after an `await` runs as a queued job:
+        /// the timeout still stops it, and says so.
+        #[test]
+        fn dataviewjs_times_out_inside_a_queued_job() {
+            let temp_dir = tempdir().expect("temp dir should be created");
+            let vault_root = temp_dir.path().join("vault");
+            copy_fixture_vault("dataview", &vault_root);
+            fs::create_dir_all(vault_root.join(".vulcan")).expect("config dir should exist");
+            fs::write(
+                vault_root.join(".vulcan/config.toml"),
+                "[dataview]\njs_timeout_seconds = 1\n",
+            )
+            .expect("config should be written");
+            let paths = VaultPaths::new(&vault_root);
+            scan_vault(&paths, ScanMode::Full).expect("vault should scan");
+
+            let started = Instant::now();
+            let error = evaluate_dataview_js_query(
+                &paths,
+                "(async () => { await null; while (true) {} })();",
+                Some("Dashboard.md"),
+            )
+            .expect_err("the queued job should time out");
+
+            assert!(
+                matches!(&error, DataviewJsError::Message(message)
+                    if message.contains("timed out after 1 second")),
+                "unexpected error: {error}"
+            );
             assert!(started.elapsed() < Duration::from_secs(5));
         }
 

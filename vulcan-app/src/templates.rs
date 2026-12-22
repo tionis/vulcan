@@ -2887,7 +2887,7 @@ impl JsFailure {
 type JsDeadline = Arc<Mutex<Option<std::time::Instant>>>;
 
 struct JsTemplateRuntime {
-    runtime: rquickjs::Runtime,
+    // Owns its runtime, which lives as long as the context.
     context: rquickjs::Context,
     state: Arc<Mutex<JsTemplateState>>,
     deadline: JsDeadline,
@@ -2964,7 +2964,6 @@ impl JsTemplateRuntime {
         })?;
 
         Ok(Self {
-            runtime,
             context,
             state,
             deadline,
@@ -3011,16 +3010,17 @@ impl JsTemplateRuntime {
                 .catch(&ctx)
                 .map_err(|error| JsFailure::from_caught(&error))
         })?;
-        while self.runtime.is_job_pending() {
-            if let Err(error) = self.runtime.execute_pending_job() {
-                return Err(error.0.with(|ctx| {
-                    JsFailure::from_caught(&rquickjs::CaughtError::from_error(
-                        &ctx,
-                        rquickjs::Error::Exception,
-                    ))
-                }));
-            }
-        }
+        self.context.with(|ctx| {
+            ctx.drain_jobs().map_err(|failed| {
+                // The failed job's exception, thrown again so it is caught
+                // like any other uncaught exception.
+                let error = match failed.into_value(&ctx) {
+                    Ok(value) => ctx.throw(value),
+                    Err(error) => error,
+                };
+                JsFailure::from_caught(&rquickjs::CaughtError::from_error(&ctx, error))
+            })
+        })?;
         let outcome = self
             .context
             .with(|ctx| {
