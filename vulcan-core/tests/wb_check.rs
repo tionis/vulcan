@@ -353,7 +353,7 @@ fn each_rule_reports_its_code() {
             "x/Mond.md",
             "days_per_year",
         ),
-        key(Warning, "calendar.epochs", "x/Zeitalter.md", "epochs"),
+        key(Warning, "calendar.epochs", "x/Zeitalter.md", "epochs[1]"),
         key(
             Error,
             "code.unknown",
@@ -378,8 +378,8 @@ fn each_rule_reports_its_code() {
             "x/Wirken.md",
             "floruit.to",
         ),
-        key(Error, "name.duplicate", "x/Ref.md", "species"),
-        key(Error, "time.fromAfterTo", "x/Late.md", "span"),
+        key(Error, "link_ambiguous", "x/Ref.md", "species"),
+        key(Error, "time.fromAfterTo", "x/Late.md", "span.from"),
         key(
             Warning,
             "time.fractionWithoutCalendar",
@@ -407,7 +407,7 @@ fn each_rule_reports_its_code() {
         key(Error, "code.unknown", "x/Code.md", "continuity"),
         key(Error, "code.unknown", "x/Code.md", "eras[0]"),
         key(Error, "code.unknown", "x/Code.md", "placements[0].branch"),
-        key(Error, "time.noTimeline", "x/Lost.md", "span"),
+        key(Error, "time.noTimeline", "x/Lost.md", "span.from"),
         key(
             Warning,
             "time.timelineDisagrees",
@@ -416,7 +416,7 @@ fn each_rule_reports_its_code() {
         ),
         key(Error, "space.embeddingCycle", "x/Ebene.md", "embedding.in"),
         key(Error, "space.embeddingCycle", "x/Ebene2.md", "embedding.in"),
-        key(Error, "space.outOfBounds", "x/Weit.md", "placements[0]"),
+        key(Error, "space.outOfBounds", "x/Weit.md", "placements[0].x"),
         key(Error, "space.noFrame", "x/Weit.md", "placements[1]"),
         key(
             Error,

@@ -1,0 +1,249 @@
+---
+kind: mdbase.type
+name: event-sl
+version: 1
+description: "SL form of event: secret or idea facts laid over a event note (spec 3, 8.3). Generated."
+schema:
+  dialect: json-schema-2020-12
+  value:
+    type: object
+    properties:
+      id:
+        $ref: ../_schema/worldbuilding.yaml#/$defs/uuid7
+      canon:
+        enum:
+          - idea
+          - personal
+          - table
+      universe:
+        $ref: ../_schema/worldbuilding.yaml#/$defs/code
+      continuity:
+        $ref: ../_schema/worldbuilding.yaml#/$defs/codes
+      name:
+        type: string
+      aliases:
+        type: array
+        items:
+          type: string
+      tags:
+        type: array
+        items:
+          type: string
+      world:
+        $ref: ../_schema/worldbuilding.yaml#/$defs/reference
+      timeline:
+        $ref: ../_schema/worldbuilding.yaml#/$defs/reference
+      eras:
+        $ref: ../_schema/worldbuilding.yaml#/$defs/codes
+      time_display:
+        type: string
+      summary:
+        type: string
+      stage:
+        enum:
+          - sketch
+          - draft
+          - ready
+          - canonical
+      about:
+        $ref: ../_schema/worldbuilding.yaml#/$defs/reference
+      former_ids:
+        type: array
+        items:
+          $ref: ../_schema/worldbuilding.yaml#/$defs/uuid7
+      merged_into:
+        $ref: ../_schema/worldbuilding.yaml#/$defs/reference
+      schema:
+        type: integer
+        minimum: 1
+      type:
+        type: string
+      names:
+        type: array
+        items:
+          $ref: ../_schema/worldbuilding.yaml#/$defs/name_item
+      span:
+        $ref: ../_schema/worldbuilding.yaml#/$defs/span
+      proper_timeline:
+        $ref: ../_schema/worldbuilding.yaml#/$defs/reference
+      placements:
+        type: array
+        items:
+          $ref: ../_schema/worldbuilding.yaml#/$defs/placement
+      relations:
+        type: array
+        items:
+          $ref: ../_schema/worldbuilding.yaml#/$defs/relation
+      gm_status:
+        enum:
+          - prepared
+          - triggered
+          - done
+      gm_disposition:
+        type: string
+      campaigns:
+        type: array
+        items:
+          $ref: ../_schema/worldbuilding.yaml#/$defs/reference
+      plot_hooks:
+        type: array
+        items:
+          type: string
+collection:
+  display:
+    name_field: name
+  links:
+    world:
+      target_type: location
+      validate_exists: true
+    timeline:
+      target_type: timeline
+      validate_exists: true
+    about:
+      target_type: event
+      validate_exists: true
+    merged_into:
+      target_type: event
+      validate_exists: true
+    names[].by:
+      target_type:
+        - source
+        - npc
+        - faction
+      validate_exists: true
+    names[].cites:
+      target_type: any
+      validate_exists: true
+    proper_timeline:
+      target_type: timeline
+      validate_exists: true
+    span.claims[].by:
+      target_type:
+        - source
+        - npc
+        - faction
+      validate_exists: true
+    span.claims[].cites:
+      target_type: any
+      validate_exists: true
+    placements[].frame:
+      target_type:
+        - frame
+        - map
+      validate_exists: true
+    placements[].within:
+      target_type:
+        - location
+        - npc
+        - faction
+      validate_exists: true
+    placements[].by:
+      target_type:
+        - source
+        - npc
+        - faction
+      validate_exists: true
+    placements[].cites:
+      target_type: any
+      validate_exists: true
+    relations[].target:
+      target_type: any
+      validate_exists: true
+    relations[].by:
+      target_type:
+        - source
+        - npc
+        - faction
+      validate_exists: true
+    relations[].cites:
+      target_type: any
+      validate_exists: true
+    campaigns[]:
+      target_type: campaign
+      validate_exists: true
+x-worldbuilding:
+  pack: 1.0.0-draft.2
+  required:
+    - canon
+    - about
+  links:
+    world:
+      - location
+    timeline:
+      - timeline
+    about:
+      - $subject
+    merged_into:
+      - $self
+    names[].by:
+      - source
+      - npc
+      - faction
+    names[].cites:
+      - source
+      - session
+      - any
+    proper_timeline:
+      - timeline
+    span.claims[].by:
+      - source
+      - npc
+      - faction
+    span.claims[].cites:
+      - source
+      - session
+      - any
+    placements[].frame:
+      - frame
+      - map
+    placements[].within:
+      - location
+      - npc
+      - faction
+    placements[].by:
+      - source
+      - npc
+      - faction
+    placements[].cites:
+      - source
+      - session
+      - any
+    relations[].target:
+      - $relation_kind
+    relations[].by:
+      - source
+      - npc
+      - faction
+    relations[].cites:
+      - source
+      - session
+      - any
+    campaigns[]:
+      - campaign
+  gm_only:
+    - gm_status
+    - gm_disposition
+    - campaigns
+    - plot_hooks
+  overlay:
+    merge:
+      name: replace
+      portrait: replace
+      time_display: replace
+      summary: replace
+      species: replace
+      floruit: replace
+      aliases: union
+      tags: ignore
+      canon: ignore
+      id: ignore
+      stage: ignore
+      schema: ignore
+      about: ignore
+  existence_default_end: unset
+  infrastructure: false
+  sl_of: event
+---
+# event-sl
+
+Generated from `event` by `tools/build-pack.mjs`. Same keys as `event`; only `type`, `canon` and `about` are required. Its audience is `audience/gm` or none.

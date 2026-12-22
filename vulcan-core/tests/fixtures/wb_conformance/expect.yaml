@@ -1,0 +1,179 @@
+# Per note of notes/ (its path relative to notes/), the exact diagnostics the rule layer reports:
+# code, severity and the item path `at` in Vulcan's textual form, omitted for whole-note codes.
+# A note with [] validates clean. See README.md.
+Aera-A.md: []
+Aera-B.md: []
+Anker.md: []
+Askia.md:
+  - {code: name.duplicate, severity: error}
+Bruder.md:
+  - {code: relation.inverseDisagrees, severity: warning, at: "relations[0]"}
+Erde.md: []
+Erstzeit.md: []
+Faehre.md: []
+Geheimort.md: []
+Gilde.md: []
+Hafen.md: []
+Held.md: []
+Herrscher-A.md: []
+Herrscher-B.md: []
+Karte.md: []
+Kugel.md: []
+Nebenkarte.md: []
+Nebenzeit.md: []
+Schwester.md:
+  - {code: relation.inverseDisagrees, severity: warning, at: "relations[0]"}
+Spieler-Subjekt.md:
+  - {code: audience.linkRule, severity: error, at: "names[0].cites[0]"}
+Subjekt.md:
+  - {code: overlay.direction, severity: error, at: "names[0].cites[0]"}
+Welt.md: []
+Weltzeit.md: []
+Zankapfel.md: []
+a/Doppel.md:
+  - {code: name.duplicate, severity: error}
+ableitung-a.md:
+  - {code: time.derivedCycle, severity: error, at: "derived_from"}
+ableitung-b.md:
+  - {code: time.derivedCycle, severity: error, at: "derived_from"}
+audience-gm-only-key.md:
+  - {code: audience.gmOnlyKey, severity: error, at: "gm_status"}
+audience-link-rule.md:
+  - {code: audience.linkRule, severity: error, at: "placements[0].within"}
+audience-multiple.md:
+  - {code: audience.multiple, severity: error, at: "tags"}
+audience-players-on-idea.md:
+  - {code: audience.playersOnIdea, severity: error, at: "tags"}
+audience-players-on-sl.md:
+  - {code: audience.playersOnSl, severity: error, at: "tags"}
+b/Doppel.md:
+  - {code: name.duplicate, severity: error}
+calendar-days-per-year.md:
+  - {code: calendar.daysPerYear, severity: warning, at: "days_per_year"}
+calendar-epochs.md:
+  - {code: calendar.epochs, severity: warning, at: "epochs[1]"}
+code-unknown.md:
+  - {code: code.unknown, severity: error, at: "placements[0].branch"}
+  - {code: code.unknown, severity: error, at: "eras[1]"}
+  - {code: code.unknown, severity: error, at: "continuity[1]"}
+fusion-a.md:
+  - {code: id.mergeCycle, severity: error, at: "merged_into"}
+fusion-b.md:
+  - {code: id.mergeCycle, severity: error, at: "merged_into"}
+id-duplicate-a.md:
+  - {code: id.duplicate, severity: error, at: "id"}
+id-duplicate-b.md:
+  - {code: id.duplicate, severity: error, at: "id"}
+item-duplicate-key.md:
+  - {code: item.duplicateKey, severity: error, at: "names[1].key"}
+key-required-idea.md:
+  - {code: key.required, severity: warning, at: "campaign"}
+key-required.md:
+  - {code: key.required, severity: error, at: "campaign"}
+key-unknown.md:
+  - {code: key.unknown, severity: warning, at: "lieblingsfarbe"}
+link-ambiguous.md:
+  - {code: link_ambiguous, severity: error, at: "world"}
+link-not-found.md:
+  - {code: link_not_found, severity: error, at: "world"}
+link-target-type.md:
+  - {code: link.targetType, severity: error, at: "world"}
+  - {code: link.targetType, severity: error, at: "placements[0].within"}
+  - {code: link.targetType, severity: error, at: "relations[0].target"}
+location-status-lost.md: []
+name-duplicate-ref.md:
+  - {code: name.duplicate, severity: error, at: "portrait"}
+ort-a.md:
+  - {code: space.withinCycle, severity: error, at: "placements[0].within"}
+ort-b.md:
+  - {code: space.withinCycle, severity: error, at: "placements[0].within"}
+overlay-about-missing.md:
+  - {code: overlay.aboutMissing, severity: error, at: "about"}
+overlay-about-type.md:
+  - {code: overlay.aboutType, severity: error, at: "about"}
+overlay-conflict-a.md:
+  - {code: overlay.conflict, severity: warning, at: "status"}
+overlay-conflict-b.md:
+  - {code: overlay.conflict, severity: warning, at: "status"}
+overlay-direction-sl.md: []
+overlay-not-sl.md:
+  - {code: overlay.notSl, severity: error, at: "relations[0].retracts"}
+overlay-universe-mismatch.md:
+  - {code: overlay.universeMismatch, severity: error, at: "universe"}
+overlay-unknown-key.md:
+  - {code: overlay.unknownKey, severity: error, at: "relations[1].retracts"}
+pack-newer.md:
+  - {code: pack.newer, severity: warning, at: schema}
+pack-schema-missing.md:
+  - {code: pack.schemaMissing, severity: warning, at: "schema"}
+rahmen-a.md:
+  - {code: space.embeddingCycle, severity: error, at: "embedding.in"}
+rahmen-b.md:
+  - {code: space.embeddingCycle, severity: error, at: "embedding.in"}
+relation-functional-conflict.md:
+  - {code: relation.functionalConflict, severity: warning, at: "relations[1]"}
+relation-inverse-kind.md: []
+relation-unknown-kind.md:
+  - {code: relation.unknownKind, severity: error, at: "relations[0].kind"}
+schema-enum.md:
+  - {code: schema_enum, severity: error, at: "status"}
+shape-dot-key.md:
+  - {code: shape.dotKey, severity: error, at: "params[\"geo.lat\"]"}
+  - {code: shape.dotKey, severity: error, at: "params.ebenen[\"a.b\"]"}
+shape-integer-key.md:
+  - {code: shape.integerKey, severity: error, at: "params.7"}
+  - {code: shape.integerKey, severity: error, at: "params.ebenen.0"}
+  - {code: shape.integerKey, severity: error, at: "params.ebenen.2"}
+shape-mixed-reference.md:
+  - {code: shape.mixedReference, severity: error, at: "params.a"}
+  - {code: shape.mixedReference, severity: error, at: "params.b[0].ziel"}
+  - {code: shape.mixedReference, severity: error, at: "params.c"}
+  - {code: shape.mixedReference, severity: error, at: "params.d[0]"}
+  - {code: shape.mixedReference, severity: error, at: "params.d[1]"}
+  - {code: shape.mixedReference, severity: error, at: "params.d[2]"}
+  - {code: shape.mixedReference, severity: error, at: "params.d[3]"}
+shape-null-in-list.md:
+  - {code: shape.nullInList, severity: error, at: "aliases[1]"}
+shape-proto-key.md:
+  - {code: shape.protoKey, severity: error, at: "traits.__proto__"}
+shape-too-deep.md:
+  - {code: shape.tooDeep, severity: error}
+space-duplicate-connection.md:
+  - {code: space.duplicateConnection, severity: warning, at: "connections[0]"}
+space-no-frame.md:
+  - {code: space.noFrame, severity: error, at: "placements[0]"}
+space-out-of-bounds.md:
+  - {code: space.outOfBounds, severity: error, at: "placements[0].x"}
+space-placement-outside-span.md:
+  - {code: space.placementOutsideSpan, severity: warning, at: "placements[0]"}
+spieler-subjekt-sl.md: []
+state-open-dated-status.md:
+  - {code: state.openDatedStatus, severity: warning, at: "states[1]"}
+time-era-margin-tie.md:
+  - {code: time.eraMarginTie, severity: warning, at: "span.from"}
+time-era-outside-span.md:
+  - {code: time.eraOutsideSpan, severity: warning, at: "eras[0]"}
+time-floruit-outside-span.md:
+  - {code: time.floruitOutsideSpan, severity: warning, at: "floruit.from"}
+  - {code: time.floruitOutsideSpan, severity: warning, at: "floruit.to"}
+time-fraction-without-calendar.md:
+  - {code: time.fractionWithoutCalendar, severity: warning, at: "span.from"}
+time-from-after-to.md:
+  - {code: time.fromAfterTo, severity: error, at: "span.from"}
+time-no-timeline.md:
+  - {code: link_not_found, severity: error, at: "timeline"}
+  - {code: time.noTimeline, severity: error, at: "span.from"}
+time-offset-unit.md:
+  - {code: time.offsetUnit, severity: error, at: "span.from.offset_unit"}
+time-stale-sort-derived.md:
+  - {code: time.staleSortDerived, severity: warning, at: "span.from.sort_derived"}
+time-timeline-disagrees.md:
+  - {code: time.timelineDisagrees, severity: warning, at: "placements[0]"}
+time-track-overlap.md:
+  - {code: time.trackOverlap, severity: warning, at: "placements[1]"}
+type-not-found.md:
+  - {code: type_not_found, severity: error, at: "type"}
+zyklus-a.md:
+  - {code: time.relativeCycle, severity: error, at: "span.from"}
+zyklus-b.md:
+  - {code: time.relativeCycle, severity: error, at: "span.from"}

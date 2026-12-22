@@ -31,12 +31,19 @@ pub enum Step {
 /// A path into frontmatter, from the mapping down.
 pub type ShapePath = Vec<Step>;
 
-/// `placements[0].floors.0`, the form `wb check` diagnostics use.
+/// `placements[0].floors.0`, the form `wb check` diagnostics use; a key
+/// containing `.`, `[`, `]` or `"` is a JSON string in brackets
+/// (`params["geo.lat"]`).
 #[must_use]
 pub fn display_path(path: &[Step]) -> String {
     let mut out = String::new();
     for step in path {
         match step {
+            Step::Key(key) if key.contains(['.', '[', ']', '"']) => {
+                out.push('[');
+                out.push_str(&serde_json::Value::from(key.as_str()).to_string());
+                out.push(']');
+            }
             Step::Key(key) => {
                 if !out.is_empty() {
                     out.push('.');
@@ -62,12 +69,15 @@ pub struct Shape {
     pub proto_keys: Vec<ShapePath>,
     /// Paths of integer-like keys.
     pub integer_keys: Vec<ShapePath>,
+    /// Paths of keys containing `.` (a rule-layer error, `shape.dotKey`;
+    /// interchange carries them).
+    pub dot_keys: Vec<ShapePath>,
     /// Paths of mixed reference objects, with the reference keys each holds.
     pub mixed_references: Vec<(ShapePath, Vec<String>)>,
 }
 
 impl Shape {
-    /// Whether every rule holds.
+    /// Whether every rule interchange enforces holds (`dot_keys` aside).
     #[must_use]
     pub fn is_clean(&self) -> bool {
         !self.too_deep
@@ -255,8 +265,13 @@ pub fn inspect<N: ShapeNode>(root: &N) -> Shape {
                 at.push(Step::Key(key.clone()));
                 if key == "__proto__" {
                     shape.proto_keys.push(at);
-                } else if is_integer_key(key) {
-                    shape.integer_keys.push(at);
+                } else {
+                    if is_integer_key(key) {
+                        shape.integer_keys.push(at.clone());
+                    }
+                    if key.contains('.') {
+                        shape.dot_keys.push(at);
+                    }
                 }
             }
             for (key, value) in entries.into_iter().rev() {

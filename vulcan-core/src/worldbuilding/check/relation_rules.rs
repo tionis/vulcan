@@ -210,10 +210,11 @@ fn scalar_ties(
 ) -> Vec<(String, String)> {
     let mut ties = Vec::new();
     for (key, value) in &a.value {
+        // A temporal key at the top level is replaced (spec 8.3), so two
+        // values of it tie whatever the merge rules say.
         if NOT_SCALARS.contains(&key.as_str())
             || value.is_array()
-            || temporal.contains(key)
-            || merge.get(key).is_some_and(|rule| rule != "replace")
+            || (!temporal.contains(key) && merge.get(key).is_some_and(|rule| rule != "replace"))
         {
             continue;
         }

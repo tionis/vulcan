@@ -211,6 +211,7 @@ pub fn check(input: &WbCheckInput<'_>) -> Vec<WbDiagnostic> {
         world.space_rules(&space, &time, note, &mut diagnostics);
     }
     diagnostics.extend(world.blocked.values().flatten().cloned());
+    diagnostics.extend(world.unknown_types());
     world.check_collection(&mut diagnostics);
     world.relative_cycles(&time, &mut diagnostics);
     world.space_collection_rules(&space, &mut diagnostics);
@@ -475,7 +476,11 @@ impl<'a> World<'a> {
     /// Resolves a reference string (spec 2.3) by name.
     fn resolve(&self, reference: &str) -> Option<Target<'_>> {
         let name = reference_name(reference)?;
-        let path = self.names.get(&name.trim().to_lowercase())?.first()?;
+        // A name several files hold is ambiguous and names no target
+        // (spec diagnostics: `link_ambiguous`).
+        let [path] = self.names.get(&name.trim().to_lowercase())?.as_slice() else {
+            return None;
+        };
         Some(if is_markdown(path) {
             Target::Note(path)
         } else {
@@ -588,9 +593,15 @@ impl<'a> World<'a> {
             if record_diagnostic.code.starts_with("link_")
                 && record_diagnostic.code != "link_target_type_mismatch"
             {
+                // mdbase resolves an ambiguous basename as Obsidian does and
+                // warns; the model picks no target, so it is an error.
+                let code = match record_diagnostic.code.as_str() {
+                    "link_ambiguous_basename" => "link_ambiguous",
+                    other => other,
+                };
                 let mut item = diagnostic(
                     note,
-                    &record_diagnostic.code,
+                    code,
                     &record_diagnostic.field,
                     record_diagnostic.message.clone(),
                 );
@@ -672,12 +683,12 @@ impl<'a> World<'a> {
                 format!("`after_month` names `{code}`, which is no period of this calendar"),
             ));
         }
-        if calendar.epochs_collide() {
+        for index in calendar.colliding_epochs() {
             found.push(diagnostic(
                 note,
                 "calendar.epochs",
-                "epochs",
-                "two epochs share a `prefix` or a `start`".to_string(),
+                &format!("epochs[{index}]"),
+                "this epoch shares a `prefix` or a `start` with an earlier one".to_string(),
             ));
         }
     }
@@ -721,7 +732,8 @@ impl<'a> World<'a> {
             return;
         }
         for key in note.value.keys() {
-            if !declared.contains(key) {
+            // A dotted key is `shape.dotKey` only.
+            if !declared.contains(key) && !key.contains('.') {
                 found.push(diagnostic(
                     note,
                     "key.unknown",
@@ -730,6 +742,36 @@ impl<'a> World<'a> {
                 ));
             }
         }
+    }
+
+    /// `type_not_found` for every note whose declared type the pack does not
+    /// define: it is no model note, but the model must not lose it quietly.
+    fn unknown_types(&self) -> Vec<WbDiagnostic> {
+        self.input
+            .records
+            .records
+            .iter()
+            .filter(|record| !self.blocked.contains_key(record.path.as_str()))
+            .flat_map(|record| {
+                record
+                    .diagnostics
+                    .iter()
+                    .filter(|diagnostic| diagnostic.code == "type_not_found")
+                    .map(|diagnostic| WbDiagnostic {
+                        code: diagnostic.code.clone(),
+                        severity: WbSeverity::Error,
+                        path: record.path.clone(),
+                        at: if diagnostic.field.is_empty() {
+                            "type".to_string()
+                        } else {
+                            diagnostic.field.clone()
+                        },
+                        label: None,
+                        message: diagnostic.message.clone(),
+                        related_paths: Vec::new(),
+                    })
+            })
+            .collect()
     }
 
     /// A chain of `key` references, followed one reference at a time
@@ -771,6 +813,21 @@ impl<'a> World<'a> {
     }
 
     fn audience(&self, note: &Note<'_>, found: &mut Vec<WbDiagnostic>) {
+        let audiences: BTreeSet<&str> = note
+            .tags()
+            .filter(|tag| tag.starts_with("audience/"))
+            .collect();
+        if audiences.len() > 1 {
+            found.push(diagnostic(
+                note,
+                "audience.multiple",
+                "tags",
+                format!(
+                    "more than one audience tag: {}",
+                    audiences.into_iter().collect::<Vec<_>>().join(", ")
+                ),
+            ));
+        }
         if !note.is_player() {
             return;
         }
@@ -986,7 +1043,15 @@ impl<'a> World<'a> {
                 let Some(kind) = item.get("kind").and_then(Value::as_str) else {
                     continue;
                 };
-                if !self.input.pack.relation_kinds.contains_key(kind) {
+                // Either name of an inverse pair may be stored (spec 4.7).
+                let known = self.input.pack.relation_kinds.contains_key(kind)
+                    || self
+                        .input
+                        .pack
+                        .relation_kinds
+                        .values()
+                        .any(|declared| declared.inverse.as_deref() == Some(kind));
+                if !known {
                     let mut found_item = diagnostic(
                         note,
                         "relation.unknownKind",
@@ -1296,6 +1361,17 @@ fn shape_issues(shape: &crate::props_shape::Shape) -> Vec<(&'static str, String,
             "shape.integerKey",
             display_path(path),
             format!("the integer-like key `{key}`, which JavaScript objects would reorder"),
+        ));
+    }
+    for path in &shape.dot_keys {
+        let key = match path.last() {
+            Some(Step::Key(key)) => key.as_str(),
+            _ => "",
+        };
+        issues.push((
+            "shape.dotKey",
+            display_path(path),
+            format!("the key `{key}` contains `.`"),
         ));
     }
     for (path, keys) in &shape.mixed_references {

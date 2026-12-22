@@ -40,6 +40,18 @@ impl Validity<'_> {
         self.item.get(edge).filter(|value| value.is_object())
     }
 
+    /// The item's first time value, where a span-level fault is reported
+    /// (spec diagnostics, Form): `span.from`, else `span.to`.
+    fn first_value(&self) -> String {
+        match ["from", "to"]
+            .into_iter()
+            .find(|edge| self.item.contains_key(*edge))
+        {
+            Some(edge) => self.path(edge),
+            None => self.at.clone(),
+        }
+    }
+
     fn path(&self, key: &str) -> String {
         if self.at.is_empty() {
             key.to_string()
@@ -418,7 +430,7 @@ impl World<'_> {
             if let Err(why) = rules.validity(validity) {
                 if !reported_no_timeline {
                     reported_no_timeline = true;
-                    rules.push("time.noTimeline", &validity.at, why);
+                    rules.push("time.noTimeline", &validity.first_value(), why);
                 }
             }
         }
@@ -609,16 +621,29 @@ impl Rules<'_, '_> {
     }
 
     /// Continuity codes (spec 5.8).
+    /// `continuity`, one code or a list of them (pack 6171803), names
+    /// continuities of the universe.
     fn continuity(&mut self, universe: Option<&str>) {
-        let (Some(continuity), Some(universe)) = (
-            self.note.string("continuity"),
-            universe.and_then(|code| self.model.universes.get(code)),
-        ) else {
+        let Some(universe) = universe.and_then(|code| self.model.universes.get(code)) else {
             return;
         };
-        if continuity != "none" && !universe.continuities.contains(continuity) {
-            let message = format!("continuity `{continuity}` is not declared by the universe");
-            self.push("code.unknown", "continuity", message);
+        let codes: Vec<(String, &str)> = match self.note.value.get("continuity") {
+            Some(Value::String(code)) => vec![("continuity".to_string(), code.as_str())],
+            Some(Value::Array(codes)) => codes
+                .iter()
+                .enumerate()
+                .filter_map(|(index, code)| Some((format!("continuity[{index}]"), code.as_str()?)))
+                .collect(),
+            _ => return,
+        };
+        let unknown: Vec<(String, String)> = codes
+            .into_iter()
+            .filter(|(_, code)| *code != "none" && !universe.continuities.contains(*code))
+            .map(|(at, code)| (at, code.to_string()))
+            .collect();
+        for (at, code) in unknown {
+            let message = format!("continuity `{code}` is not declared by the universe");
+            self.push("code.unknown", &at, message);
         }
     }
 
@@ -695,7 +720,7 @@ impl Rules<'_, '_> {
             if same_timeline && context.before(&to, &from) == Comparison::Yes {
                 self.push(
                     "time.fromAfterTo",
-                    &validity.at,
+                    &validity.first_value(),
                     "`from` is after `to`".to_string(),
                 );
             }

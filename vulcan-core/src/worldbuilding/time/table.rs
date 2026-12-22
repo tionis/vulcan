@@ -308,11 +308,21 @@ impl Calendar {
     /// `calendar.epochs`: two epochs share a prefix or a start.
     #[must_use]
     pub fn epochs_collide(&self) -> bool {
-        self.epochs.iter().enumerate().any(|(index, epoch)| {
-            self.epochs[index + 1..].iter().any(|other| {
-                other.prefix == epoch.prefix || other.start.to_bits() == epoch.start.to_bits()
+        !self.colliding_epochs().is_empty()
+    }
+
+    /// The indexes of the epochs that share a `prefix` or a `start` with an
+    /// earlier one (the later of each pair).
+    #[must_use]
+    pub fn colliding_epochs(&self) -> Vec<usize> {
+        (1..self.epochs.len())
+            .filter(|&index| {
+                let epoch = &self.epochs[index];
+                self.epochs[..index].iter().any(|other| {
+                    other.prefix == epoch.prefix || other.start.to_bits() == epoch.start.to_bits()
+                })
             })
-        })
+            .collect()
     }
 }
 

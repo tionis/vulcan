@@ -97,7 +97,11 @@ fn needed_kind(item: &Map<String, Value>) -> Option<&'static str> {
 
 /// Coordinates outside a frame's bounds (spec 6.1: checked only when
 /// present).
-fn out_of_bounds(item: &Map<String, Value>, frame: &Map<String, Value>) -> Option<String> {
+/// Each axis of `item` outside `frame`'s bounds, with why.
+fn out_of_bounds(
+    item: &Map<String, Value>,
+    frame: &Map<String, Value>,
+) -> Vec<(&'static str, String)> {
     let mut outside = Vec::new();
     for (key, min, max) in [("x", "x_min", "x_max"), ("y", "y_min", "y_max")] {
         let Some(value) = number(item, key) else {
@@ -109,15 +113,15 @@ fn out_of_bounds(item: &Map<String, Value>, frame: &Map<String, Value>) -> Optio
             _ => continue,
         };
         if value < low || value > high {
-            outside.push(format!("`{key}` {value} is outside [{low}, {high}]"));
+            outside.push((key, format!("`{key}` {value} is outside [{low}, {high}]")));
         }
     }
     if let Some(lat) = number(item, "lat") {
         if !(-90.0..=90.0).contains(&lat) {
-            outside.push(format!("`lat` {lat} is outside [-90, 90]"));
+            outside.push(("lat", format!("`lat` {lat} is outside [-90, 90]")));
         }
     }
-    (!outside.is_empty()).then(|| outside.join("; "))
+    outside
 }
 
 impl World<'_> {
@@ -154,8 +158,14 @@ impl World<'_> {
                 };
                 match frame.filter(|frame| space.kind(frame) == Some(kind)) {
                     Some(frame) => {
-                        if let Some(message) = out_of_bounds(item, space.frames[&frame]) {
-                            found.push(diagnostic(note, "space.outOfBounds", &at, message));
+                        // At the axis at fault (spec diagnostics, Form).
+                        for (axis, message) in out_of_bounds(item, space.frames[&frame]) {
+                            found.push(diagnostic(
+                                note,
+                                "space.outOfBounds",
+                                &format!("{at}.{axis}"),
+                                message,
+                            ));
                         }
                     }
                     None => found.push(diagnostic(
@@ -289,17 +299,20 @@ fn within_cycles(by_name: &ByName<'_, '_>, out: &mut Vec<WbDiagnostic>) {
 
 /// The same edge as a connection note and an inline connection (spec 6.6).
 fn duplicate_connections(by_name: &ByName<'_, '_>, out: &mut Vec<WbDiagnostic>) {
-    let mut notes_edges: BTreeSet<(String, String, Option<String>)> = BTreeSet::new();
+    // Connection notes as unordered edges: an inline connection either way
+    // round is the same edge (spec 6.6).
+    let mut notes_edges: BTreeSet<(String, String)> = BTreeSet::new();
     for note in by_name
         .values()
         .filter(|note| note.base_type() == "connection")
+        .filter(|note| note.value.get("retracted").and_then(Value::as_bool) != Some(true))
     {
         if let (Some(origin), Some(destination)) = (
             reference(note.value.get("origin")),
             reference(note.value.get("destination")),
         ) {
-            let category = note.string("category").map(str::to_string);
-            notes_edges.insert((origin, destination, category));
+            notes_edges.insert((destination.clone(), origin.clone()));
+            notes_edges.insert((origin, destination));
         }
     }
     for (name, note) in by_name {
@@ -307,15 +320,7 @@ fn duplicate_connections(by_name: &ByName<'_, '_>, out: &mut Vec<WbDiagnostic>) 
             let Some(destination) = reference(item.get("destination")) else {
                 continue;
             };
-            let category = item
-                .get("category")
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            let duplicate = notes_edges.iter().any(|(origin, to, other)| {
-                origin == name
-                    && *to == destination
-                    && (category.is_none() || other.is_none() || *other == category)
-            });
+            let duplicate = notes_edges.contains(&((*name).to_string(), destination.clone()));
             if duplicate {
                 out.push(diagnostic(
                     note,
