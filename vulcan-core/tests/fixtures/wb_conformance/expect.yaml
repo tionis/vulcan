@@ -192,3 +192,7 @@ Tochter.md:
 Thronfolger.md: []
 relation-functional-inverse.md:
   - {code: relation.functionalConflict, severity: warning, at: "relations[0]"}
+Anna.md:
+  - {code: relation.inverseDisagrees, severity: warning, at: "relations[0]"}
+Bert.md:
+  - {code: relation.inverseDisagrees, severity: warning, at: "relations[0]"}

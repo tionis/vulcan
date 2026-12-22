@@ -167,10 +167,16 @@ impl World<'_> {
                 .filter(|b| b.holder == a.target && b.target == a.holder && b.tie == a.tie)
                 .collect();
             // The other side stating the reverse tie of an asymmetric kind
-            // (both notes `child_of` each other) contradicts this one.
+            // with the same validity (both notes `child_of` each other)
+            // contradicts this one; at other times a tie may flip (spec
+            // 0cc4015: `employed_by` one way, later the other).
             let reversed = (a.tie.2.clone(), a.tie.1.clone(), a.tie.0.clone());
             if let Some(b) = sides.iter().find(|b| {
-                b.holder == a.target && b.target == a.holder && b.tie == reversed && b.tie != a.tie
+                b.holder == a.target
+                    && b.target == a.holder
+                    && b.tie == reversed
+                    && b.tie != a.tie
+                    && b.validity == a.validity
             }) {
                 let mut item = diagnostic(
                     a.note,

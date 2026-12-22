@@ -43,7 +43,8 @@ each, plus the shape-layer codes `schema_enum`, `link_not_found`, `link_ambiguou
 shown text (`Faehre.md`), a relation stored under an inverse kind name (`relation-inverse-kind.md`,
 clean), ties stored under the inverse name that the inverse and functional checks must read as
 forward ties (`Mutter.md`/`Tochter.md`: `relation.inverseDisagrees`; `Thronfolger.md` storing
-`rules` into `relation-functional-inverse.md`: `relation.functionalConflict`), a location with status `lost` (clean), and a player note citing its own SL note
+`rules` into `relation-functional-inverse.md`: `relation.functionalConflict`), the reverse tie of an asymmetric kind (`Anna.md`/`Bert.md`: `child_of`
+each other, undated, `relation.inverseDisagrees`; `employed_by` each other in different years, clean), a location with status `lost` (clean), and a player note citing its own SL note
 (`Spieler-Subjekt.md`: `audience.linkRule` only, not also `overlay.direction`).
 
 Not covered:
