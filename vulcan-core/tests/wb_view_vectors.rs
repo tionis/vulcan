@@ -9,6 +9,7 @@ use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
+use vulcan_core::interchange_props::{props_to_frontmatter, InterchangeContext, PropObject};
 use vulcan_core::mdbase::{load_mdbase_collection, load_mdbase_records, load_mdbase_type_registry};
 use vulcan_core::worldbuilding::check::{
     wb_closure, wb_view_answer, WbCheckInput, WbPack, WbView, WbViewOp,
@@ -132,15 +133,8 @@ fn same(actual: &Value, expected: &Value) -> bool {
     }
 }
 
-#[test]
-fn view_vectors() {
-    let file: Value = serde_json::from_str(
-        &fs::read_to_string(manifest().join("tests/fixtures/wb_vectors/view.json"))
-            .expect("view vectors"),
-    )
-    .expect("json");
-    let notes = file["notes"].as_object().expect("notes");
-    let cases = file["cases"].as_array().expect("cases");
+/// Runs `cases` over `notes`; the failures, one text each.
+fn run_cases(notes: &Map<String, Value>, cases: &[Value]) -> Vec<String> {
     let mut failures = Vec::new();
     let mut fail = |name: &str, what: &str, actual: &Value, expected: &Value| {
         failures.push(format!(
@@ -219,10 +213,79 @@ fn view_vectors() {
             }
         }
     }
+    failures
+}
+
+#[test]
+fn view_vectors() {
+    let file: Value = serde_json::from_str(
+        &fs::read_to_string(manifest().join("tests/fixtures/wb_vectors/view.json"))
+            .expect("view vectors"),
+    )
+    .expect("json");
+    let notes = file["notes"].as_object().expect("notes");
+    let cases = file["cases"].as_array().expect("cases");
+    let failures = run_cases(notes, cases);
     let _ = Audience::Gm;
     assert!(
         failures.is_empty(),
         "{} of {} view cases failed:\n{}",
+        failures.len(),
+        cases.len(),
+        failures.join("\n")
+    );
+}
+
+/// `notes` in an interchange form (`{"$id"}` references) as the frontmatter
+/// Vulcan writes for them, through [`props_to_frontmatter`].
+fn from_interchange(notes: &Map<String, Value>, ids: &Map<String, Value>) -> Map<String, Value> {
+    let mut context = InterchangeContext::new();
+    for (name, id) in ids {
+        context.add_note(name.clone(), id.as_str().expect("id"));
+    }
+    notes
+        .iter()
+        .map(|(name, note)| {
+            let mut props = note.as_object().expect("note").clone();
+            props.remove("$note");
+            let props: PropObject = serde_json::from_value(Value::Object(props)).expect("props");
+            let yaml = props_to_frontmatter(&props, &context).expect("frontmatter");
+            let frontmatter: Value = yaml_serde::from_str(&yaml).expect("yaml");
+            (name.clone(), frontmatter)
+        })
+        .collect()
+}
+
+#[test]
+fn reference_form_vectors() {
+    // The view ops over one collection written in each reference form
+    // (refs.json): every form answers as bare names do.
+    let file: Value = serde_json::from_str(
+        &fs::read_to_string(manifest().join("tests/fixtures/wb_vectors/refs.json"))
+            .expect("refs vectors"),
+    )
+    .expect("json");
+    let ids = file["ids"].as_object().expect("ids");
+    let cases = file["cases"].as_array().expect("cases");
+    let mut failures = Vec::new();
+    for (form, notes) in file["forms"].as_object().expect("forms") {
+        let notes = notes.as_object().expect("notes");
+        let notes = if form.starts_with("interchange") {
+            from_interchange(notes, ids)
+        } else {
+            notes.clone()
+        };
+        let of_form: Vec<Value> = cases
+            .iter()
+            .filter(|case| case["form"] == form.as_str())
+            .cloned()
+            .collect();
+        assert!(!of_form.is_empty(), "no cases for {form}");
+        failures.extend(run_cases(&notes, &of_form));
+    }
+    assert!(
+        failures.is_empty(),
+        "{} of {} reference-form cases failed:\n{}",
         failures.len(),
         cases.len(),
         failures.join("\n")

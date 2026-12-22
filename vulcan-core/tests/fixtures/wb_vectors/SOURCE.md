@@ -14,7 +14,9 @@ costs, C36–C42); `correlate.json` and `explain.json` at `f63a19e` (part 7:
 explain, C43–C47; part 8: correlation chains, audience, tracks on their own
 timeline, C48–C52); `resolve.json` and `view.json` at `d19e546` (the
 parts above plus the era-cycle cases, C61; the ops under a view and their
-closures, C62–C64, checked by `vulcan-core/tests/wb_view_vectors.rs`). `spec/algorithms.md` there is normative: update these
+closures, C62–C64, checked by `vulcan-core/tests/wb_view_vectors.rs`), and
+`refs.json` at `c7421ec` (the same ops over one collection in each reference
+form; the interchange forms go through `props_to_frontmatter` first). `spec/algorithms.md` there is normative: update these
 files from it, never by hand.
 `vulcan-core/tests/wb_vectors.rs` checks `vulcan_core::worldbuilding`
 against every case.

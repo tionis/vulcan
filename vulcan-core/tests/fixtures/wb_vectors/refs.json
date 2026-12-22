@@ -1,0 +1,4502 @@
+{
+  "group": "refs",
+  "spec": "2.3, 11.3; RFC 0004 §5, §6",
+  "description": "The ops of the view group over one collection whose references are written in each reference form: `wikilink` (\"[[Name]]\"), `shown` (\"[[Name|shown]]\"), `interchange` ({$id}) and `interchange_shown` ({$id, shown}). `forms` holds the notes once per form, keyed by name; `ids` maps each name to the entity id the interchange forms use. A runner builds its index in the wikilink form with entity id = note name, or in the interchange form with entity id = ids[name], and maps the ids in its answers back to names. Every answer equals the answer over the same notes with bare names, the form the other groups' contexts use (the generator checks this). The references cover a derived_from timeline, a correlation's timelines, an era's timeline, a universe's default timeline, placements' within, frame and timeline, a frame's world and timeline, an embedding, and an SL note's about.",
+  "merge": {
+    "name": "replace",
+    "summary": "replace",
+    "aliases": "union",
+    "tags": "ignore",
+    "canon": "ignore",
+    "id": "ignore",
+    "schema": "ignore",
+    "about": "ignore"
+  },
+  "temporal": [
+    "status",
+    "gm_disposition"
+  ],
+  "ids": {
+    "Welt": "0193f3a0-1c2e-7b3a-9f00-0000000f0001",
+    "Weltzeit": "0193f3a0-1c2e-7b3a-9f00-0000000f0002",
+    "Sternzeit": "0193f3a0-1c2e-7b3a-9f00-0000000f0003",
+    "Mondzeit": "0193f3a0-1c2e-7b3a-9f00-0000000f0004",
+    "Mondbezug": "0193f3a0-1c2e-7b3a-9f00-0000000f0005",
+    "Alte Zeit": "0193f3a0-1c2e-7b3a-9f00-0000000f0006",
+    "Kontinent": "0193f3a0-1c2e-7b3a-9f00-0000000f0007",
+    "Karte": "0193f3a0-1c2e-7b3a-9f00-0000000f0008",
+    "Stadtplan": "0193f3a0-1c2e-7b3a-9f00-0000000f0009",
+    "Mondkarte": "0193f3a0-1c2e-7b3a-9f00-0000000f000a",
+    "Hafenstadt": "0193f3a0-1c2e-7b3a-9f00-0000000f000b",
+    "Turm": "0193f3a0-1c2e-7b3a-9f00-0000000f000c",
+    "Mara": "0193f3a0-1c2e-7b3a-9f00-0000000f000d",
+    "Mara (SL)": "0193f3a0-1c2e-7b3a-9f00-0000000f000e",
+    "Sterna": "0193f3a0-1c2e-7b3a-9f00-0000000f000f"
+  },
+  "forms": {
+    "wikilink": {
+      "Welt": {
+        "$note": "Welt",
+        "type": "universe",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "code": "w",
+        "default_timeline": "[[Weltzeit]]"
+      },
+      "Weltzeit": {
+        "$note": "Weltzeit",
+        "type": "timeline",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "code": "wz",
+        "unit": "a",
+        "default_precision": "a",
+        "present": 1000
+      },
+      "Sternzeit": {
+        "$note": "Sternzeit",
+        "type": "timeline",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "code": "sz",
+        "unit": "a",
+        "default_precision": "a",
+        "derived_from": "[[Weltzeit]]",
+        "rate": 1,
+        "offset": 100
+      },
+      "Mondzeit": {
+        "$note": "Mondzeit",
+        "type": "timeline",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "code": "mz",
+        "unit": "a",
+        "default_precision": "a"
+      },
+      "Mondbezug": {
+        "$note": "Mondbezug",
+        "type": "correlation",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "a": "[[Weltzeit]]",
+        "b": "[[Mondzeit]]",
+        "pieces": [
+          {
+            "key": "m1",
+            "on": "a",
+            "mapping": "affine",
+            "rate": 2,
+            "offset": -1000
+          }
+        ]
+      },
+      "Alte Zeit": {
+        "$note": "Alte Zeit",
+        "type": "era",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "code": "alt",
+        "timeline": "[[Weltzeit]]",
+        "span": {
+          "from": {
+            "kind": "exact",
+            "t": 900
+          },
+          "to": {
+            "kind": "exact",
+            "t": 1100
+          }
+        }
+      },
+      "Kontinent": {
+        "$note": "Kontinent",
+        "type": "location",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w"
+      },
+      "Karte": {
+        "$note": "Karte",
+        "type": "frame",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "frame_kind": "plane",
+        "world": "[[Kontinent]]",
+        "unit": "km",
+        "x_min": 0,
+        "x_max": 1000,
+        "y_min": 0,
+        "y_max": 1000
+      },
+      "Stadtplan": {
+        "$note": "Stadtplan",
+        "type": "frame",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "frame_kind": "plane",
+        "unit": "m",
+        "x_min": 0,
+        "x_max": 1000,
+        "y_min": 0,
+        "y_max": 1000,
+        "embedding": {
+          "in": "[[Karte]]",
+          "transform": "bbox",
+          "x_min": 100,
+          "x_max": 101,
+          "y_min": 200,
+          "y_max": 201
+        }
+      },
+      "Mondkarte": {
+        "$note": "Mondkarte",
+        "type": "frame",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "frame_kind": "plane",
+        "timeline": "[[Mondzeit]]",
+        "unit": "km",
+        "x_min": 0,
+        "x_max": 100,
+        "y_min": 0,
+        "y_max": 100
+      },
+      "Hafenstadt": {
+        "$note": "Hafenstadt",
+        "type": "location",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "world": "[[Kontinent]]",
+        "placements": [
+          {
+            "frame": "[[Karte]]",
+            "x": 120,
+            "y": 210,
+            "key": "h1"
+          }
+        ]
+      },
+      "Turm": {
+        "$note": "Turm",
+        "type": "location",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "world": "[[Kontinent]]"
+      },
+      "Mara": {
+        "$note": "Mara",
+        "type": "npc",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "world": "[[Kontinent]]",
+        "status": "alive",
+        "span": {
+          "from": {
+            "kind": "exact",
+            "t": 950
+          },
+          "to": {
+            "kind": "open"
+          }
+        },
+        "eras": [
+          "alt"
+        ],
+        "placements": [
+          {
+            "within": "[[Hafenstadt]]",
+            "from": {
+              "kind": "exact",
+              "t": 960
+            },
+            "to": {
+              "kind": "exact",
+              "t": 1000
+            },
+            "key": "p1"
+          },
+          {
+            "within": "[[Turm]]",
+            "timeline": "[[Sternzeit]]",
+            "from": {
+              "kind": "exact",
+              "t": 1080
+            },
+            "track": "stern",
+            "key": "p2"
+          },
+          {
+            "frame": "[[Stadtplan]]",
+            "x": 10,
+            "y": 20,
+            "from": {
+              "kind": "exact",
+              "t": 985
+            },
+            "to": {
+              "kind": "exact",
+              "t": 986
+            },
+            "track": "stadt",
+            "key": "p3"
+          },
+          {
+            "frame": "[[Mondkarte]]",
+            "x": 5,
+            "y": 6,
+            "from": {
+              "kind": "exact",
+              "t": 1000
+            },
+            "track": "mond",
+            "key": "p4"
+          }
+        ],
+        "states": [
+          {
+            "status": "missing",
+            "from": {
+              "kind": "era",
+              "era": "alt",
+              "edge": "end"
+            },
+            "key": "s1"
+          }
+        ]
+      },
+      "Mara (SL)": {
+        "$note": "Mara (SL)",
+        "type": "npc-sl",
+        "about": "[[Mara]]",
+        "canon": "personal",
+        "tags": [
+          "audience/gm"
+        ],
+        "status": "undercover",
+        "placements": [
+          {
+            "within": "[[Turm]]",
+            "timeline": "[[Mondzeit]]",
+            "from": {
+              "kind": "exact",
+              "t": 990
+            },
+            "track": "geheim",
+            "key": "s2"
+          }
+        ]
+      },
+      "Sterna": {
+        "$note": "Sterna",
+        "type": "npc",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "timeline": "[[Sternzeit]]",
+        "span": {
+          "from": {
+            "kind": "exact",
+            "t": 1000
+          },
+          "to": {
+            "kind": "open"
+          }
+        },
+        "placements": [
+          {
+            "within": "[[Hafenstadt]]",
+            "from": {
+              "kind": "exact",
+              "t": 1080
+            },
+            "key": "q1"
+          }
+        ]
+      }
+    },
+    "shown": {
+      "Welt": {
+        "$note": "Welt",
+        "type": "universe",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "code": "w",
+        "default_timeline": "[[Weltzeit|Weltzeit (gezeigt)]]"
+      },
+      "Weltzeit": {
+        "$note": "Weltzeit",
+        "type": "timeline",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "code": "wz",
+        "unit": "a",
+        "default_precision": "a",
+        "present": 1000
+      },
+      "Sternzeit": {
+        "$note": "Sternzeit",
+        "type": "timeline",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "code": "sz",
+        "unit": "a",
+        "default_precision": "a",
+        "derived_from": "[[Weltzeit|Weltzeit (gezeigt)]]",
+        "rate": 1,
+        "offset": 100
+      },
+      "Mondzeit": {
+        "$note": "Mondzeit",
+        "type": "timeline",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "code": "mz",
+        "unit": "a",
+        "default_precision": "a"
+      },
+      "Mondbezug": {
+        "$note": "Mondbezug",
+        "type": "correlation",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "a": "[[Weltzeit|Weltzeit (gezeigt)]]",
+        "b": "[[Mondzeit|Mondzeit (gezeigt)]]",
+        "pieces": [
+          {
+            "key": "m1",
+            "on": "a",
+            "mapping": "affine",
+            "rate": 2,
+            "offset": -1000
+          }
+        ]
+      },
+      "Alte Zeit": {
+        "$note": "Alte Zeit",
+        "type": "era",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "code": "alt",
+        "timeline": "[[Weltzeit|Weltzeit (gezeigt)]]",
+        "span": {
+          "from": {
+            "kind": "exact",
+            "t": 900
+          },
+          "to": {
+            "kind": "exact",
+            "t": 1100
+          }
+        }
+      },
+      "Kontinent": {
+        "$note": "Kontinent",
+        "type": "location",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w"
+      },
+      "Karte": {
+        "$note": "Karte",
+        "type": "frame",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "frame_kind": "plane",
+        "world": "[[Kontinent|Kontinent (gezeigt)]]",
+        "unit": "km",
+        "x_min": 0,
+        "x_max": 1000,
+        "y_min": 0,
+        "y_max": 1000
+      },
+      "Stadtplan": {
+        "$note": "Stadtplan",
+        "type": "frame",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "frame_kind": "plane",
+        "unit": "m",
+        "x_min": 0,
+        "x_max": 1000,
+        "y_min": 0,
+        "y_max": 1000,
+        "embedding": {
+          "in": "[[Karte|Karte (gezeigt)]]",
+          "transform": "bbox",
+          "x_min": 100,
+          "x_max": 101,
+          "y_min": 200,
+          "y_max": 201
+        }
+      },
+      "Mondkarte": {
+        "$note": "Mondkarte",
+        "type": "frame",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "frame_kind": "plane",
+        "timeline": "[[Mondzeit|Mondzeit (gezeigt)]]",
+        "unit": "km",
+        "x_min": 0,
+        "x_max": 100,
+        "y_min": 0,
+        "y_max": 100
+      },
+      "Hafenstadt": {
+        "$note": "Hafenstadt",
+        "type": "location",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "world": "[[Kontinent|Kontinent (gezeigt)]]",
+        "placements": [
+          {
+            "frame": "[[Karte|Karte (gezeigt)]]",
+            "x": 120,
+            "y": 210,
+            "key": "h1"
+          }
+        ]
+      },
+      "Turm": {
+        "$note": "Turm",
+        "type": "location",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "world": "[[Kontinent|Kontinent (gezeigt)]]"
+      },
+      "Mara": {
+        "$note": "Mara",
+        "type": "npc",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "world": "[[Kontinent|Kontinent (gezeigt)]]",
+        "status": "alive",
+        "span": {
+          "from": {
+            "kind": "exact",
+            "t": 950
+          },
+          "to": {
+            "kind": "open"
+          }
+        },
+        "eras": [
+          "alt"
+        ],
+        "placements": [
+          {
+            "within": "[[Hafenstadt|Hafenstadt (gezeigt)]]",
+            "from": {
+              "kind": "exact",
+              "t": 960
+            },
+            "to": {
+              "kind": "exact",
+              "t": 1000
+            },
+            "key": "p1"
+          },
+          {
+            "within": "[[Turm|Turm (gezeigt)]]",
+            "timeline": "[[Sternzeit|Sternzeit (gezeigt)]]",
+            "from": {
+              "kind": "exact",
+              "t": 1080
+            },
+            "track": "stern",
+            "key": "p2"
+          },
+          {
+            "frame": "[[Stadtplan|Stadtplan (gezeigt)]]",
+            "x": 10,
+            "y": 20,
+            "from": {
+              "kind": "exact",
+              "t": 985
+            },
+            "to": {
+              "kind": "exact",
+              "t": 986
+            },
+            "track": "stadt",
+            "key": "p3"
+          },
+          {
+            "frame": "[[Mondkarte|Mondkarte (gezeigt)]]",
+            "x": 5,
+            "y": 6,
+            "from": {
+              "kind": "exact",
+              "t": 1000
+            },
+            "track": "mond",
+            "key": "p4"
+          }
+        ],
+        "states": [
+          {
+            "status": "missing",
+            "from": {
+              "kind": "era",
+              "era": "alt",
+              "edge": "end"
+            },
+            "key": "s1"
+          }
+        ]
+      },
+      "Mara (SL)": {
+        "$note": "Mara (SL)",
+        "type": "npc-sl",
+        "about": "[[Mara|Mara (gezeigt)]]",
+        "canon": "personal",
+        "tags": [
+          "audience/gm"
+        ],
+        "status": "undercover",
+        "placements": [
+          {
+            "within": "[[Turm|Turm (gezeigt)]]",
+            "timeline": "[[Mondzeit|Mondzeit (gezeigt)]]",
+            "from": {
+              "kind": "exact",
+              "t": 990
+            },
+            "track": "geheim",
+            "key": "s2"
+          }
+        ]
+      },
+      "Sterna": {
+        "$note": "Sterna",
+        "type": "npc",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "timeline": "[[Sternzeit|Sternzeit (gezeigt)]]",
+        "span": {
+          "from": {
+            "kind": "exact",
+            "t": 1000
+          },
+          "to": {
+            "kind": "open"
+          }
+        },
+        "placements": [
+          {
+            "within": "[[Hafenstadt|Hafenstadt (gezeigt)]]",
+            "from": {
+              "kind": "exact",
+              "t": 1080
+            },
+            "key": "q1"
+          }
+        ]
+      }
+    },
+    "interchange": {
+      "Welt": {
+        "$note": "Welt",
+        "type": "universe",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "code": "w",
+        "default_timeline": {
+          "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f0002"
+        }
+      },
+      "Weltzeit": {
+        "$note": "Weltzeit",
+        "type": "timeline",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "code": "wz",
+        "unit": "a",
+        "default_precision": "a",
+        "present": 1000
+      },
+      "Sternzeit": {
+        "$note": "Sternzeit",
+        "type": "timeline",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "code": "sz",
+        "unit": "a",
+        "default_precision": "a",
+        "derived_from": {
+          "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f0002"
+        },
+        "rate": 1,
+        "offset": 100
+      },
+      "Mondzeit": {
+        "$note": "Mondzeit",
+        "type": "timeline",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "code": "mz",
+        "unit": "a",
+        "default_precision": "a"
+      },
+      "Mondbezug": {
+        "$note": "Mondbezug",
+        "type": "correlation",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "a": {
+          "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f0002"
+        },
+        "b": {
+          "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f0004"
+        },
+        "pieces": [
+          {
+            "key": "m1",
+            "on": "a",
+            "mapping": "affine",
+            "rate": 2,
+            "offset": -1000
+          }
+        ]
+      },
+      "Alte Zeit": {
+        "$note": "Alte Zeit",
+        "type": "era",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "code": "alt",
+        "timeline": {
+          "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f0002"
+        },
+        "span": {
+          "from": {
+            "kind": "exact",
+            "t": 900
+          },
+          "to": {
+            "kind": "exact",
+            "t": 1100
+          }
+        }
+      },
+      "Kontinent": {
+        "$note": "Kontinent",
+        "type": "location",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w"
+      },
+      "Karte": {
+        "$note": "Karte",
+        "type": "frame",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "frame_kind": "plane",
+        "world": {
+          "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f0007"
+        },
+        "unit": "km",
+        "x_min": 0,
+        "x_max": 1000,
+        "y_min": 0,
+        "y_max": 1000
+      },
+      "Stadtplan": {
+        "$note": "Stadtplan",
+        "type": "frame",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "frame_kind": "plane",
+        "unit": "m",
+        "x_min": 0,
+        "x_max": 1000,
+        "y_min": 0,
+        "y_max": 1000,
+        "embedding": {
+          "in": {
+            "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f0008"
+          },
+          "transform": "bbox",
+          "x_min": 100,
+          "x_max": 101,
+          "y_min": 200,
+          "y_max": 201
+        }
+      },
+      "Mondkarte": {
+        "$note": "Mondkarte",
+        "type": "frame",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "frame_kind": "plane",
+        "timeline": {
+          "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f0004"
+        },
+        "unit": "km",
+        "x_min": 0,
+        "x_max": 100,
+        "y_min": 0,
+        "y_max": 100
+      },
+      "Hafenstadt": {
+        "$note": "Hafenstadt",
+        "type": "location",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "world": {
+          "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f0007"
+        },
+        "placements": [
+          {
+            "frame": {
+              "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f0008"
+            },
+            "x": 120,
+            "y": 210,
+            "key": "h1"
+          }
+        ]
+      },
+      "Turm": {
+        "$note": "Turm",
+        "type": "location",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "world": {
+          "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f0007"
+        }
+      },
+      "Mara": {
+        "$note": "Mara",
+        "type": "npc",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "world": {
+          "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f0007"
+        },
+        "status": "alive",
+        "span": {
+          "from": {
+            "kind": "exact",
+            "t": 950
+          },
+          "to": {
+            "kind": "open"
+          }
+        },
+        "eras": [
+          "alt"
+        ],
+        "placements": [
+          {
+            "within": {
+              "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f000b"
+            },
+            "from": {
+              "kind": "exact",
+              "t": 960
+            },
+            "to": {
+              "kind": "exact",
+              "t": 1000
+            },
+            "key": "p1"
+          },
+          {
+            "within": {
+              "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f000c"
+            },
+            "timeline": {
+              "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f0003"
+            },
+            "from": {
+              "kind": "exact",
+              "t": 1080
+            },
+            "track": "stern",
+            "key": "p2"
+          },
+          {
+            "frame": {
+              "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f0009"
+            },
+            "x": 10,
+            "y": 20,
+            "from": {
+              "kind": "exact",
+              "t": 985
+            },
+            "to": {
+              "kind": "exact",
+              "t": 986
+            },
+            "track": "stadt",
+            "key": "p3"
+          },
+          {
+            "frame": {
+              "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f000a"
+            },
+            "x": 5,
+            "y": 6,
+            "from": {
+              "kind": "exact",
+              "t": 1000
+            },
+            "track": "mond",
+            "key": "p4"
+          }
+        ],
+        "states": [
+          {
+            "status": "missing",
+            "from": {
+              "kind": "era",
+              "era": "alt",
+              "edge": "end"
+            },
+            "key": "s1"
+          }
+        ]
+      },
+      "Mara (SL)": {
+        "$note": "Mara (SL)",
+        "type": "npc-sl",
+        "about": {
+          "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f000d"
+        },
+        "canon": "personal",
+        "tags": [
+          "audience/gm"
+        ],
+        "status": "undercover",
+        "placements": [
+          {
+            "within": {
+              "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f000c"
+            },
+            "timeline": {
+              "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f0004"
+            },
+            "from": {
+              "kind": "exact",
+              "t": 990
+            },
+            "track": "geheim",
+            "key": "s2"
+          }
+        ]
+      },
+      "Sterna": {
+        "$note": "Sterna",
+        "type": "npc",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "timeline": {
+          "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f0003"
+        },
+        "span": {
+          "from": {
+            "kind": "exact",
+            "t": 1000
+          },
+          "to": {
+            "kind": "open"
+          }
+        },
+        "placements": [
+          {
+            "within": {
+              "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f000b"
+            },
+            "from": {
+              "kind": "exact",
+              "t": 1080
+            },
+            "key": "q1"
+          }
+        ]
+      }
+    },
+    "interchange_shown": {
+      "Welt": {
+        "$note": "Welt",
+        "type": "universe",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "code": "w",
+        "default_timeline": {
+          "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f0002",
+          "shown": "Weltzeit"
+        }
+      },
+      "Weltzeit": {
+        "$note": "Weltzeit",
+        "type": "timeline",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "code": "wz",
+        "unit": "a",
+        "default_precision": "a",
+        "present": 1000
+      },
+      "Sternzeit": {
+        "$note": "Sternzeit",
+        "type": "timeline",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "code": "sz",
+        "unit": "a",
+        "default_precision": "a",
+        "derived_from": {
+          "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f0002",
+          "shown": "Weltzeit"
+        },
+        "rate": 1,
+        "offset": 100
+      },
+      "Mondzeit": {
+        "$note": "Mondzeit",
+        "type": "timeline",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "code": "mz",
+        "unit": "a",
+        "default_precision": "a"
+      },
+      "Mondbezug": {
+        "$note": "Mondbezug",
+        "type": "correlation",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "a": {
+          "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f0002",
+          "shown": "Weltzeit"
+        },
+        "b": {
+          "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f0004",
+          "shown": "Mondzeit"
+        },
+        "pieces": [
+          {
+            "key": "m1",
+            "on": "a",
+            "mapping": "affine",
+            "rate": 2,
+            "offset": -1000
+          }
+        ]
+      },
+      "Alte Zeit": {
+        "$note": "Alte Zeit",
+        "type": "era",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "code": "alt",
+        "timeline": {
+          "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f0002",
+          "shown": "Weltzeit"
+        },
+        "span": {
+          "from": {
+            "kind": "exact",
+            "t": 900
+          },
+          "to": {
+            "kind": "exact",
+            "t": 1100
+          }
+        }
+      },
+      "Kontinent": {
+        "$note": "Kontinent",
+        "type": "location",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w"
+      },
+      "Karte": {
+        "$note": "Karte",
+        "type": "frame",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "frame_kind": "plane",
+        "world": {
+          "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f0007",
+          "shown": "Kontinent"
+        },
+        "unit": "km",
+        "x_min": 0,
+        "x_max": 1000,
+        "y_min": 0,
+        "y_max": 1000
+      },
+      "Stadtplan": {
+        "$note": "Stadtplan",
+        "type": "frame",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "frame_kind": "plane",
+        "unit": "m",
+        "x_min": 0,
+        "x_max": 1000,
+        "y_min": 0,
+        "y_max": 1000,
+        "embedding": {
+          "in": {
+            "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f0008",
+            "shown": "Karte"
+          },
+          "transform": "bbox",
+          "x_min": 100,
+          "x_max": 101,
+          "y_min": 200,
+          "y_max": 201
+        }
+      },
+      "Mondkarte": {
+        "$note": "Mondkarte",
+        "type": "frame",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "frame_kind": "plane",
+        "timeline": {
+          "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f0004",
+          "shown": "Mondzeit"
+        },
+        "unit": "km",
+        "x_min": 0,
+        "x_max": 100,
+        "y_min": 0,
+        "y_max": 100
+      },
+      "Hafenstadt": {
+        "$note": "Hafenstadt",
+        "type": "location",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "world": {
+          "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f0007",
+          "shown": "Kontinent"
+        },
+        "placements": [
+          {
+            "frame": {
+              "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f0008",
+              "shown": "Karte"
+            },
+            "x": 120,
+            "y": 210,
+            "key": "h1"
+          }
+        ]
+      },
+      "Turm": {
+        "$note": "Turm",
+        "type": "location",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "world": {
+          "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f0007",
+          "shown": "Kontinent"
+        }
+      },
+      "Mara": {
+        "$note": "Mara",
+        "type": "npc",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "world": {
+          "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f0007",
+          "shown": "Kontinent"
+        },
+        "status": "alive",
+        "span": {
+          "from": {
+            "kind": "exact",
+            "t": 950
+          },
+          "to": {
+            "kind": "open"
+          }
+        },
+        "eras": [
+          "alt"
+        ],
+        "placements": [
+          {
+            "within": {
+              "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f000b",
+              "shown": "Hafenstadt"
+            },
+            "from": {
+              "kind": "exact",
+              "t": 960
+            },
+            "to": {
+              "kind": "exact",
+              "t": 1000
+            },
+            "key": "p1"
+          },
+          {
+            "within": {
+              "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f000c",
+              "shown": "Turm"
+            },
+            "timeline": {
+              "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f0003",
+              "shown": "Sternzeit"
+            },
+            "from": {
+              "kind": "exact",
+              "t": 1080
+            },
+            "track": "stern",
+            "key": "p2"
+          },
+          {
+            "frame": {
+              "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f0009",
+              "shown": "Stadtplan"
+            },
+            "x": 10,
+            "y": 20,
+            "from": {
+              "kind": "exact",
+              "t": 985
+            },
+            "to": {
+              "kind": "exact",
+              "t": 986
+            },
+            "track": "stadt",
+            "key": "p3"
+          },
+          {
+            "frame": {
+              "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f000a",
+              "shown": "Mondkarte"
+            },
+            "x": 5,
+            "y": 6,
+            "from": {
+              "kind": "exact",
+              "t": 1000
+            },
+            "track": "mond",
+            "key": "p4"
+          }
+        ],
+        "states": [
+          {
+            "status": "missing",
+            "from": {
+              "kind": "era",
+              "era": "alt",
+              "edge": "end"
+            },
+            "key": "s1"
+          }
+        ]
+      },
+      "Mara (SL)": {
+        "$note": "Mara (SL)",
+        "type": "npc-sl",
+        "about": {
+          "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f000d",
+          "shown": "Mara"
+        },
+        "canon": "personal",
+        "tags": [
+          "audience/gm"
+        ],
+        "status": "undercover",
+        "placements": [
+          {
+            "within": {
+              "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f000c",
+              "shown": "Turm"
+            },
+            "timeline": {
+              "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f0004",
+              "shown": "Mondzeit"
+            },
+            "from": {
+              "kind": "exact",
+              "t": 990
+            },
+            "track": "geheim",
+            "key": "s2"
+          }
+        ]
+      },
+      "Sterna": {
+        "$note": "Sterna",
+        "type": "npc",
+        "canon": "table",
+        "tags": [
+          "audience/players"
+        ],
+        "universe": "w",
+        "timeline": {
+          "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f0003",
+          "shown": "Sternzeit"
+        },
+        "span": {
+          "from": {
+            "kind": "exact",
+            "t": 1000
+          },
+          "to": {
+            "kind": "open"
+          }
+        },
+        "placements": [
+          {
+            "within": {
+              "$id": "0193f3a0-1c2e-7b3a-9f00-0000000f000b",
+              "shown": "Hafenstadt"
+            },
+            "from": {
+              "kind": "exact",
+              "t": 1080
+            },
+            "key": "q1"
+          }
+        ]
+      }
+    }
+  },
+  "cases": [
+    {
+      "name": "Mara: assemble for gm (wikilink)",
+      "form": "wikilink",
+      "op": "assemble",
+      "subject": "Mara",
+      "view": {
+        "audience": "gm"
+      },
+      "expect": {
+        "visible": true,
+        "entity": {
+          "$note": "Mara",
+          "type": "npc",
+          "canon": "table",
+          "tags": [
+            "audience/players"
+          ],
+          "universe": "w",
+          "world": "Kontinent",
+          "status": "alive",
+          "span": {
+            "from": {
+              "kind": "exact",
+              "t": 950
+            },
+            "to": {
+              "kind": "open"
+            }
+          },
+          "eras": [
+            "alt"
+          ],
+          "placements": [
+            {
+              "within": "Hafenstadt",
+              "from": {
+                "kind": "exact",
+                "t": 960
+              },
+              "to": {
+                "kind": "exact",
+                "t": 1000
+              },
+              "key": "p1",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            {
+              "within": "Turm",
+              "timeline": "Sternzeit",
+              "from": {
+                "kind": "exact",
+                "t": 1080
+              },
+              "track": "stern",
+              "key": "p2",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            {
+              "frame": "Stadtplan",
+              "x": 10,
+              "y": 20,
+              "from": {
+                "kind": "exact",
+                "t": 985
+              },
+              "to": {
+                "kind": "exact",
+                "t": 986
+              },
+              "track": "stadt",
+              "key": "p3",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            {
+              "frame": "Mondkarte",
+              "x": 5,
+              "y": 6,
+              "from": {
+                "kind": "exact",
+                "t": 1000
+              },
+              "track": "mond",
+              "key": "p4",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            {
+              "within": "Turm",
+              "timeline": "Mondzeit",
+              "from": {
+                "kind": "exact",
+                "t": 990
+              },
+              "track": "geheim",
+              "key": "s2",
+              "source": {
+                "note": "Mara (SL)",
+                "canon": "personal",
+                "layer": "sl"
+              }
+            }
+          ],
+          "states": [
+            {
+              "status": "missing",
+              "from": {
+                "kind": "era",
+                "era": "alt",
+                "edge": "end"
+              },
+              "key": "s1",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            {
+              "status": "undercover",
+              "source": {
+                "note": "Mara (SL)",
+                "canon": "personal",
+                "layer": "sl"
+              },
+              "from": {
+                "kind": "era",
+                "era": "alt",
+                "edge": "end"
+              },
+              "implied_from": true
+            }
+          ]
+        },
+        "suggestions": [],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Mara: assemble for gm (shown)",
+      "form": "shown",
+      "op": "assemble",
+      "subject": "Mara",
+      "view": {
+        "audience": "gm"
+      },
+      "expect": {
+        "visible": true,
+        "entity": {
+          "$note": "Mara",
+          "type": "npc",
+          "canon": "table",
+          "tags": [
+            "audience/players"
+          ],
+          "universe": "w",
+          "world": "Kontinent",
+          "status": "alive",
+          "span": {
+            "from": {
+              "kind": "exact",
+              "t": 950
+            },
+            "to": {
+              "kind": "open"
+            }
+          },
+          "eras": [
+            "alt"
+          ],
+          "placements": [
+            {
+              "within": "Hafenstadt",
+              "from": {
+                "kind": "exact",
+                "t": 960
+              },
+              "to": {
+                "kind": "exact",
+                "t": 1000
+              },
+              "key": "p1",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            {
+              "within": "Turm",
+              "timeline": "Sternzeit",
+              "from": {
+                "kind": "exact",
+                "t": 1080
+              },
+              "track": "stern",
+              "key": "p2",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            {
+              "frame": "Stadtplan",
+              "x": 10,
+              "y": 20,
+              "from": {
+                "kind": "exact",
+                "t": 985
+              },
+              "to": {
+                "kind": "exact",
+                "t": 986
+              },
+              "track": "stadt",
+              "key": "p3",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            {
+              "frame": "Mondkarte",
+              "x": 5,
+              "y": 6,
+              "from": {
+                "kind": "exact",
+                "t": 1000
+              },
+              "track": "mond",
+              "key": "p4",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            {
+              "within": "Turm",
+              "timeline": "Mondzeit",
+              "from": {
+                "kind": "exact",
+                "t": 990
+              },
+              "track": "geheim",
+              "key": "s2",
+              "source": {
+                "note": "Mara (SL)",
+                "canon": "personal",
+                "layer": "sl"
+              }
+            }
+          ],
+          "states": [
+            {
+              "status": "missing",
+              "from": {
+                "kind": "era",
+                "era": "alt",
+                "edge": "end"
+              },
+              "key": "s1",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            {
+              "status": "undercover",
+              "source": {
+                "note": "Mara (SL)",
+                "canon": "personal",
+                "layer": "sl"
+              },
+              "from": {
+                "kind": "era",
+                "era": "alt",
+                "edge": "end"
+              },
+              "implied_from": true
+            }
+          ]
+        },
+        "suggestions": [],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Mara: assemble for gm (interchange)",
+      "form": "interchange",
+      "op": "assemble",
+      "subject": "Mara",
+      "view": {
+        "audience": "gm"
+      },
+      "expect": {
+        "visible": true,
+        "entity": {
+          "$note": "Mara",
+          "type": "npc",
+          "canon": "table",
+          "tags": [
+            "audience/players"
+          ],
+          "universe": "w",
+          "world": "Kontinent",
+          "status": "alive",
+          "span": {
+            "from": {
+              "kind": "exact",
+              "t": 950
+            },
+            "to": {
+              "kind": "open"
+            }
+          },
+          "eras": [
+            "alt"
+          ],
+          "placements": [
+            {
+              "within": "Hafenstadt",
+              "from": {
+                "kind": "exact",
+                "t": 960
+              },
+              "to": {
+                "kind": "exact",
+                "t": 1000
+              },
+              "key": "p1",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            {
+              "within": "Turm",
+              "timeline": "Sternzeit",
+              "from": {
+                "kind": "exact",
+                "t": 1080
+              },
+              "track": "stern",
+              "key": "p2",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            {
+              "frame": "Stadtplan",
+              "x": 10,
+              "y": 20,
+              "from": {
+                "kind": "exact",
+                "t": 985
+              },
+              "to": {
+                "kind": "exact",
+                "t": 986
+              },
+              "track": "stadt",
+              "key": "p3",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            {
+              "frame": "Mondkarte",
+              "x": 5,
+              "y": 6,
+              "from": {
+                "kind": "exact",
+                "t": 1000
+              },
+              "track": "mond",
+              "key": "p4",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            {
+              "within": "Turm",
+              "timeline": "Mondzeit",
+              "from": {
+                "kind": "exact",
+                "t": 990
+              },
+              "track": "geheim",
+              "key": "s2",
+              "source": {
+                "note": "Mara (SL)",
+                "canon": "personal",
+                "layer": "sl"
+              }
+            }
+          ],
+          "states": [
+            {
+              "status": "missing",
+              "from": {
+                "kind": "era",
+                "era": "alt",
+                "edge": "end"
+              },
+              "key": "s1",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            {
+              "status": "undercover",
+              "source": {
+                "note": "Mara (SL)",
+                "canon": "personal",
+                "layer": "sl"
+              },
+              "from": {
+                "kind": "era",
+                "era": "alt",
+                "edge": "end"
+              },
+              "implied_from": true
+            }
+          ]
+        },
+        "suggestions": [],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Mara: assemble for gm (interchange_shown)",
+      "form": "interchange_shown",
+      "op": "assemble",
+      "subject": "Mara",
+      "view": {
+        "audience": "gm"
+      },
+      "expect": {
+        "visible": true,
+        "entity": {
+          "$note": "Mara",
+          "type": "npc",
+          "canon": "table",
+          "tags": [
+            "audience/players"
+          ],
+          "universe": "w",
+          "world": "Kontinent",
+          "status": "alive",
+          "span": {
+            "from": {
+              "kind": "exact",
+              "t": 950
+            },
+            "to": {
+              "kind": "open"
+            }
+          },
+          "eras": [
+            "alt"
+          ],
+          "placements": [
+            {
+              "within": "Hafenstadt",
+              "from": {
+                "kind": "exact",
+                "t": 960
+              },
+              "to": {
+                "kind": "exact",
+                "t": 1000
+              },
+              "key": "p1",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            {
+              "within": "Turm",
+              "timeline": "Sternzeit",
+              "from": {
+                "kind": "exact",
+                "t": 1080
+              },
+              "track": "stern",
+              "key": "p2",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            {
+              "frame": "Stadtplan",
+              "x": 10,
+              "y": 20,
+              "from": {
+                "kind": "exact",
+                "t": 985
+              },
+              "to": {
+                "kind": "exact",
+                "t": 986
+              },
+              "track": "stadt",
+              "key": "p3",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            {
+              "frame": "Mondkarte",
+              "x": 5,
+              "y": 6,
+              "from": {
+                "kind": "exact",
+                "t": 1000
+              },
+              "track": "mond",
+              "key": "p4",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            {
+              "within": "Turm",
+              "timeline": "Mondzeit",
+              "from": {
+                "kind": "exact",
+                "t": 990
+              },
+              "track": "geheim",
+              "key": "s2",
+              "source": {
+                "note": "Mara (SL)",
+                "canon": "personal",
+                "layer": "sl"
+              }
+            }
+          ],
+          "states": [
+            {
+              "status": "missing",
+              "from": {
+                "kind": "era",
+                "era": "alt",
+                "edge": "end"
+              },
+              "key": "s1",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            {
+              "status": "undercover",
+              "source": {
+                "note": "Mara (SL)",
+                "canon": "personal",
+                "layer": "sl"
+              },
+              "from": {
+                "kind": "era",
+                "era": "alt",
+                "edge": "end"
+              },
+              "implied_from": true
+            }
+          ]
+        },
+        "suggestions": [],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Mara: position at {kind:exact,t:970} for players (wikilink)",
+      "form": "wikilink",
+      "op": "position",
+      "subject": "Mara",
+      "view": {
+        "audience": "players"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 970
+      },
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "x": 120,
+            "y": 210,
+            "within": [
+              "Hafenstadt"
+            ]
+          },
+          "approximate": false
+        },
+        "stern": {
+          "status": "unplaced"
+        },
+        "stadt": {
+          "status": "unplaced"
+        },
+        "mond": {
+          "status": "unplaced"
+        }
+      }
+    },
+    {
+      "name": "Mara: position at {kind:exact,t:970} for players (shown)",
+      "form": "shown",
+      "op": "position",
+      "subject": "Mara",
+      "view": {
+        "audience": "players"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 970
+      },
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "x": 120,
+            "y": 210,
+            "within": [
+              "Hafenstadt"
+            ]
+          },
+          "approximate": false
+        },
+        "stern": {
+          "status": "unplaced"
+        },
+        "stadt": {
+          "status": "unplaced"
+        },
+        "mond": {
+          "status": "unplaced"
+        }
+      }
+    },
+    {
+      "name": "Mara: position at {kind:exact,t:970} for players (interchange)",
+      "form": "interchange",
+      "op": "position",
+      "subject": "Mara",
+      "view": {
+        "audience": "players"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 970
+      },
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "x": 120,
+            "y": 210,
+            "within": [
+              "Hafenstadt"
+            ]
+          },
+          "approximate": false
+        },
+        "stern": {
+          "status": "unplaced"
+        },
+        "stadt": {
+          "status": "unplaced"
+        },
+        "mond": {
+          "status": "unplaced"
+        }
+      }
+    },
+    {
+      "name": "Mara: position at {kind:exact,t:970} for players (interchange_shown)",
+      "form": "interchange_shown",
+      "op": "position",
+      "subject": "Mara",
+      "view": {
+        "audience": "players"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 970
+      },
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "x": 120,
+            "y": 210,
+            "within": [
+              "Hafenstadt"
+            ]
+          },
+          "approximate": false
+        },
+        "stern": {
+          "status": "unplaced"
+        },
+        "stadt": {
+          "status": "unplaced"
+        },
+        "mond": {
+          "status": "unplaced"
+        }
+      }
+    },
+    {
+      "name": "Mara: position at {kind:exact,t:985} for players (wikilink)",
+      "form": "wikilink",
+      "op": "position",
+      "subject": "Mara",
+      "view": {
+        "audience": "players"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 985
+      },
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "x": 120,
+            "y": 210,
+            "within": [
+              "Hafenstadt"
+            ]
+          },
+          "approximate": false
+        },
+        "stern": {
+          "status": "value",
+          "value": {
+            "frame": null,
+            "within": [
+              "Turm"
+            ]
+          },
+          "approximate": false
+        },
+        "stadt": {
+          "status": "possibly",
+          "readings": [
+            {
+              "value": {
+                "frame": "Stadtplan",
+                "x": 10,
+                "y": 20,
+                "within": []
+              },
+              "reason": "validity"
+            }
+          ]
+        },
+        "mond": {
+          "status": "unplaced"
+        }
+      }
+    },
+    {
+      "name": "Mara: position at {kind:exact,t:985} for players (shown)",
+      "form": "shown",
+      "op": "position",
+      "subject": "Mara",
+      "view": {
+        "audience": "players"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 985
+      },
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "x": 120,
+            "y": 210,
+            "within": [
+              "Hafenstadt"
+            ]
+          },
+          "approximate": false
+        },
+        "stern": {
+          "status": "value",
+          "value": {
+            "frame": null,
+            "within": [
+              "Turm"
+            ]
+          },
+          "approximate": false
+        },
+        "stadt": {
+          "status": "possibly",
+          "readings": [
+            {
+              "value": {
+                "frame": "Stadtplan",
+                "x": 10,
+                "y": 20,
+                "within": []
+              },
+              "reason": "validity"
+            }
+          ]
+        },
+        "mond": {
+          "status": "unplaced"
+        }
+      }
+    },
+    {
+      "name": "Mara: position at {kind:exact,t:985} for players (interchange)",
+      "form": "interchange",
+      "op": "position",
+      "subject": "Mara",
+      "view": {
+        "audience": "players"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 985
+      },
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "x": 120,
+            "y": 210,
+            "within": [
+              "Hafenstadt"
+            ]
+          },
+          "approximate": false
+        },
+        "stern": {
+          "status": "value",
+          "value": {
+            "frame": null,
+            "within": [
+              "Turm"
+            ]
+          },
+          "approximate": false
+        },
+        "stadt": {
+          "status": "possibly",
+          "readings": [
+            {
+              "value": {
+                "frame": "Stadtplan",
+                "x": 10,
+                "y": 20,
+                "within": []
+              },
+              "reason": "validity"
+            }
+          ]
+        },
+        "mond": {
+          "status": "unplaced"
+        }
+      }
+    },
+    {
+      "name": "Mara: position at {kind:exact,t:985} for players (interchange_shown)",
+      "form": "interchange_shown",
+      "op": "position",
+      "subject": "Mara",
+      "view": {
+        "audience": "players"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 985
+      },
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "x": 120,
+            "y": 210,
+            "within": [
+              "Hafenstadt"
+            ]
+          },
+          "approximate": false
+        },
+        "stern": {
+          "status": "value",
+          "value": {
+            "frame": null,
+            "within": [
+              "Turm"
+            ]
+          },
+          "approximate": false
+        },
+        "stadt": {
+          "status": "possibly",
+          "readings": [
+            {
+              "value": {
+                "frame": "Stadtplan",
+                "x": 10,
+                "y": 20,
+                "within": []
+              },
+              "reason": "validity"
+            }
+          ]
+        },
+        "mond": {
+          "status": "unplaced"
+        }
+      }
+    },
+    {
+      "name": "Mara: position at {kind:exact,t:1010} for players (wikilink)",
+      "form": "wikilink",
+      "op": "position",
+      "subject": "Mara",
+      "view": {
+        "audience": "players"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1010
+      },
+      "expect": {
+        "main": {
+          "status": "unplaced"
+        },
+        "stern": {
+          "status": "value",
+          "value": {
+            "frame": null,
+            "within": [
+              "Turm"
+            ]
+          },
+          "approximate": false
+        },
+        "stadt": {
+          "status": "unplaced"
+        },
+        "mond": {
+          "status": "value",
+          "value": {
+            "frame": "Mondkarte",
+            "x": 5,
+            "y": 6,
+            "within": []
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "Mara: position at {kind:exact,t:1010} for players (shown)",
+      "form": "shown",
+      "op": "position",
+      "subject": "Mara",
+      "view": {
+        "audience": "players"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1010
+      },
+      "expect": {
+        "main": {
+          "status": "unplaced"
+        },
+        "stern": {
+          "status": "value",
+          "value": {
+            "frame": null,
+            "within": [
+              "Turm"
+            ]
+          },
+          "approximate": false
+        },
+        "stadt": {
+          "status": "unplaced"
+        },
+        "mond": {
+          "status": "value",
+          "value": {
+            "frame": "Mondkarte",
+            "x": 5,
+            "y": 6,
+            "within": []
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "Mara: position at {kind:exact,t:1010} for players (interchange)",
+      "form": "interchange",
+      "op": "position",
+      "subject": "Mara",
+      "view": {
+        "audience": "players"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1010
+      },
+      "expect": {
+        "main": {
+          "status": "unplaced"
+        },
+        "stern": {
+          "status": "value",
+          "value": {
+            "frame": null,
+            "within": [
+              "Turm"
+            ]
+          },
+          "approximate": false
+        },
+        "stadt": {
+          "status": "unplaced"
+        },
+        "mond": {
+          "status": "value",
+          "value": {
+            "frame": "Mondkarte",
+            "x": 5,
+            "y": 6,
+            "within": []
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "Mara: position at {kind:exact,t:1010} for players (interchange_shown)",
+      "form": "interchange_shown",
+      "op": "position",
+      "subject": "Mara",
+      "view": {
+        "audience": "players"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1010
+      },
+      "expect": {
+        "main": {
+          "status": "unplaced"
+        },
+        "stern": {
+          "status": "value",
+          "value": {
+            "frame": null,
+            "within": [
+              "Turm"
+            ]
+          },
+          "approximate": false
+        },
+        "stadt": {
+          "status": "unplaced"
+        },
+        "mond": {
+          "status": "value",
+          "value": {
+            "frame": "Mondkarte",
+            "x": 5,
+            "y": 6,
+            "within": []
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "Mara: position at {kind:exact,t:1000} for gm (wikilink)",
+      "form": "wikilink",
+      "op": "position",
+      "subject": "Mara",
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "expect": {
+        "main": {
+          "status": "possibly",
+          "readings": [
+            {
+              "value": {
+                "frame": "Karte",
+                "x": 120,
+                "y": 210,
+                "within": [
+                  "Hafenstadt"
+                ]
+              },
+              "reason": "validity"
+            }
+          ]
+        },
+        "stern": {
+          "status": "value",
+          "value": {
+            "frame": null,
+            "within": [
+              "Turm"
+            ]
+          },
+          "approximate": false
+        },
+        "stadt": {
+          "status": "unplaced"
+        },
+        "mond": {
+          "status": "possibly",
+          "readings": [
+            {
+              "value": {
+                "frame": "Mondkarte",
+                "x": 5,
+                "y": 6,
+                "within": []
+              },
+              "reason": "validity"
+            }
+          ]
+        },
+        "geheim": {
+          "status": "value",
+          "value": {
+            "frame": null,
+            "within": [
+              "Turm"
+            ]
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "Mara: position at {kind:exact,t:1000} for gm (shown)",
+      "form": "shown",
+      "op": "position",
+      "subject": "Mara",
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "expect": {
+        "main": {
+          "status": "possibly",
+          "readings": [
+            {
+              "value": {
+                "frame": "Karte",
+                "x": 120,
+                "y": 210,
+                "within": [
+                  "Hafenstadt"
+                ]
+              },
+              "reason": "validity"
+            }
+          ]
+        },
+        "stern": {
+          "status": "value",
+          "value": {
+            "frame": null,
+            "within": [
+              "Turm"
+            ]
+          },
+          "approximate": false
+        },
+        "stadt": {
+          "status": "unplaced"
+        },
+        "mond": {
+          "status": "possibly",
+          "readings": [
+            {
+              "value": {
+                "frame": "Mondkarte",
+                "x": 5,
+                "y": 6,
+                "within": []
+              },
+              "reason": "validity"
+            }
+          ]
+        },
+        "geheim": {
+          "status": "value",
+          "value": {
+            "frame": null,
+            "within": [
+              "Turm"
+            ]
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "Mara: position at {kind:exact,t:1000} for gm (interchange)",
+      "form": "interchange",
+      "op": "position",
+      "subject": "Mara",
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "expect": {
+        "main": {
+          "status": "possibly",
+          "readings": [
+            {
+              "value": {
+                "frame": "Karte",
+                "x": 120,
+                "y": 210,
+                "within": [
+                  "Hafenstadt"
+                ]
+              },
+              "reason": "validity"
+            }
+          ]
+        },
+        "stern": {
+          "status": "value",
+          "value": {
+            "frame": null,
+            "within": [
+              "Turm"
+            ]
+          },
+          "approximate": false
+        },
+        "stadt": {
+          "status": "unplaced"
+        },
+        "mond": {
+          "status": "possibly",
+          "readings": [
+            {
+              "value": {
+                "frame": "Mondkarte",
+                "x": 5,
+                "y": 6,
+                "within": []
+              },
+              "reason": "validity"
+            }
+          ]
+        },
+        "geheim": {
+          "status": "value",
+          "value": {
+            "frame": null,
+            "within": [
+              "Turm"
+            ]
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "Mara: position at {kind:exact,t:1000} for gm (interchange_shown)",
+      "form": "interchange_shown",
+      "op": "position",
+      "subject": "Mara",
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "expect": {
+        "main": {
+          "status": "possibly",
+          "readings": [
+            {
+              "value": {
+                "frame": "Karte",
+                "x": 120,
+                "y": 210,
+                "within": [
+                  "Hafenstadt"
+                ]
+              },
+              "reason": "validity"
+            }
+          ]
+        },
+        "stern": {
+          "status": "value",
+          "value": {
+            "frame": null,
+            "within": [
+              "Turm"
+            ]
+          },
+          "approximate": false
+        },
+        "stadt": {
+          "status": "unplaced"
+        },
+        "mond": {
+          "status": "possibly",
+          "readings": [
+            {
+              "value": {
+                "frame": "Mondkarte",
+                "x": 5,
+                "y": 6,
+                "within": []
+              },
+              "reason": "validity"
+            }
+          ]
+        },
+        "geheim": {
+          "status": "value",
+          "value": {
+            "frame": null,
+            "within": [
+              "Turm"
+            ]
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "Sterna: position at {kind:exact,t:1090} for players (wikilink)",
+      "form": "wikilink",
+      "op": "position",
+      "subject": "Sterna",
+      "view": {
+        "audience": "players"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1090
+      },
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "x": 120,
+            "y": 210,
+            "within": [
+              "Hafenstadt"
+            ]
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "Sterna: position at {kind:exact,t:1090} for players (shown)",
+      "form": "shown",
+      "op": "position",
+      "subject": "Sterna",
+      "view": {
+        "audience": "players"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1090
+      },
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "x": 120,
+            "y": 210,
+            "within": [
+              "Hafenstadt"
+            ]
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "Sterna: position at {kind:exact,t:1090} for players (interchange)",
+      "form": "interchange",
+      "op": "position",
+      "subject": "Sterna",
+      "view": {
+        "audience": "players"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1090
+      },
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "x": 120,
+            "y": 210,
+            "within": [
+              "Hafenstadt"
+            ]
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "Sterna: position at {kind:exact,t:1090} for players (interchange_shown)",
+      "form": "interchange_shown",
+      "op": "position",
+      "subject": "Sterna",
+      "view": {
+        "audience": "players"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1090
+      },
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "x": 120,
+            "y": 210,
+            "within": [
+              "Hafenstadt"
+            ]
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "Mara: valueAt status at {kind:exact,t:1200} for players (wikilink)",
+      "form": "wikilink",
+      "op": "valueAt",
+      "subject": "Mara",
+      "view": {
+        "audience": "players"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1200
+      },
+      "field": "status",
+      "expect": {
+        "status": "possibly",
+        "readings": [
+          {
+            "value": "missing",
+            "reason": "validity"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Mara: valueAt status at {kind:exact,t:1200} for players (shown)",
+      "form": "shown",
+      "op": "valueAt",
+      "subject": "Mara",
+      "view": {
+        "audience": "players"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1200
+      },
+      "field": "status",
+      "expect": {
+        "status": "possibly",
+        "readings": [
+          {
+            "value": "missing",
+            "reason": "validity"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Mara: valueAt status at {kind:exact,t:1200} for players (interchange)",
+      "form": "interchange",
+      "op": "valueAt",
+      "subject": "Mara",
+      "view": {
+        "audience": "players"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1200
+      },
+      "field": "status",
+      "expect": {
+        "status": "possibly",
+        "readings": [
+          {
+            "value": "missing",
+            "reason": "validity"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Mara: valueAt status at {kind:exact,t:1200} for players (interchange_shown)",
+      "form": "interchange_shown",
+      "op": "valueAt",
+      "subject": "Mara",
+      "view": {
+        "audience": "players"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1200
+      },
+      "field": "status",
+      "expect": {
+        "status": "possibly",
+        "readings": [
+          {
+            "value": "missing",
+            "reason": "validity"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Mara: valueAt status at {kind:exact,t:1000} for gm (wikilink)",
+      "form": "wikilink",
+      "op": "valueAt",
+      "subject": "Mara",
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "field": "status",
+      "expect": {
+        "status": "value",
+        "value": "alive",
+        "approximate": false
+      }
+    },
+    {
+      "name": "Mara: valueAt status at {kind:exact,t:1000} for gm (shown)",
+      "form": "shown",
+      "op": "valueAt",
+      "subject": "Mara",
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "field": "status",
+      "expect": {
+        "status": "value",
+        "value": "alive",
+        "approximate": false
+      }
+    },
+    {
+      "name": "Mara: valueAt status at {kind:exact,t:1000} for gm (interchange)",
+      "form": "interchange",
+      "op": "valueAt",
+      "subject": "Mara",
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "field": "status",
+      "expect": {
+        "status": "value",
+        "value": "alive",
+        "approximate": false
+      }
+    },
+    {
+      "name": "Mara: valueAt status at {kind:exact,t:1000} for gm (interchange_shown)",
+      "form": "interchange_shown",
+      "op": "valueAt",
+      "subject": "Mara",
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "field": "status",
+      "expect": {
+        "status": "value",
+        "value": "alive",
+        "approximate": false
+      }
+    },
+    {
+      "name": "Mara: explain position at {kind:exact,t:1000} for gm (wikilink)",
+      "form": "wikilink",
+      "op": "explain",
+      "subject": "Mara",
+      "view": {
+        "audience": "gm"
+      },
+      "query": {
+        "op": "position",
+        "at": {
+          "kind": "exact",
+          "t": 1000
+        }
+      },
+      "expect": {
+        "answer": {
+          "main": {
+            "status": "possibly",
+            "readings": [
+              {
+                "value": {
+                  "frame": "Karte",
+                  "x": 120,
+                  "y": 210,
+                  "within": [
+                    "Hafenstadt"
+                  ]
+                },
+                "reason": "validity"
+              }
+            ]
+          },
+          "stern": {
+            "status": "value",
+            "value": {
+              "frame": null,
+              "within": [
+                "Turm"
+              ]
+            },
+            "approximate": false
+          },
+          "stadt": {
+            "status": "unplaced"
+          },
+          "mond": {
+            "status": "possibly",
+            "readings": [
+              {
+                "value": {
+                  "frame": "Mondkarte",
+                  "x": 5,
+                  "y": 6,
+                  "within": []
+                },
+                "reason": "validity"
+              }
+            ]
+          },
+          "geheim": {
+            "status": "value",
+            "value": {
+              "frame": null,
+              "within": [
+                "Turm"
+              ]
+            },
+            "approximate": false
+          }
+        },
+        "sources": [
+          {
+            "note": "Mara",
+            "key": "p1",
+            "canon": "table",
+            "layer": "subject",
+            "stance": "truth"
+          },
+          {
+            "note": "Mara",
+            "key": "p2",
+            "canon": "table",
+            "layer": "subject",
+            "stance": "truth"
+          },
+          {
+            "note": "Mara",
+            "key": "p4",
+            "canon": "table",
+            "layer": "subject",
+            "stance": "truth"
+          },
+          {
+            "note": "Mara (SL)",
+            "key": "s2",
+            "canon": "personal",
+            "layer": "sl",
+            "stance": "truth"
+          }
+        ],
+        "claims": [],
+        "suggestions": [],
+        "warnings": [],
+        "trace": {
+          "tracks": {
+            "main": [
+              {
+                "key": "p1",
+                "source": {
+                  "note": "Mara",
+                  "key": "p1",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "Weltzeit",
+                  "step": 5
+                },
+                "holds": "possibly",
+                "closed": "stated",
+                "outcome": "reading"
+              }
+            ],
+            "stern": [
+              {
+                "key": "p2",
+                "source": {
+                  "note": "Mara",
+                  "key": "p2",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "Sternzeit",
+                  "step": 1
+                },
+                "holds": "yes",
+                "closed": "existence_end",
+                "outcome": "chosen"
+              }
+            ],
+            "stadt": [
+              {
+                "key": "p3",
+                "source": {
+                  "note": "Mara",
+                  "key": "p3",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "Weltzeit",
+                  "step": 5
+                },
+                "holds": "no",
+                "closed": "stated",
+                "outcome": "not_valid"
+              }
+            ],
+            "mond": [
+              {
+                "key": "p4",
+                "source": {
+                  "note": "Mara",
+                  "key": "p4",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "Mondzeit",
+                  "step": 2
+                },
+                "holds": "possibly",
+                "closed": "existence_end",
+                "outcome": "reading"
+              }
+            ],
+            "geheim": [
+              {
+                "key": "s2",
+                "source": {
+                  "note": "Mara (SL)",
+                  "key": "s2",
+                  "canon": "personal",
+                  "layer": "sl",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "Mondzeit",
+                  "step": 1
+                },
+                "holds": "yes",
+                "closed": "existence_end",
+                "outcome": "chosen"
+              }
+            ]
+          },
+          "conversions": {
+            "stern": {
+              "status": "value",
+              "value": {
+                "lo": 1100,
+                "hi": 1101,
+                "core": 1100
+              },
+              "approximate": false
+            },
+            "mond": {
+              "status": "value",
+              "value": {
+                "lo": 1000,
+                "hi": 1002,
+                "core": 1000
+              },
+              "approximate": false
+            },
+            "geheim": {
+              "status": "value",
+              "value": {
+                "lo": 1000,
+                "hi": 1002,
+                "core": 1000
+              },
+              "approximate": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Mara: explain position at {kind:exact,t:1000} for gm (shown)",
+      "form": "shown",
+      "op": "explain",
+      "subject": "Mara",
+      "view": {
+        "audience": "gm"
+      },
+      "query": {
+        "op": "position",
+        "at": {
+          "kind": "exact",
+          "t": 1000
+        }
+      },
+      "expect": {
+        "answer": {
+          "main": {
+            "status": "possibly",
+            "readings": [
+              {
+                "value": {
+                  "frame": "Karte",
+                  "x": 120,
+                  "y": 210,
+                  "within": [
+                    "Hafenstadt"
+                  ]
+                },
+                "reason": "validity"
+              }
+            ]
+          },
+          "stern": {
+            "status": "value",
+            "value": {
+              "frame": null,
+              "within": [
+                "Turm"
+              ]
+            },
+            "approximate": false
+          },
+          "stadt": {
+            "status": "unplaced"
+          },
+          "mond": {
+            "status": "possibly",
+            "readings": [
+              {
+                "value": {
+                  "frame": "Mondkarte",
+                  "x": 5,
+                  "y": 6,
+                  "within": []
+                },
+                "reason": "validity"
+              }
+            ]
+          },
+          "geheim": {
+            "status": "value",
+            "value": {
+              "frame": null,
+              "within": [
+                "Turm"
+              ]
+            },
+            "approximate": false
+          }
+        },
+        "sources": [
+          {
+            "note": "Mara",
+            "key": "p1",
+            "canon": "table",
+            "layer": "subject",
+            "stance": "truth"
+          },
+          {
+            "note": "Mara",
+            "key": "p2",
+            "canon": "table",
+            "layer": "subject",
+            "stance": "truth"
+          },
+          {
+            "note": "Mara",
+            "key": "p4",
+            "canon": "table",
+            "layer": "subject",
+            "stance": "truth"
+          },
+          {
+            "note": "Mara (SL)",
+            "key": "s2",
+            "canon": "personal",
+            "layer": "sl",
+            "stance": "truth"
+          }
+        ],
+        "claims": [],
+        "suggestions": [],
+        "warnings": [],
+        "trace": {
+          "tracks": {
+            "main": [
+              {
+                "key": "p1",
+                "source": {
+                  "note": "Mara",
+                  "key": "p1",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "Weltzeit",
+                  "step": 5
+                },
+                "holds": "possibly",
+                "closed": "stated",
+                "outcome": "reading"
+              }
+            ],
+            "stern": [
+              {
+                "key": "p2",
+                "source": {
+                  "note": "Mara",
+                  "key": "p2",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "Sternzeit",
+                  "step": 1
+                },
+                "holds": "yes",
+                "closed": "existence_end",
+                "outcome": "chosen"
+              }
+            ],
+            "stadt": [
+              {
+                "key": "p3",
+                "source": {
+                  "note": "Mara",
+                  "key": "p3",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "Weltzeit",
+                  "step": 5
+                },
+                "holds": "no",
+                "closed": "stated",
+                "outcome": "not_valid"
+              }
+            ],
+            "mond": [
+              {
+                "key": "p4",
+                "source": {
+                  "note": "Mara",
+                  "key": "p4",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "Mondzeit",
+                  "step": 2
+                },
+                "holds": "possibly",
+                "closed": "existence_end",
+                "outcome": "reading"
+              }
+            ],
+            "geheim": [
+              {
+                "key": "s2",
+                "source": {
+                  "note": "Mara (SL)",
+                  "key": "s2",
+                  "canon": "personal",
+                  "layer": "sl",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "Mondzeit",
+                  "step": 1
+                },
+                "holds": "yes",
+                "closed": "existence_end",
+                "outcome": "chosen"
+              }
+            ]
+          },
+          "conversions": {
+            "stern": {
+              "status": "value",
+              "value": {
+                "lo": 1100,
+                "hi": 1101,
+                "core": 1100
+              },
+              "approximate": false
+            },
+            "mond": {
+              "status": "value",
+              "value": {
+                "lo": 1000,
+                "hi": 1002,
+                "core": 1000
+              },
+              "approximate": false
+            },
+            "geheim": {
+              "status": "value",
+              "value": {
+                "lo": 1000,
+                "hi": 1002,
+                "core": 1000
+              },
+              "approximate": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Mara: explain position at {kind:exact,t:1000} for gm (interchange)",
+      "form": "interchange",
+      "op": "explain",
+      "subject": "Mara",
+      "view": {
+        "audience": "gm"
+      },
+      "query": {
+        "op": "position",
+        "at": {
+          "kind": "exact",
+          "t": 1000
+        }
+      },
+      "expect": {
+        "answer": {
+          "main": {
+            "status": "possibly",
+            "readings": [
+              {
+                "value": {
+                  "frame": "Karte",
+                  "x": 120,
+                  "y": 210,
+                  "within": [
+                    "Hafenstadt"
+                  ]
+                },
+                "reason": "validity"
+              }
+            ]
+          },
+          "stern": {
+            "status": "value",
+            "value": {
+              "frame": null,
+              "within": [
+                "Turm"
+              ]
+            },
+            "approximate": false
+          },
+          "stadt": {
+            "status": "unplaced"
+          },
+          "mond": {
+            "status": "possibly",
+            "readings": [
+              {
+                "value": {
+                  "frame": "Mondkarte",
+                  "x": 5,
+                  "y": 6,
+                  "within": []
+                },
+                "reason": "validity"
+              }
+            ]
+          },
+          "geheim": {
+            "status": "value",
+            "value": {
+              "frame": null,
+              "within": [
+                "Turm"
+              ]
+            },
+            "approximate": false
+          }
+        },
+        "sources": [
+          {
+            "note": "Mara",
+            "key": "p1",
+            "canon": "table",
+            "layer": "subject",
+            "stance": "truth"
+          },
+          {
+            "note": "Mara",
+            "key": "p2",
+            "canon": "table",
+            "layer": "subject",
+            "stance": "truth"
+          },
+          {
+            "note": "Mara",
+            "key": "p4",
+            "canon": "table",
+            "layer": "subject",
+            "stance": "truth"
+          },
+          {
+            "note": "Mara (SL)",
+            "key": "s2",
+            "canon": "personal",
+            "layer": "sl",
+            "stance": "truth"
+          }
+        ],
+        "claims": [],
+        "suggestions": [],
+        "warnings": [],
+        "trace": {
+          "tracks": {
+            "main": [
+              {
+                "key": "p1",
+                "source": {
+                  "note": "Mara",
+                  "key": "p1",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "Weltzeit",
+                  "step": 5
+                },
+                "holds": "possibly",
+                "closed": "stated",
+                "outcome": "reading"
+              }
+            ],
+            "stern": [
+              {
+                "key": "p2",
+                "source": {
+                  "note": "Mara",
+                  "key": "p2",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "Sternzeit",
+                  "step": 1
+                },
+                "holds": "yes",
+                "closed": "existence_end",
+                "outcome": "chosen"
+              }
+            ],
+            "stadt": [
+              {
+                "key": "p3",
+                "source": {
+                  "note": "Mara",
+                  "key": "p3",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "Weltzeit",
+                  "step": 5
+                },
+                "holds": "no",
+                "closed": "stated",
+                "outcome": "not_valid"
+              }
+            ],
+            "mond": [
+              {
+                "key": "p4",
+                "source": {
+                  "note": "Mara",
+                  "key": "p4",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "Mondzeit",
+                  "step": 2
+                },
+                "holds": "possibly",
+                "closed": "existence_end",
+                "outcome": "reading"
+              }
+            ],
+            "geheim": [
+              {
+                "key": "s2",
+                "source": {
+                  "note": "Mara (SL)",
+                  "key": "s2",
+                  "canon": "personal",
+                  "layer": "sl",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "Mondzeit",
+                  "step": 1
+                },
+                "holds": "yes",
+                "closed": "existence_end",
+                "outcome": "chosen"
+              }
+            ]
+          },
+          "conversions": {
+            "stern": {
+              "status": "value",
+              "value": {
+                "lo": 1100,
+                "hi": 1101,
+                "core": 1100
+              },
+              "approximate": false
+            },
+            "mond": {
+              "status": "value",
+              "value": {
+                "lo": 1000,
+                "hi": 1002,
+                "core": 1000
+              },
+              "approximate": false
+            },
+            "geheim": {
+              "status": "value",
+              "value": {
+                "lo": 1000,
+                "hi": 1002,
+                "core": 1000
+              },
+              "approximate": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Mara: explain position at {kind:exact,t:1000} for gm (interchange_shown)",
+      "form": "interchange_shown",
+      "op": "explain",
+      "subject": "Mara",
+      "view": {
+        "audience": "gm"
+      },
+      "query": {
+        "op": "position",
+        "at": {
+          "kind": "exact",
+          "t": 1000
+        }
+      },
+      "expect": {
+        "answer": {
+          "main": {
+            "status": "possibly",
+            "readings": [
+              {
+                "value": {
+                  "frame": "Karte",
+                  "x": 120,
+                  "y": 210,
+                  "within": [
+                    "Hafenstadt"
+                  ]
+                },
+                "reason": "validity"
+              }
+            ]
+          },
+          "stern": {
+            "status": "value",
+            "value": {
+              "frame": null,
+              "within": [
+                "Turm"
+              ]
+            },
+            "approximate": false
+          },
+          "stadt": {
+            "status": "unplaced"
+          },
+          "mond": {
+            "status": "possibly",
+            "readings": [
+              {
+                "value": {
+                  "frame": "Mondkarte",
+                  "x": 5,
+                  "y": 6,
+                  "within": []
+                },
+                "reason": "validity"
+              }
+            ]
+          },
+          "geheim": {
+            "status": "value",
+            "value": {
+              "frame": null,
+              "within": [
+                "Turm"
+              ]
+            },
+            "approximate": false
+          }
+        },
+        "sources": [
+          {
+            "note": "Mara",
+            "key": "p1",
+            "canon": "table",
+            "layer": "subject",
+            "stance": "truth"
+          },
+          {
+            "note": "Mara",
+            "key": "p2",
+            "canon": "table",
+            "layer": "subject",
+            "stance": "truth"
+          },
+          {
+            "note": "Mara",
+            "key": "p4",
+            "canon": "table",
+            "layer": "subject",
+            "stance": "truth"
+          },
+          {
+            "note": "Mara (SL)",
+            "key": "s2",
+            "canon": "personal",
+            "layer": "sl",
+            "stance": "truth"
+          }
+        ],
+        "claims": [],
+        "suggestions": [],
+        "warnings": [],
+        "trace": {
+          "tracks": {
+            "main": [
+              {
+                "key": "p1",
+                "source": {
+                  "note": "Mara",
+                  "key": "p1",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "Weltzeit",
+                  "step": 5
+                },
+                "holds": "possibly",
+                "closed": "stated",
+                "outcome": "reading"
+              }
+            ],
+            "stern": [
+              {
+                "key": "p2",
+                "source": {
+                  "note": "Mara",
+                  "key": "p2",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "Sternzeit",
+                  "step": 1
+                },
+                "holds": "yes",
+                "closed": "existence_end",
+                "outcome": "chosen"
+              }
+            ],
+            "stadt": [
+              {
+                "key": "p3",
+                "source": {
+                  "note": "Mara",
+                  "key": "p3",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "Weltzeit",
+                  "step": 5
+                },
+                "holds": "no",
+                "closed": "stated",
+                "outcome": "not_valid"
+              }
+            ],
+            "mond": [
+              {
+                "key": "p4",
+                "source": {
+                  "note": "Mara",
+                  "key": "p4",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "Mondzeit",
+                  "step": 2
+                },
+                "holds": "possibly",
+                "closed": "existence_end",
+                "outcome": "reading"
+              }
+            ],
+            "geheim": [
+              {
+                "key": "s2",
+                "source": {
+                  "note": "Mara (SL)",
+                  "key": "s2",
+                  "canon": "personal",
+                  "layer": "sl",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "Mondzeit",
+                  "step": 1
+                },
+                "holds": "yes",
+                "closed": "existence_end",
+                "outcome": "chosen"
+              }
+            ]
+          },
+          "conversions": {
+            "stern": {
+              "status": "value",
+              "value": {
+                "lo": 1100,
+                "hi": 1101,
+                "core": 1100
+              },
+              "approximate": false
+            },
+            "mond": {
+              "status": "value",
+              "value": {
+                "lo": 1000,
+                "hi": 1002,
+                "core": 1000
+              },
+              "approximate": false
+            },
+            "geheim": {
+              "status": "value",
+              "value": {
+                "lo": 1000,
+                "hi": 1002,
+                "core": 1000
+              },
+              "approximate": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "closure of Mara for position at {kind:exact,t:1000}, gm (wikilink)",
+      "form": "wikilink",
+      "op": "closure",
+      "of": "position",
+      "subject": "Mara",
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "expect": [
+        "Alte Zeit",
+        "Hafenstadt",
+        "Karte",
+        "Kontinent",
+        "Mara",
+        "Mara (SL)",
+        "Mondbezug",
+        "Mondkarte",
+        "Mondzeit",
+        "Stadtplan",
+        "Sternzeit",
+        "Turm",
+        "Welt",
+        "Weltzeit"
+      ],
+      "answer": {
+        "main": {
+          "status": "possibly",
+          "readings": [
+            {
+              "value": {
+                "frame": "Karte",
+                "x": 120,
+                "y": 210,
+                "within": [
+                  "Hafenstadt"
+                ]
+              },
+              "reason": "validity"
+            }
+          ]
+        },
+        "stern": {
+          "status": "value",
+          "value": {
+            "frame": null,
+            "within": [
+              "Turm"
+            ]
+          },
+          "approximate": false
+        },
+        "stadt": {
+          "status": "unplaced"
+        },
+        "mond": {
+          "status": "possibly",
+          "readings": [
+            {
+              "value": {
+                "frame": "Mondkarte",
+                "x": 5,
+                "y": 6,
+                "within": []
+              },
+              "reason": "validity"
+            }
+          ]
+        },
+        "geheim": {
+          "status": "value",
+          "value": {
+            "frame": null,
+            "within": [
+              "Turm"
+            ]
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "closure of Mara for position at {kind:exact,t:1000}, gm (shown)",
+      "form": "shown",
+      "op": "closure",
+      "of": "position",
+      "subject": "Mara",
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "expect": [
+        "Alte Zeit",
+        "Hafenstadt",
+        "Karte",
+        "Kontinent",
+        "Mara",
+        "Mara (SL)",
+        "Mondbezug",
+        "Mondkarte",
+        "Mondzeit",
+        "Stadtplan",
+        "Sternzeit",
+        "Turm",
+        "Welt",
+        "Weltzeit"
+      ],
+      "answer": {
+        "main": {
+          "status": "possibly",
+          "readings": [
+            {
+              "value": {
+                "frame": "Karte",
+                "x": 120,
+                "y": 210,
+                "within": [
+                  "Hafenstadt"
+                ]
+              },
+              "reason": "validity"
+            }
+          ]
+        },
+        "stern": {
+          "status": "value",
+          "value": {
+            "frame": null,
+            "within": [
+              "Turm"
+            ]
+          },
+          "approximate": false
+        },
+        "stadt": {
+          "status": "unplaced"
+        },
+        "mond": {
+          "status": "possibly",
+          "readings": [
+            {
+              "value": {
+                "frame": "Mondkarte",
+                "x": 5,
+                "y": 6,
+                "within": []
+              },
+              "reason": "validity"
+            }
+          ]
+        },
+        "geheim": {
+          "status": "value",
+          "value": {
+            "frame": null,
+            "within": [
+              "Turm"
+            ]
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "closure of Mara for position at {kind:exact,t:1000}, gm (interchange)",
+      "form": "interchange",
+      "op": "closure",
+      "of": "position",
+      "subject": "Mara",
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "expect": [
+        "Alte Zeit",
+        "Hafenstadt",
+        "Karte",
+        "Kontinent",
+        "Mara",
+        "Mara (SL)",
+        "Mondbezug",
+        "Mondkarte",
+        "Mondzeit",
+        "Stadtplan",
+        "Sternzeit",
+        "Turm",
+        "Welt",
+        "Weltzeit"
+      ],
+      "answer": {
+        "main": {
+          "status": "possibly",
+          "readings": [
+            {
+              "value": {
+                "frame": "Karte",
+                "x": 120,
+                "y": 210,
+                "within": [
+                  "Hafenstadt"
+                ]
+              },
+              "reason": "validity"
+            }
+          ]
+        },
+        "stern": {
+          "status": "value",
+          "value": {
+            "frame": null,
+            "within": [
+              "Turm"
+            ]
+          },
+          "approximate": false
+        },
+        "stadt": {
+          "status": "unplaced"
+        },
+        "mond": {
+          "status": "possibly",
+          "readings": [
+            {
+              "value": {
+                "frame": "Mondkarte",
+                "x": 5,
+                "y": 6,
+                "within": []
+              },
+              "reason": "validity"
+            }
+          ]
+        },
+        "geheim": {
+          "status": "value",
+          "value": {
+            "frame": null,
+            "within": [
+              "Turm"
+            ]
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "closure of Mara for position at {kind:exact,t:1000}, gm (interchange_shown)",
+      "form": "interchange_shown",
+      "op": "closure",
+      "of": "position",
+      "subject": "Mara",
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "expect": [
+        "Alte Zeit",
+        "Hafenstadt",
+        "Karte",
+        "Kontinent",
+        "Mara",
+        "Mara (SL)",
+        "Mondbezug",
+        "Mondkarte",
+        "Mondzeit",
+        "Stadtplan",
+        "Sternzeit",
+        "Turm",
+        "Welt",
+        "Weltzeit"
+      ],
+      "answer": {
+        "main": {
+          "status": "possibly",
+          "readings": [
+            {
+              "value": {
+                "frame": "Karte",
+                "x": 120,
+                "y": 210,
+                "within": [
+                  "Hafenstadt"
+                ]
+              },
+              "reason": "validity"
+            }
+          ]
+        },
+        "stern": {
+          "status": "value",
+          "value": {
+            "frame": null,
+            "within": [
+              "Turm"
+            ]
+          },
+          "approximate": false
+        },
+        "stadt": {
+          "status": "unplaced"
+        },
+        "mond": {
+          "status": "possibly",
+          "readings": [
+            {
+              "value": {
+                "frame": "Mondkarte",
+                "x": 5,
+                "y": 6,
+                "within": []
+              },
+              "reason": "validity"
+            }
+          ]
+        },
+        "geheim": {
+          "status": "value",
+          "value": {
+            "frame": null,
+            "within": [
+              "Turm"
+            ]
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "closure of Sterna for valueAt status at {kind:exact,t:1090}, players (wikilink)",
+      "form": "wikilink",
+      "op": "closure",
+      "of": "valueAt",
+      "subject": "Sterna",
+      "view": {
+        "audience": "players"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1090
+      },
+      "field": "status",
+      "expect": [
+        "Alte Zeit",
+        "Hafenstadt",
+        "Mondbezug",
+        "Mondzeit",
+        "Sterna",
+        "Sternzeit",
+        "Welt",
+        "Weltzeit"
+      ],
+      "answer": {
+        "status": "unknown",
+        "why": "missing"
+      }
+    },
+    {
+      "name": "closure of Sterna for valueAt status at {kind:exact,t:1090}, players (shown)",
+      "form": "shown",
+      "op": "closure",
+      "of": "valueAt",
+      "subject": "Sterna",
+      "view": {
+        "audience": "players"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1090
+      },
+      "field": "status",
+      "expect": [
+        "Alte Zeit",
+        "Hafenstadt",
+        "Mondbezug",
+        "Mondzeit",
+        "Sterna",
+        "Sternzeit",
+        "Welt",
+        "Weltzeit"
+      ],
+      "answer": {
+        "status": "unknown",
+        "why": "missing"
+      }
+    },
+    {
+      "name": "closure of Sterna for valueAt status at {kind:exact,t:1090}, players (interchange)",
+      "form": "interchange",
+      "op": "closure",
+      "of": "valueAt",
+      "subject": "Sterna",
+      "view": {
+        "audience": "players"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1090
+      },
+      "field": "status",
+      "expect": [
+        "Alte Zeit",
+        "Hafenstadt",
+        "Mondbezug",
+        "Mondzeit",
+        "Sterna",
+        "Sternzeit",
+        "Welt",
+        "Weltzeit"
+      ],
+      "answer": {
+        "status": "unknown",
+        "why": "missing"
+      }
+    },
+    {
+      "name": "closure of Sterna for valueAt status at {kind:exact,t:1090}, players (interchange_shown)",
+      "form": "interchange_shown",
+      "op": "closure",
+      "of": "valueAt",
+      "subject": "Sterna",
+      "view": {
+        "audience": "players"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1090
+      },
+      "field": "status",
+      "expect": [
+        "Alte Zeit",
+        "Hafenstadt",
+        "Mondbezug",
+        "Mondzeit",
+        "Sterna",
+        "Sternzeit",
+        "Welt",
+        "Weltzeit"
+      ],
+      "answer": {
+        "status": "unknown",
+        "why": "missing"
+      }
+    }
+  ]
+}
