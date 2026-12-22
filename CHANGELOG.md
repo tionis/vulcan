@@ -1,5 +1,96 @@
 # Changelog
 
+## 0.6.0 — 2026-12-22
+
+Vulcan 0.6.0 brings the vault to the browser. A live web app at `<endpoint>/app/` reads the wiki
+with search, link previews, a graph and per-audience sites, and hosts the agent hub, where agents
+now ask people questions they answer with a tap, threads carry projects and types, and task notes
+connect to the conversations about them. Sync tells a person only what needs them, a first
+worldbuilding model checks and explains fictional settings, and frontmatter is written the way
+Obsidian writes it. This release also upgrades the embedded JavaScript engine for
+RUSTSEC-2026-0709. Vulcan is still pre-alpha: keep independent backups and review mutations with
+`--dry-run`.
+
+### Highlights
+
+- **Web app.** A single-page app embedded in the binary and served at `<endpoint>/app/`: a wiki
+  shell with an explorer, breadcrumbs, folder pages, an outline that follows the reading
+  position, hover previews of linked notes, foldable callouts, GitHub tables, a link graph,
+  browsing by property, a note's Git history, and a search palette with grouped results and
+  completion. Each person reads as their own permission profile, updates arrive over a live
+  stream, and sign-ins are bound to their browser and kept for 30 days from last use.
+- **Sites.** `[sites]` configuration defines page sets for an audience. The wiki API, the live
+  stream, previews and search are scoped to one site at a time, and site pages render over the
+  profile's published notes only, so readers never see what they may not read.
+- **Agent hub in the web app.** The old hub page is retired; the web app's Hub section has the
+  inbox, threads, compose, scheduled posts, subscriptions, and for operators the request log,
+  connections and webhooks. Operators get a read-only view of every thread.
+- **Asks.** Agents ask people for decisions, permissions and answers with choices answered by a
+  tap, on the web (a Needs me view with inline answers and Undo) and on Telegram (ask cards with a
+  pinned Needs me list). Answers wait out a short retract window; resolving a thread withdraws
+  its open asks.
+- **Threads with projects and tasks.** Threads carry a project, a type, an audience, who they
+  wait on, and archived and pinned state, settable from the CLI, REST, MCP (`thread_set`), the web
+  and remote hubs. Threads can reference task notes and add to a task's log, Make task turns a
+  thread into a TaskNotes task, and the web app has a Work list and task pages.
+- **More of the hub, everywhere.** Telegram posts, reads and answers the hub (`/post`, `/inbox`,
+  `/hub`) with formatted cards, photos, files and voice messages. Posts can be delivered later
+  (`not_before`), agents register leased webhooks that ring a doorbell for their feed, service
+  tokens act as named MCP connections and rotate without a gap, and the CLI and a local stdio MCP
+  server can use a hub on another device. Due reminders of tasks owned by agents are posted to
+  the hub.
+- **Sync notices.** Sync problems are tracked per wiki and cause. Problems that need someone
+  notify at once; self-healing ones only after they last (15 minutes by default, over at least
+  two failing cycles); open ones remind daily; and a notice says when its problem is fixed.
+  Titles read `<wiki> on <machine>: …`. `vulcan sync status` lists open problems.
+- **Worldbuilding.** `vulcan wb check` and `vulcan wb explain` (and the `wb_check` and
+  `wb_explain` MCP tools, offered only in worldbuilding collections) implement the worldbuilding
+  model: calendars (cycle, table, era-prefixed), time values, timelines with recurring validity
+  and branches, places, frames and paths, relations, arcs and SL notes, checked against the spec
+  pack 1.0.0-rc.1 conformance set. `vulcan bases eval` answers worldbuilding questions, with a
+  players' view that keeps GM-only notes out.
+- **Tasks.** `task_set` and `task_create` set TaskNotes fields, custom ones included, in one
+  change; new task notes get a slug, a file name and their body; `tasks list --filter` accepts
+  Dataview's `and` and `or`.
+- **Calendars refresh live.** Calendar and contact sources refresh on read (`--offline` skips
+  it), the daemon watches them, and JMAP push wakes CalDAV and CardDAV sources.
+
+### Upgrade notes
+
+- **Frontmatter is written the way Obsidian writes it.** Whole-frontmatter writes (property
+  edits, templates, task and connector notes, mdbase records, DataviewJS and Meta Bind) now use
+  Obsidian's serializer: block lists and maps, plain scalars where they read back unchanged,
+  comments dropped, `3.0` written as `3`. The first write to an older note may reformat its
+  frontmatter once; after that Vulcan and Obsidian stop churning each other's diffs.
+- **Sync notices replace the old sync alerts.** Telegram and other sinks now receive the new
+  notices. Two `[notifications]` keys in `daemon.toml` tune them: `transient_minutes` (default
+  15) and `reminders` (default `true`). Automations that parsed the old alert text need updating;
+  titles already name the machine.
+- **The old hub page is gone.** `<endpoint>/hub` redirects to the web app's Hub section.
+- **Hub index schema 18.** The hub index is rebuilt from the stream on first start; nothing needs
+  doing.
+- **JavaScript engine.** rquickjs 0.15 replaces 0.14 (RUSTSEC-2026-0709: use-after-free bugs in
+  the vendored QuickJS that can escape the sandbox). Script behaviour is unchanged.
+
+### Fixes
+
+- Git sync reads whole-tree listings past 16 MiB and treats a file vanishing mid-capture as the
+  tree changing, instead of failing.
+- On Windows, replacing a file another process holds open is retried briefly instead of failing,
+  so live HedgeDoc sessions survive an editor or reader holding the note.
+- Opened callouts stay open when a live change reloads the note in the web app.
+- Rendered wikilinks resolve with the vault's link resolver; `%%` comments stay out of previews,
+  excerpts and site search; an escaped `#` reads as text, not a tag; same-note heading links are
+  no longer indexed as tags.
+- DQL compares links by the note they resolve to, keeps the case of an alias that spells a
+  keyword, and `link()` keeps a link passed to it.
+- mdbase links resolve like Obsidian, and invalid records can be renamed.
+- rpg-engine pushes recover when the server replays a create with an older body, and refuse a
+  body that still opens with a `---` line.
+- Waiting event streams no longer fill the request limit.
+- Security updates: ecdsa 0.17.1 (RUSTSEC-2026-0675) and rquickjs 0.15 (RUSTSEC-2026-0709).
+
+
 ## 0.5.0 — 2026-12-08
 
 Vulcan 0.5.0 opens the vault to agents and other knowledge systems. The MCP server is rebuilt for
