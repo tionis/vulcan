@@ -849,3 +849,63 @@ fn structural_rules_are_checked_before_anything_else() {
         "{mixed:?}"
     );
 }
+
+#[test]
+fn merge_and_derived_cycles_and_one_code_per_cause() {
+    let timeline = |name: &str, parent: &str| {
+        format!("---\ntype: timeline\nschema: 1\ncanon: table\nuniverse: Chronicles\nworld: \"[[Yggdrasil]]\"\ncode: {name}\nunit: a\nderived_from: \"[[{parent}]]\"\n---\n")
+    };
+    let place = |status: &str| {
+        format!("---\ntype: location\nschema: 1\ncanon: table\nuniverse: Chronicles\nworld: \"[[Yggdrasil]]\"\nstatus: {status}\n---\n")
+    };
+    let player_hralf = npc("tags:\n  - audience/players\nworld: \"[[Yggdrasil]]\"\nnames:\n  - name: Hralf\n    kind: name\n    cites: \"[[Hralf (SL)]]\"\n    key: n1\n");
+    let vault = vault(
+        &["pilot"],
+        &[
+            ("x/A.md", &npc("merged_into: \"[[B]]\"\n")),
+            ("x/B.md", &npc("merged_into: \"[[C]]\"\n")),
+            ("x/C.md", &npc("merged_into: \"[[A]]\"\n")),
+            ("x/D.md", &npc("merged_into: \"[[A]]\"\n")),
+            ("x/T1.md", &timeline("t1", "T2")),
+            ("x/T2.md", &timeline("t2", "T1")),
+            ("x/Lost.md", &place("lost")),
+            ("x/Hralf.md", &player_hralf),
+            (
+                "x/Hralf (SL).md",
+                &sl("canon: table\nabout: \"[[Hralf]]\"\n"),
+            ),
+        ],
+    );
+    let diagnostics = check(&vault.input());
+    let find = |path: &str, code: &str| {
+        diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.path == path && diagnostic.code == code)
+            .map(|diagnostic| (diagnostic.at.clone(), diagnostic.related_paths.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        find("x/A.md", "id.mergeCycle"),
+        [(
+            "merged_into".to_string(),
+            vec!["x/B.md".to_string(), "x/C.md".to_string()]
+        )]
+    );
+    assert_eq!(find("x/C.md", "id.mergeCycle").len(), 1);
+    // Leading into a cycle is not being in one.
+    assert!(find("x/D.md", "id.mergeCycle").is_empty());
+    assert_eq!(
+        find("x/T1.md", "time.derivedCycle"),
+        [("derived_from".to_string(), vec!["x/T2.md".to_string()])]
+    );
+    assert_eq!(find("x/T2.md", "time.derivedCycle").len(), 1);
+    // `lost` is a location status (26590a8).
+    let lost: Vec<_> = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.path == "x/Lost.md" && diagnostic.at == "status")
+        .collect();
+    assert!(lost.is_empty(), "{lost:?}");
+    // A player note citing its own SL note: the link rule only.
+    assert_eq!(find("x/Hralf.md", "audience.linkRule").len(), 1);
+    assert!(find("x/Hralf.md", "overlay.direction").is_empty());
+}

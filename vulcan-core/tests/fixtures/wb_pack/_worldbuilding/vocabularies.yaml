@@ -44,11 +44,14 @@ status.location:
     de: verlassen
     en: abandoned
   ruined:
-    de: zerstört
+    de: verfallen
     en: ruined
   sealed:
     de: versiegelt
     en: sealed
+  lost:
+    de: verschollen
+    en: lost
 status.faction:
   active:
     de: aktiv

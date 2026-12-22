@@ -101,6 +101,7 @@ schema:
           - abandoned
           - ruined
           - sealed
+          - lost
       transfer_cost:
         type: number
         minimum: 0
@@ -119,6 +120,7 @@ schema:
                 - abandoned
                 - ruined
                 - sealed
+                - lost
             ruler_title:
               type: string
           anyOf:

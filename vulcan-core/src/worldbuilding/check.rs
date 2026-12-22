@@ -626,6 +626,10 @@ impl<'a> World<'a> {
         Self::calendar_rules(note, &mut found);
         self.audience(note, &mut found);
         self.overlay(note, &mut found);
+        self.chain_cycle(note, "merged_into", "id.mergeCycle", &mut found);
+        if note.base_type() == "timeline" {
+            self.chain_cycle(note, "derived_from", "time.derivedCycle", &mut found);
+        }
         self.items(note, &mut found);
         self.links(note, &mut found);
         self.time_rules(time, note, &mut found);
@@ -728,6 +732,44 @@ impl<'a> World<'a> {
         }
     }
 
+    /// A chain of `key` references, followed one reference at a time
+    /// (merges are not resolved on the way), that leads back to `note`:
+    /// `code` at `key`, with the other notes of the cycle as related paths.
+    fn chain_cycle(&self, note: &Note<'_>, key: &str, code: &str, found: &mut Vec<WbDiagnostic>) {
+        let next = |value: &Map<String, Value>| {
+            let reference = value.get(key).and_then(Value::as_str)?;
+            match self.resolve(reference)? {
+                Target::Note(path) => Some(path),
+                Target::Attachment(_) => None,
+            }
+        };
+        let mut chain: Vec<&str> = Vec::new();
+        let mut current = next(&note.value);
+        while let Some(path) = current {
+            if path == note.path() {
+                let mut item = diagnostic(
+                    note,
+                    code,
+                    key,
+                    format!("the `{key}` chain leads back to this note"),
+                );
+                item.related_paths = chain.iter().map(|path| (*path).to_string()).collect();
+                item.related_paths.sort();
+                item.related_paths.dedup();
+                found.push(item);
+                return;
+            }
+            if chain.contains(&path) {
+                return;
+            }
+            chain.push(path);
+            current = self
+                .note_index
+                .get(path)
+                .and_then(|&index| next(&self.notes[index].value));
+        }
+    }
+
     fn audience(&self, note: &Note<'_>, found: &mut Vec<WbDiagnostic>) {
         if !note.is_player() {
             return;
@@ -788,9 +830,15 @@ impl<'a> World<'a> {
                 let Some(Target::Note(target)) = self.resolve(&reference) else {
                     continue;
                 };
-                if sl_notes
-                    .iter()
-                    .any(|index| self.notes[*index].path() == target)
+                // One cause, one code: on a player note the link rule
+                // reports it, since refusals key on `audience.*` (spec
+                // diagnostics, baf8fee).
+                let link_rule =
+                    note.is_player() && !self.record_players.get(target).copied().unwrap_or(false);
+                if !link_rule
+                    && sl_notes
+                        .iter()
+                        .any(|index| self.notes[*index].path() == target)
                 {
                     let mut item = diagnostic(
                         note,
