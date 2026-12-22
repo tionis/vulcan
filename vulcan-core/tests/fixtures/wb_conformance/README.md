@@ -41,7 +41,9 @@ Every rule-layer code of diagnostics.md that the rule layer reports over a vault
 each, plus the shape-layer codes `schema_enum`, `link_not_found`, `link_ambiguous` and
 `type_not_found`, the draft downgrade of `key.required` (`key-required-idea.md`), a wikilink with a
 shown text (`Faehre.md`), a relation stored under an inverse kind name (`relation-inverse-kind.md`,
-clean), a location with status `lost` (clean), and a player note citing its own SL note
+clean), ties stored under the inverse name that the inverse and functional checks must read as
+forward ties (`Mutter.md`/`Tochter.md`: `relation.inverseDisagrees`; `Thronfolger.md` storing
+`rules` into `relation-functional-inverse.md`: `relation.functionalConflict`), a location with status `lost` (clean), and a player note citing its own SL note
 (`Spieler-Subjekt.md`: `audience.linkRule` only, not also `overlay.direction`).
 
 Not covered:

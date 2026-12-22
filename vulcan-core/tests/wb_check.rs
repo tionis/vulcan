@@ -909,3 +909,64 @@ fn merge_and_derived_cycles_and_one_code_per_cause() {
     assert_eq!(find("x/Hralf.md", "audience.linkRule").len(), 1);
     assert!(find("x/Hralf.md", "overlay.direction").is_empty());
 }
+
+#[test]
+fn explicit_notes_stay_outside_the_collection() {
+    // Spec 2.1: membership reads `tags`; `rating/explicit` notes are no
+    // model notes, and one that also has an audience tag is reported.
+    let tagged = npc("tags:\n  - rating/explicit\n  - audience/players\ncolour: red\n");
+    let quiet = npc("tags:\n  - rating/explicit\ncolour: red\n");
+    let vault = vault(
+        &["pilot"],
+        &[("x/Tagged.md", &tagged), ("x/Quiet.md", &quiet)],
+    );
+    let diagnostics = check(&vault.input());
+    let of = |path: &str| {
+        diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.path == path)
+            .map(|diagnostic| diagnostic.code.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(of("x/Tagged.md"), ["audience.explicitTagged"]);
+    assert!(of("x/Quiet.md").is_empty(), "{:?}", of("x/Quiet.md"));
+}
+
+#[test]
+fn codes_are_unique_within_their_owner() {
+    // code.duplicate (spec 2.3) beyond the conformance set's branch case.
+    let frame = "---\ntype: frame\nschema: 1\ncanon: table\nuniverse: Chronicles\nframe_kind: graph\nworld: \"[[Yggdrasil]]\"\n---\n";
+    let at_node = |code: &str| {
+        npc(&format!(
+            "placements:\n  - frame: \"[[Netz]]\"\n    code: {code}\n    key: n1\n"
+        ))
+    };
+    let era = "---\ntype: era\nschema: 1\ncanon: table\nuniverse: Chronicles\ntimeline: \"[[Yggdrasil – Zeitlinie]]\"\ncode: ERA-70\n---\n";
+    let calendar = "---\ntype: calendar\nschema: 1\ncanon: table\nuniverse: Chronicles\nmodel: table\nmonths:\n  - {code: m1, days: 30}\nintercalary:\n  - {code: m1, days: 1, after_month: m1}\n---\n";
+    let vault = vault(
+        &["pilot"],
+        &[
+            ("x/Netz.md", frame),
+            ("x/Eins.md", &at_node("k7")),
+            ("x/Zwei.md", &at_node("k7")),
+            ("x/Kontakt2.md", era),
+            ("x/Kalender.md", calendar),
+        ],
+    );
+    let diagnostics = check(&vault.input());
+    let at = |path: &str| {
+        diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.path == path && diagnostic.code == "code.duplicate")
+            .map(|diagnostic| diagnostic.at.clone())
+            .collect::<Vec<_>>()
+    };
+    // Different entities at one node code of one frame: both report.
+    assert_eq!(at("x/Eins.md"), ["placements[0].code"]);
+    assert_eq!(at("x/Zwei.md"), ["placements[0].code"]);
+    // An era code twice on one timeline: every holder reports.
+    assert_eq!(at("x/Kontakt2.md"), ["code"]);
+    assert_eq!(at("pilot/ERA-70 – Kontaktzeitalter.md"), ["code"]);
+    // Months and intercalary periods share one namespace.
+    assert_eq!(at("x/Kalender.md"), ["intercalary[0].code"]);
+}

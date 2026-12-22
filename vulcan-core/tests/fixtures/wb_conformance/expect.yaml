@@ -52,6 +52,8 @@ calendar-days-per-year.md:
   - {code: calendar.daysPerYear, severity: warning, at: "days_per_year"}
 calendar-epochs.md:
   - {code: calendar.epochs, severity: warning, at: "epochs[1]"}
+code-duplicate.md:
+  - {code: code.duplicate, severity: error, at: "branches[1].code"}
 code-unknown.md:
   - {code: code.unknown, severity: error, at: "placements[0].branch"}
   - {code: code.unknown, severity: error, at: "eras[1]"}
@@ -165,6 +167,8 @@ time-no-timeline.md:
   - {code: time.noTimeline, severity: error, at: "span.from"}
 time-offset-unit.md:
   - {code: time.offsetUnit, severity: error, at: "span.from.offset_unit"}
+time-piece-overlap.md:
+  - {code: time.pieceOverlap, severity: error, at: "pieces[1]"}
 time-stale-sort-derived.md:
   - {code: time.staleSortDerived, severity: warning, at: "span.from.sort_derived"}
 time-timeline-disagrees.md:
@@ -177,3 +181,14 @@ zyklus-a.md:
   - {code: time.relativeCycle, severity: error, at: "span.from"}
 zyklus-b.md:
   - {code: time.relativeCycle, severity: error, at: "span.from"}
+Gastwelt.md: []
+Gastwirt.md: []
+canon-played-reference.md:
+  - {code: canon.playedReference, severity: warning, at: "relations[0].target"}
+Mutter.md:
+  - {code: relation.inverseDisagrees, severity: warning, at: "relations[0]"}
+Tochter.md:
+  - {code: relation.inverseDisagrees, severity: warning, at: "relations[0]"}
+Thronfolger.md: []
+relation-functional-inverse.md:
+  - {code: relation.functionalConflict, severity: warning, at: "relations[0]"}

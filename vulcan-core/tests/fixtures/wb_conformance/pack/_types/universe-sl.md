@@ -68,6 +68,8 @@ schema:
         $ref: ../_schema/worldbuilding.yaml#/$defs/reference
       content_lang:
         $ref: ../_schema/worldbuilding.yaml#/$defs/lang
+      played:
+        type: boolean
 collection:
   display:
     name_field: name
@@ -88,7 +90,7 @@ collection:
       target_type: timeline
       validate_exists: true
 x-worldbuilding:
-  pack: 1.0.0-draft.2
+  pack: 1.0.0-rc.1
   required:
     - canon
     - about

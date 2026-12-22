@@ -398,6 +398,59 @@ fn is_fraction(value: Option<&Value>) -> bool {
 }
 
 impl World<'_> {
+    /// Ties stored under the inverse name of a functional kind, by the path
+    /// of the note they point at (spec 4.7: either name may be stored).
+    fn incoming_functional(&self, model: &TimeModel) -> &BTreeMap<String, Vec<super::IncomingTie>> {
+        self.incoming_functional.get_or_init(|| {
+            let kinds = super::relation_rules::kind_table(&self.input.pack.relation_kinds);
+            let mut incoming: BTreeMap<String, Vec<super::IncomingTie>> = BTreeMap::new();
+            for holder in self.notes.iter().filter(|note| !note.is_sl()) {
+                let mut timeline = None;
+                for item in holder
+                    .value
+                    .get("relations")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_object)
+                {
+                    let Some(info) = item
+                        .get("kind")
+                        .and_then(Value::as_str)
+                        .and_then(|kind| kinds.get(kind))
+                        .filter(|info| info.functional && info.inverse && !info.symmetric)
+                    else {
+                        continue;
+                    };
+                    let Some(Target::Note(target)) = item
+                        .get("target")
+                        .and_then(Value::as_str)
+                        .and_then(|reference| self.resolve(reference))
+                    else {
+                        continue;
+                    };
+                    let timeline = timeline
+                        .get_or_insert_with(|| model.note_timeline(self, holder))
+                        .clone();
+                    let mut item = item.clone();
+                    item.insert(
+                        "target".to_string(),
+                        Value::String(format!("[[{}]]", link_name(holder.path()))),
+                    );
+                    incoming
+                        .entry(target.to_string())
+                        .or_default()
+                        .push(super::IncomingTie {
+                            kind: info.forward.clone(),
+                            timeline,
+                            item,
+                        });
+                }
+            }
+            incoming
+        })
+    }
+
     /// The subject an SL form overlays.
     pub(super) fn subject(&self, note: &Note<'_>) -> Option<&Note<'_>> {
         if !note.is_sl() {
@@ -446,17 +499,24 @@ impl World<'_> {
                 rules.floruit(&context, name, &span, &validities);
                 rules.track_overlap(&context, name, &span, &validities);
                 rules.open_dated_status(&context);
-                let functional: BTreeSet<&str> = self
-                    .input
-                    .pack
-                    .relation_kinds
+                let kinds = super::relation_rules::kind_table(&self.input.pack.relation_kinds);
+                let functional: BTreeSet<&str> = kinds
                     .iter()
-                    .filter(|(_, kind)| kind.functional)
+                    .filter(|(_, kind)| kind.functional && !kind.symmetric && !kind.inverse)
                     .map(|(name, _)| name.as_str())
                     .collect();
-                rules.functional_conflict(&context, &functional);
+                let incoming: Vec<(String, Map<String, Value>)> = self
+                    .incoming_functional(model)
+                    .get(note.path())
+                    .into_iter()
+                    .flatten()
+                    .filter(|tie| tie.timeline.as_deref() == Some(name))
+                    .map(|tie| (tie.kind.clone(), tie.item.clone()))
+                    .collect();
+                rules.functional_conflict(&context, &functional, &incoming);
             }
         }
+        rules.piece_overlap();
         let has_world = note.value.contains_key("world")
             || self
                 .subject(note)
@@ -1028,8 +1088,76 @@ impl Rules<'_, '_> {
     /// A functional kind with two targets at one time (spec 4.7): after
     /// closing the kind's items as a track, two dated items with different
     /// targets that certainly overlap, or two undated ones.
-    fn functional_conflict(&mut self, context: &TimeContext<'_>, functional: &BTreeSet<&str>) {
-        let mut by_kind: BTreeMap<&str, Vec<(usize, SlotItem)>> = BTreeMap::new();
+    /// Two pieces of a correlation, windows on the same side, that certainly
+    /// overlap as half-open intervals (spec 5.9); a missing edge is open.
+    /// Reported at the later piece; pieces on different sides are not
+    /// compared.
+    fn piece_overlap(&mut self) {
+        if self.note.base_type() != "correlation" {
+            return;
+        }
+        let note = self.note;
+        let windows: Vec<Option<(bool, f64, f64)>> = note
+            .value
+            .get("pieces")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|piece| {
+                let piece = piece.as_object()?;
+                if piece.get("retracted") == Some(&Value::Bool(true)) {
+                    return None;
+                }
+                let on_b = piece.get("on").and_then(Value::as_str) == Some("b");
+                let name = reference(note.value.get(if on_b { "b" } else { "a" }))?;
+                let timeline = self.lookup(&name)?.clone();
+                let context = self.model.context(&name, &timeline);
+                let edge = |key: &str, open: f64| -> Option<(f64, f64)> {
+                    let Some(value) = piece.get(key) else {
+                        return Some((open, open));
+                    };
+                    let value: TimeValue = serde_json::from_value(value.clone()).ok()?;
+                    match context.resolve(&value) {
+                        Resolution::Bounds(bounds) => Some((bounds.lo, bounds.hi)),
+                        _ => None,
+                    }
+                };
+                let (_, from_hi) = edge("from", f64::NEG_INFINITY)?;
+                let (to_lo, _) = edge("to", f64::INFINITY)?;
+                Some((on_b, from_hi, to_lo))
+            })
+            .collect();
+        for (later, window) in windows.iter().enumerate() {
+            let Some((side, from_hi, to_lo)) = window else {
+                continue;
+            };
+            let overlaps =
+                windows[..later]
+                    .iter()
+                    .flatten()
+                    .any(|(other_side, other_from, other_to)| {
+                        other_side == side && from_hi.max(*other_from) < to_lo.min(*other_to)
+                    });
+            if overlaps {
+                self.push(
+                    "time.pieceOverlap",
+                    &format!("pieces[{later}]"),
+                    "this piece's window overlaps an earlier piece's on the same side".to_string(),
+                );
+            }
+        }
+    }
+
+    /// More than one target of a functional kind at one time (spec 4.7):
+    /// this note's items of the forward kind, and `incoming` ties other
+    /// notes store under its inverse name. Reported at the later own item.
+    fn functional_conflict(
+        &mut self,
+        context: &TimeContext<'_>,
+        functional: &BTreeSet<&str>,
+        incoming: &[(String, Map<String, Value>)],
+    ) {
+        let mut by_kind: BTreeMap<&str, Vec<(Option<usize>, SlotItem)>> = BTreeMap::new();
         for (index, item) in self
             .note
             .value
@@ -1045,17 +1173,19 @@ impl Rules<'_, '_> {
             let Some(kind) = item.get("kind").and_then(Value::as_str) else {
                 continue;
             };
-            let truth = item
-                .get("stance")
-                .and_then(Value::as_str)
-                .unwrap_or("truth")
-                == "truth"
-                && item.get("retracted") != Some(&Value::Bool(true));
-            if truth && functional.contains(kind) {
+            if super::relation_rules::is_truth(item) && functional.contains(kind) {
                 by_kind
                     .entry(kind)
                     .or_default()
-                    .push((index, SlotItem::new(item, "target")));
+                    .push((Some(index), SlotItem::new(item, "target")));
+            }
+        }
+        for (kind, item) in incoming {
+            if super::relation_rules::is_truth(item) {
+                by_kind
+                    .entry(kind.as_str())
+                    .or_default()
+                    .push((None, SlotItem::new(item, "target")));
             }
         }
         let mut conflicts = Vec::new();
@@ -1066,7 +1196,7 @@ impl Rules<'_, '_> {
                 members
                     .iter()
                     .find(|(_, other)| std::ptr::eq(other, item))
-                    .map_or(0, |(index, _)| *index)
+                    .and_then(|(index, _)| *index)
             };
             for (at, a) in closed.iter().enumerate() {
                 for b in &closed[at + 1..] {
@@ -1076,20 +1206,38 @@ impl Rules<'_, '_> {
                     let overlap =
                         !a.item.is_dated() || a.from.hi.max(b.from.hi) < a.to.lo.min(b.to.lo);
                     if overlap {
-                        let (x, y) = (index_of(a.item), index_of(b.item));
-                        conflicts.push((kind.to_string(), x.min(y), x.max(y)));
+                        let own: Vec<usize> = [index_of(a.item), index_of(b.item)]
+                            .into_iter()
+                            .flatten()
+                            .collect();
+                        conflicts.push((
+                            kind.to_string(),
+                            own.iter().min().copied(),
+                            own.iter().max().copied(),
+                            own.len(),
+                        ));
                     }
                 }
             }
         }
-        for (kind, first, second) in conflicts {
-            let message =
-                format!("`{kind}` is functional, and `relations[{first}]` also holds then");
-            self.push(
-                "relation.functionalConflict",
-                &format!("relations[{second}]"),
-                message,
-            );
+        conflicts.sort();
+        conflicts.dedup();
+        for (kind, first, second, own) in conflicts {
+            let (at, message) = match (own, first, second) {
+                (2, Some(first), Some(second)) => (
+                    format!("relations[{second}]"),
+                    format!("`{kind}` is functional, and `relations[{first}]` also holds then"),
+                ),
+                (1, _, Some(index)) => (
+                    format!("relations[{index}]"),
+                    format!("`{kind}` is functional, and another note states a tie that also holds then"),
+                ),
+                _ => (
+                    "relations".to_string(),
+                    format!("`{kind}` is functional, and other notes state ties that hold at once"),
+                ),
+            };
+            self.push("relation.functionalConflict", &at, message);
         }
     }
 

@@ -315,6 +315,22 @@ struct World<'a> {
     /// (`shape.tooDeep`, `shape.protoKey`), with their only diagnostics:
     /// they are no model notes.
     blocked: BTreeMap<&'a str, Vec<WbDiagnostic>>,
+    /// Target path → ties other notes store to it under the inverse name
+    /// of a functional kind, built on first use (see
+    /// [`World::incoming_functional`]).
+    incoming_functional: std::cell::OnceCell<BTreeMap<String, Vec<IncomingTie>>>,
+}
+
+/// A tie a note stores to another under the inverse name of a functional
+/// kind (`rules` X), as X's own item of the forward kind (`ruled_by`).
+#[derive(Debug, Clone)]
+struct IncomingTie {
+    /// The forward kind.
+    kind: String,
+    /// The holder's timeline (spec 5.2), which must be the target's.
+    timeline: Option<String>,
+    /// The item, with `target` naming the holder.
+    item: Map<String, Value>,
 }
 
 fn is_markdown(path: &str) -> bool {
@@ -371,6 +387,7 @@ fn record_tags_players(record: &MdbaseRecordDocument) -> bool {
 }
 
 impl<'a> World<'a> {
+    #[allow(clippy::too_many_lines)] // One pass over the records.
     fn new(input: &'a WbCheckInput<'a>) -> Self {
         let mut notes = Vec::new();
         let mut record_types = BTreeMap::new();
@@ -396,6 +413,13 @@ impl<'a> World<'a> {
             }) else {
                 continue;
             };
+            // Membership (spec 2.1): a note tagged `rating/explicit` is
+            // outside the collection; with an audience tag as well, that is
+            // its only diagnostic.
+            if let Some(diagnostics) = explicit_membership(record) {
+                blocked.insert(record.path.as_str(), diagnostics);
+                continue;
+            }
             // The structural rules first, on the raw frontmatter (before
             // nulls are dropped), iteratively; nothing else walks a note
             // that is too deep or has a `__proto__` key (spec 2.2).
@@ -457,6 +481,7 @@ impl<'a> World<'a> {
             basenames,
             overlays: BTreeMap::new(),
             blocked,
+            incoming_functional: std::cell::OnceCell::new(),
         };
         let mut overlays: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         for (index, note) in world.notes.iter().enumerate() {
@@ -638,6 +663,8 @@ impl<'a> World<'a> {
         self.audience(note, &mut found);
         self.overlay(note, &mut found);
         self.chain_cycle(note, "merged_into", "id.mergeCycle", &mut found);
+        self.code_duplicate(note, &mut found);
+        self.played_reference(note, &mut found);
         if note.base_type() == "timeline" {
             self.chain_cycle(note, "derived_from", "time.derivedCycle", &mut found);
         }
@@ -772,6 +799,263 @@ impl<'a> World<'a> {
                     })
             })
             .collect()
+    }
+
+    /// Whether a universe with code `code` is marked `played: true`.
+    fn played(&self, code: Option<&str>) -> bool {
+        code.is_some_and(|code| {
+            self.notes.iter().any(|note| {
+                !note.is_sl()
+                    && note.base_type() == "universe"
+                    && note.string("code") == Some(code)
+                    && note.value.get("played") == Some(&Value::Bool(true))
+            })
+        })
+    }
+
+    /// `canon.playedReference` (spec 8.6): a `canon: table` note of a
+    /// universe that is not played references a note of one that is.
+    fn played_reference(&self, note: &Note<'_>, found: &mut Vec<WbDiagnostic>) {
+        if note.string("canon") != Some("table") || self.played(note.string("universe")) {
+            return;
+        }
+        let mut references = Vec::new();
+        collect_references(&note.value, "", &mut references);
+        for (at, reference) in references {
+            let Some(Target::Note(path)) = self.resolve(&reference) else {
+                continue;
+            };
+            let Some(target) = self.note_index.get(path).map(|&index| &self.notes[index]) else {
+                continue;
+            };
+            if self.played(target.string("universe")) {
+                let mut item = diagnostic(
+                    note,
+                    "canon.playedReference",
+                    &at,
+                    format!(
+                        "{reference} belongs to a played universe, this note to one that is not"
+                    ),
+                );
+                item.related_paths.push(path.to_string());
+                found.push(item);
+            }
+        }
+    }
+
+    /// `code.duplicate` (spec 2.3): codes unique within their owner.
+    fn code_duplicate(&self, note: &Note<'_>, found: &mut Vec<WbDiagnostic>) {
+        self.list_codes(note, found);
+        calendar_codes(note, found);
+        self.peer_codes(note, found);
+        self.placement_codes(note, found);
+    }
+
+    /// Continuities, branches and arcs, unique across the subject and its
+    /// SL forms.
+    fn list_codes(&self, note: &Note<'_>, found: &mut Vec<WbDiagnostic>) {
+        let base = note.base_type();
+        // Code lists, the subject first, then its SL forms: reported at the
+        // later item, on the note that holds it.
+        let list = match base {
+            "universe" => Some(("continuities", false)),
+            "timeline" => Some(("branches", true)),
+            "campaign" => Some(("arcs", true)),
+            _ => None,
+        };
+        if let Some((key, in_items)) = list {
+            let subject = if note.is_sl() {
+                self.subject(note)
+            } else {
+                Some(note)
+            };
+            let mut sequence: Vec<&Note<'_>> = Vec::new();
+            match subject {
+                Some(subject) => {
+                    sequence.push(subject);
+                    let mut sl_notes: Vec<&Note<'_>> = self
+                        .overlays
+                        .get(subject.path())
+                        .into_iter()
+                        .flatten()
+                        .map(|&index| &self.notes[index])
+                        .collect();
+                    sl_notes.sort_by_key(|sl| sl.path());
+                    sequence.extend(sl_notes);
+                }
+                None => sequence.push(note),
+            }
+            let mut seen: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+            for holder in sequence {
+                for (index, item) in holder
+                    .value
+                    .get(key)
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                {
+                    let code = if in_items {
+                        item.get("code")
+                    } else {
+                        Some(item)
+                    };
+                    let Some(code) = code.and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let earlier = seen.entry(code.to_string()).or_default();
+                    if !earlier.is_empty() && holder.path() == note.path() {
+                        let at = if in_items {
+                            format!("{key}[{index}].code")
+                        } else {
+                            format!("{key}[{index}]")
+                        };
+                        let mut diagnostic_item = diagnostic(
+                            note,
+                            "code.duplicate",
+                            &at,
+                            format!("`{code}` is already a code here"),
+                        );
+                        diagnostic_item.related_paths = earlier
+                            .iter()
+                            .filter(|path| **path != note.path())
+                            .map(|path| (*path).to_string())
+                            .collect();
+                        diagnostic_item.related_paths.dedup();
+                        found.push(diagnostic_item);
+                    }
+                    earlier.push(holder.path());
+                }
+            }
+        }
+    }
+
+    /// A universe, timeline or era code among its peers: every holder
+    /// reports.
+    fn peer_codes(&self, note: &Note<'_>, found: &mut Vec<WbDiagnostic>) {
+        let base = note.base_type();
+        if let (false, Some(code)) = (note.is_sl(), note.string("code")) {
+            let merged = |other: &Note<'_>| other.value.contains_key("merged_into");
+            let timeline_of = |other: &Note<'_>| match other
+                .string("timeline")
+                .and_then(|reference| self.resolve(reference))
+            {
+                Some(Target::Note(path)) => Some(path),
+                _ => None,
+            };
+            let peers: Vec<&str> = if merged(note) {
+                Vec::new()
+            } else {
+                self.notes
+                    .iter()
+                    .filter(|other| {
+                        !other.is_sl()
+                            && other.path() != note.path()
+                            && other.type_name == note.type_name
+                            && other.string("code") == Some(code)
+                            && !merged(other)
+                    })
+                    .filter(|other| match base {
+                        "universe" => true,
+                        "timeline" => {
+                            note.string("universe").is_some()
+                                && other.string("universe") == note.string("universe")
+                        }
+                        "era" => {
+                            timeline_of(note).is_some() && timeline_of(other) == timeline_of(note)
+                        }
+                        _ => false,
+                    })
+                    .map(Note::path)
+                    .collect()
+            };
+            if !peers.is_empty() {
+                let mut item = diagnostic(
+                    note,
+                    "code.duplicate",
+                    "code",
+                    format!("another {base} also has the code `{code}`"),
+                );
+                item.related_paths = peers.iter().map(|path| (*path).to_string()).collect();
+                found.push(item);
+            }
+        }
+    }
+
+    /// Placement codes in one frame, between different entities (an SL
+    /// form holds for its subject).
+    fn placement_codes(&self, note: &Note<'_>, found: &mut Vec<WbDiagnostic>) {
+        let holder_of = |other: &Note<'_>| -> String {
+            if other.is_sl() {
+                self.subject(other).map_or_else(
+                    || other.path().to_string(),
+                    |subject| subject.path().to_string(),
+                )
+            } else {
+                other.path().to_string()
+            }
+        };
+        let live = |item: &Value| {
+            item.as_object().is_some_and(|item| {
+                relation_rules::is_truth(item)
+                    && !item.contains_key("retracts")
+                    && !item.contains_key("annotates")
+            })
+        };
+        let frame_of = |item: &Value| match item
+            .get("frame")
+            .and_then(Value::as_str)
+            .and_then(|reference| self.resolve(reference))
+        {
+            Some(Target::Note(path)) => Some(path),
+            _ => None,
+        };
+        let me = holder_of(note);
+        for (index, item) in note
+            .value
+            .get("placements")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let (true, Some(code), Some(frame)) = (
+                live(item),
+                item.get("code").and_then(Value::as_str),
+                frame_of(item),
+            ) else {
+                continue;
+            };
+            let others: Vec<String> = self
+                .notes
+                .iter()
+                .filter(|other| other.path() != note.path() && holder_of(other) != me)
+                .filter(|other| {
+                    other
+                        .value
+                        .get("placements")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .any(|theirs| {
+                            live(theirs)
+                                && theirs.get("code").and_then(Value::as_str) == Some(code)
+                                && frame_of(theirs) == Some(frame)
+                        })
+                })
+                .map(|other| other.path().to_string())
+                .collect();
+            if !others.is_empty() {
+                let mut found_item = diagnostic(
+                    note,
+                    "code.duplicate",
+                    &format!("placements[{index}].code"),
+                    format!("another entity also has the placement code `{code}` in this frame"),
+                );
+                found_item.related_paths = others;
+                found.push(found_item);
+            }
+        }
     }
 
     /// A chain of `key` references, followed one reference at a time
@@ -1309,6 +1593,75 @@ fn normalise_relative(path: &Path) -> std::path::PathBuf {
     out
 }
 
+/// Months and intercalary periods of one calendar (or a timeline's inline
+/// notation) share one namespace.
+fn calendar_codes(note: &Note<'_>, found: &mut Vec<WbDiagnostic>) {
+    let calendar = match note.type_name.as_str() {
+        "calendar" => Some(("", &note.value)),
+        "timeline" => note
+            .value
+            .get("notation")
+            .and_then(Value::as_object)
+            .map(|notation| ("notation.", notation)),
+        _ => None,
+    };
+    if let Some((prefix, calendar)) = calendar {
+        let mut seen = BTreeSet::new();
+        for list in ["months", "intercalary"] {
+            for (index, period) in calendar
+                .get(list)
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .enumerate()
+            {
+                let Some(code) = period.get("code").and_then(Value::as_str) else {
+                    continue;
+                };
+                if !seen.insert(code) {
+                    found.push(diagnostic(
+                        note,
+                        "code.duplicate",
+                        &format!("{prefix}{list}[{index}].code"),
+                        format!("`{code}` is already a period of this calendar"),
+                    ));
+                }
+            }
+        }
+    }
+}
+
+/// `Some` when `record` is tagged `rating/explicit` and so outside the
+/// collection (spec 2.1, read from `tags` only): `audience.explicitTagged`
+/// when it also carries an `audience/*` tag, else nothing.
+fn explicit_membership(record: &MdbaseRecordDocument) -> Option<Vec<WbDiagnostic>> {
+    let tags: Vec<&str> = record
+        .frontmatter
+        .get("tags")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|tag| tag.trim_start_matches('#'))
+        .collect();
+    if !tags.contains(&"rating/explicit") {
+        return None;
+    }
+    if !tags.iter().any(|tag| tag.starts_with("audience/")) {
+        return Some(Vec::new());
+    }
+    Some(vec![WbDiagnostic {
+        code: "audience.explicitTagged".to_string(),
+        severity: WbSeverity::Error,
+        path: record.path.clone(),
+        at: "tags".to_string(),
+        label: None,
+        message: "`rating/explicit` with an audience tag; the note stays outside the collection"
+            .to_string(),
+        related_paths: Vec::new(),
+    }])
+}
+
 /// The only diagnostics of a record computations skip: `shape.tooDeep`, or
 /// one `shape.protoKey` per key.
 fn blocked_diagnostics(
@@ -1395,6 +1748,7 @@ fn diagnostic(note: &Note<'_>, code: &str, at: &str, message: String) -> WbDiagn
         | "link_ambiguous_basename"
         | "calendar.daysPerYear"
         | "calendar.epochs"
+        | "canon.playedReference"
         | "time.timelineDisagrees"
         | "time.eraOutsideSpan"
         | "time.floruitOutsideSpan"

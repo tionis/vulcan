@@ -24,7 +24,7 @@ fn items<'v>(value: &'v Map<String, Value>, key: &str) -> Vec<(usize, &'v Map<St
         .collect()
 }
 
-fn is_truth(item: &Map<String, Value>) -> bool {
+pub(super) fn is_truth(item: &Map<String, Value>) -> bool {
     item.get("stance")
         .and_then(Value::as_str)
         .unwrap_or("truth")
@@ -35,11 +35,77 @@ fn is_truth(item: &Map<String, Value>) -> bool {
 /// One stored side of a relation.
 struct Side<'n> {
     note: &'n Note<'n>,
-    from: String,
-    kind: String,
+    holder: String,
     target: String,
+    /// The tie in forward form: subject, forward kind, object.
+    tie: (String, String, String),
     at: String,
-    validity: (Option<&'n Value>, Option<&'n Value>),
+    validity: [Option<&'n Value>; 5],
+}
+
+/// A kind's forward name, whether it is the inverse name, whether it is
+/// symmetric and functional.
+pub(super) struct KindInfo {
+    pub(super) forward: String,
+    pub(super) inverse: bool,
+    pub(super) symmetric: bool,
+    pub(super) functional: bool,
+}
+
+/// Every known kind name: the declared ones, and a name declared only as
+/// another's `inverse` (spec 4.7).
+pub(super) fn kind_table(
+    declared: &BTreeMap<String, super::RelationKind>,
+) -> BTreeMap<String, KindInfo> {
+    let mut table = BTreeMap::new();
+    for (name, kind) in declared {
+        table.insert(
+            name.clone(),
+            KindInfo {
+                forward: name.clone(),
+                inverse: false,
+                symmetric: kind.symmetric,
+                functional: kind.functional,
+            },
+        );
+    }
+    for (name, kind) in declared {
+        if let Some(inverse) = &kind.inverse {
+            table.entry(inverse.clone()).or_insert(KindInfo {
+                forward: name.clone(),
+                inverse: true,
+                symmetric: kind.symmetric,
+                functional: kind.functional,
+            });
+        }
+    }
+    table
+}
+
+/// A tie stored by `holder` as `kind` to `target`, in forward form.
+fn forward_tie(
+    kinds: &BTreeMap<String, KindInfo>,
+    holder: &str,
+    kind: &str,
+    target: &str,
+) -> Option<(String, String, String)> {
+    let info = kinds.get(kind)?;
+    let (subject, object) = if info.symmetric {
+        if holder < target {
+            (holder, target)
+        } else {
+            (target, holder)
+        }
+    } else if info.inverse {
+        (target, holder)
+    } else {
+        (holder, target)
+    };
+    Some((
+        subject.to_string(),
+        info.forward.clone(),
+        object.to_string(),
+    ))
 }
 
 /// Keys an SL note never merges as plain scalars (spec 8.3).
@@ -63,14 +129,15 @@ impl World<'_> {
         self.overlay_conflicts(out);
     }
 
-    /// The two sides of a relation disagree (spec 4.7): an asymmetric kind
-    /// stated both ways, or both sides with different validity. Claims and
-    /// variants never disagree.
+    /// The two sides of a relation disagree (spec 4.7): both notes store
+    /// the same tie (in its forward form, whichever name each side uses),
+    /// and none of the other side's items has this item's validity. Claims
+    /// and variants never disagree.
     fn inverse_disagrees(&self, out: &mut Vec<WbDiagnostic>) {
-        let kinds = &self.input.pack.relation_kinds;
+        let kinds = kind_table(&self.input.pack.relation_kinds);
         let mut sides: Vec<Side<'_>> = Vec::new();
         for note in self.notes.iter().filter(|note| !note.is_sl()) {
-            let from = link_name(note.path()).to_string();
+            let holder = link_name(note.path()).to_string();
             for (index, item) in items(&note.value, "relations") {
                 let (Some(kind), Some(target)) = (
                     item.get("kind").and_then(Value::as_str),
@@ -78,43 +145,55 @@ impl World<'_> {
                 ) else {
                     continue;
                 };
-                if !is_truth(item) || !kinds.contains_key(kind) {
+                if !is_truth(item) || target == holder {
                     continue;
                 }
+                let Some(tie) = forward_tie(&kinds, &holder, kind, &target) else {
+                    continue;
+                };
                 sides.push(Side {
                     note,
-                    from: from.clone(),
-                    kind: kind.to_string(),
+                    holder: holder.clone(),
                     target,
+                    tie,
                     at: format!("relations[{index}]"),
-                    validity: (item.get("from"), item.get("to")),
+                    validity: ["from", "to", "era", "branch", "recur"].map(|key| item.get(key)),
                 });
             }
         }
         for a in &sides {
-            for b in &sides {
-                if a.from != b.target || a.target != b.from || a.from == a.target {
-                    continue;
-                }
-                let kind = &kinds[&a.kind];
-                let agrees_in_kind = if kind.symmetric {
-                    b.kind == a.kind
-                } else {
-                    kind.inverse.as_deref() == Some(b.kind.as_str())
-                };
-                let message = if !kind.symmetric && b.kind == a.kind {
-                    format!("`{}` states `{}` back to this note", b.from, a.kind)
-                } else if agrees_in_kind && a.validity != b.validity {
-                    format!("`{}` states this tie with another validity", b.from)
-                } else {
-                    continue;
-                };
-                out.push(diagnostic(
+            let theirs: Vec<&Side<'_>> = sides
+                .iter()
+                .filter(|b| b.holder == a.target && b.target == a.holder && b.tie == a.tie)
+                .collect();
+            // The other side stating the reverse tie of an asymmetric kind
+            // (both notes `child_of` each other) contradicts this one.
+            let reversed = (a.tie.2.clone(), a.tie.1.clone(), a.tie.0.clone());
+            if let Some(b) = sides.iter().find(|b| {
+                b.holder == a.target && b.target == a.holder && b.tie == reversed && b.tie != a.tie
+            }) {
+                let mut item = diagnostic(
                     a.note,
                     "relation.inverseDisagrees",
                     &a.at,
-                    message,
-                ));
+                    format!(
+                        "`{}` states the reverse `{}` tie back to this note",
+                        a.target, a.tie.1
+                    ),
+                );
+                item.related_paths.push(b.note.path().to_string());
+                out.push(item);
+                continue;
+            }
+            if !theirs.is_empty() && !theirs.iter().any(|b| b.validity == a.validity) {
+                let mut item = diagnostic(
+                    a.note,
+                    "relation.inverseDisagrees",
+                    &a.at,
+                    format!("`{}` states this tie with another validity", a.target),
+                );
+                item.related_paths.push(theirs[0].note.path().to_string());
+                out.push(item);
             }
         }
     }
