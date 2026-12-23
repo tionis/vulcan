@@ -67,12 +67,24 @@ let source: EventSource | null = null;
 /** Live stream failures in a row, for the reconnect backoff. */
 let liveFailures = 0;
 
+/**
+ * Updates the shown site's fields from `next`, the same site read again,
+ * in place. Replacing `vault.site` would rerun every effect that reads
+ * `vault.site.name` even though the name stayed: a note view would load
+ * its note again from blank, and lose the callouts a reader had opened
+ * (or a fragment link had opened) since. A field that keeps its value
+ * notifies nobody.
+ */
+function refreshSite(next: SiteInfo): void {
+  Object.assign(vault.site, next);
+}
+
 /** Opens `id` through `site`: loads the site's notes and follows its live stream. */
 export function openVault(id: string, site: SiteInfo): void {
   if (vault.id === id && vault.site.name === site.name) {
     // Same scope: once the site's notes are loaded, their home (found
     // among the pages) wins over what `me` says.
-    vault.site = { ...site, home: vault.notes === null ? site.home : vault.site.home };
+    refreshSite({ ...site, home: vault.notes === null ? site.home : vault.site.home });
     return;
   }
   source?.close();
@@ -103,7 +115,7 @@ async function loadNotes(id: string, site: string): Promise<void> {
     if (showing(id, site)) {
       vault.notes = loaded.notes;
       // The server's home is computed over the pages themselves.
-      vault.site = { ...vault.site, ...loaded.site };
+      refreshSite(loaded.site);
       vault.error = null;
     }
   } catch (error) {
