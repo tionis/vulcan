@@ -509,6 +509,18 @@ impl<'w, 'a> Closure<'w, 'a> {
             }
         }
         found.extend(self.codes(&note.value));
+        // A timeline's SL forms the view keeps: they declare its GM-only
+        // branches (C69).
+        if note.base_type() == "timeline" && !note.is_sl() {
+            found.extend(
+                self.world
+                    .overlays
+                    .get(note.path())
+                    .into_iter()
+                    .flatten()
+                    .map(|&index| link_name(self.world.notes[index].path()).to_string()),
+            );
+        }
         found
     }
 

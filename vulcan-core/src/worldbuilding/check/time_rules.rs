@@ -171,16 +171,35 @@ impl TimeModel {
     /// GM-only branches and continuities from SL forms of timelines and universes.
     fn add_sl_declarations(&mut self, world: &World<'_>) {
         // SL forms of timelines and universes declare GM-only branches and
-        // continuities.
-        for note in &world.notes {
-            if !note.is_sl() {
-                continue;
-            }
+        // continuities. The computations use a timeline's own branches,
+        // then those of its SL forms the view keeps, in name order (C69).
+        let mut sl_notes: Vec<&Note<'_>> = world.notes.iter().filter(|note| note.is_sl()).collect();
+        sl_notes.sort_by_key(|note| note.path());
+        for note in sl_notes {
             let Some(subject) = world.subject(note) else {
                 continue;
             };
             match note.base_type() {
                 "timeline" => {
+                    let subject_name = link_name(subject.path()).to_string();
+                    if let Some(timeline) = self.timelines.get_mut(&subject_name) {
+                        let branches: Vec<crate::worldbuilding::time::Branch> = note
+                            .value
+                            .get("branches")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|branch| serde_json::from_value(branch.clone()).ok())
+                            .collect();
+                        for branch in branches {
+                            let known = timeline.branches.iter().any(
+                                |own: &crate::worldbuilding::time::Branch| own.code == branch.code,
+                            );
+                            if !known {
+                                timeline.branches.push(branch);
+                            }
+                        }
+                    }
                     let codes = note
                         .value
                         .get("branches")

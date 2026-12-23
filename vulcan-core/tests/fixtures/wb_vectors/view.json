@@ -69,6 +69,71 @@
       "rate": 1,
       "offset": -50
     },
+    "Weltzeit (SL)": {
+      "$note": "Weltzeit (SL)",
+      "type": "timeline-sl",
+      "canon": "personal",
+      "tags": [
+        "audience/gm"
+      ],
+      "about": "[[Weltzeit]]",
+      "branches": [
+        {
+          "code": "geheim",
+          "label": "Geheimer Zweig",
+          "split": {
+            "kind": "exact",
+            "t": 990
+          }
+        }
+      ]
+    },
+    "Zwilling": {
+      "$note": "Zwilling",
+      "type": "npc",
+      "canon": "table",
+      "tags": [
+        "audience/players"
+      ],
+      "universe": "w",
+      "status": "alive",
+      "span": {
+        "from": {
+          "kind": "exact",
+          "t": 900
+        }
+      },
+      "placements": [
+        {
+          "within": "[[Hafenstadt]]",
+          "from": {
+            "kind": "exact",
+            "t": 900
+          },
+          "key": "z0"
+        }
+      ]
+    },
+    "Zwilling (SL)": {
+      "$note": "Zwilling (SL)",
+      "type": "npc-sl",
+      "canon": "personal",
+      "tags": [
+        "audience/gm"
+      ],
+      "about": "[[Zwilling]]",
+      "placements": [
+        {
+          "within": "[[Versteck]]",
+          "from": {
+            "kind": "exact",
+            "t": 995
+          },
+          "branch": "geheim",
+          "key": "z1"
+        }
+      ]
+    },
     "Leerzeit": {
       "$note": "Leerzeit",
       "type": "timeline",
@@ -1544,6 +1609,7 @@
         "Versteck",
         "Welt",
         "Weltzeit",
+        "Weltzeit (SL)",
         "Ära der Fähren"
       ],
       "answer": {
@@ -1677,6 +1743,7 @@
         "Versteck",
         "Welt",
         "Weltzeit",
+        "Weltzeit (SL)",
         "Ära der Fähren"
       ],
       "answer": {
@@ -1903,6 +1970,7 @@
         "Versteck",
         "Welt",
         "Weltzeit",
+        "Weltzeit (SL)",
         "Ära der Fähren"
       ],
       "answer": {
@@ -2024,6 +2092,7 @@
         "Sternzeit",
         "Welt",
         "Weltzeit",
+        "Weltzeit (SL)",
         "Ära der Fähren"
       ],
       "answer": {
@@ -2174,6 +2243,114 @@
       "answer": {
         "visible": false,
         "reason": "audience"
+      }
+    },
+    {
+      "name": "Zwilling: position at {kind:exact,t:1000} for gm",
+      "op": "position",
+      "subject": "Zwilling",
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "expect": {
+        "main": {
+          "status": "possibly",
+          "readings": [
+            {
+              "value": {
+                "frame": "Karte",
+                "x": 120,
+                "y": 210,
+                "within": [
+                  "Versteck",
+                  "Hafenstadt"
+                ]
+              },
+              "reason": "validity"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Zwilling: position at {kind:exact,t:1000} for players",
+      "op": "position",
+      "subject": "Zwilling",
+      "view": {
+        "audience": "players"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "expect": {
+        "main": {
+          "status": "possibly",
+          "readings": [
+            {
+              "value": {
+                "frame": "Karte",
+                "x": 120,
+                "y": 210,
+                "within": [
+                  "Hafenstadt"
+                ]
+              },
+              "reason": "validity"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "closure of Zwilling for position at {kind:exact,t:1000}, gm",
+      "op": "closure",
+      "of": "position",
+      "subject": "Zwilling",
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "expect": [
+        "Geheimzeit",
+        "Hafenstadt",
+        "Kalender",
+        "Karte",
+        "Kontinent",
+        "Sternzeit",
+        "Versteck",
+        "Welt",
+        "Weltzeit",
+        "Weltzeit (SL)",
+        "Zwilling",
+        "Zwilling (SL)",
+        "Ära der Fähren"
+      ],
+      "answer": {
+        "main": {
+          "status": "possibly",
+          "readings": [
+            {
+              "value": {
+                "frame": "Karte",
+                "x": 120,
+                "y": 210,
+                "within": [
+                  "Versteck",
+                  "Hafenstadt"
+                ]
+              },
+              "reason": "validity"
+            }
+          ]
+        }
       }
     }
   ]

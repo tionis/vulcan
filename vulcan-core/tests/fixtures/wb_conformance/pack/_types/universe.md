@@ -95,7 +95,7 @@ collection:
       target_type: timeline
       validate_exists: true
 x-worldbuilding:
-  pack: 1.1.0
+  pack: 1.1.1
   required:
     - canon
     - code

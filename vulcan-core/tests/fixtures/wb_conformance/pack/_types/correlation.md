@@ -101,7 +101,7 @@ collection:
       target_type: any
       validate_exists: true
 x-worldbuilding:
-  pack: 1.1.0
+  pack: 1.1.1
   required:
     - canon
     - universe

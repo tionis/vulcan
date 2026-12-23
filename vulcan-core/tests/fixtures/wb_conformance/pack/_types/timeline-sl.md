@@ -113,7 +113,7 @@ collection:
       target_type: timeline
       validate_exists: true
 x-worldbuilding:
-  pack: 1.1.0
+  pack: 1.1.1
   required:
     - canon
     - about
@@ -149,6 +149,7 @@ x-worldbuilding:
       stage: ignore
       schema: ignore
       about: ignore
+      branches: union
   infrastructure: true
   sl_of: timeline
 ---
