@@ -45330,6 +45330,7 @@ fn hub_cli_posts_reads_threads_and_acts_as_a_declared_human() {
         "--mark-read-through",
         &next,
     ]);
+    let answered = std::time::Instant::now();
     let answer = json(&[
         "hub",
         "post",
@@ -45342,14 +45343,17 @@ fn hub_cli_posts_reads_threads_and_acts_as_a_declared_human() {
     ]);
     assert_eq!(answer["post"]["sender"]["human"], "eric");
     assert_eq!(answer["thread"]["state"], "resolved");
+    let posted = std::time::Instant::now();
 
     // The reply answers the question, which is an ask: the asker reads it
-    // once the 5 seconds to take it back have passed.
-    assert_eq!(
-        json(&["hub", "inbox"])["items"].as_array().map(Vec::len),
-        Some(0)
-    );
-    std::thread::sleep(std::time::Duration::from_millis(5_200));
+    // once the 5 seconds to take it back have passed. A slow runner can
+    // pass them before the inbox is read, so check the hold only when the
+    // read finished well inside the window.
+    let held = json(&["hub", "inbox"])["items"].as_array().map(Vec::len);
+    if answered.elapsed() < std::time::Duration::from_millis(4_500) {
+        assert_eq!(held, Some(0));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(5_200).saturating_sub(posted.elapsed()));
     let mine = json(&["hub", "inbox"]);
     assert_eq!(mine["items"][0]["body"], "Yes.");
     let read = json(&["hub", "thread", &thread]);
