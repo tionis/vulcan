@@ -3222,8 +3222,11 @@ webhook_debounce_seconds = 1
         for _ in 0..200 {
             let (_, route) = get(&served, &device, "/notes/integrations/routes/wiki").await;
             last_run = route["runtime"]["last_run"].clone();
+            // The trigger can stop before the history records the
+            // outcome, which reads "running" until then.
             if !served.state.route_triggers.is_running("notes", "wiki")
                 && last_run["outcome"].is_string()
+                && last_run["outcome"] != "running"
             {
                 break;
             }
