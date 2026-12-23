@@ -955,6 +955,24 @@ fn test_host_print_argv(text: &str) -> Vec<String> {
     }
 }
 
+/// `duration` stretched by `VULCAN_TEST_TIME_SCALE` (a number of at least
+/// 1, default 1). Every deadline and read timeout a test waits on goes
+/// through this, so a slow runner (CI sets 3 on Windows) gets more patience
+/// without slowing a test that succeeds: waits poll and return as soon as
+/// their condition holds. Sleeps that measure the product's own windows (a
+/// 5 s retract window, a debounce) must not be scaled.
+fn patient(duration: std::time::Duration) -> std::time::Duration {
+    static SCALE: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    let scale = *SCALE.get_or_init(|| {
+        std::env::var("VULCAN_TEST_TIME_SCALE")
+            .ok()
+            .and_then(|value| value.trim().parse::<f64>().ok())
+            .filter(|scale| scale.is_finite() && *scale >= 1.0)
+            .unwrap_or(1.0)
+    });
+    duration.mul_f64(scale)
+}
+
 struct McpSession {
     child: Child,
     stdin: ChildStdin,
@@ -1024,7 +1042,7 @@ impl McpSession {
     /// in `methods` was among the notifications or ten seconds pass. The
     /// change watcher announces list changes on its own schedule.
     fn wait_for_notifications(&mut self, methods: &[&str]) -> Vec<Value> {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + patient(std::time::Duration::from_secs(10));
         let mut seen = Vec::new();
         let mut id = 9_000;
         while std::time::Instant::now() < deadline {
@@ -1226,7 +1244,7 @@ impl McpHttpSession {
         let mut stream =
             TcpStream::connect(&self.bind_addr).expect("listen connection should open");
         stream
-            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .set_read_timeout(Some(patient(std::time::Duration::from_secs(10))))
             .expect("read timeout should be configurable");
         let mut request = format!(
             "POST {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nMCP-Protocol-Version: 2026-07-28\r\nMcp-Method: subscriptions/listen\r\nContent-Length: {}\r\n",
@@ -1266,7 +1284,7 @@ impl McpHttpSession {
 
         let mut stream = TcpStream::connect(&self.bind_addr).expect("SSE connection should open");
         stream
-            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .set_read_timeout(Some(patient(std::time::Duration::from_secs(5))))
             .expect("read timeout should be configurable");
         let mut request = format!(
             "GET {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
@@ -1302,7 +1320,7 @@ impl McpHttpSession {
     ) -> HttpResponse {
         let mut stream = TcpStream::connect(&self.bind_addr).expect("HTTP connection should open");
         stream
-            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .set_read_timeout(Some(patient(std::time::Duration::from_secs(5))))
             .expect("read timeout should be configurable");
         let mut request = format!(
             "{method} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
@@ -1334,7 +1352,7 @@ impl McpHttpSession {
     fn post_oversized_unauthenticated(&self) -> HttpResponse {
         let mut stream = TcpStream::connect(&self.bind_addr).expect("HTTP connection should open");
         stream
-            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .set_read_timeout(Some(patient(std::time::Duration::from_secs(5))))
             .expect("read timeout should be configurable");
         let request = format!(
             "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -1447,7 +1465,8 @@ fn dechunk_http_body(mut body: &[u8]) -> Vec<u8> {
 }
 
 fn wait_for_http_server_ready(child: &mut Child, bind_addr: &str) {
-    for _ in 0..100 {
+    let deadline = std::time::Instant::now() + patient(std::time::Duration::from_secs(10));
+    while std::time::Instant::now() < deadline {
         if TcpStream::connect(bind_addr).is_ok_and(|stream| !is_self_connected(&stream)) {
             return;
         }
@@ -8802,7 +8821,7 @@ fn routed_queries_print_what_direct_queries_print() {
     let daemon = |arguments: &[&str]| run_daemon_test_command(&config_home, &state_home, arguments);
     let _daemon = DetachedDaemonGuard::new(&config_home, &state_home);
     successful_process_json(&daemon(&["start", "--detach"]));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let deadline = std::time::Instant::now() + patient(std::time::Duration::from_secs(60));
     loop {
         let status = successful_process_json(&daemon(&["status"]));
         if status["wiki_statuses"][0]["cache"]["state"] == "fresh" {
@@ -10982,7 +11001,8 @@ fn daemon_conflict_worker_runs_and_exposes_latest_status() {
     let _daemon = DetachedDaemonGuard::new(&config_home, &state_home);
     successful_process_json(&daemon(&["start", "--detach"]));
     let worker_status = state_home.join("vulcan/daemon/conflict-worker.json");
-    for _ in 0..40 {
+    let deadline = std::time::Instant::now() + patient(std::time::Duration::from_secs(10));
+    while std::time::Instant::now() < deadline {
         if worker_status.is_file() {
             break;
         }
@@ -33414,7 +33434,7 @@ impl MockEmbeddingServer {
                         .set_nonblocking(false)
                         .expect("stream should support blocking mode");
                     stream
-                        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                        .set_read_timeout(Some(patient(std::time::Duration::from_secs(5))))
                         .expect("read timeout should be configurable");
                     let request = read_request(&mut stream);
                     let inputs = request
@@ -34633,7 +34653,7 @@ fn serve_follows_the_index_owner_and_announces_its_changes() {
     // The owner (this test) indexes a new record; the follower never scans.
     fs::write(vault_root.join("b.md"), "---\ntitle: B\n---\n").expect("record");
     vulcan_core::scan_vault(&paths, vulcan_core::ScanMode::Incremental).expect("owner scan");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + patient(std::time::Duration::from_secs(30));
     loop {
         let value = changes();
         let announced = value["result"]["notifications"]
@@ -34706,7 +34726,7 @@ fn mcp_http_transport_watcher_follows_and_takes_over_the_index_owner() {
     );
 
     drop(owner);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + patient(std::time::Duration::from_secs(30));
     while indexed() == 0 {
         assert!(
             std::time::Instant::now() < deadline,
@@ -34727,7 +34747,7 @@ fn mcp_http_transport_watcher_indexes_new_notes_while_serving() {
     fs::write(vault_root.join("Watched.md"), "# Watched\n").expect("note should be written");
     let connection = Connection::open(vault_root.join(".vulcan/cache.db")).expect("cache open");
     // Loaded CI runners have taken over 20 s to start and index.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let deadline = std::time::Instant::now() + patient(std::time::Duration::from_secs(60));
     loop {
         let indexed: i64 = connection
             .query_row(
@@ -37469,7 +37489,7 @@ fn mcp_long_calls_become_tasks_for_clients_that_declare_them() {
         let task_id = result["taskId"].as_str().expect("task id").to_string();
         assert!(result["pollIntervalMs"].is_u64());
 
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let deadline = std::time::Instant::now() + patient(std::time::Duration::from_secs(60));
         let finished = loop {
             let polled = call(
                 3,
@@ -42162,14 +42182,23 @@ fn run_vulcan_with_deadline(config_home: &str, arguments: &[&str]) -> ProcessOut
     };
     let stdout = drain(Box::new(child.stdout.take().unwrap()));
     let stderr = drain(Box::new(child.stderr.take().unwrap()));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let deadline_length = patient(std::time::Duration::from_secs(60));
+    let deadline = std::time::Instant::now() + deadline_length;
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
             break status;
         }
         if std::time::Instant::now() > deadline {
             let _ = child.kill();
-            panic!("`vulcan {}` did not finish", arguments.join(" "));
+            let _ = child.wait();
+            // What the command printed before it was killed says where it
+            // stalled: a slow runner, or a real hang.
+            panic!(
+                "`vulcan {}` did not finish within {deadline_length:?}\nstdout: {}\nstderr: {}",
+                arguments.join(" "),
+                String::from_utf8_lossy(&stdout.join().unwrap()),
+                String::from_utf8_lossy(&stderr.join().unwrap()),
+            );
         }
         thread::sleep(std::time::Duration::from_millis(50));
     };
@@ -43314,7 +43343,7 @@ fn a_detached_test_daemon_stops_when_its_guard_drops() {
     assert!(runtime.exists(), "the daemon is running");
     // The test "forgets" to stop it, as a failed assertion would.
     drop(guard);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + patient(std::time::Duration::from_secs(30));
     while runtime.exists() {
         assert!(
             std::time::Instant::now() < deadline,
@@ -44798,7 +44827,7 @@ authority = "review"
     assert!(run.to_string().contains("live session"), "{run}");
 
     server.edit("plan", "one\ntwo\n");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + patient(std::time::Duration::from_secs(10));
     while !fs::read_to_string(vault_root.join("Plan.md"))
         .unwrap()
         .ends_with("one\ntwo\n")
@@ -44884,7 +44913,7 @@ fn hedgedoc_share_daemon_hands_the_session_to_the_daemon() {
     assert_eq!(sessions[0]["holder"], "daemon", "{sessions}");
 
     server.edit("plan", "one\ntwo\n");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + patient(std::time::Duration::from_secs(10));
     while !fs::read_to_string(vault_root.join("Plan.md"))
         .unwrap()
         .ends_with("one\ntwo\n")
@@ -44906,7 +44935,7 @@ fn hedgedoc_share_daemon_hands_the_session_to_the_daemon() {
         "---\nhedgedoc: goals\n---\ngoals\nmore\n",
     )
     .unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + patient(std::time::Duration::from_secs(10));
     while server.text("goals").as_deref() != Some("goals\nmore\n") {
         assert!(
             std::time::Instant::now() < deadline,
@@ -45803,7 +45832,7 @@ fn mcp_http_hub_events_stream_inbox_items_with_resumable_ids() {
     let open = |query: &str, bearer: &str| {
         let mut stream = TcpStream::connect(&session.bind_addr).unwrap();
         stream
-            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .set_read_timeout(Some(patient(std::time::Duration::from_secs(10))))
             .unwrap();
         write!(
             stream,
@@ -45885,7 +45914,7 @@ fn mcp_http_hub_api_redirects_the_page_and_serves_bearer_callers() {
     let call = |method: &str, path: &str, bearer: Option<&str>, body: Option<&str>| {
         let mut stream = TcpStream::connect(&session.bind_addr).unwrap();
         stream
-            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .set_read_timeout(Some(patient(std::time::Duration::from_secs(10))))
             .unwrap();
         let auth = bearer.map_or_else(String::new, |bearer| {
             format!("Authorization: Bearer {bearer}\r\n")
@@ -46055,7 +46084,7 @@ fn hub_channel_pushes_posts_to_claude_code_and_posts_replies() {
     });
     let next = |what: &str| {
         received
-            .recv_timeout(std::time::Duration::from_secs(30))
+            .recv_timeout(patient(std::time::Duration::from_secs(30)))
             .unwrap_or_else(|_| panic!("no {what} from the channel"))
     };
     writeln!(
@@ -46238,7 +46267,7 @@ fn hub_channel_follows_a_remote_hub_with_a_bearer_token() {
     });
     let next = |what: &str| {
         received
-            .recv_timeout(std::time::Duration::from_secs(30))
+            .recv_timeout(patient(std::time::Duration::from_secs(30)))
             .unwrap_or_else(|_| panic!("no {what} from the channel"))
     };
     writeln!(

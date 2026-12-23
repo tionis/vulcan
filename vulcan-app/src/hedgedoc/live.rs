@@ -776,8 +776,20 @@ mod tests {
             .unwrap()
     }
 
+    /// `duration` stretched by `VULCAN_TEST_TIME_SCALE` (at least 1,
+    /// default 1), which CI raises on slow runners; see `patient` in
+    /// `vulcan-cli/tests/cli_smoke.rs`.
+    fn patient(duration: Duration) -> Duration {
+        let scale = std::env::var("VULCAN_TEST_TIME_SCALE")
+            .ok()
+            .and_then(|value| value.trim().parse::<f64>().ok())
+            .filter(|scale| scale.is_finite() && *scale >= 1.0)
+            .unwrap_or(1.0);
+        duration.mul_f64(scale)
+    }
+
     fn wait_for(what: &str, condition: impl Fn() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + patient(Duration::from_secs(10));
         while !condition() {
             assert!(Instant::now() < deadline, "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(20));
@@ -1047,7 +1059,7 @@ mod tests {
             assert!(crate::integrations::sessions::request_stop(
                 &fixture.paths,
                 "Plan.md",
-                Duration::from_secs(10)
+                patient(Duration::from_secs(10))
             )
             .unwrap());
             assert_eq!(session.join().unwrap().unwrap().ended, "stopped");
