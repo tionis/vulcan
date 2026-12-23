@@ -620,15 +620,35 @@ impl SpaceContext<'_> {
             .0
             .iter()
             .map(|(track, answer)| {
-                let answer = Answer::from(answer);
-                let answer = if answer.is_placed() {
-                    answer.map(|place| self.convert_place(place, frame, t, &seen))
-                } else {
-                    answer
-                };
-                (track.clone(), answer)
+                (
+                    track.clone(),
+                    self.convert_answer(Answer::from(answer), frame, t, &seen),
+                )
             })
             .collect()
+    }
+
+    /// A position answer with every place converted into `frame`; a
+    /// `by_branch` answer branch by branch (C73).
+    fn convert_answer(
+        &self,
+        answer: Answer,
+        frame: &str,
+        t: &TimeValue,
+        seen: &BTreeSet<String>,
+    ) -> Answer {
+        match answer {
+            Answer::ByBranch(answers) => Answer::ByBranch(
+                answers
+                    .into_iter()
+                    .map(|(code, answer)| (code, self.convert_answer(answer, frame, t, seen)))
+                    .collect(),
+            ),
+            answer if answer.is_placed() => {
+                answer.map(|place| self.convert_place(place, frame, t, seen))
+            }
+            answer => answer,
+        }
     }
 
     /// `shapeAt(entity, frame, t, branch?)` (A.6.4, C72): the entity's
@@ -875,6 +895,13 @@ impl SpaceContext<'_> {
         value.insert("points".to_string(), Value::Array(points));
         if let Some(label) = &item.label {
             value.insert("label".to_string(), json!(label));
+        }
+        // The item's key and source, so a host can find it (C73).
+        if let Some(key) = &item.key {
+            value.insert("key".to_string(), key.clone());
+        }
+        if let Some(source) = &item.source {
+            value.insert("source".to_string(), json!(source));
         }
         Answer::Value {
             value: Value::Object(value),

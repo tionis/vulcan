@@ -2028,7 +2028,8 @@
                 "y": 300
               }
             ],
-            "label": "alte Grenze"
+            "label": "alte Grenze",
+            "key": "g1"
           },
           "approximate": false
         },
@@ -2046,7 +2047,8 @@
                 "x": 101,
                 "y": 200.5
               }
-            ]
+            ],
+            "key": "g3"
           },
           "approximate": false
         }
@@ -2085,7 +2087,8 @@
                 "x": 100,
                 "y": 300
               }
-            ]
+            ],
+            "key": "g2"
           },
           "approximate": false
         },
@@ -2103,7 +2106,8 @@
                 "x": 101,
                 "y": 200.5
               }
-            ]
+            ],
+            "key": "g3"
           },
           "approximate": false
         }
@@ -2134,7 +2138,8 @@
                 "x": 1000,
                 "y": 500
               }
-            ]
+            ],
+            "key": "g3"
           },
           "approximate": false
         }
@@ -2170,7 +2175,8 @@
                 "lon": -4
               }
             ],
-            "label": "alte Grenze"
+            "label": "alte Grenze",
+            "key": "g1"
           },
           "approximate": false
         },
@@ -2188,7 +2194,8 @@
                 "lat": 54.9875,
                 "lon": -7.98
               }
-            ]
+            ],
+            "key": "g3"
           },
           "approximate": false
         }

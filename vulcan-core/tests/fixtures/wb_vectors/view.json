@@ -85,6 +85,14 @@
             "kind": "exact",
             "t": 990
           }
+        },
+        {
+          "code": "offen",
+          "label": "Offener Zweig",
+          "split": {
+            "kind": "exact",
+            "t": 990
+          }
         }
       ]
     },
@@ -153,7 +161,33 @@
         "audience/players"
       ],
       "universe": "w",
-      "world": "[[Kontinent]]"
+      "world": "[[Kontinent]]",
+      "geometry": [
+        {
+          "frame": "[[Karte]]",
+          "shape": "polygon",
+          "points": [
+            {
+              "x": 290,
+              "y": 390
+            },
+            {
+              "x": 310,
+              "y": 390
+            },
+            {
+              "x": 300,
+              "y": 410
+            }
+          ],
+          "label": "Palisade",
+          "from": {
+            "kind": "exact",
+            "t": 900
+          },
+          "key": "lg0"
+        }
+      ]
     },
     "Lager (SL)": {
       "$note": "Lager (SL)",
@@ -2430,21 +2464,42 @@
       },
       "expect": {
         "main": {
-          "status": "possibly",
-          "readings": [
-            {
-              "value": {
-                "frame": "Karte",
-                "x": 120,
-                "y": 210,
-                "within": [
-                  "Versteck",
-                  "Hafenstadt"
-                ]
-              },
-              "reason": "validity"
+          "status": "by_branch",
+          "answers": {
+            "geheim": {
+              "status": "possibly",
+              "readings": [
+                {
+                  "value": {
+                    "frame": "Karte",
+                    "x": 120,
+                    "y": 210,
+                    "within": [
+                      "Versteck",
+                      "Hafenstadt"
+                    ]
+                  },
+                  "reason": "validity"
+                }
+              ]
+            },
+            "offen": {
+              "status": "possibly",
+              "readings": [
+                {
+                  "value": {
+                    "frame": "Karte",
+                    "x": 120,
+                    "y": 210,
+                    "within": [
+                      "Hafenstadt"
+                    ]
+                  },
+                  "reason": "validity"
+                }
+              ]
             }
-          ]
+          }
         }
       }
     },
@@ -2507,21 +2562,42 @@
       ],
       "answer": {
         "main": {
-          "status": "possibly",
-          "readings": [
-            {
-              "value": {
-                "frame": "Karte",
-                "x": 120,
-                "y": 210,
-                "within": [
-                  "Versteck",
-                  "Hafenstadt"
-                ]
-              },
-              "reason": "validity"
+          "status": "by_branch",
+          "answers": {
+            "geheim": {
+              "status": "possibly",
+              "readings": [
+                {
+                  "value": {
+                    "frame": "Karte",
+                    "x": 120,
+                    "y": 210,
+                    "within": [
+                      "Versteck",
+                      "Hafenstadt"
+                    ]
+                  },
+                  "reason": "validity"
+                }
+              ]
+            },
+            "offen": {
+              "status": "possibly",
+              "readings": [
+                {
+                  "value": {
+                    "frame": "Karte",
+                    "x": 120,
+                    "y": 210,
+                    "within": [
+                      "Hafenstadt"
+                    ]
+                  },
+                  "reason": "validity"
+                }
+              ]
             }
-          ]
+          }
         }
       }
     },
@@ -2538,9 +2614,19 @@
       },
       "field": "status",
       "expect": {
-        "status": "value",
-        "value": "dead",
-        "approximate": false
+        "status": "by_branch",
+        "answers": {
+          "geheim": {
+            "status": "value",
+            "value": "dead",
+            "approximate": false
+          },
+          "offen": {
+            "status": "value",
+            "value": "alive",
+            "approximate": false
+          }
+        }
       }
     },
     {
@@ -2889,7 +2975,13 @@
                 "y": 420
               }
             ],
-            "label": "Lagerwall"
+            "label": "Lagerwall",
+            "key": "lg1",
+            "source": {
+              "note": "Lager (SL)",
+              "canon": "personal",
+              "layer": "sl"
+            }
           },
           "approximate": false
         }
@@ -2909,8 +3001,33 @@
       "frame": "Karte",
       "expect": {
         "main": {
-          "status": "unknown",
-          "why": "missing"
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "shape": "polygon",
+            "points": [
+              {
+                "x": 290,
+                "y": 390
+              },
+              {
+                "x": 310,
+                "y": 390
+              },
+              {
+                "x": 300,
+                "y": 410
+              }
+            ],
+            "label": "Palisade",
+            "key": "lg0",
+            "source": {
+              "note": "Lager",
+              "canon": "table",
+              "layer": "subject"
+            }
+          },
+          "approximate": false
         }
       }
     },
@@ -2951,6 +3068,136 @@
             "x": 20,
             "y": 10,
             "within": []
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "Zwilling: position at {kind:exact,t:1000} on Seekarte for gm",
+      "op": "position",
+      "subject": "Zwilling",
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "frame": "Seekarte",
+      "expect": {
+        "main": {
+          "status": "by_branch",
+          "answers": {
+            "geheim": {
+              "status": "possibly",
+              "readings": [
+                {
+                  "value": {
+                    "frame": "Seekarte",
+                    "x": 20,
+                    "y": 10,
+                    "within": [
+                      "Versteck",
+                      "Hafenstadt"
+                    ]
+                  },
+                  "reason": "validity"
+                }
+              ]
+            },
+            "offen": {
+              "status": "possibly",
+              "readings": [
+                {
+                  "value": {
+                    "frame": "Seekarte",
+                    "x": 20,
+                    "y": 10,
+                    "within": [
+                      "Hafenstadt"
+                    ]
+                  },
+                  "reason": "validity"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Zwilling: position at {kind:exact,t:1000} in geheim on Seekarte for gm",
+      "op": "position",
+      "subject": "Zwilling",
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "branch": "geheim",
+      "frame": "Seekarte",
+      "expect": {
+        "main": {
+          "status": "possibly",
+          "readings": [
+            {
+              "value": {
+                "frame": "Seekarte",
+                "x": 20,
+                "y": 10,
+                "within": [
+                  "Versteck",
+                  "Hafenstadt"
+                ]
+              },
+              "reason": "validity"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Lager: shape at {kind:exact,t:950} on Karte for gm",
+      "op": "shape",
+      "subject": "Lager",
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 950
+      },
+      "frame": "Karte",
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "shape": "polygon",
+            "points": [
+              {
+                "x": 280,
+                "y": 380
+              },
+              {
+                "x": 320,
+                "y": 380
+              },
+              {
+                "x": 300,
+                "y": 420
+              }
+            ],
+            "label": "Lagerwall",
+            "key": "lg1",
+            "source": {
+              "note": "Lager (SL)",
+              "canon": "personal",
+              "layer": "sl"
+            }
           },
           "approximate": false
         }

@@ -98,6 +98,9 @@ pub struct Placement {
     pub points: Option<Vec<serde_json::Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// The item's `key`, shown with shapes (C73).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<serde_json::Value>,
 }
 
 impl Dated for Placement {
