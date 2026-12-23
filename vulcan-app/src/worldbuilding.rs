@@ -147,6 +147,8 @@ pub fn build_wb_check_report(
     }
     let pack = WbPack::load(&collection.root)
         .map_err(|error| AppError::operation(format!("not a worldbuilding collection: {error}")))?;
+    let membership = vulcan_core::worldbuilding::check::Membership::of(&pack)
+        .map_err(|error| AppError::operation(format!("not a worldbuilding collection: {error}")))?;
     let notes = records
         .records
         .iter()
@@ -158,7 +160,7 @@ pub fn build_wb_check_report(
             })
         })
         .filter(|record| path.is_none_or(|path| record.path == path))
-        .filter(|record| vulcan_core::worldbuilding::check::is_member(record))
+        .filter(|record| membership.admits(record))
         .count();
     let diagnostics: Vec<WbDiagnostic> = check(&WbCheckInput {
         types: &types,

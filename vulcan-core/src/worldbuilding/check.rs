@@ -31,6 +31,11 @@ pub struct WbPack {
     pub infrastructure: Vec<String>,
     #[serde(default)]
     pub open_vocabularies: Vec<String>,
+    /// Globs of folders outside the collection, relative to its root
+    /// (spec 2.1, pack 1.1); `None` in a 1.0 pack, which falls back to
+    /// spec 2.1's list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excluded_paths: Option<Vec<String>>,
     #[serde(skip)]
     pub relation_kinds: BTreeMap<String, RelationKind>,
     /// The explain vocabulary with labels per language
@@ -180,6 +185,9 @@ impl WbPack {
                     if source.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error),
             }
+        }
+        if let Err(error) = Membership::of(&pack) {
+            return Err(parse_error(&path, &error));
         }
         Ok(pack)
     }
@@ -465,6 +473,10 @@ impl<'a> World<'a> {
         let mut record_types = BTreeMap::new();
         let mut record_players = BTreeMap::new();
         let mut blocked = BTreeMap::new();
+        // Checked when the pack was loaded; an invalid glob excludes nothing.
+        let membership = Membership::of(input.pack).unwrap_or_else(|_| {
+            Membership::of(&WbPack::default()).expect("the fallback globs are valid")
+        });
         for record in &input.records.records {
             record_types.insert(
                 record.path.as_str(),
@@ -490,7 +502,7 @@ impl<'a> World<'a> {
             // collection's own excludes say; a note tagged `rating/explicit`
             // is outside too, and with an audience tag as well, that is its
             // only diagnostic.
-            if excluded_by_path(&record.path) {
+            if membership.excludes(&record.path) {
                 blocked.insert(record.path.as_str(), Vec::new());
                 continue;
             }
@@ -1723,37 +1735,61 @@ fn calendar_codes(note: &Note<'_>, found: &mut Vec<WbDiagnostic>) {
     }
 }
 
-/// The folders spec 2.1 excludes from the collection by path: story
-/// folders, the legacy archive and templates (`*` is one folder name).
-const EXCLUDED_FOLDERS: [&str; 6] = [
-    "Stories/",
-    "LoreVault/",
-    "_archive/stories-legacy/",
-    "_archive/pnp-legacy/",
-    "_templates/",
-    "Worlds/*/Stories/",
+/// Spec 2.1's excluded folders, for a pack without `excluded_paths`
+/// (pack 1.0): story folders, the legacy archive and templates.
+const FALLBACK_EXCLUDED: [&str; 6] = [
+    "Stories/**",
+    "LoreVault/**",
+    "_archive/stories-legacy/**",
+    "_archive/pnp-legacy/**",
+    "_templates/**",
+    "Worlds/*/Stories/**",
 ];
 
-/// Whether a collection-relative path lies in a folder spec 2.1 excludes.
-#[must_use]
-pub fn excluded_by_path(path: &str) -> bool {
-    EXCLUDED_FOLDERS
-        .iter()
-        .any(|folder| match folder.split_once("/*/") {
-            Some((head, tail)) => path
-                .strip_prefix(head)
-                .and_then(|rest| rest.strip_prefix('/'))
-                .and_then(|rest| rest.split_once('/'))
-                .is_some_and(|(name, rest)| !name.is_empty() && rest.starts_with(tail)),
-            None => path.starts_with(folder),
-        })
+/// Who belongs to the worldbuilding collection (spec 2.1): not under the
+/// pack's `excluded_paths` (`*` one folder, `**` any depth), and not
+/// tagged `rating/explicit`.
+#[derive(Debug, Clone)]
+pub struct Membership {
+    excluded: globset::GlobSet,
 }
 
-/// Whether `record` belongs to the worldbuilding collection (spec 2.1): not
-/// in an excluded folder and not tagged `rating/explicit`.
-#[must_use]
-pub fn is_member(record: &MdbaseRecordDocument) -> bool {
-    !excluded_by_path(&record.path) && explicit_membership(record).is_none()
+impl Membership {
+    /// The membership test of `pack`.
+    ///
+    /// # Errors
+    ///
+    /// When one of the pack's `excluded_paths` is not a valid glob.
+    pub fn of(pack: &WbPack) -> Result<Self, String> {
+        let mut builder = globset::GlobSetBuilder::new();
+        let globs: Vec<&str> = match &pack.excluded_paths {
+            Some(globs) => globs.iter().map(String::as_str).collect(),
+            None => FALLBACK_EXCLUDED.to_vec(),
+        };
+        for glob in globs {
+            let compiled = globset::GlobBuilder::new(glob)
+                .literal_separator(true)
+                .build()
+                .map_err(|error| format!("excluded_paths: `{glob}`: {error}"))?;
+            builder.add(compiled);
+        }
+        let excluded = builder
+            .build()
+            .map_err(|error| format!("excluded_paths: {error}"))?;
+        Ok(Self { excluded })
+    }
+
+    /// Whether a collection-relative path lies under an excluded folder.
+    #[must_use]
+    pub fn excludes(&self, path: &str) -> bool {
+        self.excluded.is_match(path)
+    }
+
+    /// Whether `record` belongs to the collection.
+    #[must_use]
+    pub fn admits(&self, record: &MdbaseRecordDocument) -> bool {
+        !self.excludes(&record.path) && explicit_membership(record).is_none()
+    }
 }
 
 /// `Some` when `record` is tagged `rating/explicit` and so outside the
@@ -2184,29 +2220,60 @@ mod label_tests {
 
 #[cfg(test)]
 mod membership_tests {
-    use super::excluded_by_path;
+    use super::{Membership, WbPack};
 
     #[test]
     fn spec_folders_are_outside_the_collection() {
-        for path in [
-            "Stories/Ferry.md",
-            "LoreVault/a/b.md",
-            "_archive/stories-legacy/x.md",
-            "_archive/pnp-legacy/x.md",
-            "_templates/npc.md",
-            "Worlds/Chronicles/Stories/Chapter 1.md",
-        ] {
-            assert!(excluded_by_path(path), "{path}");
+        // A 1.0 pack falls back to spec 2.1's list; a 1.1 pack's list is
+        // the same globs.
+        let listed = WbPack {
+            excluded_paths: Some(
+                super::FALLBACK_EXCLUDED
+                    .iter()
+                    .map(|glob| (*glob).to_string())
+                    .collect(),
+            ),
+            ..WbPack::default()
+        };
+        for pack in [WbPack::default(), listed] {
+            let membership = Membership::of(&pack).unwrap();
+            for path in [
+                "Stories/Ferry.md",
+                "LoreVault/a/b.md",
+                "_archive/stories-legacy/x.md",
+                "_archive/pnp-legacy/x.md",
+                "_templates/npc.md",
+                "Worlds/Chronicles/Stories/Chapter 1.md",
+                "Worlds/Chronicles/Stories/Arc/Chapter 2.md",
+            ] {
+                assert!(membership.excludes(path), "{path}");
+            }
+            for path in [
+                "Worlds/Chronicles/Mara.md",
+                "Worlds/Stories/Mara.md",
+                "Worlds/Chronicles/Sub/Stories/x.md",
+                "_archive/other/x.md",
+                "MyStories/x.md",
+                "Pilot/Stories.md",
+            ] {
+                assert!(!membership.excludes(path), "{path}");
+            }
         }
-        for path in [
-            "Worlds/Chronicles/Mara.md",
-            "Worlds/Stories/Mara.md",
-            "Worlds/Chronicles/Sub/Stories/x.md",
-            "_archive/other/x.md",
-            "MyStories/x.md",
-            "Pilot/Stories.md",
-        ] {
-            assert!(!excluded_by_path(path), "{path}");
-        }
+    }
+
+    #[test]
+    fn the_packs_own_list_replaces_the_fallback() {
+        let pack = WbPack {
+            excluded_paths: Some(vec!["Drafts/**".to_string()]),
+            ..WbPack::default()
+        };
+        let membership = Membership::of(&pack).unwrap();
+        assert!(membership.excludes("Drafts/x.md"));
+        assert!(!membership.excludes("Stories/x.md"));
+        let bad = WbPack {
+            excluded_paths: Some(vec!["[".to_string()]),
+            ..WbPack::default()
+        };
+        assert!(Membership::of(&bad).is_err());
     }
 }
