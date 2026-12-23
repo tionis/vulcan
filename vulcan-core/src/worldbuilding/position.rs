@@ -39,6 +39,10 @@ pub(crate) trait Dated {
     fn era(&self) -> Option<&str>;
     fn recur(&self) -> Option<&Recur>;
     fn source(&self) -> Option<&Source>;
+    /// Whether overlay assembly implied the item's `from` (C33).
+    fn implied_from(&self) -> bool {
+        false
+    }
 
     fn is_dated(&self) -> bool {
         self.from().is_some() || self.to().is_some() || self.era().is_some()
@@ -83,9 +87,15 @@ pub struct Placement {
     pub source: Option<Source>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeline: Option<String>,
+    /// Set by overlay assembly when it implied `from` (C33); read only.
+    #[serde(default, skip_serializing)]
+    pub implied_from: bool,
 }
 
 impl Dated for Placement {
+    fn implied_from(&self) -> bool {
+        self.implied_from
+    }
     fn from(&self) -> Option<&TimeValue> {
         self.from.as_ref()
     }
@@ -427,6 +437,17 @@ fn infinite_end() -> Bounds {
     Bounds {
         lo: f64::INFINITY,
         hi: f64::INFINITY,
+        core: None,
+        approximate: false,
+        open: false,
+    }
+}
+
+/// An end before every time: the item holds nowhere (C67).
+fn empty_end() -> Bounds {
+    Bounds {
+        lo: f64::NEG_INFINITY,
+        hi: f64::NEG_INFINITY,
         core: None,
         approximate: false,
         open: false,
@@ -898,6 +919,17 @@ impl TimeContext<'_> {
                 )
             } else if item.to().is_some() {
                 (self.window(None, item.to()).1, "stated")
+            } else if dated.get(index + 1).is_some_and(|(following, _)| {
+                // An item closed by an SL item whose implied `from` is
+                // written exactly as its own holds nowhere (C67).
+                following.implied_from()
+                    && following
+                        .source()
+                        .is_some_and(|source| source.layer == "sl")
+                    && following.from().is_some()
+                    && following.from() == item.from()
+            }) {
+                (empty_end(), "next_item")
             } else if let Some(next) = next {
                 (next, "next_item")
             } else if span_to.is_some() {

@@ -688,6 +688,9 @@ impl Dated for SlotItem {
     fn source(&self) -> Option<&Source> {
         self.validity.source.as_ref()
     }
+    fn implied_from(&self) -> bool {
+        self.item.get("implied_from") == Some(&Value::Bool(true))
+    }
 }
 
 /// The answer of `valueAt` (spec 7.2).

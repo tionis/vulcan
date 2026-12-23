@@ -443,6 +443,46 @@
       "tags": [
         "audience/gm"
       ]
+    },
+    "Hralf": {
+      "$note": "Hralf",
+      "type": "npc",
+      "canon": "table",
+      "world": "[[Welt]]",
+      "tags": [
+        "audience/players"
+      ],
+      "span": {
+        "from": {
+          "kind": "approx",
+          "t": 960
+        }
+      },
+      "placements": [
+        {
+          "within": "[[Hafenstadt]]",
+          "from": {
+            "kind": "approx",
+            "t": 990
+          },
+          "key": "k1"
+        }
+      ]
+    },
+    "Hralf (SL)": {
+      "$note": "Hralf (SL)",
+      "type": "npc-sl",
+      "about": "[[Hralf]]",
+      "canon": "personal",
+      "tags": [
+        "audience/gm"
+      ],
+      "placements": [
+        {
+          "within": "[[Turm]]",
+          "key": "k2"
+        }
+      ]
     }
   },
   "cases": [
@@ -2152,6 +2192,240 @@
         "warnings": [],
         "trace": {
           "visible": false
+        }
+      }
+    },
+    {
+      "name": "explain where is Hralf at {kind:exact,t:992} for gm",
+      "op": "explain",
+      "query": {
+        "op": "position",
+        "at": {
+          "kind": "exact",
+          "t": 992
+        }
+      },
+      "subject": "Hralf",
+      "sls": [
+        "Hralf (SL)"
+      ],
+      "view": {
+        "audience": "gm"
+      },
+      "expect": {
+        "answer": {
+          "main": {
+            "status": "possibly",
+            "readings": [
+              {
+                "value": {
+                  "frame": "Karte",
+                  "x": 700,
+                  "y": 300,
+                  "within": [
+                    "Turm"
+                  ]
+                },
+                "reason": "validity"
+              }
+            ]
+          }
+        },
+        "sources": [
+          {
+            "note": "Hralf (SL)",
+            "key": "k2",
+            "canon": "personal",
+            "layer": "sl",
+            "stance": "truth"
+          }
+        ],
+        "claims": [],
+        "suggestions": [],
+        "warnings": [],
+        "trace": {
+          "tracks": {
+            "main": [
+              {
+                "key": "k1",
+                "source": {
+                  "note": "Hralf",
+                  "key": "k1",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "welt",
+                  "step": 4
+                },
+                "holds": "no",
+                "closed": "next_item",
+                "outcome": "not_valid"
+              },
+              {
+                "key": "k2",
+                "source": {
+                  "note": "Hralf (SL)",
+                  "key": "k2",
+                  "canon": "personal",
+                  "layer": "sl",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "welt",
+                  "step": 4
+                },
+                "holds": "possibly",
+                "closed": "open_npc",
+                "implied_from": true,
+                "outcome": "reading"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "explain where is Hralf at {kind:exact,t:980} for gm",
+      "op": "explain",
+      "query": {
+        "op": "position",
+        "at": {
+          "kind": "exact",
+          "t": 980
+        }
+      },
+      "subject": "Hralf",
+      "sls": [
+        "Hralf (SL)"
+      ],
+      "view": {
+        "audience": "gm"
+      },
+      "expect": {
+        "answer": {
+          "main": {
+            "status": "unplaced"
+          }
+        },
+        "sources": [],
+        "claims": [],
+        "suggestions": [],
+        "warnings": [],
+        "trace": {
+          "tracks": {
+            "main": [
+              {
+                "key": "k1",
+                "source": {
+                  "note": "Hralf",
+                  "key": "k1",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "welt",
+                  "step": 4
+                },
+                "holds": "no",
+                "closed": "next_item",
+                "outcome": "not_valid"
+              },
+              {
+                "key": "k2",
+                "source": {
+                  "note": "Hralf (SL)",
+                  "key": "k2",
+                  "canon": "personal",
+                  "layer": "sl",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "welt",
+                  "step": 4
+                },
+                "holds": "no",
+                "closed": "open_npc",
+                "implied_from": true,
+                "outcome": "not_valid"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "explain where is Hralf at {kind:exact,t:992} for players",
+      "op": "explain",
+      "query": {
+        "op": "position",
+        "at": {
+          "kind": "exact",
+          "t": 992
+        }
+      },
+      "subject": "Hralf",
+      "sls": [
+        "Hralf (SL)"
+      ],
+      "view": {
+        "audience": "players"
+      },
+      "expect": {
+        "answer": {
+          "main": {
+            "status": "possibly",
+            "readings": [
+              {
+                "value": {
+                  "frame": "Karte",
+                  "x": 120,
+                  "y": 210,
+                  "within": [
+                    "Hafenstadt"
+                  ]
+                },
+                "reason": "validity"
+              }
+            ]
+          }
+        },
+        "sources": [
+          {
+            "note": "Hralf",
+            "key": "k1",
+            "canon": "table",
+            "layer": "subject",
+            "stance": "truth"
+          }
+        ],
+        "claims": [],
+        "suggestions": [],
+        "warnings": [],
+        "trace": {
+          "tracks": {
+            "main": [
+              {
+                "key": "k1",
+                "source": {
+                  "note": "Hralf",
+                  "key": "k1",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "welt",
+                  "step": 4
+                },
+                "holds": "possibly",
+                "closed": "open_npc",
+                "outcome": "reading"
+              }
+            ]
+          }
         }
       }
     }
