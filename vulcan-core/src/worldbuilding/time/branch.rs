@@ -213,9 +213,15 @@ impl TimeContext<'_> {
         (from, to)
     }
 
-    fn exists_on_line(&self, span: &Span, code: Option<&str>, q: &Bounds) -> Comparison {
+    fn exists_on_line(
+        &self,
+        span: &Span,
+        code: Option<&str>,
+        q: &Bounds,
+        at: Option<&TimeValue>,
+    ) -> Comparison {
         let (from, to) = self.span_on_line(span, code, false);
-        let answer = self.holds_given(from, to, q);
+        let answer = self.holds_given_at(from, to, q, at);
         if code.is_none()
             || !span
                 .by_branch
@@ -225,7 +231,7 @@ impl TimeContext<'_> {
             return answer;
         }
         let (from, to) = self.span_on_line(span, code, true);
-        if self.holds_given(from, to, q) == answer {
+        if self.holds_given_at(from, to, q, at) == answer {
             answer
         } else {
             Comparison::Possibly
@@ -234,8 +240,14 @@ impl TimeContext<'_> {
 
     /// A line's answer; an uncertain line is compared with the full answer
     /// of the line it split from (C25).
-    fn exists_line(&self, span: &Span, line: Line<'_>, q: &Bounds) -> Comparison {
-        let answer = self.exists_on_line(span, line.code, q);
+    fn exists_line(
+        &self,
+        span: &Span,
+        line: Line<'_>,
+        q: &Bounds,
+        at: Option<&TimeValue>,
+    ) -> Comparison {
+        let answer = self.exists_on_line(span, line.code, q, at);
         let Some(code) = line.code.filter(|_| !line.certain) else {
             return answer;
         };
@@ -247,6 +259,7 @@ impl TimeContext<'_> {
                 certain: self.line_certain(parent, q),
             },
             q,
+            at,
         );
         if back == answer {
             answer
@@ -259,19 +272,33 @@ impl TimeContext<'_> {
     #[must_use]
     pub fn exists(&self, span: &Span, at: &TimeValue, branch: Option<&str>) -> Existence {
         match self.resolve(at) {
-            Resolution::Bounds(q) => self.exists_given(span, &q, branch),
-            Resolution::Unknown(why) => Existence::One(Comparison::Unknown(why)),
+            Resolution::Bounds(q) => self.exists_given(span, &q, branch, Some(at)),
+            // Without bounds no branch can be chosen; on a timeline without
+            // branches the order chains may still decide (C66).
+            Resolution::Unknown(why) if branch.is_some() || !self.timeline.branches.is_empty() => {
+                Existence::One(Comparison::Unknown(why))
+            }
+            Resolution::Unknown(_) => {
+                Existence::One(self.holds(span.from.as_ref(), span.to.as_ref(), at))
+            }
             Resolution::Unsupported(what) => Existence::One(Comparison::Unsupported(what)),
         }
     }
 
     /// `exists` on resolved query bounds (C51: `t` converted to the
-    /// span's timeline).
+    /// span's timeline); `at`, when the bounds are its own on this
+    /// timeline, lends its order terms (C66).
     #[must_use]
-    pub fn exists_given(&self, span: &Span, q: &Bounds, branch: Option<&str>) -> Existence {
+    pub fn exists_given(
+        &self,
+        span: &Span,
+        q: &Bounds,
+        branch: Option<&str>,
+        at: Option<&TimeValue>,
+    ) -> Existence {
         if let Some(code) = branch {
             return Existence::One(match self.named_line(code, q) {
-                Some(line) => self.exists_line(span, line, q),
+                Some(line) => self.exists_line(span, line, q, at),
                 None => Comparison::Unknown("missing".to_string()),
             });
         }
@@ -281,7 +308,7 @@ impl TimeContext<'_> {
             .map(|line| {
                 (
                     line.code.unwrap_or("trunk").to_string(),
-                    self.exists_line(span, line, q),
+                    self.exists_line(span, line, q, at),
                 )
             })
             .collect();

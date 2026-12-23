@@ -619,7 +619,13 @@ impl Walk<'_, '_> {
             readings
                 .into_iter()
                 .map(|(_, reading)| match reading {
-                    Ok((time, q)) => time.holds_given(from, to, &q),
+                    // `t` lends its order terms on its own timeline (C66).
+                    Ok((time, q)) => time.holds_given_at(
+                        from,
+                        to,
+                        &q,
+                        (time.code == self.time().code).then_some(self.t),
+                    ),
                     Err(why) => Comparison::Unknown(why),
                 })
                 .collect(),

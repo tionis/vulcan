@@ -1,0 +1,697 @@
+{
+  "group": "order",
+  "spec": "5.4, 5.11; algorithms A.3.4, A.4",
+  "description": "Order chains through notes (vector set 3, C65–C66) - comparisons and existence decided by the order terms of several notes' spans, also where no value has a date, as in a campaign whose evenings follow each other without in-world dates.",
+  "timelines": {
+    "welt": {
+      "unit": "a",
+      "default_precision": "a"
+    }
+  },
+  "calendars": {},
+  "entities": {
+    "S1": {
+      "type": "session",
+      "span": {
+        "from": {
+          "kind": "unknown",
+          "why": "undecided"
+        }
+      }
+    },
+    "S2": {
+      "type": "session",
+      "span": {
+        "from": {
+          "kind": "relative",
+          "ref": "[[S1]]",
+          "rel": "after"
+        }
+      }
+    },
+    "S3": {
+      "type": "session",
+      "span": {
+        "from": {
+          "kind": "relative",
+          "ref": "[[S2]]",
+          "rel": "after"
+        }
+      }
+    },
+    "S2-SL": {
+      "type": "session",
+      "span": {
+        "from": {
+          "kind": "relative",
+          "ref": "[[S2]]",
+          "rel": "start_of"
+        },
+        "to": {
+          "kind": "relative",
+          "ref": "[[S2]]",
+          "rel": "end_of"
+        }
+      }
+    },
+    "Johnny": {
+      "type": "npc",
+      "span": {
+        "to": {
+          "kind": "relative",
+          "ref": "[[S1]]",
+          "rel": "during"
+        }
+      }
+    },
+    "Kabale": {
+      "type": "faction",
+      "span": {
+        "from": {
+          "kind": "relative",
+          "ref": "[[S2]]",
+          "rel": "during"
+        }
+      }
+    },
+    "Geist": {
+      "type": "npc",
+      "span": {
+        "from": {
+          "kind": "relative",
+          "ref": "[[Johnny]]",
+          "rel": "after"
+        }
+      }
+    },
+    "Reise": {
+      "type": "event",
+      "span": {
+        "from": {
+          "kind": "relative",
+          "ref": "[[S1]]",
+          "rel": "after",
+          "offset": 2
+        }
+      }
+    },
+    "Krise": {
+      "type": "event",
+      "span": {
+        "from": {
+          "kind": "exact",
+          "t": 100
+        }
+      }
+    },
+    "Folge": {
+      "type": "event",
+      "span": {
+        "from": {
+          "kind": "relative",
+          "ref": "[[Krise]]",
+          "rel": "after"
+        }
+      }
+    },
+    "Nachfolge": {
+      "type": "event",
+      "span": {
+        "from": {
+          "kind": "relative",
+          "ref": "[[Folge]]",
+          "rel": "after"
+        }
+      }
+    },
+    "A": {
+      "type": "event",
+      "span": {
+        "from": {
+          "kind": "unknown",
+          "why": "undecided"
+        }
+      }
+    },
+    "B": {
+      "type": "event",
+      "span": {
+        "from": {
+          "kind": "unknown",
+          "why": "undecided"
+        }
+      }
+    },
+    "W": {
+      "type": "npc",
+      "span": {
+        "from": {
+          "kind": "relative",
+          "ref": "[[A]]",
+          "rel": "after"
+        },
+        "to": {
+          "kind": "relative",
+          "ref": "[[B]]",
+          "rel": "before"
+        }
+      }
+    },
+    "Henne": {
+      "type": "event",
+      "span": {
+        "from": {
+          "kind": "relative",
+          "ref": "[[Ei]]",
+          "rel": "before"
+        }
+      }
+    },
+    "Ei": {
+      "type": "event",
+      "span": {
+        "from": {
+          "kind": "relative",
+          "ref": "[[Henne]]",
+          "rel": "before"
+        }
+      }
+    }
+  },
+  "cases": [
+    {
+      "name": "welt: {kind:relative,ref:[[S1]],rel:start_of} before {kind:relative,ref:[[S2]],rel:start_of}",
+      "op": "before",
+      "timeline": "welt",
+      "a": {
+        "kind": "relative",
+        "ref": "[[S1]]",
+        "rel": "start_of"
+      },
+      "b": {
+        "kind": "relative",
+        "ref": "[[S2]]",
+        "rel": "start_of"
+      },
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "welt: {kind:relative,ref:[[S1]],rel:end_of} before {kind:relative,ref:[[S3]],rel:start_of}",
+      "op": "before",
+      "timeline": "welt",
+      "a": {
+        "kind": "relative",
+        "ref": "[[S1]]",
+        "rel": "end_of"
+      },
+      "b": {
+        "kind": "relative",
+        "ref": "[[S3]]",
+        "rel": "start_of"
+      },
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "welt: {kind:relative,ref:[[S3]],rel:start_of} before {kind:relative,ref:[[S1]],rel:start_of}",
+      "op": "before",
+      "timeline": "welt",
+      "a": {
+        "kind": "relative",
+        "ref": "[[S3]]",
+        "rel": "start_of"
+      },
+      "b": {
+        "kind": "relative",
+        "ref": "[[S1]]",
+        "rel": "start_of"
+      },
+      "expect": {
+        "status": "no"
+      }
+    },
+    {
+      "name": "welt: {kind:relative,ref:[[S1]],rel:during} before {kind:relative,ref:[[S2]],rel:during}",
+      "op": "before",
+      "timeline": "welt",
+      "a": {
+        "kind": "relative",
+        "ref": "[[S1]]",
+        "rel": "during"
+      },
+      "b": {
+        "kind": "relative",
+        "ref": "[[S2]]",
+        "rel": "during"
+      },
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "welt: {kind:relative,ref:[[S2-SL]],rel:during} before {kind:relative,ref:[[S3]],rel:during}",
+      "op": "before",
+      "timeline": "welt",
+      "a": {
+        "kind": "relative",
+        "ref": "[[S2-SL]]",
+        "rel": "during"
+      },
+      "b": {
+        "kind": "relative",
+        "ref": "[[S3]]",
+        "rel": "during"
+      },
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "welt: {kind:relative,ref:[[S2]],rel:during} before {kind:relative,ref:[[S2-SL]],rel:during}",
+      "op": "before",
+      "timeline": "welt",
+      "a": {
+        "kind": "relative",
+        "ref": "[[S2]]",
+        "rel": "during"
+      },
+      "b": {
+        "kind": "relative",
+        "ref": "[[S2-SL]]",
+        "rel": "during"
+      },
+      "expect": {
+        "status": "unknown",
+        "why": "missing"
+      }
+    },
+    {
+      "name": "welt: {kind:relative,ref:[[Johnny]],rel:end_of} before {kind:relative,ref:[[Kabale]],rel:start_of}",
+      "op": "before",
+      "timeline": "welt",
+      "a": {
+        "kind": "relative",
+        "ref": "[[Johnny]]",
+        "rel": "end_of"
+      },
+      "b": {
+        "kind": "relative",
+        "ref": "[[Kabale]]",
+        "rel": "start_of"
+      },
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "welt: {kind:relative,ref:[[Kabale]],rel:start_of} before {kind:relative,ref:[[Johnny]],rel:end_of}",
+      "op": "before",
+      "timeline": "welt",
+      "a": {
+        "kind": "relative",
+        "ref": "[[Kabale]]",
+        "rel": "start_of"
+      },
+      "b": {
+        "kind": "relative",
+        "ref": "[[Johnny]]",
+        "rel": "end_of"
+      },
+      "expect": {
+        "status": "no"
+      }
+    },
+    {
+      "name": "welt: {kind:relative,ref:[[Reise]],rel:start_of} before {kind:relative,ref:[[S2]],rel:start_of}",
+      "op": "before",
+      "timeline": "welt",
+      "a": {
+        "kind": "relative",
+        "ref": "[[Reise]]",
+        "rel": "start_of"
+      },
+      "b": {
+        "kind": "relative",
+        "ref": "[[S2]]",
+        "rel": "start_of"
+      },
+      "expect": {
+        "status": "unknown",
+        "why": "missing"
+      }
+    },
+    {
+      "name": "welt: {kind:relative,ref:[[S1]],rel:end_of} before {kind:relative,ref:[[Reise]],rel:start_of}",
+      "op": "before",
+      "timeline": "welt",
+      "a": {
+        "kind": "relative",
+        "ref": "[[S1]]",
+        "rel": "end_of"
+      },
+      "b": {
+        "kind": "relative",
+        "ref": "[[Reise]]",
+        "rel": "start_of"
+      },
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "welt: {kind:exact,t:100} before {kind:relative,ref:[[Nachfolge]],rel:start_of}",
+      "op": "before",
+      "timeline": "welt",
+      "a": {
+        "kind": "exact",
+        "t": 100
+      },
+      "b": {
+        "kind": "relative",
+        "ref": "[[Nachfolge]]",
+        "rel": "start_of"
+      },
+      "expect": {
+        "status": "possibly"
+      }
+    },
+    {
+      "name": "welt: {kind:relative,ref:[[Krise]],rel:start_of} before {kind:relative,ref:[[Nachfolge]],rel:start_of}",
+      "op": "before",
+      "timeline": "welt",
+      "a": {
+        "kind": "relative",
+        "ref": "[[Krise]]",
+        "rel": "start_of"
+      },
+      "b": {
+        "kind": "relative",
+        "ref": "[[Nachfolge]]",
+        "rel": "start_of"
+      },
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "welt: {kind:relative,ref:[[Henne]],rel:start_of} before {kind:relative,ref:[[Ei]],rel:start_of}",
+      "op": "before",
+      "timeline": "welt",
+      "a": {
+        "kind": "relative",
+        "ref": "[[Henne]]",
+        "rel": "start_of"
+      },
+      "b": {
+        "kind": "relative",
+        "ref": "[[Ei]]",
+        "rel": "start_of"
+      },
+      "expect": {
+        "status": "unknown",
+        "why": "missing"
+      }
+    },
+    {
+      "name": "welt: {kind:relative,ref:[[A]],rel:start_of} before {kind:relative,ref:[[B]],rel:start_of}",
+      "op": "before",
+      "timeline": "welt",
+      "a": {
+        "kind": "relative",
+        "ref": "[[A]]",
+        "rel": "start_of"
+      },
+      "b": {
+        "kind": "relative",
+        "ref": "[[B]]",
+        "rel": "start_of"
+      },
+      "expect": {
+        "status": "unknown",
+        "why": "undecided"
+      }
+    },
+    {
+      "name": "welt: {kind:relative,ref:[[A]],rel:start_of} before {kind:relative,ref:[[W]],rel:end_of}",
+      "op": "before",
+      "timeline": "welt",
+      "a": {
+        "kind": "relative",
+        "ref": "[[A]]",
+        "rel": "start_of"
+      },
+      "b": {
+        "kind": "relative",
+        "ref": "[[W]]",
+        "rel": "end_of"
+      },
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "welt: [null, {kind:relative,ref:[[S1]],rel:during}) holds at {kind:relative,ref:[[S2]],rel:during}",
+      "op": "holds",
+      "timeline": "welt",
+      "from": null,
+      "to": {
+        "kind": "relative",
+        "ref": "[[S1]]",
+        "rel": "during"
+      },
+      "at": {
+        "kind": "relative",
+        "ref": "[[S2]]",
+        "rel": "during"
+      },
+      "expect": {
+        "status": "no"
+      }
+    },
+    {
+      "name": "welt: [null, {kind:relative,ref:[[S1]],rel:during}) holds at {kind:relative,ref:[[S1]],rel:during}",
+      "op": "holds",
+      "timeline": "welt",
+      "from": null,
+      "to": {
+        "kind": "relative",
+        "ref": "[[S1]]",
+        "rel": "during"
+      },
+      "at": {
+        "kind": "relative",
+        "ref": "[[S1]]",
+        "rel": "during"
+      },
+      "expect": {
+        "status": "unknown",
+        "why": "undecided"
+      }
+    },
+    {
+      "name": "welt: [{kind:relative,ref:[[S2]],rel:during}, null) holds at {kind:relative,ref:[[S1]],rel:during}",
+      "op": "holds",
+      "timeline": "welt",
+      "from": {
+        "kind": "relative",
+        "ref": "[[S2]]",
+        "rel": "during"
+      },
+      "to": null,
+      "at": {
+        "kind": "relative",
+        "ref": "[[S1]]",
+        "rel": "during"
+      },
+      "expect": {
+        "status": "no"
+      }
+    },
+    {
+      "name": "welt: [{kind:relative,ref:[[S2]],rel:start_of}, null) holds at {kind:relative,ref:[[S3]],rel:during}",
+      "op": "holds",
+      "timeline": "welt",
+      "from": {
+        "kind": "relative",
+        "ref": "[[S2]]",
+        "rel": "start_of"
+      },
+      "to": null,
+      "at": {
+        "kind": "relative",
+        "ref": "[[S3]]",
+        "rel": "during"
+      },
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "welt: [{kind:relative,ref:[[S2]],rel:during}, null) holds at {kind:relative,ref:[[S2-SL]],rel:during}",
+      "op": "holds",
+      "timeline": "welt",
+      "from": {
+        "kind": "relative",
+        "ref": "[[S2]]",
+        "rel": "during"
+      },
+      "to": null,
+      "at": {
+        "kind": "relative",
+        "ref": "[[S2-SL]]",
+        "rel": "during"
+      },
+      "expect": {
+        "status": "unknown",
+        "why": "missing"
+      }
+    },
+    {
+      "name": "welt: [{kind:relative,ref:[[S1]],rel:start_of}, {kind:relative,ref:[[S3]],rel:start_of}) holds at {kind:relative,ref:[[S2-SL]],rel:during}",
+      "op": "holds",
+      "timeline": "welt",
+      "from": {
+        "kind": "relative",
+        "ref": "[[S1]]",
+        "rel": "start_of"
+      },
+      "to": {
+        "kind": "relative",
+        "ref": "[[S3]]",
+        "rel": "start_of"
+      },
+      "at": {
+        "kind": "relative",
+        "ref": "[[S2-SL]]",
+        "rel": "during"
+      },
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "welt: [{kind:relative,ref:[[Henne]],rel:start_of}, null) holds at {kind:relative,ref:[[Ei]],rel:start_of}",
+      "op": "holds",
+      "timeline": "welt",
+      "from": {
+        "kind": "relative",
+        "ref": "[[Henne]]",
+        "rel": "start_of"
+      },
+      "to": null,
+      "at": {
+        "kind": "relative",
+        "ref": "[[Ei]]",
+        "rel": "start_of"
+      },
+      "expect": {
+        "status": "unknown",
+        "why": "missing"
+      }
+    },
+    {
+      "name": "welt: Johnny exists at {kind:relative,ref:[[S2]],rel:during}",
+      "op": "exists",
+      "timeline": "welt",
+      "entity": "Johnny",
+      "at": {
+        "kind": "relative",
+        "ref": "[[S2]]",
+        "rel": "during"
+      },
+      "expect": {
+        "status": "no"
+      }
+    },
+    {
+      "name": "welt: Johnny exists at {kind:relative,ref:[[S1]],rel:during}",
+      "op": "exists",
+      "timeline": "welt",
+      "entity": "Johnny",
+      "at": {
+        "kind": "relative",
+        "ref": "[[S1]]",
+        "rel": "during"
+      },
+      "expect": {
+        "status": "unknown",
+        "why": "undecided"
+      }
+    },
+    {
+      "name": "welt: Kabale exists at {kind:relative,ref:[[S1]],rel:during}",
+      "op": "exists",
+      "timeline": "welt",
+      "entity": "Kabale",
+      "at": {
+        "kind": "relative",
+        "ref": "[[S1]]",
+        "rel": "during"
+      },
+      "expect": {
+        "status": "no"
+      }
+    },
+    {
+      "name": "welt: Kabale exists at {kind:relative,ref:[[S3]],rel:during}",
+      "op": "exists",
+      "timeline": "welt",
+      "entity": "Kabale",
+      "at": {
+        "kind": "relative",
+        "ref": "[[S3]]",
+        "rel": "during"
+      },
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "welt: Kabale exists at {kind:relative,ref:[[S2-SL]],rel:during}",
+      "op": "exists",
+      "timeline": "welt",
+      "entity": "Kabale",
+      "at": {
+        "kind": "relative",
+        "ref": "[[S2-SL]]",
+        "rel": "during"
+      },
+      "expect": {
+        "status": "unknown",
+        "why": "missing"
+      }
+    },
+    {
+      "name": "welt: Geist exists at {kind:relative,ref:[[S3]],rel:during}",
+      "op": "exists",
+      "timeline": "welt",
+      "entity": "Geist",
+      "at": {
+        "kind": "relative",
+        "ref": "[[S3]]",
+        "rel": "during"
+      },
+      "expect": {
+        "status": "unknown",
+        "why": "missing"
+      }
+    },
+    {
+      "name": "welt: Geist exists at {kind:relative,ref:[[S1]],rel:start_of}",
+      "op": "exists",
+      "timeline": "welt",
+      "entity": "Geist",
+      "at": {
+        "kind": "relative",
+        "ref": "[[S1]]",
+        "rel": "start_of"
+      },
+      "expect": {
+        "status": "no"
+      }
+    }
+  ]
+}

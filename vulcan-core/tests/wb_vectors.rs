@@ -523,3 +523,9 @@ fn explain_vectors() {
     }
     assert_all(&failures, cases(&file).len());
 }
+
+#[test]
+fn order_vectors() {
+    // Vector set 3: order chains through notes (A.3.4, C65, C66).
+    time_vectors("order.json");
+}

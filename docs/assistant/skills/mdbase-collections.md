@@ -1,7 +1,7 @@
 ---
 name: mdbase-collections
 description: Inspect, query, and safely edit an mdbase typed-Markdown collection (a folder with mdbase.yaml), including saved views and effective schemas.
-version: 15
+version: 16
 tools:
   - help
   - wb_check
@@ -73,7 +73,8 @@ the collection keep their normal Vulcan behavior; use the other skills for them.
    `view.audience` in the result says which view answered. The result has
    the `answer`, the `sources` it comes from, `claims` beside it, `suggestions` from notes the view
    does not apply, `warnings` and a `trace` of every item considered. Answer from it instead of
-   reading the notes' dates yourself: it applies margins, eras, branches and timeline conversions.
+   reading the notes' dates yourself: it applies margins, eras, branches and timeline conversions,
+   and orders notes without dates by their chains of relative values (session 2 after session 1).
    Without `--output json` it prints the answer, sources and trace with the pack's labels
    (`_worldbuilding/labels.yaml`) in the universe's `content_lang`; `--lang en` picks another
    language. Parse the JSON, whose codes never change, rather than that text.

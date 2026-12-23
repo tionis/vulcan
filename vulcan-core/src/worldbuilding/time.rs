@@ -5,6 +5,7 @@ use super::js;
 
 mod branch;
 mod cycle;
+mod order;
 mod table;
 pub(crate) use branch::Line;
 pub use branch::{Branch, BranchOverride, Existence};
@@ -1125,14 +1126,6 @@ struct Edge {
     note: String,
 }
 
-impl Edge {
-    /// `self ≤ other` for every placement of the edges: the same edge, or
-    /// the start and the end of one note.
-    fn not_after(&self, other: &Self) -> bool {
-        self == other || (self.start && !other.start && self.note == other.note)
-    }
-}
-
 /// `edge + x`, or strictly before or after it.
 #[derive(Debug, Clone, PartialEq)]
 struct Term {
@@ -1257,31 +1250,26 @@ impl TimeContext<'_> {
                 return Comparison::Unsupported(what.clone());
             }
         }
-        let (bounds_a, bounds_b) = match (resolved_a, resolved_b) {
-            (Resolution::Bounds(a), Resolution::Bounds(b)) => (a, b),
-            (Resolution::Unknown(why), _) | (_, Resolution::Unknown(why)) => {
-                return Comparison::Unknown(why)
-            }
-            _ => unreachable!("unsupported answers returned above"),
-        };
-        if bounds_a.hi <= bounds_b.lo {
-            return Comparison::Yes;
-        }
-        if bounds_a.lo >= bounds_b.hi {
-            return Comparison::No;
-        }
-        let (terms_a, terms_b) = (self.terms(a), self.terms(b));
-        if let (Some(upper), Some(lower)) = (&terms_a.upper, &terms_b.lower) {
-            #[allow(clippy::float_cmp)] // Equal offsets are an exact tie.
-            let before =
-                upper.x < lower.x || (upper.x == lower.x && (upper.strict || lower.strict));
-            if upper.edge.not_after(&lower.edge) && before {
+        if let (Resolution::Bounds(a), Resolution::Bounds(b)) = (&resolved_a, &resolved_b) {
+            if a.hi <= b.lo {
                 return Comparison::Yes;
             }
-        }
-        if let (Some(upper), Some(lower)) = (&terms_b.upper, &terms_a.lower) {
-            if upper.edge.not_after(&lower.edge) && upper.x <= lower.x {
+            if a.lo >= b.hi {
                 return Comparison::No;
+            }
+        }
+        // Note edges decide what the bounds leave open (C19), through
+        // chains of notes (C65), also where a value has no date (C66).
+        let (terms_a, terms_b) = (self.terms(a), self.terms(b));
+        if self.order_before(terms_a.upper.as_ref(), terms_b.lower.as_ref()) {
+            return Comparison::Yes;
+        }
+        if self.order_not_after(terms_b.upper.as_ref(), terms_a.lower.as_ref()) {
+            return Comparison::No;
+        }
+        for resolution in [resolved_a, resolved_b] {
+            if let Resolution::Unknown(why) = resolution {
+                return Comparison::Unknown(why);
             }
         }
         Comparison::Possibly
@@ -1296,6 +1284,18 @@ impl TimeContext<'_> {
         to: Option<&TimeValue>,
         at: &TimeValue,
     ) -> Comparison {
+        self.holds_with(from, to, at, true)
+    }
+
+    /// `holds`, consulting order chains (C66) when `chains` is set: when
+    /// the bounds answer `possibly`, and when `at` has no bounds.
+    fn holds_with(
+        &self,
+        from: Option<&TimeValue>,
+        to: Option<&TimeValue>,
+        at: &TimeValue,
+        chains: bool,
+    ) -> Comparison {
         let resolved_at = self.resolve(at);
         for value in [from, to].into_iter().flatten() {
             if let Resolution::Unsupported(what) = self.resolve(value) {
@@ -1303,9 +1303,33 @@ impl TimeContext<'_> {
             }
         }
         match resolved_at {
-            Resolution::Bounds(at) => self.holds_given(from, to, &at),
-            Resolution::Unknown(why) => Comparison::Unknown(why),
+            Resolution::Bounds(q) if chains => self.holds_given_at(from, to, &q, Some(at)),
+            Resolution::Bounds(q) => self.holds_given(from, to, &q),
+            Resolution::Unknown(why) => chains
+                .then(|| self.holds_by_terms(from, to, at))
+                .flatten()
+                .unwrap_or(Comparison::Unknown(why)),
             Resolution::Unsupported(what) => Comparison::Unsupported(what),
+        }
+    }
+
+    /// `holds` on resolved bounds of `at`, with `at` itself (when given)
+    /// for its order terms: a `possibly` from the bounds is decided by
+    /// order chains where they can (C66).
+    #[must_use]
+    pub fn holds_given_at(
+        &self,
+        from: Option<&TimeValue>,
+        to: Option<&TimeValue>,
+        q: &Bounds,
+        at: Option<&TimeValue>,
+    ) -> Comparison {
+        let answer = self.holds_given(from, to, q);
+        match (answer, at) {
+            (Comparison::Possibly, Some(at)) => self
+                .holds_by_terms(from, to, at)
+                .unwrap_or(Comparison::Possibly),
+            (answer, _) => answer,
         }
     }
 
@@ -1336,7 +1360,8 @@ impl TimeContext<'_> {
         at: &TimeValue,
         recur: &Recur,
     ) -> Comparison {
-        let plain = self.holds(from, to, at);
+        // Recurring validity uses bounds only (A.3.4).
+        let plain = self.holds_with(from, to, at, false);
         if !matches!(
             plain,
             Comparison::Yes | Comparison::No | Comparison::Possibly

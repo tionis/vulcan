@@ -269,12 +269,18 @@ impl PositionContext<'_> {
                     Resolution::Bounds(q) => {
                         let span_timeline = context.span_timeline(&name, &entity);
                         let (_, readings) = context.on_timeline(span_timeline.as_deref(), &q);
+                        let own = time.code;
                         let answers: Vec<Existence> = readings
                             .into_iter()
                             .map(|(_, reading)| match reading {
-                                Ok((time, q)) => {
-                                    time.exists_given(&span, &q, query.branch.as_deref())
-                                }
+                                // `t` lends its order terms on its own
+                                // timeline only (C66).
+                                Ok((time, q)) => time.exists_given(
+                                    &span,
+                                    &q,
+                                    query.branch.as_deref(),
+                                    (time.code == own).then_some(t),
+                                ),
                                 Err(why) => Existence::One(Comparison::Unknown(why)),
                             })
                             .collect();
