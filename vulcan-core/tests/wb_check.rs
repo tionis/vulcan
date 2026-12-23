@@ -486,6 +486,7 @@ fn ask(note: &str, op: &str, at: &str, audience: Audience) -> WbExplainRequest {
         branch: None,
         audience,
         canon_floor: None,
+        prepared: false,
     }
 }
 
@@ -997,4 +998,27 @@ fn story_folders_stay_outside_the_collection() {
     );
     // The same note outside a story folder is checked.
     assert!(paths.contains("x/Draußen.md"), "{paths:?}");
+}
+
+#[test]
+fn explain_answers_for_a_plan_on_request() {
+    // C68: a prepared subject is hidden unless a GM view asks for the plan;
+    // the players' view ignores the request.
+    let raid = "---\ntype: event\nschema: 1\ncanon: personal\nuniverse: Chronicles\ntags:\n  - audience/gm\ngm_status: prepared\nworld: \"[[Yggdrasil]]\"\nspan:\n  from: {kind: exact, t: 600}\n---\n";
+    let vault = vault(&["pilot"], &[("x/Überfall.md", raid)]);
+    let input = vault.input();
+    let status = |audience: Audience, prepared: bool| {
+        let request = WbExplainRequest {
+            prepared,
+            ..ask("Überfall", "exists", "650", audience)
+        };
+        match explain(&input, &request) {
+            Ok(out) => out.result["answer"]["status"].clone(),
+            Err(error) => json!(format!("{error:?}")),
+        }
+    };
+    assert_eq!(status(Audience::Gm, false), "unknown");
+    assert_eq!(status(Audience::Gm, true), "yes");
+    // Players never see a prepared note at all (C62), flag or not.
+    assert_eq!(status(Audience::Players, true), "UnknownNote(\"Überfall\")");
 }

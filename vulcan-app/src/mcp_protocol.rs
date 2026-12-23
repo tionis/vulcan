@@ -787,6 +787,8 @@ pub struct McpWbExplainArgs {
     pub audience: Option<String>,
     #[serde(default)]
     pub canon_floor: Option<String>,
+    #[serde(default)]
+    pub prepared: bool,
 }
 
 #[derive(Debug, Deserialize)]

@@ -115,6 +115,7 @@ pub fn wb_rows(
     let view = View {
         audience: request.audience,
         canon_floor: None,
+        prepared: false,
     };
     let reference = reference_timeline(&world, &model, request, rows)?;
     let implicit: Timeline = serde_json::from_value(json!({"unit": "a"})).unwrap_or_default();

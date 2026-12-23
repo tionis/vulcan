@@ -155,6 +155,10 @@ pub struct View {
     pub audience: Audience,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canon_floor: Option<String>,
+    /// Assemble a prepared or triggered subject as visible, to answer for
+    /// the plan (C68); GM and private views only, players views ignore it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prepared: bool,
 }
 
 /// The pack's overlay declarations: merge rules and temporal fields.
@@ -172,6 +176,8 @@ pub enum Assembly {
         entity: Note,
         suggestions: Vec<Value>,
         warnings: Vec<Value>,
+        /// A prepared subject assembled on request (C68).
+        prepared: bool,
     },
 }
 
@@ -187,9 +193,13 @@ impl Serialize for Assembly {
                 entity,
                 suggestions,
                 warnings,
+                prepared,
             } => {
                 map.serialize_entry("visible", &true)?;
                 map.serialize_entry("entity", entity)?;
+                if *prepared {
+                    map.serialize_entry("prepared", &true)?;
+                }
                 map.serialize_entry("suggestions", suggestions)?;
                 map.serialize_entry("warnings", warnings)?;
             }
@@ -261,9 +271,12 @@ impl TimeContext<'_> {
         if below(subject.canon(), floor) {
             return Assembly::Hidden("canon");
         }
-        if subject.is_prep() {
+        // A GM or private view may ask for the plan (C68).
+        let plan = view.prepared && view.audience != Audience::Players;
+        if subject.is_prep() && !plan {
             return Assembly::Hidden("prepared");
         }
+        let prepared = subject.is_prep();
         let mut entity = subject.clone();
         let subject_source = source_value(&subject.source("subject"));
         for list in LISTS {
@@ -325,6 +338,7 @@ impl TimeContext<'_> {
             entity,
             suggestions,
             warnings,
+            prepared,
         }
     }
 

@@ -135,6 +135,7 @@ pub fn wb_explain(
         branch: args.branch.clone(),
         audience,
         canon_floor: args.canon_floor.clone(),
+        prepared: args.prepared,
     };
     let explanation = build_wb_explanation(paths, &request, Some(&scope.filter))
         .map_err(|error| McpMethodError::tool(error.to_string()))?;

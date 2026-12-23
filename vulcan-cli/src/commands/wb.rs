@@ -41,6 +41,7 @@ pub(crate) fn handle_wb_command(
             players,
             canon_floor,
             lang,
+            prepared,
         } => {
             let request = WbExplainRequest {
                 note: note.clone(),
@@ -56,6 +57,7 @@ pub(crate) fn handle_wb_command(
                     Audience::Gm
                 },
                 canon_floor: canon_floor.clone(),
+                prepared: *prepared,
             };
             let explanation = build_wb_explanation(paths, &request, filter)?;
             if cli.output == OutputFormat::Json {

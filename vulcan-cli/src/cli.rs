@@ -2328,6 +2328,11 @@ pub enum WbCommand {
             help = "Label language for the text output, e.g. de or en (default: the universe's content_lang, else en)"
         )]
         lang: Option<String>,
+        #[arg(
+            long,
+            help = "Answer for a prepared or triggered subject's plan instead of hiding it (GM view only; ignored with --players)"
+        )]
+        prepared: bool,
     },
 }
 

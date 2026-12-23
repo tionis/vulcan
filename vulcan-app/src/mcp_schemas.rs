@@ -1073,6 +1073,12 @@ pub fn wb_explain_input_schema() -> Value {
                     &["idea", "personal", "table"],
                 ),
             ),
+            (
+                "prepared",
+                schema_boolean(
+                    "Answer for a prepared or triggered subject's plan (`gm_status` prepared or triggered) instead of hiding it; ignored in the players' view.",
+                ),
+            ),
         ],
         &["note", "at"],
     )

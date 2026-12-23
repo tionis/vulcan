@@ -191,6 +191,7 @@ impl PositionContext<'_> {
             entity: assembled,
             suggestions,
             warnings: assembly_warnings,
+            ..
         } = assembly
         else {
             return json!({

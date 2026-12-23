@@ -1123,6 +1123,47 @@
       }
     },
     {
+      "name": "Überfall for gm, with prepared over []",
+      "op": "assemble",
+      "timeline": "welt",
+      "subject": "Überfall",
+      "sls": [],
+      "view": {
+        "audience": "gm",
+        "prepared": true
+      },
+      "expect": {
+        "visible": true,
+        "entity": {
+          "$note": "Überfall",
+          "type": "event",
+          "canon": "personal",
+          "gm_status": "prepared",
+          "tags": [
+            "audience/gm"
+          ]
+        },
+        "suggestions": [],
+        "warnings": [],
+        "prepared": true
+      }
+    },
+    {
+      "name": "Überfall for players, with prepared over []",
+      "op": "assemble",
+      "timeline": "welt",
+      "subject": "Überfall",
+      "sls": [],
+      "view": {
+        "audience": "players",
+        "prepared": true
+      },
+      "expect": {
+        "visible": false,
+        "reason": "audience"
+      }
+    },
+    {
       "name": "where is Mara at {kind:exact,t:965} for players",
       "op": "position",
       "timeline": "welt",

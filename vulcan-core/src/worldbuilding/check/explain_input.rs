@@ -32,6 +32,9 @@ pub struct WbExplainRequest {
     pub branch: Option<String>,
     pub audience: Audience,
     pub canon_floor: Option<String>,
+    /// Answer for a prepared or triggered subject's plan (C68); ignored in
+    /// the players' view.
+    pub prepared: bool,
 }
 
 /// An answer with what it was computed from.
@@ -141,6 +144,7 @@ pub fn explain(
     let view = View {
         audience: request.audience,
         canon_floor: request.canon_floor.clone(),
+        prepared: request.prepared,
     };
 
     let frames = frames(&world);

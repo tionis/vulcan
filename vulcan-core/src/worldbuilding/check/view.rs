@@ -275,6 +275,7 @@ pub fn wb_view_answer(
     let overlay_view = View {
         audience: view.audience,
         canon_floor: None,
+        prepared: false,
     };
     let query = |op: &str, at: &TimeValue, field: Option<&String>| Query {
         op: op.to_string(),

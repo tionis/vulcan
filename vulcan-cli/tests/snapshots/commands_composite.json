@@ -815,6 +815,20 @@
                 "value_names": [
                   "LANG"
                 ]
+              },
+              {
+                "help": "Answer for a prepared or triggered subject's plan instead of hiding it (GM view only; ignored with --players)",
+                "id": "prepared",
+                "long": "prepared",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "PREPARED"
+                ]
               }
             ],
             "subcommands": []

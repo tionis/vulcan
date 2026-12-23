@@ -3,8 +3,9 @@
 Copied verbatim from the worldbuilding spec repository
 (`forge.tionis.dev/eric/worldbuilding-model`), `fixtures/vectors/*.json`:
 `distance.json` at commit `3643b91` (clarifications C1–C16);
-`relative.json`, `calendar.json`, `compare.json`,
-`branch.json` and `overlay.json` at `a2d8846` (vector set 2 parts 1, 2, 3, 5
+`relative.json`, `calendar.json`, `compare.json` and
+`branch.json` at `a2d8846`, `overlay.json` at `50bdd82` (with C68's prepared
+view option) (vector set 2 parts 1, 2, 3, 5
 and 9: relative values C17–C20, the cycle calendar C21–C23, recurring
 validity and branches C24–C26 with a by_branch guard case, overlay assembly
 C31–C35, the `table` and `era_prefixed` calendars C53–C55, and invalid input
