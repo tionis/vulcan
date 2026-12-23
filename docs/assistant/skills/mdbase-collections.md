@@ -1,7 +1,7 @@
 ---
 name: mdbase-collections
 description: Inspect, query, and safely edit an mdbase typed-Markdown collection (a folder with mdbase.yaml), including saved views and effective schemas.
-version: 16
+version: 17
 tools:
   - help
   - wb_check
@@ -57,7 +57,10 @@ the collection keep their normal Vulcan behavior; use the other skills for them.
    frames and bounds of coordinates, `within` and embedding cycles; the two sides of a relation,
    functional relations, ties between SL notes), with codes
    such as `audience.linkRule` or `time.fromAfterTo` and `item` paths like
-   `placements[1].within`. Exit code 2 means errors; drafts (`canon: idea`) only warn about
+   `placements[1].within`. Notes in story folders (`Stories/`, `Worlds/*/Stories/`, `LoreVault/`),
+   the legacy archives and `_templates/` are outside the collection and never checked; a
+   `rating/explicit` note is outside too, and gets only `audience.explicitTagged` if it also has
+   an audience tag. Exit code 2 means errors; drafts (`canon: idea`) only warn about
    missing data. Over MCP the same check is the `wb_check` tool, listed only in worldbuilding collections: pass `path` for one note,
    `severity: "error"` or a code family such as `code: "time"` to narrow the list, and follow
    `page.next_cursor`; `errors` and `warnings` always count every diagnostic.

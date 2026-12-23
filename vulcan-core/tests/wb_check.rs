@@ -970,3 +970,31 @@ fn codes_are_unique_within_their_owner() {
     // Months and intercalary periods share one namespace.
     assert_eq!(at("x/Kalender.md"), ["intercalary[0].code"]);
 }
+
+#[test]
+fn story_folders_stay_outside_the_collection() {
+    // Spec 2.1: story folders are excluded by path, whatever mdbase.yaml's
+    // own excludes say; a broken typed note there gets no diagnostics.
+    let broken =
+        npc("colour: red\nrelations:\n  - kind: no_such_kind\n    target: \"[[Nobody]]\"\n");
+    let vault = vault(
+        &["pilot"],
+        &[
+            ("Stories/Fähre.md", &broken),
+            ("Worlds/Chronicles/Stories/Kapitel 1.md", &broken),
+            ("x/Draußen.md", &broken),
+        ],
+    );
+    let diagnostics = check(&vault.input());
+    let paths: std::collections::BTreeSet<&str> = diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.path.as_str())
+        .collect();
+    assert!(!paths.contains("Stories/Fähre.md"), "{paths:?}");
+    assert!(
+        !paths.contains("Worlds/Chronicles/Stories/Kapitel 1.md"),
+        "{paths:?}"
+    );
+    // The same note outside a story folder is checked.
+    assert!(paths.contains("x/Draußen.md"), "{paths:?}");
+}

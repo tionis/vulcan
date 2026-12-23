@@ -485,9 +485,15 @@ impl<'a> World<'a> {
             }) else {
                 continue;
             };
-            // Membership (spec 2.1): a note tagged `rating/explicit` is
-            // outside the collection; with an audience tag as well, that is
-            // its only diagnostic.
+            // Membership (spec 2.1): story folders, the legacy archive and
+            // templates are outside the collection by path, whatever the
+            // collection's own excludes say; a note tagged `rating/explicit`
+            // is outside too, and with an audience tag as well, that is its
+            // only diagnostic.
+            if excluded_by_path(&record.path) {
+                blocked.insert(record.path.as_str(), Vec::new());
+                continue;
+            }
             if let Some(diagnostics) = explicit_membership(record) {
                 blocked.insert(record.path.as_str(), diagnostics);
                 continue;
@@ -1717,6 +1723,39 @@ fn calendar_codes(note: &Note<'_>, found: &mut Vec<WbDiagnostic>) {
     }
 }
 
+/// The folders spec 2.1 excludes from the collection by path: story
+/// folders, the legacy archive and templates (`*` is one folder name).
+const EXCLUDED_FOLDERS: [&str; 6] = [
+    "Stories/",
+    "LoreVault/",
+    "_archive/stories-legacy/",
+    "_archive/pnp-legacy/",
+    "_templates/",
+    "Worlds/*/Stories/",
+];
+
+/// Whether a collection-relative path lies in a folder spec 2.1 excludes.
+#[must_use]
+pub fn excluded_by_path(path: &str) -> bool {
+    EXCLUDED_FOLDERS
+        .iter()
+        .any(|folder| match folder.split_once("/*/") {
+            Some((head, tail)) => path
+                .strip_prefix(head)
+                .and_then(|rest| rest.strip_prefix('/'))
+                .and_then(|rest| rest.split_once('/'))
+                .is_some_and(|(name, rest)| !name.is_empty() && rest.starts_with(tail)),
+            None => path.starts_with(folder),
+        })
+}
+
+/// Whether `record` belongs to the worldbuilding collection (spec 2.1): not
+/// in an excluded folder and not tagged `rating/explicit`.
+#[must_use]
+pub fn is_member(record: &MdbaseRecordDocument) -> bool {
+    !excluded_by_path(&record.path) && explicit_membership(record).is_none()
+}
+
 /// `Some` when `record` is tagged `rating/explicit` and so outside the
 /// collection (spec 2.1, read from `tags` only): `audience.explicitTagged`
 /// when it also carries an `audience/*` tag, else nothing.
@@ -2140,5 +2179,34 @@ mod label_tests {
             labels.label("status", "unknown", "en", &[]),
             "unknown ({why})"
         );
+    }
+}
+
+#[cfg(test)]
+mod membership_tests {
+    use super::excluded_by_path;
+
+    #[test]
+    fn spec_folders_are_outside_the_collection() {
+        for path in [
+            "Stories/Ferry.md",
+            "LoreVault/a/b.md",
+            "_archive/stories-legacy/x.md",
+            "_archive/pnp-legacy/x.md",
+            "_templates/npc.md",
+            "Worlds/Chronicles/Stories/Chapter 1.md",
+        ] {
+            assert!(excluded_by_path(path), "{path}");
+        }
+        for path in [
+            "Worlds/Chronicles/Mara.md",
+            "Worlds/Stories/Mara.md",
+            "Worlds/Chronicles/Sub/Stories/x.md",
+            "_archive/other/x.md",
+            "MyStories/x.md",
+            "Pilot/Stories.md",
+        ] {
+            assert!(!excluded_by_path(path), "{path}");
+        }
     }
 }

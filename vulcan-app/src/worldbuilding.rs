@@ -158,6 +158,7 @@ pub fn build_wb_check_report(
             })
         })
         .filter(|record| path.is_none_or(|path| record.path == path))
+        .filter(|record| vulcan_core::worldbuilding::check::is_member(record))
         .count();
     let diagnostics: Vec<WbDiagnostic> = check(&WbCheckInput {
         types: &types,
