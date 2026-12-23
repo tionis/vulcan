@@ -933,34 +933,25 @@ metadata:
     )
 }
 
-fn test_host_exec_argv(command: &str) -> Vec<String> {
+/// A host command that prints `text` and exits, for `host.exec` tests.
+/// Windows uses `cmd`, not PowerShell: PowerShell has taken over 30 s to
+/// start on a loaded runner, which is `host.exec`'s own default limit, and
+/// `cmd` starts in milliseconds. `echo` ends the line there, so compare the
+/// output trimmed.
+fn test_host_print_argv(text: &str) -> Vec<String> {
     #[cfg(target_os = "windows")]
     {
-        vec![
-            "powershell".to_string(),
-            "-NoProfile".to_string(),
-            "-Command".to_string(),
-            command.to_string(),
-        ]
+        ["cmd", "/D", "/C", "echo", text]
+            .map(str::to_string)
+            .to_vec()
     }
     #[cfg(not(target_os = "windows"))]
     {
         vec![
             "/bin/sh".to_string(),
-            "-lc".to_string(),
-            command.to_string(),
+            "-c".to_string(),
+            format!("printf %s {text}"),
         ]
-    }
-}
-
-fn test_host_output_command(text: &str) -> String {
-    #[cfg(target_os = "windows")]
-    {
-        format!("[Console]::Out.Write('{text}')")
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        format!("printf %s {text}")
     }
 }
 
@@ -2851,8 +2842,8 @@ metadata:
 ",
     )
     .expect("manifest should write");
-    let argv = serde_json::to_string(&test_host_exec_argv(&test_host_output_command("alpha")))
-        .expect("argv json should serialize");
+    let argv =
+        serde_json::to_string(&test_host_print_argv("alpha")).expect("argv json should serialize");
     fs::write(
         vault_root.join(".agents/skills/env-echo/scripts/run.js"),
         format!("function main() {{\n  return host.exec({argv});\n}}\n"),
@@ -2889,7 +2880,10 @@ metadata:
         "{}",
         run_json["result"]
     );
-    assert_eq!(run_json["result"]["stdout"], "alpha");
+    assert_eq!(
+        run_json["result"]["stdout"].as_str().map(str::trim_end),
+        Some("alpha")
+    );
     assert_eq!(run_json["result"]["timed_out"], false);
     assert_eq!(run_json["result"]["invocation"]["kind"], "exec");
 }
