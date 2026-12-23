@@ -221,6 +221,10 @@ pub struct Entity {
     pub world: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub placements: Vec<super::position::Placement>,
+    /// Outlines and lines (spec 6.8, C72): placement-shaped items with
+    /// `shape`, `points` and `label`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub geometry: Vec<super::position::Placement>,
 }
 
 /// Types whose missing end is `open` (spec 12 `existence_default_end`).

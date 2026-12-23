@@ -1,7 +1,7 @@
 # Source
 
 Copied verbatim from the worldbuilding spec repository
-(`forge.tionis.dev/eric/worldbuilding-model`) at commit `52ee0d3` (tag `pack-v1.1.1`):
+(`forge.tionis.dev/eric/worldbuilding-model`) at commit `7220e98` (tag `pack-v1.2.0`):
 
 - `pack/`: its `pack/_types`, `pack/_schema` and `pack/_worldbuilding`;
 - `notes/`, `expect.yaml`, `README.md`: `tests/conformance/`, the shared

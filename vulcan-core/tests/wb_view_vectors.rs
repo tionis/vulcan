@@ -104,6 +104,11 @@ fn op_of(case: &Value, op: &str) -> WbViewOp {
             branch: case["branch"].as_str().map(str::to_string),
             frame: case["frame"].as_str().map(str::to_string),
         },
+        "shape" => WbViewOp::Shape {
+            at: at(),
+            branch: case["branch"].as_str().map(str::to_string),
+            frame: case["frame"].as_str().expect("frame").to_string(),
+        },
         "valueAt" => WbViewOp::ValueAt {
             at: at(),
             field: case["field"].as_str().expect("field").to_string(),

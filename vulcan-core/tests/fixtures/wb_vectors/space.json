@@ -1,6 +1,6 @@
 {
   "group": "space",
-  "spec": "6.1, 6.2, 6.5, 6.6, 6.7, 7.1 (step 5); algorithms A.6.1–A.6.3",
+  "spec": "6.1, 6.2, 6.5, 6.6, 6.7, 6.8, 7.1 (step 5); algorithms A.6.1–A.6.4",
   "description": "Nested frames and embeddings (bbox, point with and without rotation, anchored, identity, none, cycles), conversion between frames, measured distance across frames, and path costs over connections, complete network frames, measured legs and junction transfers. `units` stands for the pack's unit registry.",
   "tolerance": {
     "relative": 1e-12,
@@ -494,6 +494,102 @@
       "cost_unit": "h",
       "stance": "claim",
       "by": "[[Gerücht]]"
+    },
+    "Grenzland": {
+      "type": "location",
+      "span": {
+        "from": {
+          "kind": "exact",
+          "t": 850
+        }
+      },
+      "geometry": [
+        {
+          "frame": "[[Kontinent]]",
+          "shape": "polygon",
+          "points": [
+            {
+              "x": 100,
+              "y": 100
+            },
+            {
+              "x": 300,
+              "y": 100
+            },
+            {
+              "x": 300,
+              "y": 300
+            }
+          ],
+          "label": "alte Grenze",
+          "from": {
+            "kind": "exact",
+            "t": 900
+          },
+          "key": "g1"
+        },
+        {
+          "frame": "[[Kontinentkarte]]",
+          "shape": "polygon",
+          "points": [
+            {
+              "x": 100,
+              "y": 100
+            },
+            {
+              "x": 400,
+              "y": 100
+            },
+            {
+              "x": 400,
+              "y": 300
+            },
+            {
+              "x": 100,
+              "y": 300
+            }
+          ],
+          "from": {
+            "kind": "exact",
+            "t": 1100
+          },
+          "key": "g2"
+        },
+        {
+          "frame": "[[Stadtplan]]",
+          "shape": "line",
+          "track": "strasse",
+          "points": [
+            {
+              "x": 0,
+              "y": 0
+            },
+            {
+              "x": 1000,
+              "y": 500
+            }
+          ],
+          "key": "g3"
+        },
+        {
+          "frame": "[[Kontinent]]",
+          "shape": "line",
+          "track": "legende",
+          "points": [
+            {
+              "x": 0,
+              "y": 0
+            },
+            {
+              "x": 10,
+              "y": 10
+            }
+          ],
+          "stance": "claim",
+          "by": "[[Hafen]]",
+          "key": "g4"
+        }
+      ]
     }
   },
   "cases": [
@@ -1900,6 +1996,252 @@
           ]
         },
         "approximate": false
+      }
+    },
+    {
+      "name": "outline of Grenzland at {kind:exact,t:1000} in Kontinent",
+      "op": "shape",
+      "timeline": "welt",
+      "entity": "Grenzland",
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "frame": "Kontinent",
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Kontinent",
+            "shape": "polygon",
+            "points": [
+              {
+                "x": 100,
+                "y": 100
+              },
+              {
+                "x": 300,
+                "y": 100
+              },
+              {
+                "x": 300,
+                "y": 300
+              }
+            ],
+            "label": "alte Grenze"
+          },
+          "approximate": false
+        },
+        "strasse": {
+          "status": "value",
+          "value": {
+            "frame": "Kontinent",
+            "shape": "line",
+            "points": [
+              {
+                "x": 100,
+                "y": 200
+              },
+              {
+                "x": 101,
+                "y": 200.5
+              }
+            ]
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "outline of Grenzland at {kind:exact,t:1200} in Kontinentkarte",
+      "op": "shape",
+      "timeline": "welt",
+      "entity": "Grenzland",
+      "at": {
+        "kind": "exact",
+        "t": 1200
+      },
+      "frame": "Kontinentkarte",
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Kontinent",
+            "shape": "polygon",
+            "points": [
+              {
+                "x": 100,
+                "y": 100
+              },
+              {
+                "x": 400,
+                "y": 100
+              },
+              {
+                "x": 400,
+                "y": 300
+              },
+              {
+                "x": 100,
+                "y": 300
+              }
+            ]
+          },
+          "approximate": false
+        },
+        "strasse": {
+          "status": "value",
+          "value": {
+            "frame": "Kontinent",
+            "shape": "line",
+            "points": [
+              {
+                "x": 100,
+                "y": 200
+              },
+              {
+                "x": 101,
+                "y": 200.5
+              }
+            ]
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "outline of Grenzland at {kind:exact,t:1000} in Stadtplan",
+      "op": "shape",
+      "timeline": "welt",
+      "entity": "Grenzland",
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "frame": "Stadtplan",
+      "expect": {
+        "strasse": {
+          "status": "value",
+          "value": {
+            "frame": "Stadtplan",
+            "shape": "line",
+            "points": [
+              {
+                "x": 0,
+                "y": 0
+              },
+              {
+                "x": 1000,
+                "y": 500
+              }
+            ]
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "outline of Grenzland at {kind:exact,t:1000} in Erde",
+      "op": "shape",
+      "timeline": "welt",
+      "entity": "Grenzland",
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "frame": "Erde",
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Erde",
+            "shape": "polygon",
+            "points": [
+              {
+                "lat": 57.5,
+                "lon": -8
+              },
+              {
+                "lat": 57.5,
+                "lon": -4
+              },
+              {
+                "lat": 52.5,
+                "lon": -4
+              }
+            ],
+            "label": "alte Grenze"
+          },
+          "approximate": false
+        },
+        "strasse": {
+          "status": "value",
+          "value": {
+            "frame": "Erde",
+            "shape": "line",
+            "points": [
+              {
+                "lat": 55,
+                "lon": -8
+              },
+              {
+                "lat": 54.9875,
+                "lon": -7.98
+              }
+            ]
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "outline of Grenzland at {kind:exact,t:800} in Kontinent",
+      "op": "shape",
+      "timeline": "welt",
+      "entity": "Grenzland",
+      "at": {
+        "kind": "exact",
+        "t": 800
+      },
+      "frame": "Kontinent",
+      "expect": {
+        "main": {
+          "status": "not_existing"
+        }
+      }
+    },
+    {
+      "name": "outline of Grenzland at {kind:exact,t:1000} in Nirgendwo",
+      "op": "shape",
+      "timeline": "welt",
+      "entity": "Grenzland",
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "frame": "Nirgendwo",
+      "expect": {
+        "main": {
+          "status": "unknown",
+          "why": "missing"
+        }
+      }
+    },
+    {
+      "name": "outline of Hafen at {kind:exact,t:1000} in Kontinent",
+      "op": "shape",
+      "timeline": "welt",
+      "entity": "Hafen",
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "frame": "Kontinent",
+      "expect": {
+        "main": {
+          "status": "unknown",
+          "why": "missing"
+        }
       }
     }
   ]

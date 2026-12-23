@@ -90,6 +90,14 @@ pub struct Placement {
     /// Set by overlay assembly when it implied `from` (C33); read only.
     #[serde(default, skip_serializing)]
     pub implied_from: bool,
+    /// A geometry item's `polygon` or `line` (C72).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<String>,
+    /// A geometry item's points, `{x, y}` or `{lat, lon}` (C72).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub points: Option<Vec<serde_json::Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 impl Dated for Placement {
@@ -543,6 +551,79 @@ impl PositionContext<'_> {
                 })
                 .collect(),
         )
+    }
+}
+
+/// The selected geometry items of one track on one line (A.6.4 step 3),
+/// each with how it holds at the query time.
+pub(crate) type ShapeTrack = (String, Vec<(Placement, Comparison)>);
+
+/// Why a line has no geometry to select from.
+pub(crate) enum ShapeGap {
+    /// The entity is missing.
+    Missing,
+    /// Outside the entity's span on the line.
+    NotExisting,
+}
+
+impl PositionContext<'_> {
+    /// A.6.4 steps 2–3 on one line: outside the line's span
+    /// `not_existing`; otherwise the truth geometry items of no branch or
+    /// of the line's ancestry, grouped by track, each track closed over all
+    /// its items and selected at `q`.
+    pub(crate) fn geometry_on_line(
+        &self,
+        name: &str,
+        t: &TimeValue,
+        q: &Bounds,
+        code: Option<&str>,
+    ) -> Result<Vec<ShapeTrack>, ShapeGap> {
+        let Some(entity) = self.time.entities.get(name) else {
+            return Err(ShapeGap::Missing);
+        };
+        let (from, to) = self.time.span_on_line(&entity.span, code, false);
+        if self.time.holds_given_at(from, to, q, Some(t)) == Comparison::No {
+            return Err(ShapeGap::NotExisting);
+        }
+        let ancestry = self.time.ancestry(code);
+        let items: Vec<&Placement> = entity
+            .geometry
+            .iter()
+            .filter(|item| {
+                !item.retracted
+                    && item.stance.as_deref().unwrap_or("truth") == "truth"
+                    && item
+                        .branch
+                        .as_deref()
+                        .is_none_or(|branch| ancestry.contains(&branch))
+            })
+            .collect();
+        let mut tracks: Vec<&str> = Vec::new();
+        for item in &items {
+            if !tracks.contains(&item.track()) {
+                tracks.push(item.track());
+            }
+        }
+        Ok(tracks
+            .into_iter()
+            .map(|track| {
+                let in_track: Vec<&Placement> = items
+                    .iter()
+                    .copied()
+                    .filter(|item| item.track() == track)
+                    .collect();
+                let closed =
+                    self.time
+                        .close_track(&in_track, &entity.type_name, entity.span.to.as_ref());
+                let selected = self
+                    .time
+                    .select(&closed, q)
+                    .into_iter()
+                    .map(|(entry, holds)| (entry.item.clone(), holds))
+                    .collect();
+                (track.to_string(), selected)
+            })
+            .collect())
     }
 }
 

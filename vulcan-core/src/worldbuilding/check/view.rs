@@ -43,6 +43,12 @@ pub enum WbViewOp {
         branch: Option<String>,
         frame: Option<String>,
     },
+    /// `shapeAt` into `frame`, a note name (C72).
+    Shape {
+        at: TimeValue,
+        branch: Option<String>,
+        frame: String,
+    },
     /// `valueAt`, per line or on `branch`'s line (C70).
     ValueAt {
         at: TimeValue,
@@ -56,7 +62,7 @@ impl WbViewOp {
     /// Whether the op reads places (C63: space keys besides time keys).
     fn spatial(&self) -> bool {
         match self {
-            Self::Position { .. } => true,
+            Self::Position { .. } | Self::Shape { .. } => true,
             Self::Explain(query) => query.op == "position",
             Self::Assemble | Self::ValueAt { .. } => false,
         }
@@ -66,6 +72,7 @@ impl WbViewOp {
     fn frame(&self) -> Option<&str> {
         match self {
             Self::Position { frame, .. } => frame.as_deref(),
+            Self::Shape { frame, .. } => Some(frame),
             _ => None,
         }
     }
@@ -247,7 +254,7 @@ fn missing(op: &WbViewOp, reason: &str) -> Value {
     let unknown = json!({"status": "unknown", "why": "missing"});
     match op {
         WbViewOp::Assemble => json!({"visible": false, "reason": reason}),
-        WbViewOp::Position { .. } => json!({"main": unknown}),
+        WbViewOp::Position { .. } | WbViewOp::Shape { .. } => json!({"main": unknown}),
         WbViewOp::ValueAt { .. } => unknown,
         WbViewOp::Explain(_) => json!({
             "answer": if matches!(op, WbViewOp::Explain(query) if query.op == "position") {
@@ -320,19 +327,9 @@ pub fn wb_view_answer(
             );
             serde_json::to_value(&assembly).unwrap_or(Value::Null)
         }
-        WbViewOp::Position {
-            at,
-            branch,
-            frame: Some(frame),
-        } => position_in(
-            &asker,
-            note,
-            &timeline_name,
-            &timeline,
-            at,
-            branch.as_deref(),
-            frame,
-        ),
+        WbViewOp::Position { frame: Some(_), .. } | WbViewOp::Shape { .. } => {
+            in_frame(&asker, note, &timeline_name, &timeline, op)
+        }
         WbViewOp::Position { at, branch, .. } => {
             let explained = asker.ask(
                 note,
@@ -360,18 +357,25 @@ pub fn wb_view_answer(
     shown(answer)
 }
 
-/// `positionIn(subject, at, frame)` over the view's entities (C71): the
-/// subject's position with every place converted into `frame`; missing
-/// when `frame` is not a frame or map the view keeps.
-fn position_in(
+/// `positionIn` (C71) or `shapeAt` (C72) of the subject into `frame` over
+/// the view's entities; missing when `frame` is not a frame or map the
+/// view keeps.
+fn in_frame(
     asker: &Asker<'_, '_>,
     note: &super::Note<'_>,
     timeline_name: &str,
     timeline: &Timeline,
-    at: &TimeValue,
-    branch: Option<&str>,
-    frame: &str,
+    op: &WbViewOp,
 ) -> Value {
+    let (at, branch, frame, shape) = match op {
+        WbViewOp::Position {
+            at,
+            branch,
+            frame: Some(frame),
+        } => (at, branch.as_deref(), frame.as_str(), false),
+        WbViewOp::Shape { at, branch, frame } => (at, branch.as_deref(), frame.as_str(), true),
+        _ => return Value::Null,
+    };
     let raw_frames: BTreeMap<String, Value> = asker
         .world
         .notes
@@ -396,7 +400,11 @@ fn position_in(
         units: &units,
     };
     let name = link_name(note.path());
-    let answers = space.position_in(name, at, branch, frame);
+    let answers = if shape {
+        space.shape_at(name, at, frame, branch)
+    } else {
+        space.position_in(name, at, branch, frame)
+    };
     Value::Object(
         answers
             .into_iter()
@@ -572,7 +580,24 @@ impl<'w, 'a> Closure<'w, 'a> {
         if self.spatial {
             keys.extend(["world", "frame"]);
         }
-        let mut found = Vec::new();
+        // A frame's embedding: the frame it sits in and its anchor (C71).
+        let embedding: Vec<String> = if self.spatial {
+            note.value
+                .get("embedding")
+                .and_then(Value::as_object)
+                .map_or_default(|embedding| {
+                    let mut single = Map::new();
+                    for key in ["in", "anchor"] {
+                        if let Some(value) = embedding.get(key) {
+                            single.insert(key.to_string(), value.clone());
+                        }
+                    }
+                    self.references(&single)
+                })
+        } else {
+            Vec::new()
+        };
+        let mut found = embedding;
         for key in keys {
             if let Some(value) = note.value.get(key) {
                 let mut single = Map::new();

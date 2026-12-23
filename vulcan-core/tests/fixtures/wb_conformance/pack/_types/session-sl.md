@@ -142,7 +142,7 @@ collection:
       target_type: campaign
       validate_exists: true
 x-worldbuilding:
-  pack: 1.1.1
+  pack: 1.2.0
   required:
     - canon
     - about

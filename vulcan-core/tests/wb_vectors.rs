@@ -465,6 +465,17 @@ fn space_vectors() {
                     .collect();
                 Value::Object(map)
             }
+            Some("shape") => {
+                let tracks =
+                    space.shape_at(text("entity"), &at, text("frame"), case["branch"].as_str());
+                let map: serde_json::Map<String, Value> = tracks
+                    .into_iter()
+                    .map(|(track, answer)| {
+                        (track, serde_json::to_value(answer).expect("serialize"))
+                    })
+                    .collect();
+                Value::Object(map)
+            }
             Some("measure") => {
                 serde_json::to_value(space.measure(text("a"), text("b"), &at)).expect("serialize")
             }

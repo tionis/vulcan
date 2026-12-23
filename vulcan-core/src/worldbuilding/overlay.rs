@@ -225,7 +225,14 @@ const NOT_MERGED: &[&str] = &[
     "former_ids",
     "merged_into",
 ];
-const LISTS: &[&str] = &["placements", "states", "relations", "names", "connections"];
+const LISTS: &[&str] = &[
+    "placements",
+    "states",
+    "relations",
+    "names",
+    "connections",
+    "geometry",
+];
 const GM_KEYS: &[&str] = &["gm_status", "gm_disposition", "campaigns", "plot_hooks"];
 /// The marker of an undated SL item until step 8 dates it.
 const UNDATED: &str = "\u{0}undated";
@@ -412,9 +419,10 @@ impl TimeContext<'_> {
     }
 
     /// A.8 step 8 (C33): undated SL items in placements and states hold
-    /// from the subject's latest dated bound in their slot.
+    /// from the subject's latest dated bound in their slot; geometry is
+    /// layered like placements (C72).
     fn date_undated(&self, entity: &mut Note, original: &Note, rules: OverlayRules<'_>) {
-        for list in ["placements", "states"] {
+        for list in ["placements", "states", "geometry"] {
             let originals: Vec<Map<String, Value>> = match original.get(list) {
                 Some(Value::Array(items)) => items
                     .iter()
@@ -623,7 +631,7 @@ impl TimeContext<'_> {
 /// The slot an item belongs to (C33): placements by track, states by
 /// their temporal field.
 fn slot_of(list: &str, item: &Map<String, Value>, rules: OverlayRules<'_>) -> String {
-    if list == "placements" {
+    if list == "placements" || list == "geometry" {
         let track = item.get("track").and_then(Value::as_str).unwrap_or("main");
         format!("track:{track}")
     } else {
@@ -693,7 +701,7 @@ fn apply_lists(entity: &mut Note, sl: &Note, source: &Value, warnings: &mut Vec<
             }
             if !is_dated_item(&item)
                 && !item.contains_key("recur")
-                && (*list == "placements" || *list == "states")
+                && matches!(*list, "placements" | "states" | "geometry")
             {
                 item.insert(UNDATED.to_string(), Value::Bool(true));
             }

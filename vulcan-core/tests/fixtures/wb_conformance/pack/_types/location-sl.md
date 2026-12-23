@@ -72,6 +72,10 @@ schema:
         type: array
         items:
           $ref: ../_schema/worldbuilding.yaml#/$defs/placement
+      geometry:
+        type: array
+        items:
+          $ref: ../_schema/worldbuilding.yaml#/$defs/geometry_item
       relations:
         type: array
         items:
@@ -199,6 +203,20 @@ collection:
     placements[].cites:
       target_type: any
       validate_exists: true
+    geometry[].frame:
+      target_type:
+        - frame
+        - map
+      validate_exists: true
+    geometry[].by:
+      target_type:
+        - source
+        - npc
+        - faction
+      validate_exists: true
+    geometry[].cites:
+      target_type: any
+      validate_exists: true
     relations[].target:
       target_type: any
       validate_exists: true
@@ -221,7 +239,7 @@ collection:
       target_type: campaign
       validate_exists: true
 x-worldbuilding:
-  pack: 1.1.1
+  pack: 1.2.0
   required:
     - canon
     - about
@@ -268,6 +286,17 @@ x-worldbuilding:
       - npc
       - faction
     placements[].cites:
+      - source
+      - session
+      - any
+    geometry[].frame:
+      - frame
+      - map
+    geometry[].by:
+      - source
+      - npc
+      - faction
+    geometry[].cites:
       - source
       - session
       - any

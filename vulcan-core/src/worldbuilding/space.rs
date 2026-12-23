@@ -3,8 +3,8 @@
 //! cheapest paths over connections, network frames and measured legs.
 
 use super::distance::{DistanceAnswer, Frame, Point};
-use super::position::{PlaceAnswer, Position, PositionContext};
-use super::time::{reference_name, Comparison, Recur, Span, TimeValue};
+use super::position::{PlaceAnswer, Placement, Position, PositionContext, ShapeGap};
+use super::time::{reference_name, Bounds, Comparison, Line, Recur, Resolution, Span, TimeValue};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{json, Map, Value};
@@ -629,6 +629,258 @@ impl SpaceContext<'_> {
                 (track.clone(), answer)
             })
             .collect()
+    }
+
+    /// `shapeAt(entity, frame, t, branch?)` (A.6.4, C72): the entity's
+    /// outlines and lines in `frame` at `t`, per track and per line.
+    #[must_use]
+    pub fn shape_at(
+        &self,
+        name: &str,
+        t: &TimeValue,
+        frame: &str,
+        branch: Option<&str>,
+    ) -> Vec<(String, Answer)> {
+        let main = |answer: Answer| vec![("main".to_string(), answer)];
+        if !self.place.time.entities.contains_key(name) {
+            return main(missing());
+        }
+        let q = match self.place.time.resolve(t) {
+            Resolution::Bounds(q) => q,
+            Resolution::Unknown(why) => return main(Answer::Unknown(why)),
+            Resolution::Unsupported(what) => return main(Answer::Unsupported(what)),
+        };
+        if self.frame(frame).is_none() {
+            return main(missing());
+        }
+        let target = self.frame_of(frame);
+        if let Some(code) = branch {
+            return match self.place.time.named_line(code, &q) {
+                Some(line) => self.shape_line(name, t, &q, &target, line),
+                None => main(missing()),
+            };
+        }
+        let per: Vec<(String, Vec<(String, Answer)>)> = self
+            .place
+            .time
+            .lines_at(&q)
+            .into_iter()
+            .map(|line| {
+                (
+                    line.code.unwrap_or("trunk").to_string(),
+                    self.shape_line(name, t, &q, &target, line),
+                )
+            })
+            .collect();
+        let mut tracks: Vec<String> = Vec::new();
+        for (_, result) in &per {
+            for (track, _) in result {
+                if !tracks.contains(track) {
+                    tracks.push(track.clone());
+                }
+            }
+        }
+        let result: Vec<(String, Answer)> = tracks
+            .into_iter()
+            .map(|track| {
+                let answers: Vec<(String, Answer)> = per
+                    .iter()
+                    .map(|(code, result)| {
+                        let answer = result
+                            .iter()
+                            .find(|(name, _)| *name == track)
+                            .map_or_else(missing, |(_, answer)| answer.clone());
+                        (code.clone(), answer)
+                    })
+                    .collect();
+                let answer = if answers.iter().all(|(_, answer)| *answer == answers[0].1) {
+                    answers[0].1.clone()
+                } else {
+                    Answer::ByBranch(answers.into_iter().collect())
+                };
+                (track, answer)
+            })
+            .collect();
+        if result.is_empty() {
+            main(missing())
+        } else {
+            result
+        }
+    }
+
+    /// A line's shapes; an uncertain line is compared with the full answer
+    /// of the line it split from (C25).
+    fn shape_line(
+        &self,
+        name: &str,
+        t: &TimeValue,
+        q: &Bounds,
+        target: &str,
+        line: Line<'_>,
+    ) -> Vec<(String, Answer)> {
+        let result = self.shape_on(name, t, q, target, line.code);
+        let Some(code) = line.code.filter(|_| !line.certain) else {
+            return result;
+        };
+        let time = &self.place.time;
+        let parent = time.parent_of(code);
+        let back = self.shape_line(
+            name,
+            t,
+            q,
+            target,
+            Line {
+                code: parent,
+                certain: time.line_certain(parent, q),
+            },
+        );
+        let mut tracks: Vec<String> = result.iter().map(|(track, _)| track.clone()).collect();
+        for (track, _) in &back {
+            if !tracks.contains(track) {
+                tracks.push(track.clone());
+            }
+        }
+        let get = |list: &[(String, Answer)], track: &str| {
+            list.iter()
+                .find(|(name, _)| name == track)
+                .map_or_else(missing, |(_, answer)| answer.clone())
+        };
+        tracks
+            .into_iter()
+            .map(|track| {
+                let (a, b) = (get(&result, &track), get(&back, &track));
+                let answer = if a == b {
+                    a
+                } else {
+                    let readings = [a, b]
+                        .into_iter()
+                        .flat_map(|answer| match answer {
+                            Answer::Value { value, .. } => vec![(value, "branch".to_string())],
+                            Answer::Possibly(readings) => readings,
+                            _ => Vec::new(),
+                        })
+                        .collect();
+                    Answer::Possibly(readings)
+                };
+                (track, answer)
+            })
+            .collect()
+    }
+
+    /// A.6.4 steps 3–5 on one line.
+    fn shape_on(
+        &self,
+        name: &str,
+        t: &TimeValue,
+        q: &Bounds,
+        target: &str,
+        code: Option<&str>,
+    ) -> Vec<(String, Answer)> {
+        let tracks = match self.place.geometry_on_line(name, t, q, code) {
+            Ok(tracks) => tracks,
+            Err(ShapeGap::Missing) => return vec![("main".to_string(), missing())],
+            Err(ShapeGap::NotExisting) => return vec![("main".to_string(), Answer::NotExisting)],
+        };
+        let mut out = Vec::new();
+        for (track, selected) in tracks {
+            // Items in `frame` (a map stands for its frame) or in a frame
+            // embedded in it.
+            let kept: Vec<&(Placement, Comparison)> = selected
+                .iter()
+                .filter(|(item, _)| {
+                    item.frame.as_deref().is_some_and(|frame| {
+                        let frame = self.frame_of(reference_name(frame));
+                        frame == target
+                            || self
+                                .frame_chain(&frame)
+                                .is_some_and(|chain| chain.iter().any(|name| name == target))
+                    })
+                })
+                .collect();
+            if kept.is_empty() {
+                continue;
+            }
+            let answers: Vec<Answer> = kept
+                .iter()
+                .map(|(item, _)| self.shape_value(item, target, t))
+                .collect();
+            let answer = if kept.len() == 1 && kept[0].1 == Comparison::Yes {
+                answers[0].clone()
+            } else {
+                let yes = kept
+                    .iter()
+                    .filter(|(_, holds)| *holds == Comparison::Yes)
+                    .count();
+                let reason = if yes >= 2 { "conflict" } else { "validity" };
+                let mut readings = Vec::new();
+                let mut other = None;
+                for answer in answers {
+                    match answer {
+                        Answer::Value { value, .. } => readings.push((value, reason.to_string())),
+                        Answer::Possibly(inner) => readings.extend(inner),
+                        answer => {
+                            other = Some(answer);
+                            break;
+                        }
+                    }
+                }
+                other.unwrap_or(Answer::Possibly(readings))
+            };
+            out.push((track, answer));
+        }
+        if out.is_empty() {
+            vec![("main".to_string(), missing())]
+        } else {
+            out
+        }
+    }
+
+    /// One geometry item in `target`, converted point by point (A.6.4
+    /// step 5).
+    fn shape_value(&self, item: &Placement, target: &str, t: &TimeValue) -> Answer {
+        let from = self.frame_of(reference_name(item.frame.as_deref().unwrap_or_default()));
+        let seen = BTreeSet::new();
+        let mut points = Vec::new();
+        let mut approximate = false;
+        for point in item.points.iter().flatten() {
+            if from == target {
+                points.push(point.clone());
+                continue;
+            }
+            let mut place = point.as_object().cloned().unwrap_or_default();
+            place.insert("frame".to_string(), json!(from));
+            match self.convert_place(&Value::Object(place), target, t, &seen) {
+                Answer::Value {
+                    value,
+                    approximate: fuzzy,
+                    ..
+                } => {
+                    approximate |= fuzzy || value.get("radius").is_some();
+                    let point: Map<String, Value> = POS_KEYS
+                        .iter()
+                        .filter_map(|key| {
+                            value
+                                .get(*key)
+                                .map(|value| ((*key).to_string(), value.clone()))
+                        })
+                        .collect();
+                    points.push(Value::Object(point));
+                }
+                other => return other,
+            }
+        }
+        let mut value = Map::new();
+        value.insert("frame".to_string(), json!(target));
+        value.insert("shape".to_string(), json!(item.shape));
+        value.insert("points".to_string(), Value::Array(points));
+        if let Some(label) = &item.label {
+            value.insert("label".to_string(), json!(label));
+        }
+        Answer::Value {
+            value: Value::Object(value),
+            approximate,
+            indicative: false,
+        }
     }
 
     fn typed_frame(&self, name: &str) -> Option<Frame> {

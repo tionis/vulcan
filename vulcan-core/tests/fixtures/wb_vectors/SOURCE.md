@@ -10,10 +10,10 @@ and 9: relative values C17–C20, the cycle calendar C21–C23, recurring
 validity and branches C24–C26 with a by_branch guard case, overlay assembly
 C31–C35, the `table` and `era_prefixed` calendars C53–C55, and invalid input
 C56–C60); `position.json` at `e7f033f` (part 4: position, C27–C30);
-`space.json` at `1e4db4e` (part 6: embeddings, distance across frames, path
+`space.json` at `4f13254` (C72 `shape` cases; part 6: embeddings, distance across frames, path
 costs, C36–C42); `correlate.json` at `f63a19e` and `explain.json` at
 `bd80cc2` (part 7: explain, C43–C47, with C67's empty item; part 8:
-correlation chains, audience, tracks on their own timeline, C48–C52); `resolve.json` at `d19e546` and `view.json` at `1d75dac` (the
+correlation chains, audience, tracks on their own timeline, C48–C52); `resolve.json` at `d19e546` and `view.json` at `4f13254` (the
 parts above plus the era-cycle cases, C61; the ops under a view and their
 closures, C62–C64, checked by `vulcan-core/tests/wb_view_vectors.rs`), 
 `refs.json` at `c7421ec` (the same ops over one collection in each reference
