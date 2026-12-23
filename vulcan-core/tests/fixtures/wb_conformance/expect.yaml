@@ -40,6 +40,8 @@ audience-gm-only-key.md:
   - {code: audience.gmOnlyKey, severity: error, at: "gm_status"}
 audience-link-rule.md:
   - {code: audience.linkRule, severity: error, at: "placements[0].within"}
+audience-link-rule-cites.md:
+  - {code: audience.linkRule, severity: error, at: "cites"}
 audience-multiple.md:
   - {code: audience.multiple, severity: error, at: "tags"}
 audience-players-on-idea.md:

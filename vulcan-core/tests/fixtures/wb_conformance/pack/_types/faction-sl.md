@@ -53,6 +53,8 @@ schema:
           $ref: ../_schema/worldbuilding.yaml#/$defs/uuid7
       merged_into:
         $ref: ../_schema/worldbuilding.yaml#/$defs/reference
+      cites:
+        $ref: ../_schema/worldbuilding.yaml#/$defs/references
       schema:
         type: integer
         minimum: 1
@@ -139,6 +141,9 @@ collection:
     merged_into:
       target_type: faction
       validate_exists: true
+    cites:
+      target_type: any
+      validate_exists: true
     names[].by:
       target_type:
         - source
@@ -196,7 +201,7 @@ collection:
       target_type: campaign
       validate_exists: true
 x-worldbuilding:
-  pack: 1.0.0-rc.1
+  pack: 1.0.0
   required:
     - canon
     - about
@@ -209,6 +214,10 @@ x-worldbuilding:
       - $subject
     merged_into:
       - $self
+    cites:
+      - source
+      - session
+      - any
     names[].by:
       - source
       - npc
@@ -270,6 +279,7 @@ x-worldbuilding:
       species: replace
       floruit: replace
       aliases: union
+      cites: union
       tags: ignore
       canon: ignore
       id: ignore
