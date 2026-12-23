@@ -99,10 +99,15 @@ fn op_of(case: &Value, op: &str) -> WbViewOp {
     let at = || serde_json::from_value(case["at"].clone()).expect("at");
     match op {
         "assemble" => WbViewOp::Assemble,
-        "position" => WbViewOp::Position { at: at() },
+        "position" => WbViewOp::Position {
+            at: at(),
+            branch: case["branch"].as_str().map(str::to_string),
+            frame: case["frame"].as_str().map(str::to_string),
+        },
         "valueAt" => WbViewOp::ValueAt {
             at: at(),
             field: case["field"].as_str().expect("field").to_string(),
+            branch: case["branch"].as_str().map(str::to_string),
         },
         "explain" => {
             let query = &case["query"];

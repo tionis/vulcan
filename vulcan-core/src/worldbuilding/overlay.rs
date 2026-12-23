@@ -2,7 +2,7 @@
 //! subject for one view, and reading a temporal slot from the result.
 
 use super::position::{canon_rank, conflict_or_validity, Dated, Source};
-use super::time::{Comparison, Recur, Resolution, Span, TimeContext, TimeValue};
+use super::time::{Bounds, Comparison, Line, Recur, Resolution, Span, TimeContext, TimeValue};
 use serde::de::{MapAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -473,19 +473,103 @@ impl TimeContext<'_> {
 
     /// `valueAt(entity, field, t)` (C34).
     #[must_use]
-    pub fn value_at(&self, entity: &Note, field: &str, t: &TimeValue) -> ValueAnswer {
+    pub fn value_at(
+        &self,
+        entity: &Note,
+        field: &str,
+        t: &TimeValue,
+        branch: Option<&str>,
+    ) -> ValueAnswer {
         let q = match self.resolve(t) {
             Resolution::Bounds(q) => q,
             Resolution::Unknown(why) => return ValueAnswer::Unknown(why),
             Resolution::Unsupported(what) => return ValueAnswer::Unsupported(what),
         };
+        // Per line of A.4.2, like `exists` and `position` (C70).
+        if let Some(code) = branch {
+            return match self.named_line(code, &q) {
+                Some(line) => self.value_line(entity, field, t, &q, line),
+                None => ValueAnswer::Unknown("missing".to_string()),
+            };
+        }
+        let answers: Vec<(String, ValueAnswer)> = self
+            .lines_at(&q)
+            .into_iter()
+            .map(|line| {
+                (
+                    line.code.unwrap_or("trunk").to_string(),
+                    self.value_line(entity, field, t, &q, line),
+                )
+            })
+            .collect();
+        match answers.as_slice() {
+            [] => ValueAnswer::Unknown("missing".to_string()),
+            [(_, first), rest @ ..] if rest.iter().all(|(_, answer)| answer == first) => {
+                first.clone()
+            }
+            _ => ValueAnswer::ByBranch(answers.into_iter().collect()),
+        }
+    }
+
+    /// A line's answer; an uncertain line is compared with the full answer
+    /// of the line it split from (C25, C70).
+    fn value_line(
+        &self,
+        entity: &Note,
+        field: &str,
+        t: &TimeValue,
+        q: &Bounds,
+        line: Line<'_>,
+    ) -> ValueAnswer {
+        let answer = self.value_on_line(entity, field, t, q, line.code);
+        let Some(code) = line.code.filter(|_| !line.certain) else {
+            return answer;
+        };
+        let parent = self.parent_of(code);
+        let back = self.value_line(
+            entity,
+            field,
+            t,
+            q,
+            Line {
+                code: parent,
+                certain: self.line_certain(parent, q),
+            },
+        );
+        if back == answer {
+            return answer;
+        }
+        let readings = [answer, back]
+            .into_iter()
+            .flat_map(|answer| match answer {
+                ValueAnswer::Value(value) => vec![(value, "branch".to_string())],
+                ValueAnswer::Possibly(readings) => readings,
+                _ => Vec::new(),
+            })
+            .collect();
+        ValueAnswer::Possibly(readings)
+    }
+
+    /// The answer on one line (C34): the line's span decides
+    /// `not_existing`; `states` items count without `branch` or with a
+    /// branch of the line's ancestry.
+    fn value_on_line(
+        &self,
+        entity: &Note,
+        field: &str,
+        t: &TimeValue,
+        q: &Bounds,
+        code: Option<&str>,
+    ) -> ValueAnswer {
         let span: Span = entity
             .get("span")
             .and_then(|span| serde_json::from_value(span.clone()).ok())
             .unwrap_or_default();
-        if self.holds(span.from.as_ref(), span.to.as_ref(), t) == Comparison::No {
+        let (from, to) = self.span_on_line(&span, code, false);
+        if self.holds(from, to, t) == Comparison::No {
             return ValueAnswer::NotExisting;
         }
+        let ancestry = self.ancestry(code);
         let mut items: Vec<SlotItem> = match entity.get("states") {
             Some(Value::Array(states)) => states
                 .iter()
@@ -498,6 +582,10 @@ impl TimeContext<'_> {
                             .and_then(Value::as_str)
                             .unwrap_or("truth")
                             == "truth"
+                        && item
+                            .get("branch")
+                            .and_then(Value::as_str)
+                            .is_none_or(|branch| ancestry.contains(&branch))
                 })
                 .map(|item| SlotItem::new(item, field))
                 .collect(),
@@ -514,8 +602,8 @@ impl TimeContext<'_> {
             });
         }
         let refs: Vec<&SlotItem> = items.iter().collect();
-        let closed = self.close_track(&refs, "location", span.to.as_ref());
-        let candidates = self.select(&closed, &q);
+        let closed = self.close_track(&refs, "location", to);
+        let candidates = self.select(&closed, q);
         match candidates.as_slice() {
             [] => ValueAnswer::Unknown("missing".to_string()),
             [(entry, Comparison::Yes)] => ValueAnswer::Value(entry.item.value.clone()),
@@ -715,6 +803,8 @@ pub enum ValueAnswer {
     NotExisting,
     Unknown(String),
     Unsupported(String),
+    /// Lines answering differently (C70), by branch code or `trunk`.
+    ByBranch(BTreeMap<String, ValueAnswer>),
 }
 
 impl Serialize for ValueAnswer {
@@ -742,6 +832,10 @@ impl Serialize for ValueAnswer {
             Self::Unsupported(what) => {
                 map.serialize_entry("status", "unsupported")?;
                 map.serialize_entry("what", what)?;
+            }
+            Self::ByBranch(answers) => {
+                map.serialize_entry("status", "by_branch")?;
+                map.serialize_entry("answers", answers)?;
             }
         }
         map.end()

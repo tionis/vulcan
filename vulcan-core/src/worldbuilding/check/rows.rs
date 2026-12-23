@@ -132,11 +132,13 @@ pub fn wb_rows(
     };
     let frames = frames(&world);
     let correlations = correlations(&world);
+    let entities = super::explain_input::viewed_entities(&world, &model, &view);
     let asker = Asker {
         world: &world,
         model: &model,
         frames: &frames,
         correlations: &correlations,
+        entities: &entities,
     };
     let answered = rows
         .iter()

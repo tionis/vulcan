@@ -605,12 +605,18 @@ impl SpaceContext<'_> {
     }
 
     /// `positionIn(entity, t, frame)` (spec 7.1 step 5): `position()` with
-    /// every value converted.
+    /// every value converted, on `branch`'s line if given.
     #[must_use]
-    pub fn position_in(&self, name: &str, t: &TimeValue, frame: &str) -> Vec<(String, Answer)> {
+    pub fn position_in(
+        &self,
+        name: &str,
+        t: &TimeValue,
+        branch: Option<&str>,
+        frame: &str,
+    ) -> Vec<(String, Answer)> {
         let seen: BTreeSet<String> = [name.to_string()].into_iter().collect();
         self.place
-            .position(name, t, None)
+            .position(name, t, branch)
             .0
             .iter()
             .map(|(track, answer)| {

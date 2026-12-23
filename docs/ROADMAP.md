@@ -9982,6 +9982,8 @@ The SilverBullet connector of 15.8. It reuses Outline's route surfaces: `[integr
 - [x] C67 (A.7 step 5): an item closed by an SL item whose implied `from` (C33) is written exactly as its own holds nowhere (`closed: next_item`, `outcome: not_valid`), so the GM gets one reading, not the subject's fuzzy one beside the secret; `explain.json` at bd80cc2.
 - [x] C68 (A.8 step 2): a GM or private view with `prepared: true` assembles a prepared or triggered subject as visible, marked `prepared: true`, and the ops answer for the plan; players views ignore it. `wb explain --prepared` and `wb_explain`'s `prepared`; `overlay.json` at 50bdd82.
 - [x] C69: a timeline's branches, for the computations, are its own plus those of its SL forms the view keeps, in name order (GM-only branches, spec 5.8); the closure reaches a timeline's SL forms; pack 1.1.1 merges `branches` by union. `view.json` at 52ee0d3.
+- [x] C70: `valueAt` answers per line of A.4.2 (a `states` item's `branch` counts on lines of its ancestry, the line's span decides `not_existing`, differing lines give `by_branch`), and `explain` passes its query's `branch` to `value`.
+- [x] C71: under a view every other entity an op reads (container, anchor, relative reference, connection) is the view's assembly of it, missing when it would be invisible as a subject; closures hold the SL forms of every entity they reach; the view op `position` takes `frame` and answers as `positionIn`. `view.json` at 1d75dac.
 - [ ] Remaining computations, as the spec repo adds vectors (algorithms C12, C20): relative values across timelines and `offset_calendar`, calendar-aligned recurrence (C26).
 
 #### WB.3 rpg-engine properties sync (blocked on rpg-engine's `properties` sync feature; RFC 0001 §§4, 9–12)

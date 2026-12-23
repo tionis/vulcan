@@ -8,12 +8,13 @@
 //! so two of them never compare equal (C64), and answers show it as
 //! `#unresolved`.
 
-use super::explain_input::{correlations, frames, overlay_note, Asker};
+use super::explain_input::{correlations, frames, overlay_note, viewed_entities, Asker};
 use super::time_rules::TimeModel;
 use super::{collect_references, link_name, reference_name, Target, WbCheckInput, World};
 use crate::mdbase::MdbaseRecordSet;
 use crate::worldbuilding::explain::Query;
 use crate::worldbuilding::overlay::{Audience, View};
+use crate::worldbuilding::space::SpaceContext;
 use crate::worldbuilding::time::{TimeValue, Timeline};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,8 +37,18 @@ pub struct WbView {
 #[derive(Debug, Clone, PartialEq)]
 pub enum WbViewOp {
     Assemble,
-    Position { at: TimeValue },
-    ValueAt { at: TimeValue, field: String },
+    /// `position`, or with `frame` (a note name) `positionIn` (C71).
+    Position {
+        at: TimeValue,
+        branch: Option<String>,
+        frame: Option<String>,
+    },
+    /// `valueAt`, per line or on `branch`'s line (C70).
+    ValueAt {
+        at: TimeValue,
+        field: String,
+        branch: Option<String>,
+    },
     Explain(Query),
 }
 
@@ -48,6 +59,14 @@ impl WbViewOp {
             Self::Position { .. } => true,
             Self::Explain(query) => query.op == "position",
             Self::Assemble | Self::ValueAt { .. } => false,
+        }
+    }
+
+    /// The frame `positionIn` converts into.
+    fn frame(&self) -> Option<&str> {
+        match self {
+            Self::Position { frame, .. } => frame.as_deref(),
+            _ => None,
         }
     }
 }
@@ -266,22 +285,24 @@ pub fn wb_view_answer(
     let model = TimeModel::new(&narrow);
     let frames = frames(&narrow);
     let correlations = correlations(&narrow);
-    let asker = Asker {
-        world: &narrow,
-        model: &model,
-        frames: &frames,
-        correlations: &correlations,
-    };
     let overlay_view = View {
         audience: view.audience,
         canon_floor: None,
         prepared: false,
     };
-    let query = |op: &str, at: &TimeValue, field: Option<&String>| Query {
+    let entities = viewed_entities(&narrow, &model, &overlay_view);
+    let asker = Asker {
+        world: &narrow,
+        model: &model,
+        frames: &frames,
+        correlations: &correlations,
+        entities: &entities,
+    };
+    let query = |op: &str, at: &TimeValue, field: Option<&String>, branch: &Option<String>| Query {
         op: op.to_string(),
         at: at.clone(),
         field: field.cloned(),
-        branch: None,
+        branch: branch.clone(),
     };
     let answer = match op {
         WbViewOp::Assemble => {
@@ -299,22 +320,35 @@ pub fn wb_view_answer(
             );
             serde_json::to_value(&assembly).unwrap_or(Value::Null)
         }
-        WbViewOp::Position { at } => {
+        WbViewOp::Position {
+            at,
+            branch,
+            frame: Some(frame),
+        } => position_in(
+            &asker,
+            note,
+            &timeline_name,
+            &timeline,
+            at,
+            branch.as_deref(),
+            frame,
+        ),
+        WbViewOp::Position { at, branch, .. } => {
             let explained = asker.ask(
                 note,
                 &timeline_name,
                 &timeline,
-                &query("position", at, None),
+                &query("position", at, None, branch),
                 &overlay_view,
             );
             explained.get("answer").cloned().unwrap_or(Value::Null)
         }
-        WbViewOp::ValueAt { at, field } => {
+        WbViewOp::ValueAt { at, field, branch } => {
             let explained = asker.ask(
                 note,
                 &timeline_name,
                 &timeline,
-                &query("value", at, Some(field)),
+                &query("value", at, Some(field), branch),
                 &overlay_view,
             );
             explained.get("answer").cloned().unwrap_or(Value::Null)
@@ -324,6 +358,51 @@ pub fn wb_view_answer(
         }
     };
     shown(answer)
+}
+
+/// `positionIn(subject, at, frame)` over the view's entities (C71): the
+/// subject's position with every place converted into `frame`; missing
+/// when `frame` is not a frame or map the view keeps.
+fn position_in(
+    asker: &Asker<'_, '_>,
+    note: &super::Note<'_>,
+    timeline_name: &str,
+    timeline: &Timeline,
+    at: &TimeValue,
+    branch: Option<&str>,
+    frame: &str,
+) -> Value {
+    let raw_frames: BTreeMap<String, Value> = asker
+        .world
+        .notes
+        .iter()
+        .filter(|note| !note.is_sl() && matches!(note.base_type(), "frame" | "map"))
+        .map(|note| {
+            (
+                link_name(note.path()).to_string(),
+                Value::Object(note.value.clone()),
+            )
+        })
+        .collect();
+    if !raw_frames.contains_key(frame) {
+        return json!({"main": {"status": "unknown", "why": "missing"}});
+    }
+    let no_entities = BTreeMap::new();
+    let units = BTreeMap::new();
+    let space = SpaceContext {
+        place: asker.context(note, timeline_name, timeline),
+        frames: &raw_frames,
+        entities: &no_entities,
+        units: &units,
+    };
+    let name = link_name(note.path());
+    let answers = space.position_in(name, at, branch, frame);
+    Value::Object(
+        answers
+            .into_iter()
+            .map(|(track, answer)| (track, serde_json::to_value(answer).unwrap_or(Value::Null)))
+            .collect(),
+    )
 }
 
 /// The names of the notes `op` about `subject` reads under `view`, sorted
@@ -352,7 +431,9 @@ pub fn wb_closure(
     let Some(note) = note_named(&world, subject) else {
         return Vec::new();
     };
-    Closure::new(&world, op.spatial()).of(note)
+    let mut reached = Closure::new(&world, op.spatial()).of(note, op.frame());
+    reached.sort();
+    reached
 }
 
 /// The indexes a closure is computed over.
@@ -387,7 +468,7 @@ impl<'w, 'a> Closure<'w, 'a> {
         }
     }
 
-    fn of(&self, subject: &super::Note<'_>) -> Vec<String> {
+    fn of(&self, subject: &super::Note<'_>, frame: Option<&str>) -> Vec<String> {
         let mut reached: BTreeSet<String> = BTreeSet::new();
         let mut queue: Vec<String> = Vec::new();
         let reach = |name: String, reached: &mut BTreeSet<String>, queue: &mut Vec<String>| {
@@ -396,6 +477,14 @@ impl<'w, 'a> Closure<'w, 'a> {
             }
         };
         // The subject, its SL notes and everything they reference.
+        // The frame `positionIn` converts into, when the view keeps it.
+        if let Some(frame) = frame.and_then(|frame| note_named(self.world, frame)) {
+            reach(
+                link_name(frame.path()).to_string(),
+                &mut reached,
+                &mut queue,
+            );
+        }
         let mut direct = vec![subject];
         direct.extend(
             self.world
@@ -509,9 +598,10 @@ impl<'w, 'a> Closure<'w, 'a> {
             }
         }
         found.extend(self.codes(&note.value));
-        // A timeline's SL forms the view keeps: they declare its GM-only
-        // branches (C69).
-        if note.base_type() == "timeline" && !note.is_sl() {
+        // The SL forms the view keeps of every reached entity: a timeline's
+        // declare its GM-only branches (C69), any other's are laid over it
+        // when an op reads it (C71).
+        if !note.is_sl() {
             found.extend(
                 self.world
                     .overlays

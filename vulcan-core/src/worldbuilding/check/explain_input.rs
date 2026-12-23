@@ -8,9 +8,10 @@ use crate::worldbuilding::distance::Frame;
 use crate::worldbuilding::explain::Query;
 use crate::worldbuilding::overlay::{self, Audience, OverlayRules, View};
 use crate::worldbuilding::position::{Frames, PositionContext};
-use crate::worldbuilding::time::{TimeValue, Timeline};
+use crate::worldbuilding::time::{Entity, TimeContext, TimeValue, Timeline};
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::fmt;
 
 /// The questions `explain` answers.
@@ -149,11 +150,13 @@ pub fn explain(
 
     let frames = frames(&world);
     let correlations = correlations(&world);
+    let entities = viewed_entities(&world, &model, &view);
     let asker = Asker {
         world: &world,
         model: &model,
         frames: &frames,
         correlations: &correlations,
+        entities: &entities,
     };
     let sl_notes = asker.sl_notes(subject);
     let result = super::view::shown(asker.ask(subject, &timeline_name, timeline, &query, &view));
@@ -179,6 +182,51 @@ pub(super) struct Asker<'w, 'a> {
     pub(super) model: &'w TimeModel,
     pub(super) frames: &'w Frames,
     pub(super) correlations: &'w [Correlation],
+    /// Every entity as the view assembles it (C71).
+    pub(super) entities: &'w BTreeMap<String, Entity>,
+}
+
+/// Every entity as `view` assembles it, its SL forms laid over it; one the
+/// view would not show as a subject (audience, canon floor, prepared
+/// without `prepared`) is left out, so an op reading it finds it missing
+/// (A.8, C71).
+pub(super) fn viewed_entities(
+    world: &World<'_>,
+    model: &TimeModel,
+    view: &View,
+) -> BTreeMap<String, Entity> {
+    let implicit = Timeline::default();
+    let mut entities = BTreeMap::new();
+    for note in world.notes.iter().filter(|note| !note.is_sl()) {
+        let name = link_name(note.path()).to_string();
+        let Some(written) = model.entities.get(&name) else {
+            continue;
+        };
+        let timeline_name = written.timeline.clone().unwrap_or_default();
+        let timeline = model.timelines.get(&timeline_name).unwrap_or(&implicit);
+        let sls: Vec<overlay::Note> = world
+            .overlays
+            .get(note.path())
+            .into_iter()
+            .flatten()
+            .map(|&index| overlay_note(&world.notes[index]))
+            .collect();
+        let sl_refs: Vec<&overlay::Note> = sls.iter().collect();
+        let assembly = model.context(&timeline_name, timeline).assemble(
+            &overlay_note(note),
+            &sl_refs,
+            view,
+            Asker::rules(note),
+        );
+        if let overlay::Assembly::Visible { entity, .. } = assembly {
+            let mut assembled: Entity =
+                serde_json::from_value(entity.to_value()).unwrap_or_default();
+            assembled.type_name.clone_from(&written.type_name);
+            assembled.timeline.clone_from(&written.timeline);
+            entities.insert(name, assembled);
+        }
+    }
+    entities
 }
 
 impl<'a> Asker<'_, 'a> {
@@ -212,14 +260,17 @@ impl<'a> Asker<'_, 'a> {
             .and_then(|universe| self.model.universes.get(universe))
             .and_then(|universe| universe.default_timeline.as_deref());
         PositionContext {
-            time: self.model.context(timeline_name, timeline),
+            time: TimeContext {
+                entities: self.entities,
+                ..self.model.context(timeline_name, timeline)
+            },
             frames: self.frames,
             world: TimeWorld {
                 timelines: &self.model.timelines,
                 calendars: &self.model.calendars,
                 eras: &self.model.eras,
                 correlations: self.correlations,
-                entities: &self.model.entities,
+                entities: self.entities,
                 audience: None,
             },
             default_timeline,

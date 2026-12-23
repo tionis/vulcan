@@ -394,7 +394,12 @@ fn overlay_vectors() {
                 } else {
                     let field = case["field"].as_str().expect("field");
                     match assembled {
-                        Some(entity) => serde_json::to_value(context.value_at(entity, field, &at)),
+                        Some(entity) => serde_json::to_value(context.value_at(
+                            entity,
+                            field,
+                            &at,
+                            case["branch"].as_str(),
+                        )),
                         None => Ok(serde_json::json!({"status": "unknown", "why": "missing"})),
                     }
                 }
@@ -451,7 +456,7 @@ fn space_vectors() {
         let text = |key: &str| case[key].as_str().expect(key);
         let actual = match case["op"].as_str() {
             Some("convert") => {
-                let tracks = space.position_in(text("entity"), &at, text("frame"));
+                let tracks = space.position_in(text("entity"), &at, None, text("frame"));
                 let map: serde_json::Map<String, Value> = tracks
                     .into_iter()
                     .map(|(track, answer)| {

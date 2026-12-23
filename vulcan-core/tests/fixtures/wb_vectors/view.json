@@ -132,6 +132,132 @@
           "branch": "geheim",
           "key": "z1"
         }
+      ],
+      "states": [
+        {
+          "status": "dead",
+          "from": {
+            "kind": "exact",
+            "t": 985
+          },
+          "branch": "geheim",
+          "key": "z2"
+        }
+      ]
+    },
+    "Lager": {
+      "$note": "Lager",
+      "type": "location",
+      "canon": "table",
+      "tags": [
+        "audience/players"
+      ],
+      "universe": "w",
+      "world": "[[Kontinent]]"
+    },
+    "Lager (SL)": {
+      "$note": "Lager (SL)",
+      "type": "location-sl",
+      "canon": "personal",
+      "tags": [
+        "audience/gm"
+      ],
+      "about": "[[Lager]]",
+      "placements": [
+        {
+          "x": 300,
+          "y": 400,
+          "key": "l1"
+        }
+      ]
+    },
+    "Bote": {
+      "$note": "Bote",
+      "type": "npc",
+      "canon": "table",
+      "tags": [
+        "audience/players"
+      ],
+      "universe": "w",
+      "placements": [
+        {
+          "within": "[[Lager]]",
+          "key": "b1"
+        }
+      ]
+    },
+    "Deckplan": {
+      "$note": "Deckplan",
+      "type": "frame",
+      "canon": "table",
+      "tags": [
+        "audience/players"
+      ],
+      "universe": "w",
+      "frame_kind": "plane",
+      "world": "[[Lager]]",
+      "unit": "km",
+      "x_min": 0,
+      "x_max": 50,
+      "y_min": 0,
+      "y_max": 20,
+      "embedding": {
+        "in": "[[Karte]]",
+        "transform": "point",
+        "anchor": "[[Lager]]",
+        "scale": 1,
+        "rotation": 0
+      }
+    },
+    "Kajüte": {
+      "$note": "Kajüte",
+      "type": "location",
+      "canon": "table",
+      "tags": [
+        "audience/players"
+      ],
+      "universe": "w",
+      "world": "[[Lager]]",
+      "placements": [
+        {
+          "frame": "[[Deckplan]]",
+          "x": 10,
+          "y": 5,
+          "key": "k1"
+        }
+      ]
+    },
+    "Planlager": {
+      "$note": "Planlager",
+      "type": "location",
+      "canon": "personal",
+      "gm_status": "prepared",
+      "tags": [
+        "audience/gm"
+      ],
+      "universe": "w",
+      "world": "[[Kontinent]]",
+      "placements": [
+        {
+          "x": 600,
+          "y": 600,
+          "key": "p1"
+        }
+      ]
+    },
+    "Späher": {
+      "$note": "Späher",
+      "type": "npc",
+      "canon": "table",
+      "tags": [
+        "audience/gm"
+      ],
+      "universe": "w",
+      "placements": [
+        {
+          "within": "[[Planlager]]",
+          "key": "sp1"
+        }
       ]
     },
     "Leerzeit": {
@@ -2350,6 +2476,336 @@
               "reason": "validity"
             }
           ]
+        }
+      }
+    },
+    {
+      "name": "Zwilling: valueAt status at {kind:exact,t:1000} for gm",
+      "op": "valueAt",
+      "subject": "Zwilling",
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "field": "status",
+      "expect": {
+        "status": "value",
+        "value": "dead",
+        "approximate": false
+      }
+    },
+    {
+      "name": "Zwilling: valueAt status at {kind:exact,t:993} in geheim for gm",
+      "op": "valueAt",
+      "subject": "Zwilling",
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 993
+      },
+      "field": "status",
+      "branch": "geheim",
+      "expect": {
+        "status": "value",
+        "value": "dead",
+        "approximate": false
+      }
+    },
+    {
+      "name": "Zwilling: valueAt status at {kind:exact,t:987} in geheim for gm",
+      "op": "valueAt",
+      "subject": "Zwilling",
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 987
+      },
+      "field": "status",
+      "branch": "geheim",
+      "expect": {
+        "status": "value",
+        "value": "alive",
+        "approximate": false
+      }
+    },
+    {
+      "name": "Zwilling: valueAt status at {kind:exact,t:987} for gm",
+      "op": "valueAt",
+      "subject": "Zwilling",
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 987
+      },
+      "field": "status",
+      "expect": {
+        "status": "value",
+        "value": "alive",
+        "approximate": false
+      }
+    },
+    {
+      "name": "Zwilling: valueAt status at {kind:exact,t:1000} in nirgends for gm",
+      "op": "valueAt",
+      "subject": "Zwilling",
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "field": "status",
+      "branch": "nirgends",
+      "expect": {
+        "status": "unknown",
+        "why": "missing"
+      }
+    },
+    {
+      "name": "Zwilling: valueAt status at {kind:exact,t:1000} for players",
+      "op": "valueAt",
+      "subject": "Zwilling",
+      "view": {
+        "audience": "players"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "field": "status",
+      "expect": {
+        "status": "value",
+        "value": "alive",
+        "approximate": false
+      }
+    },
+    {
+      "name": "Bote: position at {kind:exact,t:1000} for gm",
+      "op": "position",
+      "subject": "Bote",
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "x": 300,
+            "y": 400,
+            "within": [
+              "Lager"
+            ]
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "Bote: position at {kind:exact,t:1000} for players",
+      "op": "position",
+      "subject": "Bote",
+      "view": {
+        "audience": "players"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": null,
+            "within": [
+              "Lager"
+            ]
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "closure of Bote for position at {kind:exact,t:1000}, gm",
+      "op": "closure",
+      "of": "position",
+      "subject": "Bote",
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "expect": [
+        "Bote",
+        "Deckplan",
+        "Geheimzeit",
+        "Kalender",
+        "Karte",
+        "Kontinent",
+        "Lager",
+        "Lager (SL)",
+        "Sternzeit",
+        "Welt",
+        "Weltzeit",
+        "Weltzeit (SL)",
+        "Ära der Fähren"
+      ],
+      "answer": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "x": 300,
+            "y": 400,
+            "within": [
+              "Lager"
+            ]
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "Kajüte: position at {kind:exact,t:1000} on Karte for gm",
+      "op": "position",
+      "subject": "Kajüte",
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "frame": "Karte",
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "x": 310,
+            "y": 405,
+            "within": []
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "Kajüte: position at {kind:exact,t:1000} on Karte for players",
+      "op": "position",
+      "subject": "Kajüte",
+      "view": {
+        "audience": "players"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "frame": "Karte",
+      "expect": {
+        "main": {
+          "status": "unknown",
+          "why": "missing"
+        }
+      }
+    },
+    {
+      "name": "Kajüte: position at {kind:exact,t:1000} on Nirgendkarte for gm",
+      "op": "position",
+      "subject": "Kajüte",
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "frame": "Nirgendkarte",
+      "expect": {
+        "main": {
+          "status": "unknown",
+          "why": "missing"
+        }
+      }
+    },
+    {
+      "name": "closure of Kajüte for position at {kind:exact,t:1000} on Karte, gm",
+      "op": "closure",
+      "of": "position",
+      "subject": "Kajüte",
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "frame": "Karte",
+      "expect": [
+        "Deckplan",
+        "Geheimzeit",
+        "Kajüte",
+        "Kalender",
+        "Karte",
+        "Kontinent",
+        "Lager",
+        "Lager (SL)",
+        "Sternzeit",
+        "Welt",
+        "Weltzeit",
+        "Weltzeit (SL)",
+        "Ära der Fähren"
+      ],
+      "answer": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "x": 310,
+            "y": 405,
+            "within": []
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "Späher: position at {kind:exact,t:1000} for gm",
+      "op": "position",
+      "subject": "Späher",
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": null,
+            "within": [
+              "Planlager"
+            ]
+          },
+          "approximate": false
         }
       }
     }

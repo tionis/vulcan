@@ -293,7 +293,7 @@ impl PositionContext<'_> {
             }
             "value" => {
                 let field = query.field.as_deref().unwrap_or("status");
-                let answer = time.value_at(&assembled, field, t);
+                let answer = time.value_at(&assembled, field, t, query.branch.as_deref());
                 let mut items: Vec<Map<String, Value>> = objects(assembled.get("states"))
                     .into_iter()
                     .filter(|item| {
