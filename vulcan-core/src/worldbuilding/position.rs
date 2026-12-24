@@ -559,7 +559,8 @@ impl PositionContext<'_> {
 
 /// The selected geometry items of one track on one line (A.6.4 step 3),
 /// each with how it holds at the query time.
-pub(crate) type ShapeTrack = (String, Result<Vec<(Placement, Comparison)>, TrackGap>);
+/// One list of selected items per reading of the converted `t` (C51).
+pub(crate) type ShapeTrack = (String, Result<Vec<Vec<(Placement, Comparison)>>, TrackGap>);
 
 /// Why a geometry track gives no items: its items mix timelines, or `t`
 /// does not convert to theirs (C74).
@@ -641,7 +642,7 @@ impl PositionContext<'_> {
                 }
                 let timeline = timelines.into_iter().next().flatten();
                 let (_, readings) = self.on_timeline(timeline.as_deref(), q);
-                let mut selected: Option<Vec<(Placement, Comparison)>> = None;
+                let mut selected: Vec<Vec<(Placement, Comparison)>> = Vec::new();
                 let mut unknown = None;
                 for (_, reading) in readings {
                     let (time, q) = match reading {
@@ -653,32 +654,16 @@ impl PositionContext<'_> {
                     };
                     let closed =
                         time.close_track(&in_track, &entity.type_name, entity.span.to.as_ref());
-                    let these: Vec<(Placement, Comparison)> = time
-                        .select(&closed, &q)
-                        .into_iter()
-                        .map(|(entry, holds)| (entry.item.clone(), holds))
-                        .collect();
-                    // Readings that disagree leave each item only possible.
-                    selected = Some(match selected {
-                        None => these,
-                        Some(before) if before == these => before,
-                        Some(mut before) => {
-                            for item in these {
-                                if !before.iter().any(|(known, _)| *known == item.0) {
-                                    before.push(item);
-                                }
-                            }
-                            for (_, holds) in &mut before {
-                                *holds = Comparison::Possibly;
-                            }
-                            before
-                        }
-                    });
+                    selected.push(
+                        time.select(&closed, &q)
+                            .into_iter()
+                            .map(|(entry, holds)| (entry.item.clone(), holds))
+                            .collect(),
+                    );
                 }
-                let result = match (selected, unknown) {
-                    (Some(selected), _) => Ok(selected),
-                    (None, Some(why)) => Err(TrackGap::Unknown(why)),
-                    (None, None) => Ok(Vec::new()),
+                let result = match unknown {
+                    Some(why) if selected.is_empty() => Err(TrackGap::Unknown(why)),
+                    _ => Ok(selected),
                 };
                 (track.to_string(), result)
             })

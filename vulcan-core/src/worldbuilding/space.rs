@@ -802,9 +802,9 @@ impl SpaceContext<'_> {
             Err(ShapeGap::NotExisting) => return vec![("main".to_string(), Answer::NotExisting)],
         };
         let mut out = Vec::new();
-        for (track, selected) in tracks {
-            let selected = match selected {
-                Ok(selected) => selected,
+        for (track, readings) in tracks {
+            let readings = match readings {
+                Ok(readings) => readings,
                 Err(TrackGap::Unsupported(what)) => {
                     out.push((track, Answer::Unsupported(what)));
                     continue;
@@ -814,56 +814,92 @@ impl SpaceContext<'_> {
                     continue;
                 }
             };
-            // Items in `frame` (a map stands for its frame) or in a frame
-            // embedded in it.
-            let kept: Vec<&(Placement, Comparison)> = selected
+            // An answer per reading of the converted `t`, combined as for
+            // placements (A.7 step 8, C74).
+            let answers: Vec<Option<Answer>> = readings
                 .iter()
-                .filter(|(item, _)| {
-                    item.frame.as_deref().is_some_and(|frame| {
-                        let frame = self.frame_of(reference_name(frame));
-                        frame == target
-                            || self
-                                .frame_chain(&frame)
-                                .is_some_and(|chain| chain.iter().any(|name| name == target))
-                    })
-                })
+                .map(|selected| self.shape_answer(selected, target, t))
                 .collect();
-            if kept.is_empty() {
-                continue;
-            }
-            let answers: Vec<Answer> = kept
-                .iter()
-                .map(|(item, _)| self.shape_value(item, target, t))
-                .collect();
-            let answer = if kept.len() == 1 && kept[0].1 == Comparison::Yes {
-                answers[0].clone()
-            } else {
-                let yes = kept
-                    .iter()
-                    .filter(|(_, holds)| *holds == Comparison::Yes)
-                    .count();
-                let reason = if yes >= 2 { "conflict" } else { "validity" };
-                let mut readings = Vec::new();
-                let mut other = None;
-                for answer in answers {
-                    match answer {
-                        Answer::Value { value, .. } => readings.push((value, reason.to_string())),
-                        Answer::Possibly(inner) => readings.extend(inner),
-                        answer => {
-                            other = Some(answer);
-                            break;
+            let answer = match answers.as_slice() {
+                [] => None,
+                [first, rest @ ..] if rest.iter().all(|answer| answer == first) => first.clone(),
+                _ => {
+                    let mut values = Vec::new();
+                    for answer in answers.into_iter().flatten() {
+                        match answer {
+                            Answer::Value { value, .. } => {
+                                values.push((value, "correlation".to_string()));
+                            }
+                            Answer::Possibly(inner) => values.extend(
+                                inner
+                                    .into_iter()
+                                    .map(|(value, _)| (value, "correlation".to_string())),
+                            ),
+                            _ => {}
                         }
                     }
+                    Some(if values.is_empty() {
+                        missing()
+                    } else {
+                        Answer::Possibly(values)
+                    })
                 }
-                other.unwrap_or(Answer::Possibly(readings))
             };
-            out.push((track, answer));
+            if let Some(answer) = answer {
+                out.push((track, answer));
+            }
         }
         if out.is_empty() {
             vec![("main".to_string(), missing())]
         } else {
             out
         }
+    }
+
+    /// A.6.4 step 4 for one reading's selected items: those in `target` or
+    /// a frame embedded in it; `None` when none is.
+    fn shape_answer(
+        &self,
+        selected: &[(Placement, Comparison)],
+        target: &str,
+        t: &TimeValue,
+    ) -> Option<Answer> {
+        let kept: Vec<&(Placement, Comparison)> = selected
+            .iter()
+            .filter(|(item, _)| {
+                item.frame.as_deref().is_some_and(|frame| {
+                    let frame = self.frame_of(reference_name(frame));
+                    frame == target
+                        || self
+                            .frame_chain(&frame)
+                            .is_some_and(|chain| chain.iter().any(|name| name == target))
+                })
+            })
+            .collect();
+        if kept.is_empty() {
+            return None;
+        }
+        let answers: Vec<Answer> = kept
+            .iter()
+            .map(|(item, _)| self.shape_value(item, target, t))
+            .collect();
+        if kept.len() == 1 && kept[0].1 == Comparison::Yes {
+            return answers.into_iter().next();
+        }
+        let yes = kept
+            .iter()
+            .filter(|(_, holds)| *holds == Comparison::Yes)
+            .count();
+        let reason = if yes >= 2 { "conflict" } else { "validity" };
+        let mut readings = Vec::new();
+        for answer in answers {
+            match answer {
+                Answer::Value { value, .. } => readings.push((value, reason.to_string())),
+                Answer::Possibly(inner) => readings.extend(inner),
+                other => return Some(other),
+            }
+        }
+        Some(Answer::Possibly(readings))
     }
 
     /// One geometry item in `target`, converted point by point (A.6.4

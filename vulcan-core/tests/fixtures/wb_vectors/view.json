@@ -413,6 +413,96 @@
         }
       ]
     },
+    "Doppelzeit": {
+      "$note": "Doppelzeit",
+      "type": "timeline",
+      "canon": "table",
+      "tags": [
+        "audience/players"
+      ],
+      "universe": "w",
+      "code": "dz",
+      "unit": "a"
+    },
+    "Zwielicht": {
+      "$note": "Zwielicht",
+      "type": "correlation",
+      "canon": "table",
+      "tags": [
+        "audience/players"
+      ],
+      "universe": "w",
+      "a": "[[Weltzeit]]",
+      "b": "[[Doppelzeit]]",
+      "pieces": [
+        {
+          "key": "k1",
+          "on": "a",
+          "from": {
+            "kind": "exact",
+            "t": 990
+          },
+          "to": {
+            "kind": "exact",
+            "t": 1010
+          },
+          "mapping": "affine",
+          "rate": 1,
+          "offset": 0
+        },
+        {
+          "key": "k2",
+          "on": "a",
+          "from": {
+            "kind": "exact",
+            "t": 990
+          },
+          "to": {
+            "kind": "exact",
+            "t": 1010
+          },
+          "mapping": "affine",
+          "rate": 1,
+          "offset": 100
+        }
+      ]
+    },
+    "Doppelinsel": {
+      "$note": "Doppelinsel",
+      "type": "location",
+      "canon": "table",
+      "tags": [
+        "audience/players"
+      ],
+      "universe": "w",
+      "world": "[[Kontinent]]",
+      "geometry": [
+        {
+          "frame": "[[Karte]]",
+          "shape": "polygon",
+          "points": [
+            {
+              "x": 700,
+              "y": 700
+            },
+            {
+              "x": 800,
+              "y": 700
+            },
+            {
+              "x": 750,
+              "y": 800
+            }
+          ],
+          "timeline": "[[Doppelzeit]]",
+          "from": {
+            "kind": "exact",
+            "t": 1050
+          },
+          "key": "d1"
+        }
+      ]
+    },
     "Leerzeit": {
       "$note": "Leerzeit",
       "type": "timeline",
@@ -1875,6 +1965,7 @@
         "audience": "gm"
       },
       "expect": [
+        "Doppelzeit",
         "Fährgilde",
         "Geheimzeit",
         "Hafenstadt",
@@ -1889,6 +1980,7 @@
         "Welt",
         "Weltzeit",
         "Weltzeit (SL)",
+        "Zwielicht",
         "Ära der Fähren"
       ],
       "answer": {
@@ -2008,6 +2100,7 @@
         "t": 995
       },
       "expect": [
+        "Doppelzeit",
         "Fährgilde",
         "Geheimzeit",
         "Hafenstadt",
@@ -2023,6 +2116,7 @@
         "Welt",
         "Weltzeit",
         "Weltzeit (SL)",
+        "Zwielicht",
         "Ära der Fähren"
       ],
       "answer": {
@@ -2235,6 +2329,7 @@
         }
       },
       "expect": [
+        "Doppelzeit",
         "Fährgilde",
         "Geheimzeit",
         "Hafenstadt",
@@ -2250,6 +2345,7 @@
         "Welt",
         "Weltzeit",
         "Weltzeit (SL)",
+        "Zwielicht",
         "Ära der Fähren"
       ],
       "answer": {
@@ -2362,6 +2458,7 @@
         "t": 1090
       },
       "expect": [
+        "Doppelzeit",
         "Geheimzeit",
         "Hafenstadt",
         "Kalender",
@@ -2372,6 +2469,7 @@
         "Welt",
         "Weltzeit",
         "Weltzeit (SL)",
+        "Zwielicht",
         "Ära der Fähren"
       ],
       "answer": {
@@ -2408,11 +2506,13 @@
       "field": "status",
       "expect": [
         "Brok",
+        "Doppelzeit",
         "Kalender",
         "Sternzeit",
         "Welt",
         "Weltzeit",
         "Zeitbezug",
+        "Zwielicht",
         "Ära der Fähren"
       ],
       "answer": {
@@ -2619,6 +2719,7 @@
         "t": 1000
       },
       "expect": [
+        "Doppelzeit",
         "Geheimzeit",
         "Hafenstadt",
         "Kalender",
@@ -2629,6 +2730,7 @@
         "Welt",
         "Weltzeit",
         "Weltzeit (SL)",
+        "Zwielicht",
         "Zwilling",
         "Zwilling (SL)",
         "Ära der Fähren"
@@ -2859,6 +2961,7 @@
       "expect": [
         "Bote",
         "Deckplan",
+        "Doppelzeit",
         "Geheimzeit",
         "Kalender",
         "Karte",
@@ -2870,6 +2973,7 @@
         "Welt",
         "Weltzeit",
         "Weltzeit (SL)",
+        "Zwielicht",
         "Ära der Fähren"
       ],
       "answer": {
@@ -2965,6 +3069,7 @@
       "frame": "Karte",
       "expect": [
         "Deckplan",
+        "Doppelzeit",
         "Geheimzeit",
         "Kajüte",
         "Kalender",
@@ -2977,6 +3082,7 @@
         "Welt",
         "Weltzeit",
         "Weltzeit (SL)",
+        "Zwielicht",
         "Ära der Fähren"
       ],
       "answer": {
@@ -3119,6 +3225,7 @@
       "frame": "Seekarte",
       "expect": [
         "Deckplan",
+        "Doppelzeit",
         "Geheimzeit",
         "Hafenstadt",
         "Kalender",
@@ -3131,6 +3238,7 @@
         "Welt",
         "Weltzeit",
         "Weltzeit (SL)",
+        "Zwielicht",
         "Ära der Fähren"
       ],
       "answer": {
@@ -3339,6 +3447,53 @@
         "mix": {
           "status": "unsupported",
           "what": "mixed timelines in a track"
+        }
+      }
+    },
+    {
+      "name": "Doppelinsel: shape at {kind:exact,t:1000} on Karte for players",
+      "op": "shape",
+      "subject": "Doppelinsel",
+      "view": {
+        "audience": "players"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "frame": "Karte",
+      "expect": {
+        "main": {
+          "status": "possibly",
+          "readings": [
+            {
+              "value": {
+                "frame": "Karte",
+                "shape": "polygon",
+                "points": [
+                  {
+                    "x": 700,
+                    "y": 700
+                  },
+                  {
+                    "x": 800,
+                    "y": 700
+                  },
+                  {
+                    "x": 750,
+                    "y": 800
+                  }
+                ],
+                "key": "d1",
+                "source": {
+                  "note": "Doppelinsel",
+                  "canon": "table",
+                  "layer": "subject"
+                }
+              },
+              "reason": "correlation"
+            }
+          ]
         }
       }
     }
