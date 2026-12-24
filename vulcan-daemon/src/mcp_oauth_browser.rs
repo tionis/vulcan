@@ -135,6 +135,9 @@ pub struct ConsentPage<'a> {
     pub transaction_id: &'a str,
     pub pending: &'a PendingConsent,
     pub client_name: &'a str,
+    /// The connection name the form suggests (see
+    /// [`crate::mcp_state::default_grant_name`]).
+    pub suggested_name: &'a str,
     pub fallback_vault_root: &'a str,
     pub profile: &'a str,
     pub named_runtime: Option<&'a NamedMcpRuntime>,
@@ -289,13 +292,12 @@ fn render_access(page: &ConsentPage<'_>) -> String {
     }
     // The client picks its own name, so this is only a suggestion; what the
     // owner approves here is how the agent hub shows and addresses it.
-    let suggestion = crate::mcp_state::suggested_grant_name(page.client_name).unwrap_or_default();
     write!(
         vaults,
         "<label class=\"field\"><span>Connection name</span><input name=\"{field}\" value=\"{value}\" maxlength=\"64\" pattern=\"[\\p{{L}}\\p{{N}}._@+\\-]{{1,64}}\" placeholder=\"claude.ai\"></label>\
          <p class=\"note\">How other agents and people see this connection in the vault's message hub. Rename it later with <code>vulcan mcp connections rename</code>.</p>",
         field = crate::mcp_remote_runtime::GRANT_NAME_FIELD,
-        value = html_escape(&suggestion),
+        value = html_escape(page.suggested_name),
     )
     .expect("writing to a String cannot fail");
     vaults
@@ -549,6 +551,7 @@ mod tests {
             transaction_id: "transaction",
             pending: &transaction,
             client_name: "<bad-client>",
+            suggested_name: "",
             fallback_vault_root: "/vault<&>",
             profile: "readonly",
             named_runtime: None,
@@ -596,6 +599,7 @@ mod tests {
             transaction_id: "transaction",
             pending: &transaction,
             client_name: "Claude",
+            suggested_name: "claude",
             fallback_vault_root: "/vault",
             profile: "readonly",
             named_runtime: None,
@@ -641,6 +645,7 @@ mod tests {
             transaction_id: "transaction",
             pending: &transaction,
             client_name: "Claude Code",
+            suggested_name: "claude-code",
             fallback_vault_root: "ignored",
             profile: "ignored",
             named_runtime: Some(&named),
@@ -672,6 +677,7 @@ mod tests {
             transaction_id: "transaction",
             pending: &transaction,
             client_name: "client",
+            suggested_name: "client",
             fallback_vault_root: "/vault",
             profile: "readonly",
             named_runtime: None,

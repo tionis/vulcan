@@ -35,6 +35,10 @@ pub struct ClientIdMetadataDocument {
     pub token_endpoint_auth_method: String,
     #[serde(default, deserialize_with = "deserialize_client_auth_methods")]
     pub token_endpoint_auth_methods_supported: Option<Vec<String>>,
+    /// The client's self-chosen display name; only a suggestion for naming
+    /// its connection, never shown as its identity.
+    #[serde(default, deserialize_with = "deserialize_optional_text")]
+    pub client_name: Option<String>,
 }
 
 impl ClientIdMetadataDocument {
@@ -47,6 +51,19 @@ impl ClientIdMetadataDocument {
             None => self.token_endpoint_auth_method == "none",
         }
     }
+}
+
+fn deserialize_optional_text<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    // A display name that is not text is ignored rather than failing the
+    // whole document: it decides nothing.
+    Ok(Value::deserialize(deserializer)?
+        .as_str()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string))
 }
 
 fn deserialize_client_auth_methods<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
@@ -1379,5 +1396,26 @@ mod tests {
         }))
         .expect("metadata");
         assert_eq!(metadata.token_endpoint_auth_method, "none");
+        assert_eq!(metadata.client_name, None);
+    }
+
+    #[test]
+    fn client_id_metadata_reads_a_textual_client_name_and_ignores_others() {
+        let document = |name: serde_json::Value| {
+            serde_json::from_value::<ClientIdMetadataDocument>(serde_json::json!({
+                "client_id": "https://client.example.test/metadata.json",
+                "redirect_uris": ["https://client.example.test/callback"],
+                "client_name": name,
+            }))
+            .expect("metadata")
+            .client_name
+        };
+        assert_eq!(
+            document(serde_json::json!(" Antigravity ")).as_deref(),
+            Some("Antigravity")
+        );
+        assert_eq!(document(serde_json::json!("  ")), None);
+        assert_eq!(document(serde_json::json!(42)), None);
+        assert_eq!(document(serde_json::Value::Null), None);
     }
 }

@@ -131,7 +131,9 @@ vulcan mcp connections end-session <session-id>
 its last use or when `end-session` signs it out.
 
 Each connection has a name for the vault's [agent hub](agent-hub.md): consent
-offers one (from the client's own name, which you can change before approving), and
+offers one (from the client's own name, its `client_name`, or for a client whose ID is a
+metadata document URL without one, that URL's host, such as `antigravity.google`; you can
+change it before approving), and
 `rename` changes it or `--clear`s it. The hub shows a connection's posts under that
 name and addresses it as `grant:<name>`; names are unique among a vault's active
 connections. Connections approved before names existed show as `grant-<id prefix>`.

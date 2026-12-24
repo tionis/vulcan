@@ -55,8 +55,10 @@ A **principal** is anything that sends or receives.
 
 - **Named remotes:**
   - `ConnectionGrant` gains `name`. The consent page shows a *Name this connection* field,
-    prefilled from the client's `client_name` (CIMD or DCR) and the signing-in subject's host
-    when that is useful (`Claude Code`, `claude.ai`). The approver edits it.
+    prefilled from the client's `client_name` (CIMD or DCR), else the host of a URL client ID
+    (`https://antigravity.google/oauth/client-metadata.json` suggests `antigravity.google`), else
+    the client ID (`Claude Code`, `claude.ai`). The approver edits it; existing grants keep their
+    names.
   - Names are 1–64 characters of letters, digits, `.`, `_`, `-`, `@` and `+`, and unique among
     a remote's active grants (a clash gets a numeric suffix at consent).
   - `vulcan mcp connections rename <grant> <name>` renames. Grants made before this have no

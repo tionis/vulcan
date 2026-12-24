@@ -1131,6 +1131,25 @@ pub fn suggested_grant_name(client_name: &str) -> Option<String> {
     vulcan_core::valid_hub_name(&name).then_some(name)
 }
 
+/// The connection name suggested for an OAuth client: its `client_name`
+/// (registered, or from its metadata document), else the host of a URL
+/// client ID (`https://antigravity.google/oauth/client-metadata.json`
+/// becomes `antigravity.google`), else the client ID itself.
+#[must_use]
+pub fn default_grant_name(client_id: &str, client_name: Option<&str>) -> Option<String> {
+    if let Some(name) = client_name.and_then(suggested_grant_name) {
+        return Some(name);
+    }
+    let host = url::Url::parse(client_id)
+        .ok()
+        .filter(|url| matches!(url.scheme(), "https" | "http"))
+        .and_then(|url| url.host_str().map(str::to_string));
+    match host {
+        Some(host) => suggested_grant_name(&host),
+        None => suggested_grant_name(client_id),
+    }
+}
+
 fn ensure_name_free(
     state: &AuthorizationState,
     wiki: &WikiId,
@@ -2338,5 +2357,26 @@ mod tests {
             Some("chatgpt-web")
         );
         assert_eq!(suggested_grant_name("!!!"), None);
+        let cimd = "https://antigravity.google/oauth/client-metadata.json";
+        assert_eq!(
+            default_grant_name(cimd, None).as_deref(),
+            Some("antigravity.google")
+        );
+        assert_eq!(
+            default_grant_name(cimd, Some("Antigravity")).as_deref(),
+            Some("antigravity")
+        );
+        assert_eq!(
+            default_grant_name(cimd, Some("!!!")).as_deref(),
+            Some("antigravity.google")
+        );
+        assert_eq!(
+            default_grant_name("01JCLIENT", Some("Claude Code")).as_deref(),
+            Some("claude-code")
+        );
+        assert_eq!(
+            default_grant_name("01JCLIENT", None).as_deref(),
+            Some("01jclient")
+        );
     }
 }

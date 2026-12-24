@@ -154,17 +154,30 @@ impl McpAuthorizeEndpoint<'_> {
             .requested_profile
             .clone()
             .unwrap_or_else(|| "readonly".to_string());
-        let client_name = self
-            .clients
-            .get(&pending.client_id)
-            .ok()
-            .flatten()
+        let registered = self.clients.get(&pending.client_id).ok().flatten();
+        // A metadata document client names itself in the document, which
+        // the authorization request already fetched (and cached); its
+        // client ID stays what the page shows as its identity.
+        let self_named = match &registered {
+            Some(client) => client.client_name.clone(),
+            None if pending.client_id.starts_with("https://") => {
+                vulcan_core::fetch_client_id_metadata(&pending.client_id)
+                    .ok()
+                    .and_then(|metadata| metadata.client_name)
+            }
+            None => None,
+        };
+        let suggested_name =
+            crate::mcp_state::default_grant_name(&pending.client_id, self_named.as_deref())
+                .unwrap_or_default();
+        let client_name = registered
             .and_then(|client| client.client_name)
             .unwrap_or_else(|| pending.client_id.clone());
         crate::mcp_oauth_browser::render_consent_page(&ConsentPage {
             transaction_id,
             pending,
             client_name: &client_name,
+            suggested_name: &suggested_name,
             fallback_vault_root: &self.fallback_vault_root,
             profile: &profile,
             named_runtime: self.named_runtime,

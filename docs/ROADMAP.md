@@ -9263,6 +9263,7 @@ Grimoire's *Vulcan Feedback 2026-12* report, recommendations 3–8 (the provenan
 - [x] `path` as an undeclared alias of `note` on `note_get`, `note_outline`, `note_info`, `note_append`, `note_patch`, `note_set`, `note_delete`, `link_suggestions` and `wb_explain`; published schemas unchanged, both at once refused (2026-12-24)
 - [x] The provenance sentence only on hub tools whose results quote other principals' text (`inbox`, `thread`, `answer`, `ask_withdraw`, `ask_forward`, `ask_outcome`) (2026-12-24)
 - [x] `session` sticks within an MCP connection (stdio, or one `Mcp-Session-Id`; it already did); a call left without a label, from a grant whose newest post carried one, gets a `warnings` entry, since stateless requests and new connections have no state to inherit from and a grant-wide label would leak between agents sharing the grant (agent-hub skill v27) (2026-12-24)
+- [x] Consent suggests a connection name from the client's `client_name`, now read from CIMD documents too, else a URL client ID's host (`antigravity.google`); existing grants keep their names (2026-12-24)
 
 ## Capability tracks and connector appendices
 

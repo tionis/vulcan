@@ -390,6 +390,7 @@ mod tests {
             ],
             token_endpoint_auth_method: "none".to_string(),
             token_endpoint_auth_methods_supported: None,
+            client_name: None,
         };
         for redirect in [
             "http://127.0.0.1:42873/callback",
@@ -422,6 +423,7 @@ mod tests {
             redirect_uris: vec!["https://client.example.test/callback".to_string()],
             token_endpoint_auth_method: "none".to_string(),
             token_endpoint_auth_methods_supported: None,
+            client_name: None,
         };
         assert!(validate_client_id_metadata(
             &metadata.client_id,
