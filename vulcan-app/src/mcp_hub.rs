@@ -11,6 +11,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use vulcan_core::{HubAccess, HubGrant, PermissionProfile, VaultPaths};
 
+use crate::execution::ExecutionCancellationToken;
 use crate::hub::{
     fixed_grant_name, Hub, HubCaller, HubClient, HubError, PostRequest, Priority, RemoteHub,
     ThreadStateFilter, DEFAULT_PAGE, MAX_PAGE,
@@ -31,6 +32,7 @@ pub const HUB_TOOL_NAMES: &[&str] = &[
     "ask_forward",
     "ask_outcome",
     "thread_set",
+    "wait",
 ];
 
 /// The `_meta` key carrying the unread count on every tool result.
@@ -234,6 +236,22 @@ const HUB_TOOLS: &[HubTool] = &[
         asks: false,
         provenance: false,
     },
+    HubTool {
+        name: "wait",
+        title: "Wait for Hub Messages",
+        description: "Block until something for you arrives (a reply or post addressed to you, your session or your roles, an ask you may answer, one of your asks settling) or `timeout` seconds pass (at most the hub's cap, 60 by default), and return what arrived or \"nothing new\". For clients that cannot be woken otherwise; it reads nothing, so handle what arrived with inbox.",
+        access: HubAccess::Read,
+        annotations: McpToolAnnotations {
+            read_only_hint: true,
+            destructive_hint: false,
+            idempotent_hint: true,
+            open_world_hint: false,
+        },
+        input_schema: wait_input_schema,
+        output_schema: wait_output_schema,
+        asks: false,
+        provenance: true,
+    },
 ];
 
 /// The hub when the vault has one enabled; `None` otherwise.
@@ -413,8 +431,31 @@ pub fn call_hub_tool(
     name: &str,
     arguments: &Map<String, Value>,
 ) -> Option<Result<Value, McpMethodError>> {
+    call_hub_tool_with(paths, profile, profile_name, client, name, arguments, None)
+}
+
+/// [`call_hub_tool`] with the call's cancellation, which ends a `wait`
+/// early.
+#[must_use]
+pub fn call_hub_tool_with(
+    paths: &VaultPaths,
+    profile: &PermissionProfile,
+    profile_name: &str,
+    client: &McpClientAttribution,
+    name: &str,
+    arguments: &Map<String, Value>,
+    cancellation: Option<&ExecutionCancellationToken>,
+) -> Option<Result<Value, McpMethodError>> {
     let tool = HUB_TOOLS.iter().find(|tool| tool.name == name)?;
-    Some(call(paths, profile, profile_name, client, tool, arguments))
+    Some(call(
+        paths,
+        profile,
+        profile_name,
+        client,
+        tool,
+        arguments,
+        cancellation,
+    ))
 }
 
 fn call(
@@ -424,6 +465,7 @@ fn call(
     client: &McpClientAttribution,
     tool: &HubTool,
     arguments: &Map<String, Value>,
+    cancellation: Option<&ExecutionCancellationToken>,
 ) -> Result<Value, McpMethodError> {
     let access = HubGrant::from_config(&profile.hub).access;
     if access < tool.access {
@@ -521,6 +563,7 @@ fn call(
                 "unread": hub.unread().map_err(hub_error)?,
             })
         }
+        "wait" => wait::call(paths, &hub, arguments, cancellation)?,
         _ => ask_call(&hub, tool.name, arguments)?,
     };
     warn_sessionless(&hub, &mut value)?;
@@ -1111,6 +1154,51 @@ fn inbox_input_schema() -> Value {
     })
 }
 
+fn wait_input_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "timeout": {
+                "type": "integer", "minimum": 0,
+                "description": "Seconds to wait at most; cut to the hub's cap (`hub.limits.wait_seconds`, 60 by default), which is also the default."
+            },
+            "after": {
+                "type": "integer", "minimum": 0,
+                "description": "Wait for what comes after this position (the `next` of an earlier wait); by default your read position, so anything unread that would wake you returns at once."
+            },
+            "session": session_schema(),
+        },
+        "additionalProperties": false
+    })
+}
+
+fn wait_output_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "arrived": { "type": "boolean", "description": "Whether anything arrived; false means nothing new before the timeout." },
+            "events": {
+                "type": "array",
+                "description": "What arrived, in stream order: `post.created` (data: the post and its thread) or `ask.settled` (data: the ask).",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "position": { "type": "integer" },
+                        "type": { "type": "string" },
+                        "data": { "type": "object" }
+                    }
+                }
+            },
+            "next": { "type": "integer", "description": "Pass as `after` to wait for what comes next." },
+            "has_more": { "type": "boolean" },
+            "waited_seconds": { "type": "integer" },
+            "unread": { "type": "integer" },
+            "note": { "type": "string" }
+        },
+        "required": ["arrived", "events", "next"]
+    })
+}
+
 fn post_input_schema() -> Value {
     json!({
         "type": "object",
@@ -1615,3 +1703,4 @@ fn thread_output_schema() -> Value {
 
 #[cfg(test)]
 mod tests;
+mod wait;

@@ -83,6 +83,7 @@ pub(super) struct PartialHubLimitsConfig {
     pub(super) pending_timers: Option<u32>,
     pub(super) min_timer_delay_minutes: Option<u32>,
     pub(super) meta_per_hour: Option<u32>,
+    pub(super) wait_seconds: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, Default)]

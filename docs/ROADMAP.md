@@ -9272,6 +9272,12 @@ From the December agent feedback (Grimoire *Vulcan Feedback 2026-12* §2 E and F
 - [x] One hub (2026-12-24): MCP lists the hub tools and the hub part of the instructions together, where `hub.enabled` is set or `[hub.remote]` is used (the instructions used to ignore `[hub.remote]`); the agent-hub guide says how to retire a vault's hub. Mimir and Saga turn theirs off in Citadel's config (`hub.enabled = false`), not with a new Vulcan default
 - [x] Admin tool pack (2026-12-24): `index_scan`, `config_get`, `config_set`, `graph_communities`, `link_suggestions`, `link_suggestion_resolve`, `changeset_*`, `sync_*` and the `changeset` argument are listed and callable only under profiles with `admin_tools = true` (`maintainer`, `unrestricted`); the instructions name changesets only with them
 
+### 9.45.9 Wake-ups for agents without a push
+
+From Grimoire's *Vulcan Feedback 2026-12* (§5 items 7 and 9, §C): an agent that posts must know how it is woken when someone answers, also on a client that cannot be pushed to.
+
+- [x] MCP `wait` (2026-12-24): a bounded long poll over the caller's feed (the doorbell and channel wake rules), listed with hub read access; `timeout` cut to `[hub.limits] wait_seconds` (default 60, 1–300), `after` to move past what arrived, marks nothing read, follows `session`, polls a `[hub.remote]` hub over its API; in the daemon it is vault-free (no vault read barrier, scheduler lane or job ledger entry) and ends early on cancellation (agent-hub skill v28)
+
 ## Capability tracks and connector appendices
 
 The MDB, QRY, OBS, and KNP tracks preserve candidate implementation research and acceptance criteria without extending the Phase 9 completion gate. The SB appendix is a promoted connector-specific plan referenced by Phases 12 and 15. The WB track is the worldbuilding model and its rpg-engine properties sync, each block gated on an external deliverable. None forms a serial queue: schedule bounded slices through the numbered phase that owns their daemon, sync, UI, or runtime infrastructure.

@@ -216,6 +216,15 @@ impl HubClient {
         }
     }
 
+    /// The caller's feed after `after`: what wakes it, as by a doorbell or
+    /// channel; reads nothing.
+    pub fn feed(&self, after: u64, limit: usize) -> Result<super::FeedPage, HubError> {
+        match self {
+            Self::Local { hub, caller } => hub.feed(caller, after, limit, jiff::Timestamp::now()),
+            Self::Remote { hub, session } => hub.feed(session.as_deref(), after, limit),
+        }
+    }
+
     pub fn unread(&self) -> Result<u64, HubError> {
         match self {
             Self::Local { hub, caller } => hub.unread(caller, jiff::Timestamp::now()),

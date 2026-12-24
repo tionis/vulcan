@@ -2572,6 +2572,7 @@ fn config_path_description(path: &str) -> String {
         "hub.projects.names" => "Project names threads may belong to. With names (or `from`) set, an unknown project is not stored and the caller gets a hint; unset, a project is free text of at most 24 characters.".to_string(),
         "hub.projects.from" => "A TOML or YAML file in the vault whose table keys are project names, read on each write.".to_string(),
         "hub.projects.table" => "The table in `hub.projects.from` whose keys are project names; unset, the top level.".to_string(),
+        "hub.limits.wait_seconds" => "The longest an MCP `wait` call blocks before it returns \"nothing new\", in seconds (1 to 300); a longer `timeout` is cut to it.".to_string(),
         "hub.limits.min_timer_delay_minutes" => "The shortest delay of a timer, in minutes (1 to 1440), so a self-waking agent cannot loop fast.".to_string(),
         "hub.store.backend" => "Where this device keeps the hub's records: `local` (an append-only log in the vault's device-local state) or `picomq` (a PicoMQ stream, shared by every device that points at it). Device-local only.".to_string(),
         "hub.store.url" => "PicoMQ base URL for `backend = \"picomq\"`.".to_string(),
@@ -4114,6 +4115,8 @@ read = { allow = ["folder:Projects/**"] }
             ("hub.limits.open_asks", "\"many\""),
             ("hub.limits.meta_per_hour", "0"),
             ("hub.limits.meta_per_hour", "1001"),
+            ("hub.limits.wait_seconds", "0"),
+            ("hub.limits.wait_seconds", "301"),
         ] {
             let error = plan_config_set_report(&paths, key, value, true)
                 .expect_err("an out-of-range limit should be refused");

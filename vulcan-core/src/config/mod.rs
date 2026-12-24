@@ -4371,6 +4371,9 @@ fn apply_partial_hub_config(hub: &mut HubConfig, overrides: PartialHubConfig) {
         if let Some(value) = limits.meta_per_hour {
             hub.limits.meta_per_hour = value;
         }
+        if let Some(value) = limits.wait_seconds {
+            hub.limits.wait_seconds = value;
+        }
     }
     if let Some(store) = overrides.store {
         if let Some(backend) = store.backend {

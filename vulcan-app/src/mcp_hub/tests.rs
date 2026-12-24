@@ -76,12 +76,13 @@ fn hub_tools_are_listed_only_with_a_hub_and_hub_access() {
             "ask_withdraw",
             "ask_forward",
             "ask_outcome",
-            "thread_set"
+            "thread_set",
+            "wait"
         ]
     );
     assert_eq!(
         names(&PermissionProfile::readonly()),
-        ["inbox", "thread", "subscribe"]
+        ["inbox", "thread", "subscribe", "wait"]
     );
     assert!(names(&PermissionProfile::default()).is_empty());
 
@@ -114,7 +115,7 @@ fn hub_tools_are_listed_only_with_a_hub_and_hub_access() {
         let name = item["name"].as_str().unwrap();
         let quotes = matches!(
             name,
-            "inbox" | "thread" | "answer" | "ask_withdraw" | "ask_forward" | "ask_outcome"
+            "inbox" | "thread" | "answer" | "ask_withdraw" | "ask_forward" | "ask_outcome" | "wait"
         );
         assert_eq!(
             item["description"]

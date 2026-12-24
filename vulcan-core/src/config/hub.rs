@@ -347,6 +347,9 @@ pub struct HubLimitsConfig {
     /// Thread metadata changes (`thread.meta_set`) per grant and hour.
     #[serde(default = "default_meta_per_hour")]
     pub meta_per_hour: u32,
+    /// The longest an MCP `wait` call blocks, in seconds.
+    #[serde(default = "default_wait_seconds")]
+    pub wait_seconds: u32,
 }
 
 /// The largest `meta_per_hour`.
@@ -360,6 +363,13 @@ const fn default_meta_per_hour() -> u32 {
 pub const HUB_LIMIT_COUNT_MAX: u32 = 100;
 /// The longest `min_timer_delay_minutes`: a day.
 pub const HUB_TIMER_DELAY_MAX_MINUTES: u32 = 24 * 60;
+
+/// The longest `wait_seconds`: five minutes.
+pub const HUB_WAIT_MAX_SECONDS: u32 = 300;
+
+const fn default_wait_seconds() -> u32 {
+    60
+}
 
 const fn default_open_asks() -> u32 {
     5
@@ -397,6 +407,7 @@ impl HubLimitsConfig {
             "open_asks" | "pending_timers" => Some((1, HUB_LIMIT_COUNT_MAX)),
             "min_timer_delay_minutes" => Some((1, HUB_TIMER_DELAY_MAX_MINUTES)),
             "meta_per_hour" => Some((1, HUB_META_PER_HOUR_MAX)),
+            "wait_seconds" => Some((1, HUB_WAIT_MAX_SECONDS)),
             _ => None,
         }
     }
@@ -410,6 +421,7 @@ impl HubLimitsConfig {
             ("pending_timers", &mut self.pending_timers),
             ("min_timer_delay_minutes", &mut self.min_timer_delay_minutes),
             ("meta_per_hour", &mut self.meta_per_hour),
+            ("wait_seconds", &mut self.wait_seconds),
         ] {
             let Some((min, max)) = Self::bounds(key) else {
                 continue;
@@ -437,6 +449,7 @@ impl Default for HubLimitsConfig {
             pending_timers: default_pending_timers(),
             min_timer_delay_minutes: default_min_timer_delay_minutes(),
             meta_per_hour: default_meta_per_hour(),
+            wait_seconds: default_wait_seconds(),
         }
     }
 }
@@ -1124,6 +1137,20 @@ mod tests {
         assert_eq!(messages.len(), 1);
         assert!(messages[0].contains("hub.limits.meta_per_hour"));
         assert_eq!(limits.meta_per_hour, 1);
+    }
+
+    #[test]
+    fn wait_seconds_defaults_to_a_minute_and_is_bounded() {
+        assert_eq!(HubLimitsConfig::default().wait_seconds, 60);
+        assert_eq!(HubLimitsConfig::bounds("wait_seconds"), Some((1, 300)));
+        let mut limits = HubLimitsConfig {
+            wait_seconds: 3600,
+            ..HubLimitsConfig::default()
+        };
+        let messages = limits.clamp();
+        assert_eq!(messages.len(), 1);
+        assert!(messages[0].contains("hub.limits.wait_seconds"));
+        assert_eq!(limits.wait_seconds, 300);
     }
 
     #[test]

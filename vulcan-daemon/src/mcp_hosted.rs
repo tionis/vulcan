@@ -14,7 +14,7 @@ use vulcan_app::execution::{
     ExecutionAuthority, ExecutionCancellationToken, ExecutionContext, ExecutionDeadline,
     ExecutionIdentity, ExecutionRetryClass, ExecutionVaultIdentity,
 };
-use vulcan_app::mcp_dispatch::{request_is_read_only, McpHttpProcessResult};
+use vulcan_app::mcp_dispatch::{request_is_read_only, request_is_vault_free, McpHttpProcessResult};
 use vulcan_core::PermissionGrant;
 
 /// Public status projection, deliberately excluding stored paths and caller identity.
@@ -165,7 +165,7 @@ pub fn prepare_hosted_mcp_request(
 
 #[must_use]
 pub fn scheduled_operation(payload: &Value) -> ScheduledOperation {
-    if request_is_read_only(payload) {
+    if request_is_read_only(payload) || request_is_vault_free(payload) {
         ScheduledOperation::Read
     } else {
         ScheduledOperation::Mutation
@@ -200,6 +200,16 @@ where
     A: FnOnce(&mut C) -> Result<(), String> + Send + 'static,
     P: FnOnce(&mut C, &Value) -> Result<McpHttpProcessResult, Value> + Send + 'static,
 {
+    if request_is_vault_free(&request) {
+        // A hub `wait` blocks for up to a minute on the hub's own store:
+        // holding a vault lane meanwhile would hold up the vault's writes.
+        execution
+            .checkpoint()
+            .map_err(|error| HostedMcpRunError::BeforeDispatch(error.to_string()))?;
+        attenuate(&mut core).map_err(HostedMcpRunError::BeforeDispatch)?;
+        let response = process(&mut core, &request);
+        return Ok((core, response));
+    }
     let kind = scheduled_operation(&request);
     if kind == ScheduledOperation::Read {
         let permit = runtime
@@ -590,6 +600,83 @@ mod tests {
             Some(json!({"result": {"tools": []}}))
         );
         assert!(ledger.load(&operation_id).is_err());
+    }
+
+    #[test]
+    fn a_hub_wait_runs_while_a_mutation_holds_the_vault() {
+        let vault = tempdir().unwrap();
+        let ledger = Arc::new(HostedJobLedger::at(vault.path().join("operations")));
+        let scheduler =
+            Arc::new(MutationScheduler::new(MutationSchedulerConfig::default()).unwrap());
+        let executor = HostedExecutor::new(Arc::clone(&scheduler), Arc::clone(&ledger));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let authority = McpSessionAuthority::direct(
+            Ulid::new(),
+            "test-credential",
+            None,
+            Some("subject".to_string()),
+            None,
+            vec![],
+        );
+        let grant = PermissionGrant::from_profile(&PermissionProfile::default());
+        let deadline = || ExecutionDeadline::after(std::time::Duration::from_secs(1));
+        let writer = build_execution_context(
+            vault.path(),
+            grant.clone(),
+            &authority,
+            ExecutionCancellationToken::default(),
+            deadline(),
+            ScheduledOperation::Mutation,
+        )
+        .unwrap();
+        let _held = runtime
+            .block_on(scheduler.acquire(&writer, ScheduledOperation::Mutation, |_| Ok(())))
+            .unwrap();
+        let request = json!({
+            "method": "tools/call", "id": 1,
+            "params": {"name": "wait", "arguments": {"timeout": 30}}
+        });
+        assert_eq!(scheduled_operation(&request), ScheduledOperation::Read);
+        let execution = prepare_hosted_mcp_request(
+            &executor,
+            runtime.handle(),
+            vault.path(),
+            grant,
+            &request,
+            &authority,
+            ExecutionCancellationToken::default(),
+            deadline(),
+        )
+        .unwrap();
+        assert!(ledger.load(&execution.identity.operation_id).is_err());
+        let (core, result) = run_hosted_mcp_request(
+            &scheduler,
+            &executor,
+            runtime.handle(),
+            0_usize,
+            request,
+            execution,
+            |_| Ok(()),
+            |core| {
+                *core += 1;
+                Ok(())
+            },
+            |core, _| {
+                *core += 1;
+                Ok(McpHttpProcessResult {
+                    response: Some(json!({"result": {}})),
+                    notifications: vec![],
+                    accepted_notification: false,
+                    session_stale: false,
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(core, 2);
+        assert!(result.is_ok());
     }
 
     #[test]

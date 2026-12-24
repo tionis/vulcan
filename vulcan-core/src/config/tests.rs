@@ -3533,7 +3533,7 @@ fn hub_limits_out_of_range_are_clamped_after_layering_with_a_diagnostic() {
     // The local layer fixes one of them; only the others are clamped.
     fs::write(
         vault_root.join(".vulcan/config.local.toml"),
-        "[hub.limits]\nmin_timer_delay_minutes = 10\n",
+        "[hub.limits]\nmin_timer_delay_minutes = 10\nwait_seconds = 20\n",
     )
     .expect("local config should be written");
 
@@ -3543,9 +3543,10 @@ fn hub_limits_out_of_range_are_clamped_after_layering_with_a_diagnostic() {
         (
             limits.open_asks,
             limits.pending_timers,
-            limits.min_timer_delay_minutes
+            limits.min_timer_delay_minutes,
+            limits.wait_seconds
         ),
-        (1, 100, 10)
+        (1, 100, 10, 20)
     );
     let clamped = loaded
         .diagnostics

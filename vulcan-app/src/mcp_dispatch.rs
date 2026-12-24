@@ -39,6 +39,14 @@ pub fn request_is_read_only(payload: &Value) -> bool {
     tool_by_name(name).is_some_and(|tool| tool.annotations.read_only_hint)
 }
 
+/// Whether a request touches no vault file and so takes neither the vault's
+/// read barrier nor a scheduler lane: the hub's `wait`, which reads only the
+/// hub's own store and may block for a minute.
+pub fn request_is_vault_free(payload: &Value) -> bool {
+    payload.get("method").and_then(Value::as_str) == Some("tools/call")
+        && payload.pointer("/params/name").and_then(Value::as_str) == Some("wait")
+}
+
 /// How long a read waits for a write section to end. Sync holds the vault
 /// lock only while it changes the work tree, which takes seconds; a read that
 /// waits longer reports that the vault is busy instead of outliving the
@@ -52,6 +60,9 @@ pub fn acquire_request_ordinary_write_gate(
     paths: &VaultPaths,
     payload: &Value,
 ) -> Result<Option<ReadLockGuard>, String> {
+    if request_is_vault_free(payload) {
+        return Ok(None);
+    }
     if request_is_read_only(payload) {
         vulcan_core::ordinary_write::acquire_consistent_ordinary_read_within(paths, READ_LOCK_WAIT)
             .map_err(|error| error.to_string())
@@ -402,6 +413,9 @@ mod tests {
             json!({})
         )));
         assert!(!request_is_read_only(&json!({"method": "tools/call"})));
+        assert!(request_is_vault_free(&call("wait", json!({}))));
+        assert!(!request_is_vault_free(&call("inbox", json!({}))));
+        assert!(!request_is_vault_free(&json!({"method": "tools/list"})));
     }
 
     #[derive(Default)]

@@ -193,13 +193,14 @@ impl McpAuthority {
         name: &str,
         arguments: &Map<String, Value>,
     ) -> Result<Value, McpMethodError> {
-        if let Some(result) = crate::mcp_hub::call_hub_tool(
+        if let Some(result) = crate::mcp_hub::call_hub_tool_with(
             &self.paths,
             &self.selection.profile,
             self.selection.name.as_str(),
             client,
             name,
             arguments,
+            host.cancellation,
         ) {
             return result;
         }
