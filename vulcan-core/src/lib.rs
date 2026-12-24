@@ -92,6 +92,7 @@ pub mod js_transform;
 pub mod json_schema;
 pub mod kanban;
 pub mod knowledge;
+pub mod link_diagnostics;
 mod link_feedback;
 pub mod maintenance;
 pub mod mdbase;
