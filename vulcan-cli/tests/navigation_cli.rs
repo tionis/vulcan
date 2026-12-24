@@ -378,3 +378,60 @@ fn export_policy_publishes_regenerated_regions_or_refuses_stale_ones() {
     );
     assert_eq!(read(vault, "Projects/Projects.md"), stored);
 }
+
+#[test]
+fn outside_folder_notes_deletions_and_repeated_plans_are_deterministic() {
+    let temp = TempDir::new().expect("temp dir");
+    let vault = temp.path();
+    fs::create_dir_all(vault.join(".vulcan")).expect(".vulcan");
+    write(
+        vault,
+        ".vulcan/config.toml",
+        "[folder_notes]\nplacement = \"outside\"\nname = \"{{folder_name}}\"\n\n[navigation]\nlink_style = \"markdown\"\nlabel = \"alias\"\n",
+    );
+    write(vault, "Area.md", "# Area\n\n%% Waypoint %%\n");
+    write(vault, "Area/b note.md", "---\naliases: [Bee]\n---\n");
+    write(vault, "Area/a.md", "---\ntitle: Alpha\n---\n");
+    write(vault, "Area/Sub.md", "# Sub folder note\n");
+    write(vault, "Area/Sub/c.md", "c\n");
+    scan(vault);
+
+    let plan = |vault: &Path| {
+        json(
+            &vulcan(vault)
+                .args(["--output", "json", "navigation", "plan"])
+                .assert()
+                .success(),
+        )
+    };
+    let first = plan(vault);
+    assert_eq!(first, plan(vault));
+    assert_eq!(
+        first["notes"][0]["generated"],
+        serde_json::json!([
+            "- **[Sub](./Area/Sub.md)**",
+            "\t- [c](./Area/Sub/c.md)",
+            "- [Alpha](./Area/a.md)",
+            "- [Bee](./Area/b%20note.md)"
+        ])
+    );
+    vulcan(vault)
+        .args(["navigation", "reconcile", "--no-commit"])
+        .assert()
+        .success();
+
+    fs::remove_file(vault.join("Area/Sub/c.md")).expect("delete");
+    scan(vault);
+    let after_delete = plan(vault);
+    assert_eq!(after_delete["summary"]["stale"], 1);
+    vulcan(vault)
+        .args(["navigation", "reconcile", "--no-commit"])
+        .assert()
+        .success();
+    let text = read(vault, "Area.md");
+    assert!(!text.contains("Sub/c.md"), "{text}");
+    assert!(
+        text.starts_with("# Area\n\n%% Begin Waypoint %%\n"),
+        "{text}"
+    );
+}
