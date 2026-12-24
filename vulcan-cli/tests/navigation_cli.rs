@@ -329,3 +329,52 @@ fn moves_report_or_reconcile_the_navigation_they_make_stale() {
     assert!(read(vault, "Projects/Ideas/Ideas.md").contains("> - [[Draft]]"));
     assert!(read(vault, "Projects/Projects.md").contains("\t- [[Draft]]"));
 }
+
+#[test]
+fn export_policy_publishes_regenerated_regions_or_refuses_stale_ones() {
+    let temp = fixture();
+    let vault = temp.path();
+    vulcan(vault)
+        .args(["navigation", "reconcile", "--no-commit"])
+        .assert()
+        .success();
+    write(vault, "Projects/Plan 3.md", "# Plan 3\n");
+    scan(vault);
+    let stored = read(vault, "Projects/Projects.md");
+    let query = r#"from notes where file.path = "Projects/Projects.md""#;
+
+    let as_stored = vulcan(vault)
+        .args(["export", "json", query])
+        .assert()
+        .success();
+    assert!(!String::from_utf8_lossy(&as_stored.get_output().stdout).contains("Plan 3"));
+
+    write(
+        vault,
+        ".vulcan/config.toml",
+        "[navigation]\nexport = \"regenerate\"\n",
+    );
+    let regenerated = vulcan(vault)
+        .args(["export", "json", query])
+        .assert()
+        .success();
+    let stdout = String::from_utf8_lossy(&regenerated.get_output().stdout).to_string();
+    assert!(stdout.contains("[[Plan 3]]"), "{stdout}");
+    assert_eq!(read(vault, "Projects/Projects.md"), stored);
+
+    write(
+        vault,
+        ".vulcan/config.toml",
+        "[navigation]\nexport = \"require_current\"\n",
+    );
+    let refused = vulcan(vault)
+        .args(["export", "json", query])
+        .assert()
+        .failure();
+    let stderr = String::from_utf8_lossy(&refused.get_output().stderr).to_string();
+    assert!(
+        stderr.contains("stale generated waypoint region"),
+        "{stderr}"
+    );
+    assert_eq!(read(vault, "Projects/Projects.md"), stored);
+}

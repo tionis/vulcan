@@ -153,6 +153,7 @@ pub(super) struct PartialNavigationConfig {
     pub(super) indent: Option<NavigationIndent>,
     pub(super) indent_width: Option<usize>,
     pub(super) on_change: Option<NavigationOnChange>,
+    pub(super) export: Option<NavigationExportPolicy>,
 }
 
 impl PartialNavigationConfig {
@@ -173,6 +174,7 @@ impl PartialNavigationConfig {
             indent: self.indent,
             indent_width: self.indent_width,
             on_change: self.on_change,
+            export: self.export,
         }
         .apply_to(&mut config);
         config
@@ -199,7 +201,8 @@ impl PartialNavigationConfig {
             exclude,
             indent,
             indent_width,
-            on_change
+            on_change,
+            export
         );
     }
 }

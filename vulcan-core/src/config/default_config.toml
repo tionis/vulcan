@@ -36,6 +36,7 @@ name = "{{folder_name}}"   # note stem; examples: index, README, readme, {{folde
 # indent = "tab"               # tab | spaces
 # indent_width = 2
 # on_change = "report"         # report | reconcile
+# export = "source"            # source | require_current | regenerate
 
 # [embedding]
 # provider = "openai-compatible"

@@ -16,8 +16,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use vulcan_core::doctor::DoctorDiagnosticIssue;
 use vulcan_core::navigation::{
-    parse_navigation_markers, plan_note_navigation, NavigationNoteMeta, NavigationSnapshot,
-    NavigationStatus, NoteNavigationPlan,
+    parse_navigation_markers, plan_note_navigation, NavigationExportPolicy, NavigationNoteMeta,
+    NavigationSnapshot, NavigationStatus, NoteNavigationPlan,
 };
 use vulcan_core::ordinary_write::OrdinaryWriteChange;
 use vulcan_core::permissions::PermissionFilter;
@@ -521,6 +521,76 @@ pub fn reconcile_after_changes(paths: &VaultPaths) -> Result<Vec<String>, AppErr
     write_plans(paths, &vault, &plans, false, None)
 }
 
+/// The generated-navigation export policy (`[navigation] export`) applied to
+/// note text on its way into an export, site build, or publication. The
+/// projection uses the same planner as reconciliation and never writes.
+#[derive(Debug, Clone)]
+pub struct NavigationExportProjection {
+    policy: NavigationExportPolicy,
+    plans: BTreeMap<String, NoteNavigationPlan>,
+    texts: BTreeMap<String, String>,
+}
+
+impl NavigationExportProjection {
+    /// Load the vault's plans unless the policy publishes notes as stored.
+    pub fn load(paths: &VaultPaths) -> Result<Self, AppError> {
+        let policy = load_vault_config(paths).config.navigation.export;
+        if policy == NavigationExportPolicy::Source {
+            return Ok(Self {
+                policy,
+                plans: BTreeMap::new(),
+                texts: BTreeMap::new(),
+            });
+        }
+        let vault = NavigationVault::load(paths)?;
+        let plans = vault
+            .plan(None)
+            .into_iter()
+            .map(|plan| (plan.path.clone(), plan))
+            .collect();
+        Ok(Self {
+            policy,
+            plans,
+            texts: vault.texts,
+        })
+    }
+
+    /// The text to publish for the note at `path` read as `content`, and
+    /// whether it differs from `content`.
+    pub fn project(&self, path: &str, content: String) -> Result<(String, bool), AppError> {
+        let Some(plan) = self.plans.get(path) else {
+            return Ok((content, false));
+        };
+        // A note changed since the plans were made is published as read.
+        if self.texts.get(path) != Some(&content) {
+            return Ok((content, false));
+        }
+        match (self.policy, &plan.status) {
+            (NavigationExportPolicy::Source, _) | (_, NavigationStatus::Current) => {
+                Ok((content, false))
+            }
+            (NavigationExportPolicy::RequireCurrent, status) => {
+                Err(AppError::operation_with_code(
+                    "navigation_not_current",
+                    format!(
+                        "`{path}` has a {} generated {} region; run `vulcan navigation reconcile` or set `[navigation] export = \"regenerate\"`",
+                        match status {
+                            NavigationStatus::Stale => "stale",
+                            NavigationStatus::Pending => "pending",
+                            _ => "malformed",
+                        },
+                        plan.kind.as_str()
+                    ),
+                ))
+            }
+            (NavigationExportPolicy::Regenerate, _) => match &plan.updated_text {
+                Some(updated) => Ok((updated.clone(), true)),
+                None => Ok((content, false)),
+            },
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -645,6 +715,56 @@ mod tests {
             "%% Begin Waypoint %%\n"
         );
         assert!(reconcile_after_changes(&paths).expect("again").is_empty());
+    }
+
+    #[test]
+    fn export_projection_follows_the_policy_without_writing() {
+        let stale = "%% Begin Waypoint %%\n- [[gone]]\n%% End Waypoint %%\n";
+        let (temp, paths) = vault(&[("A/A.md", stale), ("A/x.md", "x"), ("B/b.md", "b")]);
+        let source = NavigationExportProjection::load(&paths).expect("source");
+        assert_eq!(
+            source
+                .project("A/A.md", stale.to_string())
+                .expect("project"),
+            (stale.to_string(), false)
+        );
+
+        fs::write(
+            temp.path().join(".vulcan/config.toml"),
+            "[navigation]\nexport = \"regenerate\"\n",
+        )
+        .expect("config");
+        let regenerate = NavigationExportProjection::load(&paths).expect("regenerate");
+        assert_eq!(
+            regenerate
+                .project("A/A.md", stale.to_string())
+                .expect("project"),
+            (CURRENT.to_string(), true)
+        );
+        assert_eq!(
+            regenerate
+                .project("B/b.md", "b".to_string())
+                .expect("project"),
+            ("b".to_string(), false)
+        );
+        assert_eq!(
+            fs::read_to_string(temp.path().join("A/A.md")).expect("read"),
+            stale
+        );
+
+        fs::write(
+            temp.path().join(".vulcan/config.toml"),
+            "[navigation]\nexport = \"require_current\"\n",
+        )
+        .expect("config");
+        let strict = NavigationExportProjection::load(&paths).expect("strict");
+        let error = strict
+            .project("A/A.md", stale.to_string())
+            .expect_err("stale region refused");
+        assert!(error
+            .to_string()
+            .contains("stale generated waypoint region"));
+        assert!(strict.project("A/A.md", CURRENT.to_string()).is_ok());
     }
 
     #[test]

@@ -393,18 +393,33 @@ pub fn load_exported_notes(
     paths: &VaultPaths,
     report: &QueryReport,
 ) -> Result<Vec<ExportedNoteDocument>, AppError> {
-    report
+    load_projected_exported_notes(paths, report).map(|(notes, _)| notes)
+}
+
+/// [`load_exported_notes`], also telling whether the generated-navigation
+/// export policy changed any note's text, which then no longer matches the
+/// indexed link offsets.
+fn load_projected_exported_notes(
+    paths: &VaultPaths,
+    report: &QueryReport,
+) -> Result<(Vec<ExportedNoteDocument>, bool), AppError> {
+    let projection = crate::navigation::NavigationExportProjection::load(paths)?;
+    let mut projected = false;
+    let notes = report
         .notes
         .iter()
         .map(|note| {
             let content = fs::read_to_string(paths.vault_root().join(&note.document_path))
                 .map_err(AppError::operation)?;
+            let (content, changed) = projection.project(&note.document_path, content)?;
+            projected |= changed;
             Ok(ExportedNoteDocument {
                 note: note.clone(),
                 content,
             })
         })
-        .collect()
+        .collect::<Result<Vec<_>, AppError>>()?;
+    Ok((notes, projected))
 }
 
 fn synthetic_export_file_link(path: &str, extension: &str) -> String {
@@ -686,7 +701,7 @@ pub fn prepare_evaluated_export_data(
     transform_rules: Option<&[ContentTransformRuleConfig]>,
     evaluation: Option<ExportEvaluation<'_>>,
 ) -> Result<PreparedExportData, AppError> {
-    let notes = load_exported_notes(paths, report)?;
+    let (notes, projected) = load_projected_exported_notes(paths, report)?;
     prepare_loaded_export_data(
         paths,
         report,
@@ -694,7 +709,7 @@ pub fn prepare_evaluated_export_data(
         read_filter,
         transform_rules,
         evaluation,
-        false,
+        projected,
     )
 }
 

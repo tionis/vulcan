@@ -1368,7 +1368,11 @@ fn plan_site(
         .content_transform_rules
         .as_deref()
         .is_some_and(content_transform_rules_have_effective_transforms);
-    let (notes, links) = if transforms_active {
+    // A generated-navigation export policy may rewrite or refuse notes, so
+    // the site reads them through the export loader too.
+    let navigation_projection = load_vault_config(paths).config.navigation.export
+        != vulcan_core::navigation::NavigationExportPolicy::Source;
+    let (notes, links) = if transforms_active || navigation_projection {
         let query = build_profile_query_ast(&profile)?;
         let report = QueryReport {
             query,

@@ -5,8 +5,8 @@ pub use crate::content_transforms::{
 pub use crate::folder_notes::FolderNotePlacement;
 use crate::folder_notes::FolderNotesConfig;
 use crate::navigation::{
-    NavigationConfig, NavigationIndent, NavigationLabel, NavigationLinkStyle, NavigationOnChange,
-    NavigationStopAt,
+    NavigationConfig, NavigationExportPolicy, NavigationIndent, NavigationLabel,
+    NavigationLinkStyle, NavigationOnChange, NavigationStopAt,
 };
 use crate::paths::{
     ensure_vulcan_dir, normalize_relative_input_path, RelativePathOptions, VaultPaths,
