@@ -63,7 +63,7 @@ const HUB_TOOLS: &[HubTool] = &[
     HubTool {
         name: "inbox",
         title: "Read Hub Inbox",
-        description: "Unread hub messages for this connection: replies in your threads and posts addressed to you, your session, or your roles, in order. Pass the returned next_position as mark_read_through once handled.",
+        description: "Unread hub messages for this connection: replies in your threads and posts addressed to you, your session, or your roles, in order. Pass the returned next_position as mark_read_through once handled. `expects_reply: true` lists what still waits on your reply instead, read or not.",
         access: HubAccess::Read,
         annotations: McpToolAnnotations {
             read_only_hint: false,
@@ -507,16 +507,7 @@ fn call(
         }
     };
     let mut value = match tool.name {
-        "inbox" => {
-            let args: InboxArgs = parse(arguments)?;
-            let page = hub
-                .inbox(args.mark_read_through, args.limit.unwrap_or(DEFAULT_PAGE))
-                .map_err(hub_error)?;
-            let mut value = to_value(&page)?;
-            value["topics"] = to_value(&hub.topics().map_err(hub_error)?)?;
-            value["roles"] = to_value(&hub.roles().map_err(hub_error)?)?;
-            value
-        }
+        "inbox" => inbox_call(&hub, arguments)?,
         "post" => {
             let args: PostArgs = parse(arguments)?;
             let request = args.into_request()?;
@@ -597,6 +588,32 @@ fn warn_sessionless(hub: &HubClient, value: &mut Value) -> Result<(), McpMethodE
         );
     }
     Ok(())
+}
+
+/// `inbox`: unread messages, or (`expects_reply`) what waits on a reply.
+fn inbox_call(hub: &HubClient, arguments: &Map<String, Value>) -> Result<Value, McpMethodError> {
+    let args: InboxArgs = parse(arguments)?;
+    if args.expects_reply {
+        if args.mark_read_through.is_some() {
+            return Err(McpMethodError::invalid_argument(
+                "`expects_reply` lists what waits on your reply and marks nothing read; call inbox without it to mark read",
+                Some("expects_reply".to_string()),
+            ));
+        }
+        let awaiting = hub
+            .awaiting_reply(args.limit.unwrap_or(DEFAULT_PAGE))
+            .map_err(hub_error)?;
+        let mut value = to_value(&awaiting)?;
+        value["unread"] = json!(hub.unread().map_err(hub_error)?);
+        return Ok(value);
+    }
+    let page = hub
+        .inbox(args.mark_read_through, args.limit.unwrap_or(DEFAULT_PAGE))
+        .map_err(hub_error)?;
+    let mut value = to_value(&page)?;
+    value["topics"] = to_value(&hub.topics().map_err(hub_error)?)?;
+    value["roles"] = to_value(&hub.roles().map_err(hub_error)?)?;
+    Ok(value)
 }
 
 /// `ask`, `answer`, `ask_withdraw`, `ask_forward` and `ask_outcome`.
@@ -962,6 +979,8 @@ struct InboxArgs {
     mark_read_through: Option<u64>,
     #[serde(default)]
     limit: Option<usize>,
+    #[serde(default)]
+    expects_reply: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1148,6 +1167,10 @@ fn inbox_input_schema() -> Value {
                 "description": "Mark everything up to this position read before listing (the next_position of an earlier call)."
             },
             "limit": limit_schema(),
+            "expects_reply": {
+                "type": "boolean",
+                "description": "Instead of unread messages, list what waits on your reply, read or not: open `expects_reply` posts to you, your session, your roles or in threads you take part in that nobody has answered (`items`), and the asks you may answer (`asks`). Marks nothing read."
+            },
             "session": session_schema(),
         },
         "additionalProperties": false

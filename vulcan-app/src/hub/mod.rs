@@ -9,6 +9,7 @@
 pub mod address;
 pub mod api;
 pub mod asks;
+pub mod awaiting;
 pub mod blobs;
 mod carry;
 pub mod channel;
@@ -51,6 +52,7 @@ pub use asks::{
     AnswerInput, AskAnswerRef, AskFilter, AskList, AskOrigin, AskOutcome, AskRequest, AskScope,
     AskType, AskView, HubCapabilities,
 };
+pub use awaiting::AwaitingReply;
 pub use blobs::{BlobDescriptor, BlobStore, LocalBlobStore};
 pub use client::HubClient;
 pub use feed::{FeedEvent, FeedPage};

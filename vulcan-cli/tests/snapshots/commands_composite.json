@@ -17405,6 +17405,20 @@
                 ]
               },
               {
+                "help": "List what waits on your reply, read or not: open posts that expect a reply from you and the asks you may answer; marks nothing read",
+                "id": "expects_reply",
+                "long": "expects-reply",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "EXPECTS_REPLY"
+                ]
+              },
+              {
                 "help": "Most messages to show (1 to 100)",
                 "id": "limit",
                 "long": "limit",

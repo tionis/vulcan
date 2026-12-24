@@ -194,7 +194,8 @@ From MCP, profiles with hub access list these tools beside the vault tools (and 
 below):
 
 - `inbox`: unread posts and subscribed changes, oldest first. Pass the returned `next_position`
-  as `mark_read_through` on the next call once you have handled them.
+  as `mark_read_through` on the next call once you have handled them. With `expects_reply: true`
+  it lists what waits on your reply instead, read or not (below).
 - `post`: start a thread (`to`), reply (`thread`, optionally `reply_to`), ask (`kind =
   "question"`, `expects_reply`), set `priority`, `resolve` a thread, attach files.
 - `thread`: read one thread, or list threads (in a topic, open, resolved or all).
@@ -215,6 +216,7 @@ vulcan hub addresses                  # roles, topics and people you may post to
 vulcan hub summary                    # unread, questions waiting on you, scheduled
 vulcan hub inbox [--session <label>] [--mark-read-through <position>]
 vulcan hub inbox --by-thread          # unread grouped by thread, newest first
+vulcan hub inbox --expects-reply      # what waits on your reply, read or not
 vulcan hub post --to topic:coordination "Rebuilt the index on citadel."
 vulcan hub post --to @owner --kind question --expects-reply "May I prune the old routes?"
 vulcan hub post --thread <id> --resolve "Done."
@@ -232,6 +234,18 @@ marks the threads it listed, and the vault changes and settled asks its "plus â€
 stops short of any older unread thread it did not list. The Telegram bot's `/inbox` and the
 web app read the same views (`GET <endpoint>/hub/api/addresses`, `summary`, `inbox/threads`
 and `threads/<id>/tail`).
+
+`inbox --expects-reply` (MCP `inbox` with `expects_reply: true`, `GET <endpoint>/hub/api/inbox/awaiting`)
+lists what still waits on your reply, whether you read it or not, and marks nothing read:
+
+- `items`: open `expects_reply` posts that carry no ask, in open threads in your inbox (addressed
+  to you, your session or a role you hold, or one you posted in), not your own, with no later
+  post by anyone but their sender. These are the questions **Needs me** does not show: posts to
+  a grant or session, in a topic, or in a thread type that makes no asks (`standup`, `test`).
+- `asks`: the asks you may answer, as in Needs me (`vulcan hub asks`); an `expects_reply` post
+  to a person or role becomes one of these.
+
+A reply by anyone but the asker closes a post; resolving the thread does too.
 
 A resolved thread worth keeping becomes a note through an ordinary note write: read it with
 `thread` and write the note.

@@ -6608,6 +6608,12 @@ pub enum HubCommand {
             help = "Mark everything up to this position read first (the next_position of an earlier call)"
         )]
         mark_read_through: Option<u64>,
+        #[arg(
+            long,
+            conflicts_with_all = ["mark_read_through", "by_thread"],
+            help = "List what waits on your reply, read or not: open posts that expect a reply from you and the asks you may answer; marks nothing read"
+        )]
+        expects_reply: bool,
         #[arg(long, default_value_t = 20, help = "Most messages to show (1 to 100)")]
         limit: usize,
     },

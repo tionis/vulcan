@@ -45437,6 +45437,10 @@ fn hub_cli_posts_reads_threads_and_acts_as_a_declared_human() {
     assert_eq!(grouped["threads"][0]["thread"]["id"], thread.as_str());
     assert_eq!(grouped["threads"][0]["unread"], 2);
     assert_eq!(grouped["threads"][0]["question"]["body"], "Ship it?");
+    // The question to a role is an ask: it waits on the owner, read or not.
+    let awaiting = json(&["hub", "inbox", "--as-human", "eric", "--expects-reply"]);
+    assert_eq!(awaiting["items"], serde_json::json!([]));
+    assert_eq!(awaiting["asks"][0]["thread"], thread.as_str());
     let tail = json(&["hub", "thread", &thread, "--tail", "1"]);
     assert_eq!(tail["posts"][0]["body"], "The diff.");
     assert_eq!(tail["earlier"], 1);

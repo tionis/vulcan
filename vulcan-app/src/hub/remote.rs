@@ -206,6 +206,15 @@ impl RemoteHub {
         self.get("inbox", &query, session)
     }
 
+    /// Posts and asks waiting on the caller's reply.
+    pub fn awaiting_reply(
+        &self,
+        session: Option<&str>,
+        limit: usize,
+    ) -> Result<super::AwaitingReply, HubError> {
+        self.get("inbox/awaiting", &[("limit", limit.to_string())], session)
+    }
+
     /// How many items are unread for the caller.
     pub fn unread(&self, session: Option<&str>) -> Result<u64, HubError> {
         let value: Value = self.get("unread", &[], session)?;

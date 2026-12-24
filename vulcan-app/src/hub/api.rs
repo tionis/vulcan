@@ -185,6 +185,9 @@ pub fn handle_hub_api(
             }
         }
         ("GET", "addresses") => Ok(json!(hub.addresses(caller))),
+        ("GET", "inbox/awaiting") => hub
+            .awaiting_reply(caller, query.limit(), now)
+            .map(|awaiting| to_value(&awaiting)),
         ("GET", "inbox/threads") => hub
             .inbox_threads(
                 caller,
@@ -319,8 +322,8 @@ pub fn handle_hub_api(
         (
             _,
             "me" | "topics" | "roles" | "addresses" | "summary" | "inbox" | "inbox/threads"
-            | "unread" | "threads" | "post" | "answer" | "subscriptions" | "subscribe" | "feed"
-            | "requests" | "blobs" | "webhooks" | "scheduled",
+            | "inbox/awaiting" | "unread" | "threads" | "post" | "answer" | "subscriptions"
+            | "subscribe" | "feed" | "requests" | "blobs" | "webhooks" | "scheduled",
         ) => {
             return HubApiResponse::error(405, "method_not_allowed", "method not allowed");
         }
@@ -864,6 +867,32 @@ mod tests {
                 content_type: Some("application/json"),
             },
         )
+    }
+
+    #[test]
+    fn what_waits_on_a_reply_is_listed_through_the_api() {
+        let (_temporary, paths) =
+            vault("[hub]\nenabled = true\n\n[hub.humans.eric]\n\n[hub.humans.anna]\n");
+        let anna = HubCaller::human_via("anna", "web");
+        // A standup makes no ask, so only this view shows the question.
+        let posted = handle_hub_api(
+            &paths,
+            &anna,
+            None,
+            &HubApiRequest {
+                method: "POST",
+                path: "post",
+                query: "",
+                body: br#"{"to":"human:eric","body":"Blocked on review?","expects_reply":true,"thread_type":"standup"}"#,
+                content_type: Some("application/json"),
+            },
+        );
+        assert_eq!(posted.status, 200, "{}", posted.body);
+        let awaiting = call(&paths, "GET", "inbox/awaiting", "limit=5", "");
+        assert_eq!(awaiting.status, 200, "{}", awaiting.body);
+        assert_eq!(awaiting.body["items"][0]["body"], "Blocked on review?");
+        assert_eq!(awaiting.body["asks"], serde_json::json!([]));
+        assert_eq!(call(&paths, "POST", "inbox/awaiting", "", "").status, 405);
     }
 
     #[test]

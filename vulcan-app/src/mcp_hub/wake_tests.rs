@@ -195,9 +195,7 @@ fn an_answer_to_an_expects_reply_post_wakes_its_sender() {
         .as_array()
         .unwrap()
         .iter()
-        .any(
-            |item| item["body"] == "Yes, prune them." || item["post"]["body"] == "Yes, prune them."
-        ));
+        .any(|item| item["body"] == "Yes, prune them."));
 }
 
 #[test]

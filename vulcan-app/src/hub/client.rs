@@ -225,6 +225,17 @@ impl HubClient {
         }
     }
 
+    /// Open `expects_reply` posts and asks waiting on the caller's reply,
+    /// read or not; marks nothing read.
+    pub fn awaiting_reply(&self, limit: usize) -> Result<super::AwaitingReply, HubError> {
+        match self {
+            Self::Local { hub, caller } => {
+                hub.awaiting_reply(caller, limit, jiff::Timestamp::now())
+            }
+            Self::Remote { hub, session } => hub.awaiting_reply(session.as_deref(), limit),
+        }
+    }
+
     pub fn unread(&self) -> Result<u64, HubError> {
         match self {
             Self::Local { hub, caller } => hub.unread(caller, jiff::Timestamp::now()),

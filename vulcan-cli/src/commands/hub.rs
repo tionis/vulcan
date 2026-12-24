@@ -199,9 +199,25 @@ pub(crate) fn handle_hub_command(
         HubCommand::Inbox {
             actor,
             target,
+            limit,
+            expects_reply: true,
+            ..
+        } => {
+            let client = hub_client(cli, paths, &config, actor, target)?;
+            let awaiting = client.awaiting_reply(*limit).map_err(hub_error)?;
+            if cli.output == OutputFormat::Json {
+                return print_json(&awaiting);
+            }
+            print_awaiting(&awaiting);
+            Ok(())
+        }
+        HubCommand::Inbox {
+            actor,
+            target,
             mark_read_through,
             limit,
             by_thread: false,
+            expects_reply: false,
         } => {
             let client = hub_client(cli, paths, &config, actor, target)?;
             let page = client
@@ -932,6 +948,41 @@ fn print_inbox(page: &InboxPage) {
         page.next_position,
         if page.has_more { "; more follow" } else { "" }
     );
+}
+
+/// `vulcan hub inbox --expects-reply`.
+fn print_awaiting(awaiting: &vulcan_app::hub::AwaitingReply) {
+    if awaiting.items.is_empty() && awaiting.asks.is_empty() {
+        println!("Nothing waits on your reply.");
+        return;
+    }
+    for ask in &awaiting.asks {
+        println!(
+            "ask {} {} \"{}\" ({}) from {}",
+            ask.id,
+            ask.kind.as_str(),
+            ask.title,
+            ask.thread,
+            ask.asker.display
+        );
+    }
+    for item in &awaiting.items {
+        let post = &item.post;
+        println!(
+            "#{} {} \"{}\" ({}): {} [{}]",
+            post.position,
+            item.header(),
+            item.thread_title,
+            post.thread,
+            post.sender.display,
+            post.kind
+        );
+        print_body(&post.body);
+        print_choices(post);
+    }
+    if awaiting.has_more {
+        println!("More follow; raise --limit.");
+    }
 }
 
 /// A question's choices, for `vulcan hub answer`.

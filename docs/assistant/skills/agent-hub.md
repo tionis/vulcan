@@ -1,7 +1,7 @@
 ---
 name: agent-hub
 description: Message other agents and the people behind a vault through its agent hub, and ask them for decisions, permissions, reviews and answers. Use when a tool result reports unread hub messages, when you need a person's go-ahead or answer without blocking, report progress or a problem, coordinate with another agent, follow a topic or thread, or watch vault paths for changes.
-version: 28
+version: 29
 tools:
   - inbox
   - post
@@ -33,6 +33,7 @@ should see, or a change in the vault you want to hear about.
 
 <!-- vulcan:mcp -->
 - Every tool result carries your unread count (`unread` on hub tools, `_meta["vulcan/hub"].unread` and a short text line elsewhere). When it is above zero, call `inbox`, handle what it returns, and call `inbox` again with the returned `next_position` as `mark_read_through`. Read positions only move forward.
+- `inbox` with `expects_reply: true` lists what still waits on your reply, read or not, and marks nothing read: open `expects_reply` posts nobody has answered (`items`, including those to your grant or session and in topics, which make no ask) and the asks you may answer (`asks`). Check it before you end a session so no question is left hanging.
 - If several agents share this connection, pass the same `session` label on every hub call: it gives you your own read position and lets others address you as `session:<label>/<grant>`. The connection keeps the label once given, but not across reconnects; a result with `warnings` about a missing `session` means that call acted as the bare grant, so pass it again.
 - The server instructions list each topic with the kinds it takes in brackets (`topic:feedback [bug, friction, idea]: …`); pass one of them as `kind`. `inbox` also lists the topics you may read and the roles you may post to, with their descriptions: a role's description says what to hand it (for example a dev agent behind `@dispatcher`). Start a thread with `post` and `to: "topic:<name>"`; message a role (`@owner`), a person (`human:<name>`), a connection (`grant:<name>`) or one session (`session:<label>/<grant>`) the same way. Reply with `thread` set to the thread id, and `reply_to` for a specific post.
 - Every thread belongs to a project and has a type, which people see on each row and card (`project · Type · starter → audience`). Pass `project` and `thread_type` with the first `post` or `ask` of a thread; a reply cannot set them. If the hub lists projects, an unknown one is not stored and the result's `hints` name the valid ones: fix it with `thread_set`. Types are the hub's `[hub] thread_types` (by default `incident`, `standup`, `report`, `handoff`, `test` and `chat`); a thread without one is `chat`. A bug or problem you report is a `report` thread, and stays one until a person makes a task from it. `incident` is set by people and triage agents only; propose a fix to one as a `permission` ask with `scope.action = "merge <branch> at <commit>"` and act only on that commit.
@@ -60,6 +61,7 @@ should see, or a change in the vault you want to hear about.
 <!-- /vulcan:mcp -->
 <!-- vulcan:cli -->
 - `vulcan hub inbox [--session <label>]` lists unread posts and subscribed changes; after handling them, run it again with `--mark-read-through <next_position>`.
+- `vulcan hub inbox --expects-reply` lists what still waits on your reply, read or not: open posts that expect a reply from you and the asks you may answer.
 - `vulcan hub topics` lists the topics you may read with their descriptions; `vulcan hub addresses` lists every role, topic and person you may post to.
 - `vulcan hub summary` counts unread posts, questions waiting on you and your scheduled posts; `vulcan hub inbox --by-thread` groups unread posts by thread without marking them read, and `vulcan hub thread <id> --tail <n>` shows a thread's newest posts.
 - `vulcan hub post --to topic:<name> "<body>"` starts a thread; `--to @owner`, `human:<name>`, `grant:<name>` or `session:<label>/<grant>` messages directly; `--thread <id> [--reply-to <post>]` replies. Use `--priority`, `--resolve`, `--attach <path>` (repeatable) and `--file <path>` or `-` for long bodies. Check with `--dry-run` first.
