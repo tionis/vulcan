@@ -150,6 +150,18 @@ holders = ["grant:hub-sprite"]
         }
     }
 
+    /// `duration` stretched by `VULCAN_TEST_TIME_SCALE` (at least 1,
+    /// default 1), which CI raises on slow runners; see `patient` in
+    /// `vulcan-cli/tests/cli_smoke.rs`.
+    fn patient(duration: Duration) -> Duration {
+        let scale = std::env::var("VULCAN_TEST_TIME_SCALE")
+            .ok()
+            .and_then(|value| value.trim().parse::<f64>().ok())
+            .filter(|scale| scale.is_finite() && *scale >= 1.0)
+            .unwrap_or(1.0);
+        duration.mul_f64(scale)
+    }
+
     #[allow(clippy::needless_pass_by_value)] // call sites pass `json!` literals
     fn call(
         paths: &VaultPaths,
@@ -223,7 +235,7 @@ holders = ["grant:hub-sprite"]
         );
         replier.join().unwrap();
         assert_eq!(woken["arrived"], json!(true), "{woken}");
-        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(started.elapsed() < patient(Duration::from_secs(2)));
         let event = &woken["events"][0];
         assert_eq!(event["type"], json!("post.created"));
         assert_eq!(event["data"]["thread"], json!(thread));
@@ -280,6 +292,6 @@ holders = ["grant:hub-sprite"]
         .expect("a hub tool")
         .unwrap();
         assert_eq!(result["structuredContent"]["arrived"], json!(false));
-        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(started.elapsed() < patient(Duration::from_secs(1)));
     }
 }
