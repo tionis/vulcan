@@ -8232,6 +8232,39 @@ pub enum NavigationCommand {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum CanvasCommand {
+    #[command(about = "List indexed canvases with node and edge counts")]
+    List,
+    #[command(about = "Summarize one canvas: nodes by type, edges, file references, and groups")]
+    Show {
+        #[arg(help = "Canvas path, path without .canvas, or unique name")]
+        path: String,
+    },
+    #[command(about = "List one canvas's nodes with type, position, group, and a preview")]
+    Nodes {
+        #[arg(help = "Canvas path, path without .canvas, or unique name")]
+        path: String,
+    },
+    #[command(about = "List one canvas's edges with the nodes they join and their labels")]
+    Edges {
+        #[arg(help = "Canvas path, path without .canvas, or unique name")]
+        path: String,
+    },
+    #[command(
+        about = "Check a canvas file as written: structure, overlapping nodes, missing files"
+    )]
+    Validate {
+        #[arg(help = "Canvas path, path without .canvas, or unique name")]
+        path: String,
+    },
+    #[command(about = "List the vault files one canvas names and whether they exist")]
+    Refs {
+        #[arg(help = "Canvas path, path without .canvas, or unique name")]
+        path: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum KanbanCommand {
     #[command(about = "List indexed Kanban boards")]
     List,
@@ -9960,6 +9993,17 @@ pub enum Command {
     Navigation {
         #[command(subcommand)]
         command: NavigationCommand,
+    },
+    #[command(
+        about = "Inspect JSON Canvas files: summaries, nodes, edges, file references, validation",
+        long_about = "Inspect indexed JSON Canvas files (`.canvas`). With a canvas, shows its summary; without one, lists every canvas. Text nodes are searchable, and file nodes are links: canvases show in backlinks, the graph, and doctor (`broken_canvas_refs`).",
+        args_conflicts_with_subcommands = true
+    )]
+    Canvas {
+        #[arg(help = "Canvas to summarize (path, path without .canvas, or unique name)")]
+        path: Option<String>,
+        #[command(subcommand)]
+        command: Option<CanvasCommand>,
     },
     #[command(
         about = "Evaluate Numerals calculator blocks and write their @[name::result] values",

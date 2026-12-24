@@ -427,14 +427,14 @@ mod app_config {
 pub use cli::{
     AgentCommand, AgentImportArgs, AgentInstallArgs, AgentPrintConfigArgs, AgentRuntimeArg,
     ArtifactCommand, ArtifactHierarchyArg, AutomationCommand, BasesCommand, CacheCommand,
-    CalendarCommand, CalendarFullCalendarCommand, CalendarTypesCommand, CheckpointCommand, Cli,
-    ClonePlatformArg, ColorMode, Command, ConfigAliasCommand, ConfigCommand, ConfigImportArgs,
-    ConfigImportCommand, ConfigImportSelection, ConfigLocalCommand, ConfigPermissionsCommand,
-    ConfigPermissionsProfileCommand, ConfigTargetArg, ContactCommand, CustomJsCommand,
-    DaemonAgentKindArg, DaemonCommand, DaemonCompanionCommand, DaemonConfigCommand,
-    DaemonWebhookFormatArg, DailyCommand, DataviewCommand, DataviewJsArg, DescribeFormatArg,
-    DeviceConfigCommand, EpubTocStyle, ExchangeCommand, ExportArgs, ExportCommand,
-    ExportEvaluateArgs, ExportFormat, ExportProfileCommand, ExportProfileFormatArg,
+    CalendarCommand, CalendarFullCalendarCommand, CalendarTypesCommand, CanvasCommand,
+    CheckpointCommand, Cli, ClonePlatformArg, ColorMode, Command, ConfigAliasCommand,
+    ConfigCommand, ConfigImportArgs, ConfigImportCommand, ConfigImportSelection,
+    ConfigLocalCommand, ConfigPermissionsCommand, ConfigPermissionsProfileCommand, ConfigTargetArg,
+    ContactCommand, CustomJsCommand, DaemonAgentKindArg, DaemonCommand, DaemonCompanionCommand,
+    DaemonConfigCommand, DaemonWebhookFormatArg, DailyCommand, DataviewCommand, DataviewJsArg,
+    DescribeFormatArg, DeviceConfigCommand, EpubTocStyle, ExchangeCommand, ExportArgs,
+    ExportCommand, ExportEvaluateArgs, ExportFormat, ExportProfileCommand, ExportProfileFormatArg,
     ExportProfileRuleCommand, ExportQueryArgs, ExportTransformArgs, FolderNotePlacementArg,
     GitChangesetCommand, GitCommand, GraphCommand, GraphExportFormat, HedgedocCommand,
     IndexCommand, InitArgs, IntegrationBindingCommand, IntegrationCommand, KanbanCommand,
@@ -3998,6 +3998,7 @@ fn command_uses_auto_refresh(command: &Command) -> bool {
         | Command::Tasks { .. }
         | Command::Kanban { .. }
         | Command::Navigation { .. }
+        | Command::Canvas { .. }
         | Command::Numerals { .. }
         | Command::Metabind { .. }
         | Command::Update { .. }
@@ -5975,6 +5976,16 @@ fn dispatch(cli: &Cli) -> Result<(), CliError> {
             stdout_is_tty,
             use_stdout_color,
             use_stderr_color,
+        ),
+        Command::Canvas {
+            ref path,
+            ref command,
+        } => commands::canvas::handle_canvas_command(
+            cli,
+            &paths,
+            path.as_deref(),
+            command.as_ref(),
+            &list_controls,
         ),
         Command::Kanban { ref command } => commands::kanban::handle_kanban_command(
             cli,

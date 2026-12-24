@@ -5,6 +5,7 @@ pub(crate) mod bindings;
 pub(crate) mod browse;
 pub(crate) mod cache;
 pub(crate) mod calendar;
+pub(crate) mod canvas;
 pub(crate) mod completions;
 pub(crate) mod config;
 pub(crate) mod daemon;

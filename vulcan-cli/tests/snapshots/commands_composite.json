@@ -4069,6 +4069,121 @@
         ]
       },
       {
+        "about": "Inspect JSON Canvas files: summaries, nodes, edges, file references, validation",
+        "name": "canvas",
+        "options": [
+          {
+            "help": "Canvas to summarize (path, path without .canvas, or unique name)",
+            "id": "path",
+            "long": null,
+            "possible_values": [],
+            "required": false,
+            "short": null,
+            "value_names": [
+              "PATH"
+            ]
+          }
+        ],
+        "subcommands": [
+          {
+            "about": "List indexed canvases with node and edge counts",
+            "name": "list",
+            "options": [],
+            "subcommands": []
+          },
+          {
+            "about": "Summarize one canvas: nodes by type, edges, file references, and groups",
+            "name": "show",
+            "options": [
+              {
+                "help": "Canvas path, path without .canvas, or unique name",
+                "id": "path",
+                "long": null,
+                "possible_values": [],
+                "required": true,
+                "short": null,
+                "value_names": [
+                  "PATH"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
+            "about": "List one canvas's nodes with type, position, group, and a preview",
+            "name": "nodes",
+            "options": [
+              {
+                "help": "Canvas path, path without .canvas, or unique name",
+                "id": "path",
+                "long": null,
+                "possible_values": [],
+                "required": true,
+                "short": null,
+                "value_names": [
+                  "PATH"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
+            "about": "List one canvas's edges with the nodes they join and their labels",
+            "name": "edges",
+            "options": [
+              {
+                "help": "Canvas path, path without .canvas, or unique name",
+                "id": "path",
+                "long": null,
+                "possible_values": [],
+                "required": true,
+                "short": null,
+                "value_names": [
+                  "PATH"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
+            "about": "Check a canvas file as written: structure, overlapping nodes, missing files",
+            "name": "validate",
+            "options": [
+              {
+                "help": "Canvas path, path without .canvas, or unique name",
+                "id": "path",
+                "long": null,
+                "possible_values": [],
+                "required": true,
+                "short": null,
+                "value_names": [
+                  "PATH"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
+            "about": "List the vault files one canvas names and whether they exist",
+            "name": "refs",
+            "options": [
+              {
+                "help": "Canvas path, path without .canvas, or unique name",
+                "id": "path",
+                "long": null,
+                "possible_values": [],
+                "required": true,
+                "short": null,
+                "value_names": [
+                  "PATH"
+                ]
+              }
+            ],
+            "subcommands": []
+          }
+        ]
+      },
+      {
         "about": "Evaluate Numerals calculator blocks and write their @[name::result] values",
         "name": "numerals",
         "options": [],

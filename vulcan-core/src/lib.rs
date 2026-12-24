@@ -61,6 +61,7 @@ pub mod bases_charts;
 pub mod bindings;
 pub mod cache;
 pub mod canvas;
+pub mod canvas_query;
 pub mod chunking;
 pub mod config;
 pub mod content_transforms;
