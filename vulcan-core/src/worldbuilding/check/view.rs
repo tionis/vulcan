@@ -63,7 +63,7 @@ impl WbViewOp {
     fn spatial(&self) -> bool {
         match self {
             Self::Position { .. } | Self::Shape { .. } => true,
-            Self::Explain(query) => query.op == "position",
+            Self::Explain(query) => matches!(query.op.as_str(), "position" | "shape"),
             Self::Assemble | Self::ValueAt { .. } => false,
         }
     }
@@ -73,6 +73,7 @@ impl WbViewOp {
         match self {
             Self::Position { frame, .. } => frame.as_deref(),
             Self::Shape { frame, .. } => Some(frame),
+            Self::Explain(query) => query.frame.as_deref(),
             _ => None,
         }
     }
@@ -257,7 +258,7 @@ fn missing(op: &WbViewOp, reason: &str) -> Value {
         WbViewOp::Position { .. } | WbViewOp::Shape { .. } => json!({"main": unknown}),
         WbViewOp::ValueAt { .. } => unknown,
         WbViewOp::Explain(_) => json!({
-            "answer": if matches!(op, WbViewOp::Explain(query) if query.op == "position") {
+            "answer": if matches!(op, WbViewOp::Explain(query) if matches!(query.op.as_str(), "position" | "shape")) {
                 json!({"main": unknown})
             } else {
                 unknown
@@ -310,6 +311,7 @@ pub fn wb_view_answer(
         at: at.clone(),
         field: field.cloned(),
         branch: branch.clone(),
+        frame: None,
     };
     let answer = match op {
         WbViewOp::Assemble => {
@@ -376,18 +378,7 @@ fn in_frame(
         WbViewOp::Shape { at, branch, frame } => (at, branch.as_deref(), frame.as_str(), true),
         _ => return Value::Null,
     };
-    let raw_frames: BTreeMap<String, Value> = asker
-        .world
-        .notes
-        .iter()
-        .filter(|note| !note.is_sl() && matches!(note.base_type(), "frame" | "map"))
-        .map(|note| {
-            (
-                link_name(note.path()).to_string(),
-                Value::Object(note.value.clone()),
-            )
-        })
-        .collect();
+    let raw_frames = asker.raw_frames();
     if !raw_frames.contains_key(frame) {
         return json!({"main": {"status": "unknown", "why": "missing"}});
     }

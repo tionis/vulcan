@@ -857,6 +857,17 @@ impl SpaceContext<'_> {
         }
     }
 
+    /// Whether a frame reference is `target` (a map standing for the frame
+    /// it renders) or a frame embedded in it (A.6.4 step 4).
+    pub(crate) fn in_or_embedded(&self, frame: &str, target: &str) -> bool {
+        let frame = self.frame_of(reference_name(frame));
+        let target = self.frame_of(reference_name(target));
+        frame == target
+            || self
+                .frame_chain(&frame)
+                .is_some_and(|chain| chain.contains(&target))
+    }
+
     /// A.6.4 step 4 for one reading's selected items: those in `target` or
     /// a frame embedded in it; `None` when none is.
     fn shape_answer(
@@ -868,13 +879,9 @@ impl SpaceContext<'_> {
         let kept: Vec<&(Placement, Comparison)> = selected
             .iter()
             .filter(|(item, _)| {
-                item.frame.as_deref().is_some_and(|frame| {
-                    let frame = self.frame_of(reference_name(frame));
-                    frame == target
-                        || self
-                            .frame_chain(&frame)
-                            .is_some_and(|chain| chain.iter().any(|name| name == target))
-                })
+                item.frame
+                    .as_deref()
+                    .is_some_and(|frame| self.in_or_embedded(frame, target))
             })
             .collect();
         if kept.is_empty() {

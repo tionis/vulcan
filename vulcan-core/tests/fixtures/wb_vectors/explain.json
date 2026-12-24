@@ -69,6 +69,23 @@
       "x_max": 100,
       "y_min": 0,
       "y_max": 100
+    },
+    "Hafenplan": {
+      "frame_kind": "plane",
+      "world": "[[Welt]]",
+      "unit": "m",
+      "x_min": 0,
+      "x_max": 1000,
+      "y_min": 0,
+      "y_max": 1000,
+      "embedding": {
+        "in": "[[Karte]]",
+        "transform": "bbox",
+        "x_min": 100,
+        "x_max": 110,
+        "y_min": 200,
+        "y_max": 210
+      }
     }
   },
   "entities": {
@@ -214,6 +231,163 @@
         {
           "retracts": "p0",
           "key": "s2"
+        }
+      ]
+    },
+    "Marktviertel": {
+      "$note": "Marktviertel",
+      "type": "location",
+      "canon": "table",
+      "world": "[[Welt]]",
+      "tags": [
+        "audience/players"
+      ],
+      "geometry": [
+        {
+          "frame": "[[Karte]]",
+          "shape": "polygon",
+          "points": [
+            {
+              "x": 100,
+              "y": 100
+            },
+            {
+              "x": 200,
+              "y": 100
+            },
+            {
+              "x": 150,
+              "y": 180
+            }
+          ],
+          "label": "Altstadt",
+          "from": {
+            "kind": "exact",
+            "t": 900
+          },
+          "key": "g1"
+        },
+        {
+          "frame": "[[Karte]]",
+          "shape": "polygon",
+          "points": [
+            {
+              "x": 100,
+              "y": 100
+            },
+            {
+              "x": 260,
+              "y": 100
+            },
+            {
+              "x": 180,
+              "y": 220
+            }
+          ],
+          "label": "Neustadt",
+          "from": {
+            "kind": "exact",
+            "t": 980
+          },
+          "key": "g2"
+        },
+        {
+          "frame": "[[Karte]]",
+          "shape": "polygon",
+          "points": [
+            {
+              "x": 90,
+              "y": 90
+            },
+            {
+              "x": 300,
+              "y": 90
+            },
+            {
+              "x": 200,
+              "y": 260
+            }
+          ],
+          "stance": "claim",
+          "by": "[[Händlergilde]]",
+          "from": {
+            "kind": "exact",
+            "t": 985
+          },
+          "key": "g5"
+        },
+        {
+          "frame": "[[Traumkarte]]",
+          "shape": "polygon",
+          "points": [
+            {
+              "x": 10,
+              "y": 10
+            },
+            {
+              "x": 20,
+              "y": 10
+            },
+            {
+              "x": 15,
+              "y": 20
+            }
+          ],
+          "track": "traum",
+          "key": "g3"
+        },
+        {
+          "frame": "[[Hafenplan]]",
+          "shape": "line",
+          "points": [
+            {
+              "x": 0,
+              "y": 500
+            },
+            {
+              "x": 1000,
+              "y": 500
+            }
+          ],
+          "label": "Kai",
+          "track": "hafen",
+          "key": "g4"
+        }
+      ]
+    },
+    "Marktviertel (SL)": {
+      "$note": "Marktviertel (SL)",
+      "type": "location-sl",
+      "about": "[[Marktviertel]]",
+      "canon": "personal",
+      "tags": [
+        "audience/gm"
+      ],
+      "geometry": [
+        {
+          "frame": "[[Karte]]",
+          "shape": "polygon",
+          "points": [
+            {
+              "x": 100,
+              "y": 100
+            },
+            {
+              "x": 260,
+              "y": 100
+            },
+            {
+              "x": 260,
+              "y": 240
+            },
+            {
+              "x": 100,
+              "y": 240
+            }
+          ],
+          "label": "Neustadt mit Schmugglergasse",
+          "replaces": "g2",
+          "key": "s1"
         }
       ]
     },
@@ -2425,6 +2599,840 @@
                 "outcome": "reading"
               }
             ]
+          }
+        }
+      }
+    },
+    {
+      "name": "explain outline of Marktviertel on Karte at {kind:exact,t:990} for players",
+      "op": "explain",
+      "query": {
+        "op": "shape",
+        "at": {
+          "kind": "exact",
+          "t": 990
+        },
+        "frame": "Karte"
+      },
+      "subject": "Marktviertel",
+      "sls": [
+        "Marktviertel (SL)"
+      ],
+      "view": {
+        "audience": "players"
+      },
+      "expect": {
+        "answer": {
+          "hafen": {
+            "status": "value",
+            "value": {
+              "frame": "Karte",
+              "shape": "line",
+              "points": [
+                {
+                  "x": 100,
+                  "y": 205
+                },
+                {
+                  "x": 110,
+                  "y": 205
+                }
+              ],
+              "label": "Kai",
+              "key": "g4",
+              "source": {
+                "note": "Marktviertel",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            "approximate": false
+          },
+          "main": {
+            "status": "value",
+            "value": {
+              "frame": "Karte",
+              "shape": "polygon",
+              "points": [
+                {
+                  "x": 100,
+                  "y": 100
+                },
+                {
+                  "x": 260,
+                  "y": 100
+                },
+                {
+                  "x": 180,
+                  "y": 220
+                }
+              ],
+              "label": "Neustadt",
+              "key": "g2",
+              "source": {
+                "note": "Marktviertel",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            "approximate": false
+          }
+        },
+        "sources": [
+          {
+            "note": "Marktviertel",
+            "key": "g2",
+            "canon": "table",
+            "layer": "subject",
+            "stance": "truth"
+          },
+          {
+            "note": "Marktviertel",
+            "key": "g4",
+            "canon": "table",
+            "layer": "subject",
+            "stance": "truth"
+          }
+        ],
+        "claims": [
+          {
+            "track": "main",
+            "value": {
+              "frame": "Karte",
+              "shape": "polygon",
+              "points": [
+                {
+                  "x": 90,
+                  "y": 90
+                },
+                {
+                  "x": 300,
+                  "y": 90
+                },
+                {
+                  "x": 200,
+                  "y": 260
+                }
+              ]
+            },
+            "holds": "yes",
+            "source": {
+              "note": "Marktviertel",
+              "key": "g5",
+              "canon": "table",
+              "layer": "subject",
+              "stance": "claim",
+              "by": "Händlergilde"
+            }
+          }
+        ],
+        "suggestions": [],
+        "warnings": [],
+        "trace": {
+          "tracks": {
+            "main": [
+              {
+                "key": "g1",
+                "source": {
+                  "note": "Marktviertel",
+                  "key": "g1",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "welt",
+                  "step": 2
+                },
+                "holds": "no",
+                "closed": "next_item",
+                "outcome": "not_valid"
+              },
+              {
+                "key": "g2",
+                "source": {
+                  "note": "Marktviertel",
+                  "key": "g2",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "welt",
+                  "step": 2
+                },
+                "holds": "yes",
+                "closed": "open",
+                "outcome": "chosen"
+              },
+              {
+                "key": "g5",
+                "source": {
+                  "note": "Marktviertel",
+                  "key": "g5",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "claim",
+                  "by": "Händlergilde"
+                },
+                "outcome": "claim"
+              }
+            ],
+            "traum": [
+              {
+                "key": "g3",
+                "source": {
+                  "note": "Marktviertel",
+                  "key": "g3",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "traum",
+                  "step": 2
+                },
+                "holds": "yes",
+                "closed": "undated",
+                "outcome": "other_frame"
+              }
+            ],
+            "hafen": [
+              {
+                "key": "g4",
+                "source": {
+                  "note": "Marktviertel",
+                  "key": "g4",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "welt",
+                  "step": 2
+                },
+                "holds": "yes",
+                "closed": "undated",
+                "outcome": "chosen"
+              }
+            ]
+          },
+          "conversions": {
+            "traum": {
+              "status": "value",
+              "value": {
+                "lo": 90,
+                "hi": 91,
+                "core": 90
+              },
+              "approximate": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "explain outline of Marktviertel on Karte at {kind:exact,t:990} for gm",
+      "op": "explain",
+      "query": {
+        "op": "shape",
+        "at": {
+          "kind": "exact",
+          "t": 990
+        },
+        "frame": "Karte"
+      },
+      "subject": "Marktviertel",
+      "sls": [
+        "Marktviertel (SL)"
+      ],
+      "view": {
+        "audience": "gm"
+      },
+      "expect": {
+        "answer": {
+          "hafen": {
+            "status": "value",
+            "value": {
+              "frame": "Karte",
+              "shape": "line",
+              "points": [
+                {
+                  "x": 100,
+                  "y": 205
+                },
+                {
+                  "x": 110,
+                  "y": 205
+                }
+              ],
+              "label": "Kai",
+              "key": "g4",
+              "source": {
+                "note": "Marktviertel",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            "approximate": false
+          },
+          "main": {
+            "status": "value",
+            "value": {
+              "frame": "Karte",
+              "shape": "polygon",
+              "points": [
+                {
+                  "x": 100,
+                  "y": 100
+                },
+                {
+                  "x": 260,
+                  "y": 100
+                },
+                {
+                  "x": 260,
+                  "y": 240
+                },
+                {
+                  "x": 100,
+                  "y": 240
+                }
+              ],
+              "label": "Neustadt mit Schmugglergasse",
+              "key": "s1",
+              "source": {
+                "note": "Marktviertel (SL)",
+                "canon": "personal",
+                "layer": "sl"
+              }
+            },
+            "approximate": false
+          }
+        },
+        "sources": [
+          {
+            "note": "Marktviertel (SL)",
+            "key": "s1",
+            "canon": "personal",
+            "layer": "sl",
+            "stance": "truth"
+          },
+          {
+            "note": "Marktviertel",
+            "key": "g4",
+            "canon": "table",
+            "layer": "subject",
+            "stance": "truth"
+          }
+        ],
+        "claims": [
+          {
+            "track": "main",
+            "value": {
+              "frame": "Karte",
+              "shape": "polygon",
+              "points": [
+                {
+                  "x": 90,
+                  "y": 90
+                },
+                {
+                  "x": 300,
+                  "y": 90
+                },
+                {
+                  "x": 200,
+                  "y": 260
+                }
+              ]
+            },
+            "holds": "yes",
+            "source": {
+              "note": "Marktviertel",
+              "key": "g5",
+              "canon": "table",
+              "layer": "subject",
+              "stance": "claim",
+              "by": "Händlergilde"
+            }
+          }
+        ],
+        "suggestions": [],
+        "warnings": [],
+        "trace": {
+          "tracks": {
+            "main": [
+              {
+                "key": "g1",
+                "source": {
+                  "note": "Marktviertel",
+                  "key": "g1",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "welt",
+                  "step": 2
+                },
+                "holds": "no",
+                "closed": "next_item",
+                "outcome": "not_valid"
+              },
+              {
+                "key": "s1",
+                "source": {
+                  "note": "Marktviertel (SL)",
+                  "key": "s1",
+                  "canon": "personal",
+                  "layer": "sl",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "welt",
+                  "step": 2
+                },
+                "holds": "yes",
+                "closed": "open",
+                "outcome": "chosen"
+              },
+              {
+                "key": "g5",
+                "source": {
+                  "note": "Marktviertel",
+                  "key": "g5",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "claim",
+                  "by": "Händlergilde"
+                },
+                "outcome": "claim"
+              },
+              {
+                "key": "g2",
+                "source": {
+                  "note": "Marktviertel",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "outcome": "replaced",
+                "by": {
+                  "note": "Marktviertel (SL)",
+                  "canon": "personal",
+                  "layer": "sl"
+                }
+              }
+            ],
+            "traum": [
+              {
+                "key": "g3",
+                "source": {
+                  "note": "Marktviertel",
+                  "key": "g3",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "traum",
+                  "step": 2
+                },
+                "holds": "yes",
+                "closed": "undated",
+                "outcome": "other_frame"
+              }
+            ],
+            "hafen": [
+              {
+                "key": "g4",
+                "source": {
+                  "note": "Marktviertel",
+                  "key": "g4",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "welt",
+                  "step": 2
+                },
+                "holds": "yes",
+                "closed": "undated",
+                "outcome": "chosen"
+              }
+            ]
+          },
+          "conversions": {
+            "traum": {
+              "status": "value",
+              "value": {
+                "lo": 90,
+                "hi": 91,
+                "core": 90
+              },
+              "approximate": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "explain outline of Marktviertel on Karte at {kind:exact,t:950} for players",
+      "op": "explain",
+      "query": {
+        "op": "shape",
+        "at": {
+          "kind": "exact",
+          "t": 950
+        },
+        "frame": "Karte"
+      },
+      "subject": "Marktviertel",
+      "sls": [
+        "Marktviertel (SL)"
+      ],
+      "view": {
+        "audience": "players"
+      },
+      "expect": {
+        "answer": {
+          "hafen": {
+            "status": "value",
+            "value": {
+              "frame": "Karte",
+              "shape": "line",
+              "points": [
+                {
+                  "x": 100,
+                  "y": 205
+                },
+                {
+                  "x": 110,
+                  "y": 205
+                }
+              ],
+              "label": "Kai",
+              "key": "g4",
+              "source": {
+                "note": "Marktviertel",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            "approximate": false
+          },
+          "main": {
+            "status": "value",
+            "value": {
+              "frame": "Karte",
+              "shape": "polygon",
+              "points": [
+                {
+                  "x": 100,
+                  "y": 100
+                },
+                {
+                  "x": 200,
+                  "y": 100
+                },
+                {
+                  "x": 150,
+                  "y": 180
+                }
+              ],
+              "label": "Altstadt",
+              "key": "g1",
+              "source": {
+                "note": "Marktviertel",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            "approximate": false
+          }
+        },
+        "sources": [
+          {
+            "note": "Marktviertel",
+            "key": "g1",
+            "canon": "table",
+            "layer": "subject",
+            "stance": "truth"
+          },
+          {
+            "note": "Marktviertel",
+            "key": "g4",
+            "canon": "table",
+            "layer": "subject",
+            "stance": "truth"
+          }
+        ],
+        "claims": [],
+        "suggestions": [],
+        "warnings": [],
+        "trace": {
+          "tracks": {
+            "main": [
+              {
+                "key": "g1",
+                "source": {
+                  "note": "Marktviertel",
+                  "key": "g1",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "welt",
+                  "step": 2
+                },
+                "holds": "yes",
+                "closed": "next_item",
+                "outcome": "chosen"
+              },
+              {
+                "key": "g2",
+                "source": {
+                  "note": "Marktviertel",
+                  "key": "g2",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "welt",
+                  "step": 2
+                },
+                "holds": "no",
+                "closed": "open",
+                "outcome": "not_valid"
+              },
+              {
+                "key": "g5",
+                "source": {
+                  "note": "Marktviertel",
+                  "key": "g5",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "claim",
+                  "by": "Händlergilde"
+                },
+                "outcome": "claim"
+              }
+            ],
+            "traum": [
+              {
+                "key": "g3",
+                "source": {
+                  "note": "Marktviertel",
+                  "key": "g3",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "traum",
+                  "step": 2
+                },
+                "holds": "yes",
+                "closed": "undated",
+                "outcome": "other_frame"
+              }
+            ],
+            "hafen": [
+              {
+                "key": "g4",
+                "source": {
+                  "note": "Marktviertel",
+                  "key": "g4",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "welt",
+                  "step": 2
+                },
+                "holds": "yes",
+                "closed": "undated",
+                "outcome": "chosen"
+              }
+            ]
+          },
+          "conversions": {
+            "traum": {
+              "status": "value",
+              "value": {
+                "lo": 50,
+                "hi": 51,
+                "core": 50
+              },
+              "approximate": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "explain outline of Marktviertel on Traumkarte at {kind:exact,t:990} for players",
+      "op": "explain",
+      "query": {
+        "op": "shape",
+        "at": {
+          "kind": "exact",
+          "t": 990
+        },
+        "frame": "Traumkarte"
+      },
+      "subject": "Marktviertel",
+      "sls": [],
+      "view": {
+        "audience": "players"
+      },
+      "expect": {
+        "answer": {
+          "traum": {
+            "status": "value",
+            "value": {
+              "frame": "Traumkarte",
+              "shape": "polygon",
+              "points": [
+                {
+                  "x": 10,
+                  "y": 10
+                },
+                {
+                  "x": 20,
+                  "y": 10
+                },
+                {
+                  "x": 15,
+                  "y": 20
+                }
+              ],
+              "key": "g3",
+              "source": {
+                "note": "Marktviertel",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            "approximate": false
+          }
+        },
+        "sources": [
+          {
+            "note": "Marktviertel",
+            "key": "g3",
+            "canon": "table",
+            "layer": "subject",
+            "stance": "truth"
+          }
+        ],
+        "claims": [],
+        "suggestions": [],
+        "warnings": [],
+        "trace": {
+          "tracks": {
+            "main": [
+              {
+                "key": "g1",
+                "source": {
+                  "note": "Marktviertel",
+                  "key": "g1",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "welt",
+                  "step": 2
+                },
+                "holds": "no",
+                "closed": "next_item",
+                "outcome": "not_valid"
+              },
+              {
+                "key": "g2",
+                "source": {
+                  "note": "Marktviertel",
+                  "key": "g2",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "welt",
+                  "step": 2
+                },
+                "holds": "yes",
+                "closed": "open",
+                "outcome": "other_frame"
+              },
+              {
+                "key": "g5",
+                "source": {
+                  "note": "Marktviertel",
+                  "key": "g5",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "claim",
+                  "by": "Händlergilde"
+                },
+                "outcome": "claim"
+              }
+            ],
+            "traum": [
+              {
+                "key": "g3",
+                "source": {
+                  "note": "Marktviertel",
+                  "key": "g3",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "traum",
+                  "step": 2
+                },
+                "holds": "yes",
+                "closed": "undated",
+                "outcome": "chosen"
+              }
+            ],
+            "hafen": [
+              {
+                "key": "g4",
+                "source": {
+                  "note": "Marktviertel",
+                  "key": "g4",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "welt",
+                  "step": 2
+                },
+                "holds": "yes",
+                "closed": "undated",
+                "outcome": "other_frame"
+              }
+            ]
+          },
+          "conversions": {
+            "traum": {
+              "status": "value",
+              "value": {
+                "lo": 90,
+                "hi": 91,
+                "core": 90
+              },
+              "approximate": false
+            }
           }
         }
       }

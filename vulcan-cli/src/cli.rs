@@ -2291,7 +2291,7 @@ pub enum WbCommand {
     },
     #[command(
         about = "Explain an answer of the worldbuilding model with its sources",
-        long_about = "Answers whether a note's entity exists, the value of a field, or where it is at a time, and says why: the items and notes the answer comes from, claims beside it, suggestions from SL notes the view does not apply, warnings, and a trace of every item considered (the spec's explain, algorithms A.9). An SL note stands for its subject. Only notes the permission profile may read are loaded."
+        long_about = "Answers whether a note's entity exists, the value of a field, where it is, or its outlines in a frame at a time, and says why: the items and notes the answer comes from, claims beside it, suggestions from SL notes the view does not apply, warnings, and a trace of every item considered (the spec's explain, algorithms A.9). An SL note stands for its subject. Only notes the permission profile may read are loaded."
     )]
     Explain {
         #[arg(help = "Collection-relative path or note name")]
@@ -2304,10 +2304,15 @@ pub enum WbCommand {
         #[arg(
             long,
             default_value = "exists",
-            value_parser = ["exists", "value", "position"],
-            help = "The question: exists, value (of --field) or position"
+            value_parser = ["exists", "value", "position", "shape"],
+            help = "The question: exists, value (of --field), position, or shape (outlines in --frame)"
         )]
         op: String,
+        #[arg(
+            long,
+            help = "The frame or map a shape question asks about, a note name"
+        )]
+        frame: Option<String>,
         #[arg(long, help = "The field `value` reads (default: status)")]
         field: Option<String>,
         #[arg(long, help = "Answer in this branch of a branching timeline")]

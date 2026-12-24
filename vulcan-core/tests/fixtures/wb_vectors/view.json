@@ -3211,6 +3211,192 @@
       }
     },
     {
+      "name": "Lager: explain shape on Karte at {kind:exact,t:1000} for gm",
+      "op": "explain",
+      "subject": "Lager",
+      "view": {
+        "audience": "gm"
+      },
+      "query": {
+        "op": "shape",
+        "frame": "Karte",
+        "at": {
+          "kind": "exact",
+          "t": 1000
+        }
+      },
+      "expect": {
+        "answer": {
+          "main": {
+            "status": "value",
+            "value": {
+              "frame": "Karte",
+              "shape": "polygon",
+              "points": [
+                {
+                  "x": 280,
+                  "y": 380
+                },
+                {
+                  "x": 320,
+                  "y": 380
+                },
+                {
+                  "x": 300,
+                  "y": 420
+                }
+              ],
+              "label": "Lagerwall",
+              "key": "lg1",
+              "source": {
+                "note": "Lager (SL)",
+                "canon": "personal",
+                "layer": "sl"
+              }
+            },
+            "approximate": false
+          }
+        },
+        "sources": [
+          {
+            "note": "Lager (SL)",
+            "key": "lg1",
+            "canon": "personal",
+            "layer": "sl",
+            "stance": "truth"
+          }
+        ],
+        "claims": [],
+        "suggestions": [],
+        "warnings": [],
+        "trace": {
+          "tracks": {
+            "main": [
+              {
+                "key": "lg0",
+                "source": {
+                  "note": "Lager",
+                  "key": "lg0",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "Weltzeit",
+                  "step": 5
+                },
+                "holds": "no",
+                "closed": "next_item",
+                "outcome": "not_valid"
+              },
+              {
+                "key": "lg1",
+                "source": {
+                  "note": "Lager (SL)",
+                  "key": "lg1",
+                  "canon": "personal",
+                  "layer": "sl",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "Weltzeit",
+                  "step": 5
+                },
+                "holds": "yes",
+                "closed": "open",
+                "implied_from": true,
+                "outcome": "chosen"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "Lager: explain shape on Karte at {kind:exact,t:1000} for players",
+      "op": "explain",
+      "subject": "Lager",
+      "view": {
+        "audience": "players"
+      },
+      "query": {
+        "op": "shape",
+        "frame": "Karte",
+        "at": {
+          "kind": "exact",
+          "t": 1000
+        }
+      },
+      "expect": {
+        "answer": {
+          "main": {
+            "status": "value",
+            "value": {
+              "frame": "Karte",
+              "shape": "polygon",
+              "points": [
+                {
+                  "x": 290,
+                  "y": 390
+                },
+                {
+                  "x": 310,
+                  "y": 390
+                },
+                {
+                  "x": 300,
+                  "y": 410
+                }
+              ],
+              "label": "Palisade",
+              "key": "lg0",
+              "source": {
+                "note": "Lager",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            "approximate": false
+          }
+        },
+        "sources": [
+          {
+            "note": "Lager",
+            "key": "lg0",
+            "canon": "table",
+            "layer": "subject",
+            "stance": "truth"
+          }
+        ],
+        "claims": [],
+        "suggestions": [],
+        "warnings": [],
+        "trace": {
+          "tracks": {
+            "main": [
+              {
+                "key": "lg0",
+                "source": {
+                  "note": "Lager",
+                  "key": "lg0",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "Weltzeit",
+                  "step": 5
+                },
+                "holds": "yes",
+                "closed": "open",
+                "outcome": "chosen"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
       "name": "closure of Hafenstadt for position at {kind:exact,t:1000} on Seekarte, gm",
       "op": "closure",
       "of": "position",

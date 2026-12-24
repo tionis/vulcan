@@ -120,7 +120,8 @@ fn op_of(case: &Value, op: &str) -> WbViewOp {
                 op: query["op"].as_str().expect("op").to_string(),
                 at: serde_json::from_value(query["at"].clone()).expect("at"),
                 field: query["field"].as_str().map(str::to_string),
-                branch: None,
+                branch: query["branch"].as_str().map(str::to_string),
+                frame: query["frame"].as_str().map(str::to_string),
             })
         }
         other => panic!("unknown op {other}"),

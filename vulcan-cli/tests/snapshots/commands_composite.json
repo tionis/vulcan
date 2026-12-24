@@ -740,18 +740,30 @@
                 ]
               },
               {
-                "help": "The question: exists, value (of --field) or position",
+                "help": "The question: exists, value (of --field), position, or shape (outlines in --frame)",
                 "id": "op",
                 "long": "op",
                 "possible_values": [
                   "exists",
                   "value",
-                  "position"
+                  "position",
+                  "shape"
                 ],
                 "required": false,
                 "short": null,
                 "value_names": [
                   "OP"
+                ]
+              },
+              {
+                "help": "The frame or map a shape question asks about, a note name",
+                "id": "frame",
+                "long": "frame",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "FRAME"
                 ]
               },
               {

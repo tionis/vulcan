@@ -142,7 +142,7 @@ collection:
       target_type: campaign
       validate_exists: true
 x-worldbuilding:
-  pack: 1.2.0
+  pack: 1.2.1
   required:
     - canon
     - universe

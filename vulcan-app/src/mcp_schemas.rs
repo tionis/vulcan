@@ -1052,7 +1052,10 @@ pub fn wb_explain_input_schema() -> Value {
             ),
             (
                 "op",
-                schema_string_enum("The question (default `exists`).", &["exists", "value", "position"]),
+                schema_string_enum(
+                    "The question (default `exists`); `shape` answers the outlines in `frame`.",
+                    &["exists", "value", "position", "shape"],
+                ),
             ),
             (
                 "field",
@@ -1072,6 +1075,10 @@ pub fn wb_explain_input_schema() -> Value {
                     "Ignore notes below this canon (default `personal` for the GM, `idea` for players).",
                     &["idea", "personal", "table"],
                 ),
+            ),
+            (
+                "frame",
+                schema_string("The frame or map a `shape` question asks about, a note name."),
             ),
             (
                 "prepared",

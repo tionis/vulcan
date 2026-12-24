@@ -186,6 +186,7 @@ fn answer(
             at: at.clone(),
             field: field.map(str::to_string),
             branch: None,
+            frame: None,
         };
         asker.ask(subject, reference, timeline, &query, view)["answer"].take()
     };

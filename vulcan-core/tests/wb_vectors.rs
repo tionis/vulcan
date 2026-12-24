@@ -511,6 +511,7 @@ fn explain_vectors() {
     // The notes keep their key order: suggestions follow it.
     let source: Explain = serde_json::from_str(&text).expect("explain");
     let frames: BTreeMap<String, Frame> = field(&file, "frames");
+    let raw_frames: BTreeMap<String, Value> = field(&file, "frames");
     let contexts = Contexts::new(&file);
     let correlations: Vec<Correlation> = field(&file, "correlations");
     let rules = OverlayRules {
@@ -534,7 +535,7 @@ fn explain_vectors() {
             world: contexts.world_with(&correlations, None),
             default_timeline: source.default_timeline.as_deref(),
         };
-        let actual = position.explain(&query, subject, &sls, &view, rules);
+        let actual = position.explain_in(&query, subject, &sls, &view, rules, &raw_frames);
         failures.extend(check(name, case, &actual, None));
     }
     assert_all(&failures, cases(&file).len());

@@ -6,6 +6,7 @@ use super::overlay::{Assembly, Audience, Note, OverlayRules, SlotItem, View};
 use super::position::{
     canon_rank, combine_status, Closed, PlaceAnswer, Placement, PositionContext, Source,
 };
+use super::space::SpaceContext;
 use super::time::{
     reference_name, Bounds, Comparison, Entity, Existence, Recur, Resolution, Span, TimeContext,
     TimeValue,
@@ -14,7 +15,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
-/// What to explain: `position`, `value` (with `field`) or `exists`.
+/// What to explain: `position`, `value` (with `field`), `exists` or
+/// `shape` (with `frame`, C75).
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct Query {
     pub op: String,
@@ -23,6 +25,16 @@ pub struct Query {
     pub field: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// The frame a `shape` query asks about, a note name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<String>,
+}
+
+/// What a `shape` explanation reads besides the position context: the
+/// frame and map notes as written, and the frame asked about (C75).
+struct ShapeAsk<'s> {
+    space: SpaceContext<'s>,
+    target: &'s str,
 }
 
 fn status(answer: &Comparison) -> &'static str {
@@ -177,7 +189,6 @@ struct Traced {
 impl PositionContext<'_> {
     /// `explain(query, subject, sls, view)` (A.9).
     #[must_use]
-    #[allow(clippy::too_many_lines)] // Kept in the reference's order.
     pub fn explain(
         &self,
         query: &Query,
@@ -185,6 +196,22 @@ impl PositionContext<'_> {
         sls: &[&Note],
         view: &View,
         rules: OverlayRules<'_>,
+    ) -> Value {
+        self.explain_in(query, subject, sls, view, rules, &BTreeMap::new())
+    }
+
+    /// `explain` with the frame and map notes as written, by name, which a
+    /// `shape` query converts through (C75).
+    #[must_use]
+    #[allow(clippy::too_many_lines)] // Kept in the reference's order.
+    pub fn explain_in(
+        &self,
+        query: &Query,
+        subject: &Note,
+        sls: &[&Note],
+        view: &View,
+        rules: OverlayRules<'_>,
+        frames: &BTreeMap<String, Value>,
     ) -> Value {
         let assembly = self.time.assemble(subject, sls, view, rules);
         let Assembly::Visible {
@@ -327,7 +354,7 @@ impl PositionContext<'_> {
                         .collect();
                     let refs: Vec<&SlotItem> = slot.iter().collect();
                     let closed = time.close_track(&refs, "location", span.to.as_ref());
-                    walk.trace_slot(&closed, extra, false)
+                    walk.trace_slot(&closed, extra, false, None)
                 };
                 let claims: Vec<Value> = walk
                     .claims(&objects(assembled.get("states")), |item| item.get(field).cloned())
@@ -355,7 +382,37 @@ impl PositionContext<'_> {
                     "trace": {"items": traced.lines},
                 })
             }
-            _ => walk.position(query, q_known, subject, &applied, &suggestions, warnings),
+            "shape" => {
+                let none = BTreeMap::new();
+                let units = BTreeMap::new();
+                let ask = ShapeAsk {
+                    space: SpaceContext {
+                        place: context,
+                        frames,
+                        entities: &none,
+                        units: &units,
+                    },
+                    target: query.frame.as_deref().unwrap_or_default(),
+                };
+                walk.position(
+                    query,
+                    q_known,
+                    subject,
+                    &applied,
+                    &suggestions,
+                    warnings,
+                    Some(&ask),
+                )
+            }
+            _ => walk.position(
+                query,
+                q_known,
+                subject,
+                &applied,
+                &suggestions,
+                warnings,
+                None,
+            ),
         }
     }
 }
@@ -424,11 +481,12 @@ impl Explainer<'_, '_> {
         closed: &[Closed<'_, SlotItem>],
         extra: Vec<Value>,
         placement: bool,
+        ask: Option<&ShapeAsk<'_>>,
     ) -> Traced {
         let Resolution::Bounds(q) = self.time().resolve(self.t) else {
             return self.plain_lines(&[], extra, "query_unknown");
         };
-        self.trace_slot_on(closed, extra, placement, self.time(), &q)
+        self.trace_slot_on(closed, extra, placement, self.time(), &q, ask)
     }
 
     /// `trace_slot` on a timeline's context with the query bounds there.
@@ -439,9 +497,23 @@ impl Explainer<'_, '_> {
         placement: bool,
         time: &TimeContext<'_>,
         q: &Bounds,
+        ask: Option<&ShapeAsk<'_>>,
     ) -> Traced {
         let selection = time.select_trace(closed, q);
-        let candidates = selection.candidates();
+        // For `shape`, a kept item outside the frame asked about is no
+        // candidate (C75).
+        let in_frame = |item: &Map<String, Value>| {
+            ask.is_none_or(|ask| {
+                item.get("frame")
+                    .and_then(Value::as_str)
+                    .is_some_and(|frame| ask.space.in_or_embedded(frame, ask.target))
+            })
+        };
+        let candidates: Vec<_> = selection
+            .candidates()
+            .into_iter()
+            .filter(|(entry, _)| in_frame(&entry.item.item))
+            .collect();
         let single = candidates.len() == 1 && candidates[0].1 == Comparison::Yes;
         let mut lines: Vec<Value> = selection
             .entries
@@ -455,7 +527,13 @@ impl Explainer<'_, '_> {
                     "timeline": self.timeline_of(item, placement),
                     "holds": status(answer),
                     "closed": entry.how,
-                    "outcome": why.unwrap_or(if single { "chosen" } else { "reading" }),
+                    "outcome": why.unwrap_or(if !in_frame(item) {
+                        "other_frame"
+                    } else if single {
+                        "chosen"
+                    } else {
+                        "reading"
+                    }),
                 });
                 if item.get("implied_from") == Some(&Value::Bool(true)) {
                     line["implied_from"] = Value::Bool(true);
@@ -604,7 +682,7 @@ impl Explainer<'_, '_> {
         })
     }
 
-    #[allow(clippy::too_many_lines)] // Kept in the reference's order.
+    #[allow(clippy::too_many_lines, clippy::too_many_arguments)] // Kept in the reference's order; `ask` switches to geometry.
     fn position(
         &self,
         query: &Query,
@@ -613,10 +691,38 @@ impl Explainer<'_, '_> {
         applied: &[&Note],
         suggestions: &[Value],
         mut warnings: Vec<Value>,
+        ask: Option<&ShapeAsk<'_>>,
     ) -> Value {
         let code = query.branch.as_deref();
+        // `shape` reads the geometry list as `position` reads placements
+        // (C75).
+        let list = if ask.is_some() {
+            "geometry"
+        } else {
+            "placements"
+        };
         let answer = self.context.position(self.name, self.t, code);
-        let items: Vec<Map<String, Value>> = objects(self.assembled.get("placements"))
+        let shape_answer: Vec<(String, super::space::Answer)> =
+            ask.map_or_default(|ask| ask.space.shape_at(self.name, self.t, ask.target, code));
+        let answer_tracks: Vec<String> = if ask.is_some() {
+            shape_answer
+                .iter()
+                .map(|(track, _)| track.clone())
+                .collect()
+        } else {
+            answer.0.iter().map(|(track, _)| track.clone()).collect()
+        };
+        let not_existing = |track: &str| {
+            if ask.is_some() {
+                shape_answer
+                    .iter()
+                    .any(|(_, answer)| *answer == super::space::Answer::NotExisting)
+            } else {
+                answer.get(track).cloned().unwrap_or(PlaceAnswer::Unplaced)
+                    == PlaceAnswer::NotExisting
+            }
+        };
+        let items: Vec<Map<String, Value>> = objects(self.assembled.get(list))
             .into_iter()
             .filter(|item| !is_retracted(item))
             .collect();
@@ -630,15 +736,15 @@ impl Explainer<'_, '_> {
         for track in items
             .iter()
             .map(track_of)
-            .chain(answer.0.iter().map(|(track, _)| track.clone()))
+            .chain(answer_tracks.iter().cloned())
         {
             if !tracks.contains(&track) {
                 tracks.push(track);
             }
         }
         let ancestry = self.time().ancestry(code);
-        let subject_items = objects(subject.get("placements"));
-        let removed = removed_items(subject, applied, "placements");
+        let subject_items = objects(subject.get(list));
+        let removed = removed_items(subject, applied, list);
         let mut trace_tracks = Map::new();
         let mut sources = Vec::new();
         let mut claims = Vec::new();
@@ -681,7 +787,6 @@ impl Explainer<'_, '_> {
                     })
                     .map(|removed| removed_line(removed, self.subject_source)),
             );
-            let track_answer = answer.get(&track).cloned().unwrap_or(PlaceAnswer::Unplaced);
             let mut timelines: Vec<Option<String>> = Vec::new();
             for item in &on_line {
                 let placement: Placement =
@@ -695,7 +800,7 @@ impl Explainer<'_, '_> {
             }
             let traced = if !q_known {
                 self.plain_lines(&on_line, extra, "query_unknown")
-            } else if track_answer == PlaceAnswer::NotExisting {
+            } else if not_existing(&track) {
                 self.plain_lines(&on_line, extra, "not_existing")
             } else if timelines.len() > 1 {
                 let mut lines: Vec<Value> = on_line
@@ -763,7 +868,7 @@ impl Explainer<'_, '_> {
                             &self.entity.type_name,
                             self.entity.span.to.as_ref(),
                         );
-                        let part = self.trace_slot_on(&closed, Vec::new(), true, &time, &q);
+                        let part = self.trace_slot_on(&closed, Vec::new(), true, &time, &q, ask);
                         joined.lines.extend(part.lines.into_iter().map(|mut line| {
                             if several {
                                 line["reading"] = json!(piece);
@@ -785,15 +890,31 @@ impl Explainer<'_, '_> {
                     &self.entity.type_name,
                     self.entity.span.to.as_ref(),
                 );
-                self.trace_slot(&closed, extra, true)
+                self.trace_slot(&closed, extra, true, ask)
             };
             trace_tracks.insert(track.clone(), Value::Array(traced.lines));
             sources.extend(traced.sources);
             warnings.extend(traced.warnings.into_iter().map(|mut warning| {
-                warning["slot"] = json!(format!("placements:{track}"));
+                warning["slot"] = json!(format!("{list}:{track}"));
                 warning
             }));
             let found = self.claims(&mine, |item| {
+                // A claimed outline in or embedded in the frame asked
+                // about, in its own frame (C75).
+                if let Some(ask) = ask {
+                    let frame = item.get("frame").and_then(Value::as_str)?;
+                    if !ask.space.in_or_embedded(frame, ask.target) {
+                        return None;
+                    }
+                    let mut value = Map::new();
+                    value.insert("frame".to_string(), json!(reference_name(frame)));
+                    for key in ["shape", "points", "label"] {
+                        if let Some(found) = item.get(key) {
+                            value.insert(key.to_string(), found.clone());
+                        }
+                    }
+                    return Some(Value::Object(value));
+                }
                 let mut placement: Placement =
                     serde_json::from_value(Value::Object(item.clone())).unwrap_or_default();
                 placement.stance = None;
@@ -819,9 +940,21 @@ impl Explainer<'_, '_> {
         }
         let suggestions: Vec<Value> = suggestions
             .iter()
-            .filter(|suggestion| suggestion["path"] == "placements")
+            .filter(|suggestion| suggestion["path"] == list)
             .cloned()
             .collect();
+        let answer = if ask.is_some() {
+            Value::Object(
+                shape_answer
+                    .into_iter()
+                    .map(|(track, answer)| {
+                        (track, serde_json::to_value(answer).unwrap_or(Value::Null))
+                    })
+                    .collect(),
+            )
+        } else {
+            serde_json::to_value(answer).unwrap_or(Value::Null)
+        };
         json!({
             "answer": answer,
             "sources": unique(sources),

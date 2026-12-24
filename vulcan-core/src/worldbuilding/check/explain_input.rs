@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 /// The questions `explain` answers.
-pub const WB_EXPLAIN_OPS: &[&str] = &["exists", "value", "position"];
+pub const WB_EXPLAIN_OPS: &[&str] = &["exists", "value", "position", "shape"];
 
 /// What to explain, as a person writes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +33,8 @@ pub struct WbExplainRequest {
     pub branch: Option<String>,
     pub audience: Audience,
     pub canon_floor: Option<String>,
+    /// The frame a `shape` question asks about, a note name (C75).
+    pub frame: Option<String>,
     /// Answer for a prepared or triggered subject's plan (C68); ignored in
     /// the players' view.
     pub prepared: bool,
@@ -67,6 +69,8 @@ pub enum WbExplainError {
     NoTimeline(String),
     UnknownOp(String),
     Time(String),
+    /// A `shape` question without the frame it asks about (C75).
+    NoFrame,
 }
 
 impl fmt::Display for WbExplainError {
@@ -86,6 +90,7 @@ impl fmt::Display for WbExplainError {
                 WB_EXPLAIN_OPS.join(", ")
             ),
             Self::Time(message) => f.write_str(message),
+            Self::NoFrame => f.write_str("a `shape` question needs the frame it asks about"),
         }
     }
 }
@@ -104,6 +109,9 @@ pub fn explain(
 ) -> Result<WbExplanation, WbExplainError> {
     if !WB_EXPLAIN_OPS.contains(&request.op.as_str()) {
         return Err(WbExplainError::UnknownOp(request.op.clone()));
+    }
+    if request.op == "shape" && request.frame.is_none() {
+        return Err(WbExplainError::NoFrame);
     }
     // The view drops what its kind does not see before anything is
     // computed (C62).
@@ -141,6 +149,7 @@ pub fn explain(
         at,
         field: request.field.clone(),
         branch: request.branch.clone(),
+        frame: request.frame.clone(),
     };
     let view = View {
         audience: request.audience,
@@ -293,13 +302,30 @@ impl<'a> Asker<'_, 'a> {
             .map(|note| overlay_note(note))
             .collect();
         let sl_refs: Vec<&overlay::Note> = sls.iter().collect();
-        self.context(subject, timeline_name, timeline).explain(
+        self.context(subject, timeline_name, timeline).explain_in(
             query,
             &overlay_note(subject),
             &sl_refs,
             view,
             Self::rules(subject),
+            &self.raw_frames(),
         )
+    }
+
+    /// The frame and map notes as written, by name: what converting a place
+    /// or an outline between frames reads (A.6.1).
+    pub(super) fn raw_frames(&self) -> BTreeMap<String, Value> {
+        self.world
+            .notes
+            .iter()
+            .filter(|note| !note.is_sl() && matches!(note.base_type(), "frame" | "map"))
+            .map(|note| {
+                (
+                    link_name(note.path()).to_string(),
+                    Value::Object(note.value.clone()),
+                )
+            })
+            .collect()
     }
 }
 

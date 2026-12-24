@@ -258,7 +258,7 @@ fn each_rule_reports_its_code() {
         ("x/Lost.md", npc("span:\n  from: {kind: exact, t: 1}\n").replace("universe: Chronicles", "universe: Nirgends")),
         (
             "x/Karte.md",
-            "---\ntype: frame\nschema: 1\ncanon: table\nuniverse: Chronicles\nframe_kind: plane\nworld: \"[[Yggdrasil]]\"\n---\n".to_string(),
+            "---\ntype: frame\nschema: 1\ncanon: table\nuniverse: Chronicles\ntags: [audience/players]\nframe_kind: plane\nworld: \"[[Yggdrasil]]\"\n---\n".to_string(),
         ),
         ("x/Pendler.md", npc("span:\n  from: {kind: exact, t: 1}\nplacements:\n  - frame: \"[[Karte]]\"\n    x: 1\n    y: 2\n    key: p1\n")),
         (
@@ -487,6 +487,7 @@ fn ask(note: &str, op: &str, at: &str, audience: Audience) -> WbExplainRequest {
         audience,
         canon_floor: None,
         prepared: false,
+        frame: None,
     }
 }
 
@@ -1021,4 +1022,34 @@ fn explain_answers_for_a_plan_on_request() {
     assert_eq!(status(Audience::Gm, true), "yes");
     // Players never see a prepared note at all (C62), flag or not.
     assert_eq!(status(Audience::Players, true), "UnknownNote(\"Überfall\")");
+}
+
+#[test]
+fn explain_answers_outlines_in_a_frame() {
+    // C75: `shape` answers shapeAt's outlines in the frame asked about,
+    // with one trace per geometry track; it needs the frame.
+    let frame = "---\ntype: frame\nschema: 1\ncanon: table\nuniverse: Chronicles\nframe_kind: plane\nunit: km\nx_min: 0\nx_max: 100\ny_min: 0\ny_max: 100\nworld: \"[[Yggdrasil]]\"\n---\n";
+    let town = "---\ntype: location\nschema: 1\ncanon: table\nuniverse: Chronicles\ntags: [audience/players]\nworld: \"[[Yggdrasil]]\"\ngeometry:\n  - frame: \"[[Stadtkarte]]\"\n    shape: polygon\n    points: [{x: 1, y: 1}, {x: 5, y: 1}, {x: 3, y: 4}]\n    label: Wall\n    key: w1\n---\n";
+    let vault = vault(
+        &["pilot"],
+        &[("x/Stadtkarte.md", frame), ("x/Mauerstadt.md", town)],
+    );
+    let input = vault.input();
+    let request = |frame: Option<&str>| WbExplainRequest {
+        frame: frame.map(str::to_string),
+        ..ask("Mauerstadt", "shape", "700", Audience::Gm)
+    };
+    let out = explain(&input, &request(Some("Stadtkarte"))).expect("explained");
+    let main = &out.result["answer"]["main"];
+    assert_eq!(main["status"], "value", "{}", out.result);
+    assert_eq!(main["value"]["label"], "Wall");
+    assert_eq!(main["value"]["key"], "w1");
+    assert_eq!(
+        out.result["trace"]["tracks"]["main"][0]["outcome"],
+        "chosen"
+    );
+    assert!(matches!(
+        explain(&input, &request(None)),
+        Err(WbExplainError::NoFrame)
+    ));
 }

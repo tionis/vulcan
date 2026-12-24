@@ -36,6 +36,7 @@ pub(crate) fn handle_wb_command(
             note,
             at,
             op,
+            frame,
             field,
             branch,
             players,
@@ -58,6 +59,7 @@ pub(crate) fn handle_wb_command(
                 },
                 canon_floor: canon_floor.clone(),
                 prepared: *prepared,
+                frame: frame.clone(),
             };
             let explanation = build_wb_explanation(paths, &request, filter)?;
             if cli.output == OutputFormat::Json {
@@ -97,7 +99,15 @@ fn answer_text(answer: &Value, labels: &Labels<'_>) -> String {
         other => other.to_string(),
     };
     let shown = |value: &Value| {
-        if value.get("within").is_some() || value.get("frame").is_some() {
+        if let Some(shape) = value.get("shape").and_then(Value::as_str) {
+            // An outline or line (C75): its kind, label and point count.
+            let points = value["points"].as_array().map_or(0, Vec::len);
+            let label = value["label"]
+                .as_str()
+                .map_or_default(|label| format!(" \"{label}\""));
+            let frame = value["frame"].as_str().unwrap_or("?");
+            format!("{shape}{label} in {frame}, {points} points")
+        } else if value.get("within").is_some() || value.get("frame").is_some() {
             place_text(value)
         } else {
             compact(value)
