@@ -152,6 +152,32 @@ impl From<&PlaceAnswer> for Answer {
     }
 }
 
+/// The answers of a track's conversion readings, combined as for
+/// placements (A.7 step 8): equal answers collapse; otherwise each `value`
+/// counts with reason `correlation`, a `possibly` keeps its readings and
+/// their reasons, and a reading with nothing selected adds nothing. No
+/// value reading: `unknown(missing)`. `None` leaves the track out.
+fn combine_readings(answers: Vec<Option<Answer>>) -> Option<Answer> {
+    match answers.as_slice() {
+        [] => return None,
+        [first, rest @ ..] if rest.iter().all(|answer| answer == first) => return first.clone(),
+        _ => {}
+    }
+    let mut values = Vec::new();
+    for answer in answers.into_iter().flatten() {
+        match answer {
+            Answer::Value { value, .. } => values.push((value, "correlation".to_string())),
+            Answer::Possibly(inner) => values.extend(inner),
+            _ => {}
+        }
+    }
+    Some(if values.is_empty() {
+        missing()
+    } else {
+        Answer::Possibly(values)
+    })
+}
+
 fn missing() -> Answer {
     Answer::Unknown("missing".to_string())
 }
@@ -820,32 +846,7 @@ impl SpaceContext<'_> {
                 .iter()
                 .map(|selected| self.shape_answer(selected, target, t))
                 .collect();
-            let answer = match answers.as_slice() {
-                [] => None,
-                [first, rest @ ..] if rest.iter().all(|answer| answer == first) => first.clone(),
-                _ => {
-                    let mut values = Vec::new();
-                    for answer in answers.into_iter().flatten() {
-                        match answer {
-                            Answer::Value { value, .. } => {
-                                values.push((value, "correlation".to_string()));
-                            }
-                            Answer::Possibly(inner) => values.extend(
-                                inner
-                                    .into_iter()
-                                    .map(|(value, _)| (value, "correlation".to_string())),
-                            ),
-                            _ => {}
-                        }
-                    }
-                    Some(if values.is_empty() {
-                        missing()
-                    } else {
-                        Answer::Possibly(values)
-                    })
-                }
-            };
-            if let Some(answer) = answer {
+            if let Some(answer) = combine_readings(answers) {
                 out.push((track, answer));
             }
         }
@@ -1539,5 +1540,36 @@ impl SpaceContext<'_> {
                     .collect(),
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn readings_keep_possibly_reasons_and_mark_values() {
+        let value = |x: i32| Answer::Value {
+            value: json!({"x": x}),
+            approximate: false,
+            indicative: false,
+        };
+        let possibly = Answer::Possibly(vec![(json!({"x": 2}), "conflict".to_string())]);
+        assert_eq!(
+            combine_readings(vec![Some(value(1)), Some(possibly), None]),
+            Some(Answer::Possibly(vec![
+                (json!({"x": 1}), "correlation".to_string()),
+                (json!({"x": 2}), "conflict".to_string()),
+            ]))
+        );
+        assert_eq!(combine_readings(vec![None, None]), None);
+        assert_eq!(
+            combine_readings(vec![Some(value(1)), Some(value(1))]),
+            Some(value(1))
+        );
+        assert_eq!(
+            combine_readings(vec![Some(missing()), Some(Answer::NotExisting)]),
+            Some(missing())
+        );
     }
 }
