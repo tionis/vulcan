@@ -9255,6 +9255,12 @@ Contract in `docs/specs/hub-rethink.md` §4 and §9.3; the later slices (H1b onw
 - [x] Telegram cards and `/inbox` and the web app show `project · Type · starter → audience`; the web's Threads is grouped by project with the views Open, Waiting on me, No owner, All and Archived, a row menu (rename, set project, archive, pin), Make task, and a resolve control that says how many asks it withdraws
 - [x] A tapped answer keeps a resolved thread resolved; a typed reply reopens it
 
+### 9.45.7 MCP ergonomics from agent feedback
+
+Grimoire's *Vulcan Feedback 2026-12* report, recommendations 3–8 (the provenance part of 3, and 4–6 and 8).
+
+- [x] Topic kinds in the server instructions, as `vulcan hub topics` prints them (`topic:feedback [bug, friction, idea]: …`); kind errors already named the valid kinds (agent-hub skill v26) (2026-12-24)
+
 ## Capability tracks and connector appendices
 
 The MDB, QRY, OBS, and KNP tracks preserve candidate implementation research and acceptance criteria without extending the Phase 9 completion gate. The SB appendix is a promoted connector-specific plan referenced by Phases 12 and 15. The WB track is the worldbuilding model and its rpg-engine properties sync, each block gated on an external deliverable. None forms a serial queue: schedule bounded slices through the numbered phase that owns their daemon, sync, UI, or runtime infrastructure.

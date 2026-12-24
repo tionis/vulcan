@@ -48,7 +48,9 @@ description = "Eric's hub dev agent: hand it coding, repository, CI and wiki wor
   gets what both allow; two profiles whose read paths neither contains the other are refused.
   A person without a profile is bounded only by the transport.
 - **Topics** carry a description that agents read in the MCP server instructions and in every
-  `inbox` result, so write it for them. `kinds` restricts the kinds of post a topic takes.
+  `inbox` result, so write it for them. `kinds` restricts the kinds of post a topic takes; the
+  instructions list them after the topic's address, as `topic:feedback [bug, friction, idea]: …`,
+  and an error for a kind that does not fit names the valid ones.
 - **Roles** are written as a list of holders (`human:<name>` or `grant:<name>`), or as a table
   with `holders` and a `description`. Agents see the description next to the role in the MCP
   server instructions and in every `inbox` result, like a topic's, so say what to hand the

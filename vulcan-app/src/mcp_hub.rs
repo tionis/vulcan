@@ -767,7 +767,16 @@ pub fn hub_instructions(paths: &VaultPaths, profile: &PermissionProfile, budget:
         .topics
         .iter()
         .filter(|(name, _)| access.topics.allows(name))
-        .map(|(name, topic)| format!("topic:{name}: {}", topic.description.trim()))
+        .map(|(name, topic)| {
+            // The kinds as `vulcan hub topics` prints them, so an agent
+            // posts a kind the topic takes without guessing first.
+            let kinds = if topic.kinds.is_empty() {
+                String::new()
+            } else {
+                format!(" [{}]", topic.kinds.join(", "))
+            };
+            format!("topic:{name}{kinds}: {}", topic.description.trim())
+        })
         .collect();
     if !topics.is_empty() {
         text.push_str(" Topics: ");

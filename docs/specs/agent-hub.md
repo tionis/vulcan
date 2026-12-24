@@ -190,7 +190,10 @@ Kinds:
   are declared implicitly with an empty description.
 
 The descriptions of the topics a caller may read are in the MCP server instructions and in the
-`inbox` result's `topics` list. That is how agents learn what each topic is for.
+`inbox` result's `topics` list. That is how agents learn what each topic is for. A topic with
+`kinds` is listed with them, as `vulcan hub topics` prints it (`topic:feedback [bug, friction,
+idea]: …`), and a post whose kind the hub or the topic does not take is refused with the valid
+kinds in the message.
 
 Roles are written as a list of holders or as a table with `holders` and an optional
 `description`. The roles a caller may post to (access `post` and the role in its `address`

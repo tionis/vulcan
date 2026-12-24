@@ -260,6 +260,24 @@ fn tool_errors_name_codes_and_parameters() {
         json!({"to": "topic:feedback", "kind": "message", "body": "x"}),
     );
     assert_eq!(kind["parameter"], "kind");
+    assert!(
+        kind["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("bug, friction, idea")),
+        "{kind}"
+    );
+    let undeclared = error(
+        &writer,
+        "post",
+        json!({"to": "topic:coordination", "kind": "rumour", "body": "x"}),
+    );
+    assert_eq!(undeclared["parameter"], "kind");
+    assert!(
+        undeclared["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("message") && message.contains("question")),
+        "{undeclared}"
+    );
     let readonly = error(
         &PermissionProfile::readonly(),
         "post",
@@ -281,7 +299,9 @@ fn instructions_list_readable_topics_and_roles_within_budget() {
     let (_temporary, paths) = vault(HUB);
     let text = hub_instructions(&paths, &PermissionProfile::writer(), 2000);
     assert!(text.contains("topic:coordination: Cross-project coordination between agents."));
-    assert!(text.contains("topic:feedback"));
+    assert!(text.contains(
+        "topic:feedback [bug, friction, idea]: Report anything about this MCP server that failed."
+    ));
     assert!(text
         .contains("Roles: @dispatcher: Eric's hub dev agent: hand it coding and CI work; @owner."));
     let writer = vulcan_core::PermissionProfile::writer();
