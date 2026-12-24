@@ -16,7 +16,7 @@ Knowledge bases remain Vulcan's focus. Registered directories have a versioned, 
 
 Search note text with full-text and optional semantic search; explore backlinks, outgoing links, and the note graph; find unresolved links and other diagnostics. Query frontmatter, tags, inline fields, and file metadata using Vulcan's query language, Dataview DQL, or Obsidian Bases views.
 
-Read and patch individual sections of long notes, rename files with link rewriting, and preview bulk property edits and refactors. `vulcan render` and the terminal browser show notes with Dataview, Tasks, `.base` embeds, and embedded notes evaluated, and interactive Bases views complement the scriptable commands.
+Read and patch individual sections of long notes, rename files with link rewriting, and preview bulk property edits and refactors. `vulcan render` and the terminal browser show notes with Dataview, Tasks, `.base` embeds, and embedded notes evaluated, and interactive Bases views complement the scriptable commands. Folder notes can carry generated tables of contents in the Waypoint plugin's format, kept current by `vulcan navigation reconcile` ([guide](docs/guide/navigation.md)).
 
 ### Edit in your editor
 

@@ -3949,6 +3949,126 @@
         ]
       },
       {
+        "about": "Plan and reconcile generated folder-note navigation (Waypoint and Landmark)",
+        "after_help": "Notes:\n  A folder note with a `%% Waypoint %%` or `%% Landmark %%` trigger gets a generated table of\n  contents between `%% Begin Waypoint %%` and `%% End Waypoint %%` (Waypoint plugin format).\n  `plan` only reports; `reconcile` rewrites stale regions and expands triggers in one batch,\n  and refuses while any selected note has malformed markers or is not a folder note.\n  Configure with `[navigation]`; `vulcan config import waypoint` seeds it from Obsidian.\n\nExamples:\n  vulcan navigation plan\n  vulcan navigation plan 'from notes where file.path starts_with \"Projects/\"'\n  vulcan navigation reconcile --dry-run\n  vulcan --output json navigation reconcile",
+        "name": "navigation",
+        "options": [],
+        "subcommands": [
+          {
+            "about": "Report the state of generated navigation regions without writing",
+            "name": "plan",
+            "options": [
+              {
+                "help": "Native note query DSL selecting the notes to plan; defaults to every note",
+                "id": "query",
+                "long": null,
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "QUERY"
+                ]
+              },
+              {
+                "help": "JSON note query payload; mutually exclusive with the positional query",
+                "id": "query_json",
+                "long": "query-json",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "QUERY_JSON"
+                ]
+              },
+              {
+                "help": "Persisted format of the generated regions",
+                "id": "format",
+                "long": "format",
+                "possible_values": [
+                  "waypoint"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "FORMAT"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
+            "about": "Regenerate stale generated navigation regions and expand triggers",
+            "name": "reconcile",
+            "options": [
+              {
+                "help": "Native note query DSL selecting the notes to reconcile; defaults to every note",
+                "id": "query",
+                "long": null,
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "QUERY"
+                ]
+              },
+              {
+                "help": "JSON note query payload; mutually exclusive with the positional query",
+                "id": "query_json",
+                "long": "query-json",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "QUERY_JSON"
+                ]
+              },
+              {
+                "help": "Persisted format of the generated regions",
+                "id": "format",
+                "long": "format",
+                "possible_values": [
+                  "waypoint"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "FORMAT"
+                ]
+              },
+              {
+                "help": "Report the notes that would change without writing them",
+                "id": "dry_run",
+                "long": "dry-run",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "DRY_RUN"
+                ]
+              },
+              {
+                "help": "Suppress auto-commit for this invocation",
+                "id": "no_commit",
+                "long": "no-commit",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NO_COMMIT"
+                ]
+              }
+            ],
+            "subcommands": []
+          }
+        ]
+      },
+      {
         "about": "Evaluate Numerals calculator blocks and write their @[name::result] values",
         "name": "numerals",
         "options": [],
@@ -10124,6 +10244,12 @@
               {
                 "about": "Import Obsidian Tasks plugin settings",
                 "name": "tasks",
+                "options": [],
+                "subcommands": []
+              },
+              {
+                "about": "Import Obsidian Waypoint plugin settings into generated navigation",
+                "name": "waypoint",
                 "options": [],
                 "subcommands": []
               }

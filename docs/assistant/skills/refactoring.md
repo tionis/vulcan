@@ -1,7 +1,7 @@
 ---
 name: refactoring
-description: Safely rename aliases, headings, block refs, properties, and tags, move notes, split large heading-structured documents into wiki trees, and convert configured folder-note layouts across the vault. Use when a structural change must preserve resolved links, assets, or shared folder-note configuration.
-version: 3
+description: Safely rename aliases, headings, block refs, properties, and tags, move notes, split large heading-structured documents into wiki trees, convert configured folder-note layouts, and keep generated folder-note navigation (Waypoint/Landmark tables of contents) current. Use when a structural change must preserve resolved links, assets, shared folder-note configuration, or generated navigation.
+version: 4
 tools:
   - refactor_rename_alias
   - refactor_rename_heading
@@ -33,6 +33,8 @@ Use this skill for coordinated vault-wide rewrites where link safety matters.
 - Use `vulcan refactor folder-notes --dry-run` before changing folder-note placement or naming. Review every planned move, overwrite or case-insensitive collision, and the resulting shared convention.
 - Let the folder-note refactor update shared configuration after all moves succeed; do not move the files separately and patch config by hand.
 - Inspect follow-up diagnostics or graph fallout after large rewrites.
+- Folder notes with `%% Waypoint %%` or `%% Landmark %%` hold generated tables of contents. Run `vulcan navigation plan` to see which are stale, then `vulcan navigation reconcile --dry-run` and `vulcan navigation reconcile`; never edit the lines between `%% Begin Waypoint %%` and `%% End Waypoint %%` by hand, since reconciliation replaces them.
+- After `move`, `note move`, or `refactor folder-notes`, read the stderr notice listing generated navigation the move made stale, and reconcile it unless `[navigation] on_change = "reconcile"` already did.
 
 ## Guardrails
 
@@ -48,6 +50,7 @@ Use this skill for coordinated vault-wide rewrites where link safety matters.
 - `split-note` preview and apply also refuse a pending ordinary-write journal before reading source spans or publishing generated notes. Resolve that journal first; the split's own multi-file publication is not yet crash-atomic.
 - Folder-note conversion checks for a pending ordinary-write journal before planning paths or shared config changes; each move rechecks through the core move workflow. Recover or explicitly reconcile the batch before previewing or applying a conversion.
 - When the user works in an editor with `vulcan lsp`, renames from the editor (rename on a link, a heading, or a block id, or the `vulcan.note.move` command) edit open buffers through the editor, including unsaved text. A CLI `move` or `refactor` rewrites files on disk instead, which an editor holding unsaved changes to an affected note will then conflict with. Suggest the editor rename, or ask the user to save first.
+- `navigation reconcile` refuses to write anything while a selected note has malformed markers (an unclosed or unopened region, a nested region, several regions, a trigger sharing a line with text) or is not a folder note. Report or fix those markers deliberately; do not delete marker lines to make it pass.
 - Large refactors should be reviewed before commit, especially when many backlinks change.
 - If the task is really metadata cleanup, use `update`, `unset`, or `merge-tags` instead of forcing it through a rewrite.
 
@@ -58,4 +61,5 @@ Use this skill for coordinated vault-wide rewrites where link safety matters.
 - Split a PDF-derived rulebook at chapter and concept heading levels after reviewing the dry-run tree and asset rewrites.
 - Split a PDF-derived rulebook with converter page anchors using `--preserve-missing-fragments` only after the dry run proves that the reported fragments are absent from the source.
 - Convert `README.md` folder notes to index notes after reviewing the complete collision-safe move plan.
+- Add `%% Waypoint %%` to a folder note and expand it with `vulcan navigation reconcile`.
 - Merge two tags after confirming that the destination tag is the canonical one.

@@ -1,0 +1,218 @@
+//! `vulcan navigation`: generated folder-note navigation in Waypoint's format.
+
+use assert_cmd::Command;
+use serde_json::Value;
+use std::fs;
+use std::path::Path;
+use tempfile::TempDir;
+
+fn vulcan(vault: &Path) -> Command {
+    let mut command = Command::cargo_bin("vulcan").expect("binary should build");
+    command.arg("--root").arg(vault);
+    command
+}
+
+fn json(assert: &assert_cmd::assert::Assert) -> Value {
+    serde_json::from_slice(&assert.get_output().stdout).expect("JSON output")
+}
+
+fn write(vault: &Path, path: &str, contents: &str) {
+    let path = vault.join(path);
+    fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
+    fs::write(path, contents).expect("write");
+}
+
+fn read(vault: &Path, path: &str) -> String {
+    fs::read_to_string(vault.join(path)).expect("read")
+}
+
+fn scan(vault: &Path) {
+    fs::create_dir_all(vault.join(".vulcan")).expect(".vulcan");
+    vulcan(vault).args(["scan", "--full"]).assert().success();
+}
+
+/// A vault with a waypoint in `Projects`, a nested waypoint in
+/// `Projects/Client`, and a landmark in `Projects/Ideas`.
+fn fixture() -> TempDir {
+    let temp = TempDir::new().expect("temp dir");
+    let vault = temp.path();
+    write(
+        vault,
+        "Projects/Projects.md",
+        "---\ntags: [hub]\n---\n# Projects\n\nIntro text.  \n%% Waypoint %%\nAfter the list.\n",
+    );
+    write(vault, "Projects/Plan 10.md", "# Plan 10\n");
+    write(vault, "Projects/Plan 2.md", "# Plan 2\n");
+    write(vault, "Projects/Client/Client.md", "%% Waypoint %%\n");
+    write(vault, "Projects/Client/Kickoff.md", "# Kickoff\n");
+    write(vault, "Projects/Ideas/Ideas.md", "> %% Landmark %%\n");
+    write(vault, "Projects/Ideas/Spark.md", "# Spark\n");
+    write(vault, "Projects/Ideas/sketch.png", "png");
+    scan(vault);
+    temp
+}
+
+#[test]
+fn plan_reconcile_and_dry_run_preserve_everything_outside_owned_regions() {
+    let temp = fixture();
+    let vault = temp.path();
+
+    let plan = json(
+        &vulcan(vault)
+            .args(["--output", "json", "navigation", "plan"])
+            .assert()
+            .success(),
+    );
+    assert_eq!(plan["format"], "waypoint");
+    assert_eq!(plan["summary"]["pending"], 3);
+    let projects = plan["notes"]
+        .as_array()
+        .expect("notes")
+        .iter()
+        .find(|note| note["path"] == "Projects/Projects.md")
+        .expect("projects plan");
+    assert_eq!(projects["kind"], "waypoint");
+    assert_eq!(
+        projects["generated"],
+        serde_json::json!([
+            "- **[[Client]]**",
+            "- **[[Ideas]]**",
+            "\t- [[Spark]]",
+            "- [[Plan 2]]",
+            "- [[Plan 10]]"
+        ])
+    );
+
+    let before = read(vault, "Projects/Projects.md");
+    let dry_run = json(
+        &vulcan(vault)
+            .args([
+                "--output",
+                "json",
+                "navigation",
+                "reconcile",
+                "--dry-run",
+                "--no-commit",
+            ])
+            .assert()
+            .success(),
+    );
+    assert_eq!(dry_run["dry_run"], true);
+    assert_eq!(dry_run["updated"].as_array().expect("updated").len(), 3);
+    assert_eq!(read(vault, "Projects/Projects.md"), before);
+
+    vulcan(vault)
+        .args(["navigation", "reconcile", "--no-commit"])
+        .assert()
+        .success();
+    assert_eq!(
+        read(vault, "Projects/Projects.md"),
+        "---\ntags: [hub]\n---\n# Projects\n\nIntro text.  \n%% Begin Waypoint %%\n- **[[Client]]**\n- **[[Ideas]]**\n\t- [[Spark]]\n- [[Plan 2]]\n- [[Plan 10]]\n\n%% End Waypoint %%\nAfter the list.\n"
+    );
+    assert_eq!(
+        read(vault, "Projects/Ideas/Ideas.md"),
+        "> [!landmark]\n> %% Begin Landmark %%\n> - [[Spark]]\n>\n> %% End Landmark %%\n"
+    );
+
+    // Reconciling again changes nothing, and plan reports every region current.
+    let again = json(
+        &vulcan(vault)
+            .args(["--output", "json", "navigation", "reconcile", "--no-commit"])
+            .assert()
+            .success(),
+    );
+    assert!(again.get("updated").is_none(), "{again}");
+    assert_eq!(again["summary"]["current"], 3);
+
+    // A new note makes the region stale; a query narrows reconciliation.
+    write(vault, "Projects/Plan 3.md", "# Plan 3\n");
+    scan(vault);
+    let stale = json(
+        &vulcan(vault)
+            .args([
+                "--output",
+                "json",
+                "navigation",
+                "plan",
+                "from notes where file.path = \"Projects/Projects.md\"",
+            ])
+            .assert()
+            .success(),
+    );
+    assert_eq!(stale["summary"]["stale"], 1);
+    assert_eq!(stale["notes"].as_array().expect("notes").len(), 1);
+}
+
+#[test]
+fn reconcile_refuses_malformed_regions_without_writing_anything() {
+    let temp = fixture();
+    let vault = temp.path();
+    write(
+        vault,
+        "Projects/Client/Client.md",
+        "%% Begin Waypoint %%\n- [[Kickoff]]\nhand edit\n",
+    );
+    scan(vault);
+    let projects = read(vault, "Projects/Projects.md");
+
+    let assert = vulcan(vault)
+        .args(["navigation", "reconcile", "--no-commit"])
+        .assert()
+        .failure();
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr).to_string();
+    assert!(stderr.contains("Projects/Client/Client.md"), "{stderr}");
+    assert!(stderr.contains("End Waypoint"), "{stderr}");
+    assert_eq!(read(vault, "Projects/Projects.md"), projects);
+
+    let plan = json(
+        &vulcan(vault)
+            .args(["--output", "json", "navigation", "plan"])
+            .assert()
+            .success(),
+    );
+    assert_eq!(plan["summary"]["invalid"], 1);
+}
+
+#[test]
+fn config_import_waypoint_seeds_navigation_and_folder_notes() {
+    let temp = TempDir::new().expect("temp dir");
+    let vault = temp.path();
+    fs::create_dir_all(vault.join(".vulcan")).expect(".vulcan");
+    write(
+        vault,
+        ".obsidian/plugins/waypoint/data.json",
+        r#"{"waypointFlag":"%% Contents %%","folderNoteType":"CUSTOM_FILENAME","folderNoteFilename":"index","useSpaces":true,"debugLogging":false}"#,
+    );
+    let report = json(
+        &vulcan(vault)
+            .args([
+                "--output", "json", "config", "import", "waypoint", "--apply",
+            ])
+            .assert()
+            .success(),
+    );
+    assert_eq!(report["plugin"], "waypoint");
+    assert!(report["skipped"]
+        .as_array()
+        .expect("skipped")
+        .iter()
+        .any(|item| item["source"] == "debugLogging"));
+    let config = read(vault, ".vulcan/config.toml");
+    assert!(
+        config.contains("waypoint_marker = \"%% Contents %%\""),
+        "{config}"
+    );
+    assert!(config.contains("name = \"index\""), "{config}");
+
+    write(vault, "Area/index.md", "%% Contents %%\n");
+    write(vault, "Area/a.md", "# A\n");
+    scan(vault);
+    vulcan(vault)
+        .args(["navigation", "reconcile", "--no-commit"])
+        .assert()
+        .success();
+    assert_eq!(
+        read(vault, "Area/index.md"),
+        "%% Begin Waypoint %%\n- [[a]]\n\n%% End Waypoint %%\n"
+    );
+}

@@ -640,6 +640,17 @@ vulcan refactor folder-notes \
 
 When `--from-*` is omitted, the source is the effective repository config. The command preflights every move, rejects overwrites and case-insensitive conflicts, uses the normal resolved-link move engine, and updates shared config only after every move succeeds. A dry run changes neither notes nor config. `vulcan init --import` or `vulcan config import folder-notes` can seed the convention from `.obsidian/plugins/folder-notes/data.json`; that setup import does not enable runtime auto-detection.
 
+## Generated navigation
+
+A folder note holding a `%% Waypoint %%` or `%% Landmark %%` trigger gets a generated table of contents between `%% Begin Waypoint %%` and `%% End Waypoint %%`, in the format of the Obsidian Waypoint plugin. The [generated navigation guide](guide/navigation.md) describes the tree it builds and the `[navigation]` settings.
+
+```bash
+vulcan navigation plan [query] [--query-json JSON] [--format waypoint]
+vulcan navigation reconcile [query] [--query-json JSON] [--format waypoint] [--dry-run] [--no-commit]
+```
+
+`plan` reports each note with navigation as `current`, `stale`, `pending` (an unexpanded trigger), or `invalid`, with the generated lines and problems in `--output json`, and never writes. `reconcile` writes every stale or pending note in one batch; it writes nothing while any selected note is invalid (malformed or duplicate markers, navigation outside a folder note, case-only path collisions). Only the lines between a region's marker lines change. `doctor` lists the same problems under `navigation`. `move`, `note rename`, and `refactor folder-notes` report the navigation they leave stale on stderr, or reconcile it in the same operation and commit with `[navigation] on_change = "reconcile"`; with that setting the daemon also reconciles after it indexes file changes.
+
 ## Splitting large documents into note trees
 
 `vulcan refactor split-note` materializes a heading range from one large Markdown note as a folder-note-aware wiki tree. This is intended for sources such as PDF-derived rulebooks whose images and other assets already live in a companion vault directory.
@@ -975,6 +986,7 @@ Common mutating commands:
 - `refactor move`
 - `refactor split-note`
 - `refactor folder-notes`
+- `navigation reconcile`
 - `refactor link-mentions`
 - `refactor rewrite`
 - `refactor rename-property`

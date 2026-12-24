@@ -1008,6 +1008,20 @@ Examples:
   vulcan today
   vulcan today --no-edit";
 
+const NAVIGATION_COMMAND_AFTER_HELP: &str = "\
+Notes:
+  A folder note with a `%% Waypoint %%` or `%% Landmark %%` trigger gets a generated table of
+  contents between `%% Begin Waypoint %%` and `%% End Waypoint %%` (Waypoint plugin format).
+  `plan` only reports; `reconcile` rewrites stale regions and expands triggers in one batch,
+  and refuses while any selected note has malformed markers or is not a folder note.
+  Configure with `[navigation]`; `vulcan config import waypoint` seeds it from Obsidian.
+
+Examples:
+  vulcan navigation plan
+  vulcan navigation plan 'from notes where file.path starts_with \"Projects/\"'
+  vulcan navigation reconcile --dry-run
+  vulcan --output json navigation reconcile";
+
 const KANBAN_COMMAND_AFTER_HELP: &str = "\
 Notes:
   `kanban show` defaults to column counts; add `--cards` to include cards.
@@ -8161,6 +8175,61 @@ pub enum TasksListSourceArg {
     All,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum NavigationFormatArg {
+    /// Waypoint and Landmark markers, the only persisted format.
+    #[default]
+    Waypoint,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum NavigationCommand {
+    #[command(about = "Report the state of generated navigation regions without writing")]
+    Plan {
+        #[arg(
+            help = "Native note query DSL selecting the notes to plan; defaults to every note",
+            conflicts_with = "query_json"
+        )]
+        query: Option<String>,
+        #[arg(
+            long = "query-json",
+            help = "JSON note query payload; mutually exclusive with the positional query"
+        )]
+        query_json: Option<String>,
+        #[arg(
+            long,
+            value_enum,
+            default_value_t,
+            help = "Persisted format of the generated regions"
+        )]
+        format: NavigationFormatArg,
+    },
+    #[command(about = "Regenerate stale generated navigation regions and expand triggers")]
+    Reconcile {
+        #[arg(
+            help = "Native note query DSL selecting the notes to reconcile; defaults to every note",
+            conflicts_with = "query_json"
+        )]
+        query: Option<String>,
+        #[arg(
+            long = "query-json",
+            help = "JSON note query payload; mutually exclusive with the positional query"
+        )]
+        query_json: Option<String>,
+        #[arg(
+            long,
+            value_enum,
+            default_value_t,
+            help = "Persisted format of the generated regions"
+        )]
+        format: NavigationFormatArg,
+        #[arg(long, help = "Report the notes that would change without writing them")]
+        dry_run: bool,
+        #[arg(long, help = "Suppress auto-commit for this invocation")]
+        no_commit: bool,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum KanbanCommand {
     #[command(about = "List indexed Kanban boards")]
@@ -9882,6 +9951,14 @@ pub enum Command {
     Kanban {
         #[command(subcommand)]
         command: KanbanCommand,
+    },
+    #[command(
+        about = "Plan and reconcile generated folder-note navigation (Waypoint and Landmark)",
+        after_help = NAVIGATION_COMMAND_AFTER_HELP
+    )]
+    Navigation {
+        #[command(subcommand)]
+        command: NavigationCommand,
     },
     #[command(
         about = "Evaluate Numerals calculator blocks and write their @[name::result] values",

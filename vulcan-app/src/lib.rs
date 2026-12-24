@@ -110,6 +110,7 @@ pub mod mcp_worldbuilding;
 pub mod mdbase;
 pub mod mdbase_conformance;
 pub mod metabind;
+pub mod navigation;
 pub mod note_writes;
 pub mod notes;
 pub mod numerals;
