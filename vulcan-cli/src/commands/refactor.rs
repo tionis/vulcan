@@ -92,11 +92,16 @@ pub(crate) fn run_move_command(
     warn_auto_commit_if_needed(&auto_commit, cli.verbosity());
 
     let mut changed_paths = std::collections::BTreeSet::new();
+    let mut moved = Vec::new();
     let mut failure = None;
     for (index, (source, dest)) in pairs.iter().enumerate() {
         match move_note_with_profile(paths, source, dest, dry_run, cli.permissions.as_deref()) {
             Ok(summary) => {
                 changed_paths.extend(crate::move_changed_files(&summary));
+                moved.push((
+                    summary.source_path.clone(),
+                    summary.destination_path.clone(),
+                ));
                 crate::print_move_summary(cli.output, &summary)?;
             }
             Err(error) => {
@@ -115,6 +120,9 @@ pub(crate) fn run_move_command(
             }
         }
     }
+    changed_paths.extend(crate::commands::navigation::follow_up_moves(
+        cli, paths, &moved, dry_run,
+    ));
     if !dry_run && !changed_paths.is_empty() {
         let changed_paths = changed_paths.into_iter().collect::<Vec<_>>();
         auto_commit
@@ -501,17 +509,26 @@ pub(crate) fn handle_refactor_command(
                 },
             )
             .map_err(CliError::operation)?;
+            let moved = report
+                .moves
+                .iter()
+                .map(|entry| (entry.source_path.clone(), entry.destination_path.clone()))
+                .collect::<Vec<_>>();
+            let mut changed_paths = report.changed_paths.clone();
+            changed_paths.extend(crate::commands::navigation::follow_up_moves(
+                cli, paths, &moved, *dry_run,
+            ));
             if !dry_run {
                 auto_commit
                     .commit(
                         paths,
                         "folder-notes",
-                        &report.changed_paths,
+                        &changed_paths,
                         cli.permissions.as_deref(),
                         cli.verbosity(),
                     )
                     .map_err(CliError::operation)?;
-                dispatch_refactor_plugin_hooks(cli, paths, "folder-notes", &report.changed_paths);
+                dispatch_refactor_plugin_hooks(cli, paths, "folder-notes", &changed_paths);
             }
             print_folder_note_conversion(cli.output, &report)
         }

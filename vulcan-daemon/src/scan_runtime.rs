@@ -549,6 +549,12 @@ fn run_incremental_scan(
     if result.is_ok() {
         // Path subscriptions in the vault's hub; never fails the scan.
         let _ = vulcan_app::hub::record_vault_changes(&paths, changed_paths.iter().cloned(), None);
+        // Generated navigation follows file changes with
+        // `[navigation] on_change = "reconcile"`; its own write is scanned
+        // next and then finds every region current. Never fails the scan.
+        if !changed_paths.is_empty() {
+            let _ = vulcan_app::navigation::reconcile_after_changes(&paths);
+        }
     }
     let event = PostScanEvent::new(generation, changed_paths, errors.clone())
         .map_err(|error| error.to_string())?;

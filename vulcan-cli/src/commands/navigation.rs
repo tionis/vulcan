@@ -5,7 +5,8 @@ use crate::{
     NavigationFormatArg, OutputFormat,
 };
 use vulcan_app::navigation::{
-    plan_navigation, reconcile_navigation, NavigationFormat, NavigationReport, NavigationRequest,
+    follow_up_navigation_moves, navigation_move_impact, plan_navigation, reconcile_navigation,
+    NavigationFormat, NavigationReport, NavigationRequest,
 };
 use vulcan_core::navigation::NavigationStatus;
 use vulcan_core::VaultPaths;
@@ -130,6 +131,55 @@ fn print_navigation_report(
                 }
             }
             Ok(())
+        }
+    }
+}
+
+/// After moves (source, destination) ran or were previewed: find the
+/// generated navigation they leave stale, reconcile it when
+/// `[navigation] on_change = "reconcile"` (applied moves only), and report the
+/// rest on stderr. Returns the notes reconciled, for the move's commit.
+/// Navigation problems never fail a move that already happened; they are
+/// reported instead.
+pub(crate) fn follow_up_moves(
+    cli: &Cli,
+    paths: &VaultPaths,
+    moves: &[(String, String)],
+    dry_run: bool,
+) -> Vec<String> {
+    let result = navigation_move_impact(paths, moves, !dry_run).and_then(|impact| {
+        if dry_run {
+            Ok(impact)
+        } else {
+            follow_up_navigation_moves(paths, impact, cli.permissions.as_deref())
+        }
+    });
+    match result {
+        Ok(impact) => {
+            let pending = impact
+                .affected
+                .iter()
+                .filter(|path| !impact.reconciled.contains(path))
+                .cloned()
+                .collect::<Vec<_>>();
+            if !impact.reconciled.is_empty() {
+                eprintln!(
+                    "Reconciled generated navigation: {}",
+                    impact.reconciled.join(", ")
+                );
+            }
+            if !pending.is_empty() {
+                eprintln!(
+                    "Generated navigation {} stale: {}; run `vulcan navigation reconcile`",
+                    if dry_run { "would become" } else { "is now" },
+                    pending.join(", ")
+                );
+            }
+            impact.reconciled
+        }
+        Err(error) => {
+            eprintln!("warning: could not check generated navigation after the move: {error}");
+            Vec::new()
         }
     }
 }

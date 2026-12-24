@@ -257,3 +257,75 @@ fn doctor_reports_stale_and_invalid_generated_navigation() {
         "{messages:?}"
     );
 }
+
+#[test]
+fn moves_report_or_reconcile_the_navigation_they_make_stale() {
+    let temp = fixture();
+    let vault = temp.path();
+    vulcan(vault)
+        .args(["navigation", "reconcile", "--no-commit"])
+        .assert()
+        .success();
+    write(vault, "Inbox/Draft.md", "# Draft\n");
+    scan(vault);
+
+    let preview = vulcan(vault)
+        .args([
+            "move",
+            "Inbox/Draft.md",
+            "Projects/Client/Draft.md",
+            "--dry-run",
+            "--no-commit",
+        ])
+        .assert()
+        .success();
+    let stderr = String::from_utf8_lossy(&preview.get_output().stderr).to_string();
+    assert!(
+        stderr.contains("would become stale: Projects/Client/Client.md"),
+        "{stderr}"
+    );
+    assert!(!vault.join("Projects/Client/Draft.md").exists());
+
+    let moved = vulcan(vault)
+        .args([
+            "move",
+            "Inbox/Draft.md",
+            "Projects/Client/Draft.md",
+            "--no-commit",
+        ])
+        .assert()
+        .success();
+    let stderr = String::from_utf8_lossy(&moved.get_output().stderr).to_string();
+    assert!(
+        stderr.contains("is now stale: Projects/Client/Client.md"),
+        "{stderr}"
+    );
+    assert!(!read(vault, "Projects/Client/Client.md").contains("Draft"));
+
+    write(
+        vault,
+        ".vulcan/config.toml",
+        "[navigation]\non_change = \"reconcile\"\n",
+    );
+    vulcan(vault)
+        .args(["navigation", "reconcile", "--no-commit"])
+        .assert()
+        .success();
+    let moved = vulcan(vault)
+        .args([
+            "move",
+            "Projects/Client/Draft.md",
+            "Projects/Ideas/Draft.md",
+            "--no-commit",
+        ])
+        .assert()
+        .success();
+    let stderr = String::from_utf8_lossy(&moved.get_output().stderr).to_string();
+    assert!(
+        stderr.contains("Reconciled generated navigation"),
+        "{stderr}"
+    );
+    assert!(!read(vault, "Projects/Client/Client.md").contains("Draft"));
+    assert!(read(vault, "Projects/Ideas/Ideas.md").contains("> - [[Draft]]"));
+    assert!(read(vault, "Projects/Projects.md").contains("\t- [[Draft]]"));
+}

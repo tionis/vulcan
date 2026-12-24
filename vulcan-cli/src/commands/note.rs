@@ -481,12 +481,22 @@ pub(crate) fn handle_note_command(
                 cli.permissions.as_deref(),
             )
             .map_err(CliError::operation)?;
+            let mut changed_paths = crate::move_changed_files(&summary);
+            changed_paths.extend(crate::commands::navigation::follow_up_moves(
+                cli,
+                paths,
+                &[(
+                    summary.source_path.clone(),
+                    summary.destination_path.clone(),
+                )],
+                *dry_run,
+            ));
             if !*dry_run {
                 auto_commit
                     .commit(
                         paths,
                         "note-rename",
-                        &crate::move_changed_files(&summary),
+                        &changed_paths,
                         cli.permissions.as_deref(),
                         cli.verbosity(),
                     )
