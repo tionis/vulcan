@@ -98,6 +98,23 @@ token_env = "VULCAN_HUB_PICOMQ_TOKEN"
 The index over the stream (`.vulcan/hub/index.sqlite`) is a cache like the vault index:
 `vulcan hub rebuild` replays it, and an index from an older Vulcan is rebuilt when opened.
 
+### One hub for several vaults
+
+Run one hub, on the vault agents should coordinate in, and leave it off on the others. A second
+hub doubles the tools every connection lists and lets agents post where nobody reads. MCP lists the
+hub tools (`inbox`, `post`, `thread`, `subscribe`, `upload`, the ask tools and `thread_set`) and
+the hub part of the server instructions only where `hub.enabled = true`, or where a device uses a
+hub elsewhere through `[hub.remote]`. They also need a profile with hub access.
+`hub.enabled` is off by default.
+
+To retire a vault's hub, set `enabled = false` under its `[hub]` (or remove the `[hub]` table),
+wherever the setting lives: the shared `.vulcan/config.toml`, `config.local.toml`, or the vault's
+`[vault.config.hub]` in `daemon.toml`. Its MCP tools, web UI, Telegram delivery, reminders and
+webhook doorbells stop. Its records stay in its store, and turning `enabled` back on brings them
+back. You may then remove the vault's `[hub.store]` and `[hub.humans]`: they do nothing without the
+hub. Its PicoMQ stream stays on the server until you delete it. Agents that should post to
+the remaining hub from another vault's checkout can use [`[hub.remote]`](#using-a-hub-on-another-device).
+
 ## Who may do what
 
 Each permission profile has a `hub` field:

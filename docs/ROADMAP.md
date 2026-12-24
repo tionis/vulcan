@@ -9265,6 +9265,12 @@ Grimoire's *Vulcan Feedback 2026-12* report, recommendations 3–8 (the provenan
 - [x] `session` sticks within an MCP connection (stdio, or one `Mcp-Session-Id`; it already did); a call left without a label, from a grant whose newest post carried one, gets a `warnings` entry, since stateless requests and new connections have no state to inherit from and a grant-wide label would leak between agents sharing the grant (agent-hub skill v27) (2026-12-24)
 - [x] Consent suggests a connection name from the client's `client_name`, now read from CIMD documents too, else a URL client ID's host (`antigravity.google`); existing grants keep their names (2026-12-24)
 
+### 9.45.8 Shorter tool lists: one hub, opt-in admin tools
+
+From the December agent feedback (Grimoire *Vulcan Feedback 2026-12* §2 E and F).
+
+- [x] One hub (2026-12-24): MCP lists the hub tools and the hub part of the instructions together, where `hub.enabled` is set or `[hub.remote]` is used (the instructions used to ignore `[hub.remote]`); the agent-hub guide says how to retire a vault's hub. Mimir and Saga turn theirs off in Citadel's config (`hub.enabled = false`), not with a new Vulcan default
+
 ## Capability tracks and connector appendices
 
 The MDB, QRY, OBS, and KNP tracks preserve candidate implementation research and acceptance criteria without extending the Phase 9 completion gate. The SB appendix is a promoted connector-specific plan referenced by Phases 12 and 15. The WB track is the worldbuilding model and its rpg-engine properties sync, each block gated on an external deliverable. None forms a serial queue: schedule bounded slices through the numbered phase that owns their daemon, sync, UI, or runtime infrastructure.

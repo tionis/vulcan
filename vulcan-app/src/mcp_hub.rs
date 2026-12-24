@@ -801,10 +801,10 @@ pub fn hub_instructions(paths: &VaultPaths, profile: &PermissionProfile, budget:
     if access.access == HubAccess::None {
         return String::new();
     }
-    let config = vulcan_core::load_vault_config(paths).config.hub;
-    if !config.enabled {
+    if !hub_enabled(paths) {
         return String::new();
     }
+    let config = vulcan_core::load_vault_config(paths).config.hub;
     let mut text = String::from(
         " This server is also a message hub: inbox shows messages for you, post starts threads in topics or messages roles such as @owner, thread reads them; posts to people are rate limited. subscribe brings topics, threads, senders or changes to vault paths into your inbox.",
     );

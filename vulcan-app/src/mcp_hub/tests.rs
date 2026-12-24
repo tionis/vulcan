@@ -339,6 +339,31 @@ fn instructions_list_readable_topics_and_roles_within_budget() {
     assert_eq!(short.chars().count(), 80);
 }
 
+#[test]
+fn hub_tools_and_instructions_appear_together_only_where_a_hub_is_used() {
+    let writer = PermissionProfile::writer();
+    let shown = |paths: &VaultPaths| {
+        let tools = !hub_tool_names(paths, &writer).is_empty();
+        let instructions = !hub_instructions(paths, &writer, 2000).is_empty();
+        assert_eq!(tools, instructions, "tools and instructions disagree");
+        tools
+    };
+    // A vault that turns its hub off, as a secondary vault does, lists
+    // neither, whatever `[hub]` still declares.
+    let (_off, off) = vault(&HUB.replace("enabled = true", "enabled = false"));
+    assert!(!shown(&off));
+    let (_on, on) = vault(HUB);
+    assert!(shown(&on));
+    // A device that uses a remote hub lists the tools and says what they are.
+    let (remote_dir, remote) = vault("");
+    std::fs::write(
+        remote_dir.path().join(".vulcan/config.local.toml"),
+        "[hub.remote]\nurl = \"https://hub.example/mcp\"\ntoken_env = \"HUB_TOKEN\"\n",
+    )
+    .unwrap();
+    assert!(shown(&remote));
+}
+
 fn protocol(
     paths: &VaultPaths,
     key: &str,
