@@ -45,6 +45,12 @@ describe("routes", () => {
       path: "wiki/Big Ideas",
     });
     expect(parseRoute("grimoire/f/")).toEqual({ view: "folder", vault: "grimoire", path: "" });
+    expect(parseRoute("grimoire/c/Boards/Road%20map.canvas")).toEqual({
+      view: "canvas",
+      vault: "grimoire",
+      path: "Boards/Road map.canvas",
+    });
+    expect(parseRoute("grimoire/c/")).toEqual({ view: "home", vault: "grimoire" });
     expect(parseRoute("grimoire/bogus")).toEqual({ view: "missing", path: "grimoire/bogus" });
   });
 
@@ -55,6 +61,7 @@ describe("routes", () => {
       { view: "folder", vault: "v", path: "" },
       { view: "home", vault: "my vault" },
       { view: "note", vault: "v", path: "a b/c#d?.md" },
+      { view: "canvas", vault: "v", path: "a b/c#d?.canvas" },
       { view: "search", vault: "v", query: "tag:#x & y" },
       { view: "graph", vault: "v" },
       { view: "tags", vault: "v", tag: "project/vulcan" },

@@ -9,6 +9,23 @@ const note = (path: string, extra: Record<string, unknown> = {}) => ({
 });
 
 describe("buildTree", () => {
+  it("lists canvases among the notes of their folders, marked", () => {
+    const tree = buildTree(
+      [note("a/x.md"), note("b.md")],
+      "",
+      [
+        { path: "a/Plan.canvas", title: "Plan" },
+        { path: "boards/Map.canvas", title: "Map" },
+      ],
+    );
+    expect(tree.folders.map((each) => each.path)).toEqual(["a", "boards"]);
+    expect(tree.folders[0]!.notes).toEqual([
+      { name: "Plan", path: "a/Plan.canvas", canvas: true },
+      { name: "x", path: "a/x.md" },
+    ]);
+    expect(tree.folders[1]!.notes).toEqual([{ name: "Map", path: "boards/Map.canvas", canvas: true }]);
+  });
+
   it("nests notes in their folders, folders first, sorted naturally", () => {
     const tree = buildTree(
       ["b.md", "a/x.md", "a/c/z.md", "A2.md", "a/b10.md", "a/b9.md"].map((path) => note(path)),

@@ -13,6 +13,7 @@
   import Explorer from "./components/Explorer.svelte";
   import NotFound from "./components/NotFound.svelte";
   import NoteView from "./views/NoteView.svelte";
+  import CanvasView from "./views/CanvasView.svelte";
   import FolderView from "./views/FolderView.svelte";
   import SearchView from "./views/SearchView.svelte";
   import TagsView from "./views/TagsView.svelte";
@@ -67,12 +68,12 @@
   const access = $derived(usable.find((each) => each.id === vaultId) ?? null);
   const sites = $derived(access?.sites ?? []);
   const site = $derived(currentSite(sites, access?.default_site, router.site));
-  const tree = $derived(vault.notes ? buildTree(vault.notes, vault.site.root) : null);
+  const tree = $derived(vault.notes ? buildTree(vault.notes, vault.site.root, vault.canvases) : null);
   // The note the site opens on, as the server found it among its pages.
   const homePath = $derived(vault.site.home);
   /** The explorer row of the page shown: a note, or a folder's row id. */
   const shown = $derived(
-    route.view === "note"
+    route.view === "note" || route.view === "canvas"
       ? route.path
       : route.view === "folder"
         ? folderId(route.path === "" ? vault.site.root : route.path)
@@ -86,7 +87,9 @@
       ? "note"
       : route.view === "graph" || route.view === "hub" || route.view === "work"
         ? "full"
-        : "listing",
+        : route.view === "canvas"
+          ? "canvas"
+          : "listing",
   );
   const siteTitle = $derived(vault.site.name === ALL_SITE ? (vaultId ?? "") : vault.site.title);
 
@@ -387,6 +390,10 @@
       {#if route.view === "note"}
         {#key `${vaultId}/${route.path}`}
           <NoteView {vaultId} path={route.path} />
+        {/key}
+      {:else if route.view === "canvas"}
+        {#key `${vaultId}/${route.path}`}
+          <CanvasView {vaultId} path={route.path} />
         {/key}
       {:else if route.view === "folder"}
         {#key `${vaultId}/${route.path}`}

@@ -39,6 +39,13 @@
   --measure: 46rem;
   --radius: 8px;
   --header-height: 52px;
+  /* JSON Canvas colour presets 1-6: red, orange, yellow, green, cyan, purple. */
+  --canvas-color-1: #d6303f;
+  --canvas-color-2: #d86c00;
+  --canvas-color-3: #b88a00;
+  --canvas-color-4: #138a42;
+  --canvas-color-5: #0a8f8c;
+  --canvas-color-6: #7246d8;
 
   color-scheme: light;
   font-family: var(--font-text);
@@ -73,6 +80,12 @@
   --mark: #5c4a12;
   --code-bg: #242422;
   --shadow: 0 6px 24px rgb(0 0 0 / 0.45);
+  --canvas-color-1: #fb464c;
+  --canvas-color-2: #e9973f;
+  --canvas-color-3: #e0de71;
+  --canvas-color-4: #44cf6e;
+  --canvas-color-5: #53dfdd;
+  --canvas-color-6: #a882ff;
   color-scheme: dark;
 }
 @media (prefers-color-scheme: dark) {
@@ -99,6 +112,12 @@
   --mark: #5c4a12;
     --code-bg: #242422;
     --shadow: 0 6px 24px rgb(0 0 0 / 0.45);
+    --canvas-color-1: #fb464c;
+    --canvas-color-2: #e9973f;
+    --canvas-color-3: #e0de71;
+    --canvas-color-4: #44cf6e;
+    --canvas-color-5: #53dfdd;
+    --canvas-color-6: #a882ff;
     color-scheme: dark;
   }
 }

@@ -1,0 +1,13 @@
+{
+	"nodes":[
+		{"id":"area","type":"group","x":-40,"y":-80,"width":820,"height":420,"label":"Getting going","color":"5"},
+		{"id":"intro","type":"text","x":0,"y":0,"width":300,"height":160,"text":"## Start here\n\nRead [[Getting started]] before anything else.","color":"4"},
+		{"id":"guide","type":"file","x":420,"y":-20,"width":320,"height":220,"file":"wiki/Guides/Getting started.md","subpath":"#Install"},
+		{"id":"gone","type":"file","x":0,"y":220,"width":300,"height":100,"file":"wiki/Nowhere.md"},
+		{"id":"site","type":"link","x":420,"y":240,"width":320,"height":80,"url":"https://jsoncanvas.org/spec/1.0/","color":"#8b5cf6"}
+	],
+	"edges":[
+		{"id":"next","fromNode":"intro","fromSide":"right","toNode":"guide","toSide":"left","label":"then","color":"2"},
+		{"id":"spec","fromNode":"guide","fromSide":"bottom","toNode":"site","toSide":"top"}
+	]
+}

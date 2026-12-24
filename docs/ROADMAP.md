@@ -7865,15 +7865,15 @@ vulcan canvas refs <path>             # list all file references and their resol
 
 Render canvas files as interactive diagrams in the web vault browser (Phase 13+).
 
-- [ ] Canvas detail view: render nodes as positioned boxes on a pannable/zoomable 2D surface
-- [ ] Text nodes render Markdown content (reuse existing Markdown renderer)
-- [ ] File nodes show a preview of the referenced note (title + excerpt) with a clickable link
-- [ ] Link nodes show URL with favicon and a clickable external link
-- [ ] Group nodes render as labeled containers with their children inside
-- [ ] Edges render as SVG lines/arrows between node connection points, with labels
-- [ ] Color presets mapped to the application's theme palette
-- [ ] API endpoint: `GET /{id}/canvas/{path}` returns parsed canvas data as JSON (nodes + edges + resolved file references)
-- [ ] Canvas list in the vault browser sidebar alongside notes
+- [x] Canvas detail view: render nodes as positioned boxes on a pannable/zoomable 2D surface (2026-12-24): `web/src/views/CanvasView.svelte` at `/app/<vault>/c/<path>`, fitted once; drag pans, Ctrl or Cmd with the wheel (a pinch) zooms, buttons and keys (arrows, `+`, `-`, `0`) too (docs/specs/web-app.md §7).
+- [x] Text nodes render Markdown content (reuse existing Markdown renderer) (2026-12-24): rendered server-side by `VaultHtmlRenderer` with app links, then `enhance()`.
+- [x] File nodes show a preview of the referenced note (title + excerpt) with a clickable link (2026-12-24): the `preview` excerpt, of the `subpath` heading when there is one; images show in place, other files and canvases link; a missing or unreadable file reads alike as "Not available" (absence, as everywhere in the API).
+- [x] Link nodes show URL with favicon and a clickable external link (2026-12-24): the app's CSP loads no image from another origin, so the host's initial stands in for the favicon; only `http`, `https` and `mailto` are linked, in a new tab.
+- [x] Group nodes render as labeled containers with their children inside (2026-12-24): drawn beneath every other node, labelled above their top edge, with the background image when readable.
+- [x] Edges render as SVG lines/arrows between node connection points, with labels (2026-12-24): cubic curves between side midpoints (the facing sides when unnamed), arrowheads as polygons, labels as HTML at the curve's midpoint.
+- [x] Color presets mapped to the application's theme palette (2026-12-24): `--canvas-color-1`…`6` in light and dark in `app.css`; hex colours as written.
+- [x] API endpoint: `GET /{id}/canvas/{path}` returns parsed canvas data as JSON (nodes + edges + resolved file references) (2026-12-24): `app/api/<vault>/canvas/<path>`, with `app/api/<vault>/canvas` listing; 404 outside the read paths, 422 `invalid_canvas` (docs/specs/web-app.md §8).
+- [x] Canvas list in the vault browser sidebar alongside notes (2026-12-24): `notes` returns the site's readable canvases, listed in the explorer among their folder's notes and marked "canvas".
 
 ### 18.6 WebUI canvas editor (interactive)
 

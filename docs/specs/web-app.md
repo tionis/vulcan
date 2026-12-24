@@ -221,6 +221,22 @@ screen.
   active page on wide screens; on phones it fills the screen with operator chips and no preview.
   `/app/<vault>/search?q=` is the linkable results page; hybrid search where configured.
 - **Graph:** the global graph, filterable, clicking through to notes.
+- **Canvas** (`/app/<vault>/c/<path>`, roadmap 18.5): a JSON Canvas drawn read-only in the
+  `canvas` frame (the explorer, no width limit). Nodes sit at their positions on a surface
+  fitted to the canvas once (reloads after live changes keep the reader's view); dragging pans
+  (from 4 px of movement, so clicks on links still follow them), Ctrl or Cmd with the wheel (a
+  pinch) zooms about the pointer, the wheel alone pans except over a card whose content
+  scrolls, and with the surface focused the arrow keys pan, `+` and `-` zoom and `0` fits;
+  buttons zoom and fit too. Groups lie beneath, labelled above their top edge, with their
+  background image when readable; edges are SVG cubic curves between side midpoints (the
+  facing sides when the canvas names none) with arrowheads and HTML labels; the other nodes are
+  drawn over them in the file's order. Text nodes show the server's rendered Markdown with
+  `enhance()`; file nodes a note's title (and heading) linking to it over the start of it, an
+  image, a link to another file or canvas, or "Not available"; link nodes the host with its
+  initial in place of a favicon (the CSP loads no image from elsewhere), linked in a new tab
+  only for `http`, `https` and `mailto`. Presets `1` to `6` are the theme's
+  `--canvas-color-N` tokens in light and dark; hex colours are used as written. Canvases are
+  rows of the explorer among their folder's notes, marked "canvas".
 - **Tags and properties:** browse by tag and by property value.
 - **Hub:** everything today's page does (inbox, open questions, threads with reply and resolve,
   compose, scheduled posts with send-after and cancel, subscriptions), rebuilt in the shell and

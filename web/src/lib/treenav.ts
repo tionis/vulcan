@@ -10,6 +10,8 @@ export interface TreeRow {
   path: string;
   label: string;
   folder: boolean;
+  /** Set on a canvas's row. */
+  canvas?: true;
   /** Whether a folder row is open; `false` for notes. */
   expanded: boolean;
   /** 1 for the top level. */
@@ -80,6 +82,7 @@ export function visibleRows(
           path: note.path,
           label: note.name,
           folder: false,
+          ...(note.canvas ? { canvas: true as const } : {}),
           expanded: false,
           level,
           parent,

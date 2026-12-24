@@ -99,6 +99,76 @@ export interface NoteView {
   info: NoteInfo;
 }
 
+/** A JSON Canvas file the reader may read (roadmap 18.5). */
+export interface CanvasEntry {
+  path: string;
+  /** Its file name without `.canvas`. */
+  title: string;
+}
+
+interface CanvasNodeBase {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  /** A preset `1`–`6` or a hex colour. */
+  color?: string;
+}
+
+/** What a file node refers to, as this reader may see it. */
+export type CanvasFileRef =
+  | {
+      status: "note";
+      path: string;
+      title: string;
+      heading: string | null;
+      href: string;
+      /** The start of the note, or of `heading`'s section, rendered. */
+      html: string;
+      truncated: boolean;
+      outside?: boolean | null;
+    }
+  | { status: "file" | "canvas"; path: string; title: string; href: string; media_type: string; image: boolean }
+  /** Missing or not readable, alike. */
+  | { status: "unavailable" };
+
+export type CanvasNode =
+  | (CanvasNodeBase & { type: "text"; text: string; html: string })
+  | (CanvasNodeBase & { type: "file"; file: string; subpath?: string; ref: CanvasFileRef })
+  | (CanvasNodeBase & { type: "link"; url: string })
+  | (CanvasNodeBase & {
+      type: "group";
+      label?: string;
+      background?: string;
+      background_style?: "cover" | "ratio" | "repeat";
+      /** The background image's address, when the reader may read it. */
+      background_href?: string;
+    });
+
+export type CanvasSide = "top" | "right" | "bottom" | "left";
+
+export interface CanvasEdge {
+  id: string;
+  from_node: string;
+  from_side?: CanvasSide;
+  from_end: "none" | "arrow";
+  to_node: string;
+  to_side?: CanvasSide;
+  to_end: "none" | "arrow";
+  color?: string;
+  label?: string;
+}
+
+export interface CanvasData {
+  path: string;
+  title: string;
+  site: string;
+  /** In z-order: the first is drawn at the bottom. */
+  nodes: CanvasNode[];
+  edges: CanvasEdge[];
+}
+
 export interface FolderChild {
   path: string;
   title: string;
@@ -323,7 +393,12 @@ const scoped = (site: string, params: Record<string, string> = {}): Record<strin
 export const api = {
   me: () => get<Me>("me"),
   notes: (vault: string, site: string) =>
-    get<{ notes: NoteIdentity[]; site: SiteInfo }>(`${segment(vault)}/notes`, scoped(site)),
+    get<{ notes: NoteIdentity[]; site: SiteInfo; canvases?: CanvasEntry[] }>(
+      `${segment(vault)}/notes`,
+      scoped(site),
+    ),
+  canvas: (vault: string, site: string, path: string) =>
+    get<CanvasData>(`${segment(vault)}/canvas/${path.split("/").map(segment).join("/")}`, scoped(site)),
   note: (vault: string, site: string, path: string) =>
     get<NoteView>(`${segment(vault)}/note`, scoped(site, { path })),
   folder: (vault: string, site: string, path: string) =>

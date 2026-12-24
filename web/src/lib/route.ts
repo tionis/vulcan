@@ -5,6 +5,8 @@
 export type Route =
   | { view: "home"; vault: string | null }
   | { view: "note"; vault: string; path: string }
+  /** A JSON Canvas file, drawn (roadmap 18.5). */
+  | { view: "canvas"; vault: string; path: string }
   /** A folder page; `""` is the site's root. */
   | { view: "folder"; vault: string; path: string }
   | { view: "search"; vault: string; query: string }
@@ -32,6 +34,10 @@ export function parseRoute(path: string, search = ""): Route {
     case "n":
       return rest.length > 0
         ? { view: "note", vault, path: decode(rest) }
+        : { view: "home", vault };
+    case "c":
+      return rest.length > 0
+        ? { view: "canvas", vault, path: decode(rest) }
         : { view: "home", vault };
     case "f":
       return { view: "folder", vault, path: decode(rest) };
@@ -98,6 +104,8 @@ function basePath(route: Route): string {
       return route.vault === null ? "" : `${encodeURIComponent(route.vault)}/`;
     case "note":
       return `${encodeURIComponent(route.vault)}/n/${encode(route.path)}`;
+    case "canvas":
+      return `${encodeURIComponent(route.vault)}/c/${encode(route.path)}`;
     case "folder":
       return `${encodeURIComponent(route.vault)}/f/${encode(route.path)}`;
     case "search":

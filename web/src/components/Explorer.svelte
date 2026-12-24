@@ -164,9 +164,8 @@
   }
 
   function rowHref(row: TreeRow): string {
-    return row.folder
-      ? href({ view: "folder", vault, path: row.path })
-      : href({ view: "note", vault, path: row.path });
+    if (row.folder) return href({ view: "folder", vault, path: row.path });
+    return href({ view: row.canvas ? "canvas" : "note", vault, path: row.path });
   }
 
   function clicked(row: TreeRow): void {
@@ -241,6 +240,9 @@
               <span class="chevron spacer" aria-hidden="true"></span>
             {/if}
             <span class="label">{row.label}</span>
+            {#if row.canvas}
+              <span class="kind">{t("explorer.canvas")}</span>
+            {/if}
           </a>
         {/if}
       </li>
@@ -291,6 +293,13 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     min-width: 0;
+  }
+  .kind {
+    flex: none;
+    margin-inline-start: auto;
+    padding-inline-start: 6px;
+    color: var(--muted);
+    font-size: 0.75rem;
   }
   .chevron {
     flex: none;

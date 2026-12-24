@@ -1,7 +1,7 @@
 // What the app holds: who is signed in, and the open vault's notes, kept
 // current by its live stream.
 
-import { api, appBase, type Me, type NoteIdentity } from "./api";
+import { api, appBase, type CanvasEntry, type Me, type NoteIdentity } from "./api";
 import { allSite, type SiteInfo } from "./sites";
 import {
   changeEffect,
@@ -39,6 +39,8 @@ export const vault = $state<{
   site: SiteInfo;
   /** The site's pages the reader may read. */
   notes: NoteIdentity[] | null;
+  /** The site's canvases the reader may read. */
+  canvases: CanvasEntry[];
   error: string | null;
   unread: number | null;
   /** The hub's latest feed events, newest last. */
@@ -54,6 +56,7 @@ export const vault = $state<{
   id: null,
   site: allSite,
   notes: null,
+  canvases: [],
   error: null,
   unread: null,
   hubEvents: [],
@@ -94,6 +97,7 @@ export function openVault(id: string, site: SiteInfo): void {
     id,
     site,
     notes: null,
+    canvases: [],
     error: null,
     unread: null,
     hubEvents: [],
@@ -114,6 +118,7 @@ async function loadNotes(id: string, site: string): Promise<void> {
     const loaded = await api.notes(id, site);
     if (showing(id, site)) {
       vault.notes = loaded.notes;
+      vault.canvases = loaded.canvases ?? [];
       // The server's home is computed over the pages themselves.
       refreshSite(loaded.site);
       vault.error = null;

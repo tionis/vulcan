@@ -26,6 +26,14 @@ describe("visible rows", () => {
     expect(rows[0]).toMatchObject({ folder: true, expanded: true, position: 1, siblings: 3 });
     expect(rows[5]).toMatchObject({ folder: false, position: 3, siblings: 3 });
   });
+
+  it("marks a canvas's row", () => {
+    const rows = visibleRows(buildTree([note("c.md")], "", [{ path: "M.canvas", title: "M" }]), new Set());
+    expect(rows.map((row) => [row.id, row.canvas ?? false])).toEqual([
+      ["c.md", false],
+      ["M.canvas", true],
+    ]);
+  });
 });
 
 describe("paged rows", () => {

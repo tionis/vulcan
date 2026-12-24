@@ -1,6 +1,6 @@
 // The folder tree, built in the browser from the site's note list.
 
-import type { NoteIdentity } from "./api";
+import type { CanvasEntry, NoteIdentity } from "./api";
 import { naturalCompare } from "./natural";
 
 export interface TreeFolder {
@@ -18,6 +18,8 @@ export interface TreeNote {
   /** The name shown: the note's title. */
   name: string;
   path: string;
+  /** Set on a canvas, which opens in the canvas view. */
+  canvas?: true;
 }
 
 const byName = <T extends { name: string }>(left: T, right: T): number =>
@@ -28,9 +30,13 @@ const byName = <T extends { name: string }>(left: T, right: T): number =>
  * folders first. A folder note (`folder_note`) names its folder and is not
  * listed inside it. With a site `root`, the tree starts there: notes under
  * it are shown without it (paths stay vault paths), anything else from the
- * vault's top.
+ * vault's top. Canvases are listed among the notes of their folders.
  */
-export function buildTree(notes: readonly NoteIdentity[], siteRoot = ""): TreeFolder {
+export function buildTree(
+  notes: readonly NoteIdentity[],
+  siteRoot = "",
+  canvases: readonly CanvasEntry[] = [],
+): TreeFolder {
   const root: TreeFolder = { name: "", path: siteRoot, note: null, folders: [], notes: [] };
   const folders = new Map<string, TreeFolder>([[siteRoot, root]]);
   const folder = (path: string): TreeFolder => {
@@ -67,6 +73,9 @@ export function buildTree(notes: readonly NoteIdentity[], siteRoot = ""): TreeFo
       continue;
     }
     folder(parentOf(note.path)).notes.push({ name: note.title ?? noteTitle(note.path), path: note.path });
+  }
+  for (const canvas of canvases) {
+    folder(parentOf(canvas.path)).notes.push({ name: canvas.title, path: canvas.path, canvas: true });
   }
   for (const each of folders.values()) {
     each.folders.sort(byName);
