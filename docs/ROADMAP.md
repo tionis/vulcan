@@ -9277,6 +9277,7 @@ From the December agent feedback (Grimoire *Vulcan Feedback 2026-12* §2 E and F
 From Grimoire's *Vulcan Feedback 2026-12* (§5 items 7 and 9, §C): an agent that posts must know how it is woken when someone answers, also on a client that cannot be pushed to.
 
 - [x] MCP `wait` (2026-12-24): a bounded long poll over the caller's feed (the doorbell and channel wake rules), listed with hub read access; `timeout` cut to `[hub.limits] wait_seconds` (default 60, 1–300), `after` to move past what arrived, marks nothing read, follows `session`, polls a `[hub.remote]` hub over its API; in the daemon it is vault-free (no vault read barrier, scheduler lane or job ledger entry) and ends early on cancellation (agent-hub skill v28)
+- [x] One wake-up recipe (2026-12-24): "Getting woken when someone answers" in `docs/guide/agent-hub.md` says which address wakes the sender and how per client kind (Claude Code channel, doorbell, no-push MCP client with `wait`, timers); the `post` description, the hub's server instructions and the agent-hub skill point to it with one example; `an_answer_to_an_expects_reply_post_wakes_its_sender` walks it over `wait`, the channel/event-stream feed, the doorbell feed and the inbox
 
 ## Capability tracks and connector appendices
 

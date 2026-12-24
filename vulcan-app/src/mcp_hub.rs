@@ -79,7 +79,7 @@ const HUB_TOOLS: &[HubTool] = &[
     HubTool {
         name: "post",
         title: "Post to Hub",
-        description: "Post a hub message: start a thread in a topic (`topic:<name>`), message a role (`@owner`), human, grant or session, or reply in a thread. When starting a thread, give its `project` and `thread_type`; change them later with `thread_set`. To get something answered, use `ask` instead; a reply in a thread with a question addressed to you answers it.",
+        description: "Post a hub message: start a thread in a topic (`topic:<name>`), message a role (`@owner`), human, grant or session, or reply in a thread. When starting a thread, give its `project` and `thread_type`; change them later with `thread_set`. To get something answered, use `ask` instead; a reply in a thread with a question addressed to you answers it. Replies in threads you start wake you as the grant and `session` you post with (a channel or doorbell pushes them; without one, call `wait`): post `{to: \"@owner\", expects_reply: true, session: \"me\"}`, then `wait {session: \"me\"}`.",
         access: HubAccess::Post,
         annotations: McpToolAnnotations {
             read_only_hint: false,
@@ -849,7 +849,7 @@ pub fn hub_instructions(paths: &VaultPaths, profile: &PermissionProfile, budget:
     }
     let config = vulcan_core::load_vault_config(paths).config.hub;
     let mut text = String::from(
-        " This server is also a message hub: inbox shows messages for you, post starts threads in topics or messages roles such as @owner, thread reads them; posts to people are rate limited. subscribe brings topics, threads, senders or changes to vault paths into your inbox.",
+        " This server is also a message hub: inbox shows messages for you, post starts threads in topics or messages roles such as @owner, thread reads them; posts to people are rate limited. subscribe brings topics, threads, senders or changes to vault paths into your inbox. Replies in threads you start wake you as the grant and session you post with; without a channel or doorbell, call wait (post {to: \"@owner\", session: \"me\"}, then wait {session: \"me\"}).",
     );
     if access.access == HubAccess::Post {
         text.push_str(" upload stores a file to attach to a post.");
@@ -1704,3 +1704,5 @@ fn thread_output_schema() -> Value {
 #[cfg(test)]
 mod tests;
 mod wait;
+#[cfg(test)]
+mod wake_tests;
