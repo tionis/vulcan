@@ -278,7 +278,28 @@ a policy hook), else computed per request.
   and `h1_is_title` (as for `note`) and `folder_note` (the folder the note is the folder note of
   by the vault's `folder_notes` convention, else `null`), with
   `site: {name, title, root, home, properties}`; the folder tree (starting at the site's root,
-  labels without it) and link completion are built from it in the browser.
+  labels without it) and link completion are built from it in the browser. `canvases` lists the
+  site's canvases as `canvas` does, for the explorer.
+- `GET app/api/<vault>/canvas`: `{canvases: [{path, title}]}`, the indexed JSON Canvas files
+  under the site's root the profile may read (`title` is the file name without `.canvas`).
+- `GET app/api/<vault>/canvas/<path>` (the path percent-encoded as for `files`): one canvas
+  parsed by `vulcan_core::canvas::parse_canvas` (roadmap 18.1): `{path, title, site, nodes,
+  edges}`. `nodes` keep the file's order (its z-order), each with `type`, `id`, `x`, `y`,
+  `width`, `height`, `color` (a preset `"1"` to `"6"` or hex) and its type's fields: a text
+  node's `text` and `html` (rendered as notes are, with app links); a file node's `file`,
+  `subpath` and `ref`; a link node's `url`; a group's `label`, `background`,
+  `background_style` and `background_href` (when the reader may read the image). `ref` is
+  `{status: "note", path, title, heading, href, html, truncated, outside}` for a note of the
+  reader's universe (`html` the `preview` of it, or of the heading `subpath` names),
+  `{status: "file" | "canvas", path, title, href, media_type, image}` for another readable
+  file (a canvas's `href` is its canvas route), and `{status: "unavailable"}` for a file that is
+  missing or the reader may not read, alike, so a canvas does not reveal which hidden notes
+  exist (roadmap 18.7 asks for `[restricted]`; absence is the API's rule everywhere else).
+  `edges` are `{id, from_node, from_side, from_end, to_node, to_side, to_end, color, label}`,
+  ends defaulting as the spec says (`none` at `from`, `arrow` at `to`). A canvas outside the
+  read paths, missing, or not a `.canvas` path is 404; one that does not parse is 422
+  `invalid_canvas` with the first problem and where it is. Links to canvases in rendered notes
+  point at the canvas route.
 - `GET app/api/<vault>/note?path=`: rendered HTML, `title` (the `title` property when the
   index types it as text, a link or a date, else the first level-one heading, else the file
   name, read from the index as `notes` reads it), `h1_is_title` (whether the first H1 says the

@@ -251,11 +251,11 @@ pub use git::{
     GitError, GitLineChange, GitLogEntry, GitRepositoryLayout, GitStatusReport,
 };
 pub use graph::{
-    export_graph, export_graph_with_filter, list_note_identities, list_note_identities_with_filter,
-    list_tagged_note_identities, list_tagged_note_identities_with_filter, list_tags,
-    list_tags_with_filter, query_backlinks, query_backlinks_with_filter, query_graph_analytics,
-    query_graph_analytics_with_filter, query_graph_communities,
-    query_graph_communities_with_filter, query_graph_components,
+    export_graph, export_graph_with_filter, list_canvas_paths, list_note_identities,
+    list_note_identities_with_filter, list_tagged_note_identities,
+    list_tagged_note_identities_with_filter, list_tags, list_tags_with_filter, query_backlinks,
+    query_backlinks_with_filter, query_graph_analytics, query_graph_analytics_with_filter,
+    query_graph_communities, query_graph_communities_with_filter, query_graph_components,
     query_graph_components_with_filter, query_graph_confidence, query_graph_dead_ends,
     query_graph_dead_ends_with_filter, query_graph_hubs, query_graph_hubs_with_filter,
     query_graph_moc_candidates, query_graph_moc_candidates_with_filter, query_graph_path,

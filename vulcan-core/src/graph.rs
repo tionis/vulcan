@@ -871,6 +871,19 @@ pub fn list_note_identities_with_filter(
         .collect())
 }
 
+/// The indexed JSON Canvas files (`.canvas`), by path.
+///
+/// # Errors
+///
+/// When the index is missing or cannot be read.
+pub fn list_canvas_paths(paths: &VaultPaths) -> Result<Vec<String>, GraphQueryError> {
+    let connection = open_existing_cache(paths)?;
+    let mut statement = connection
+        .prepare("SELECT path FROM documents WHERE lower(extension) = 'canvas' ORDER BY path")?;
+    let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 pub fn list_tags(paths: &VaultPaths) -> Result<Vec<NamedCount>, GraphQueryError> {
     list_tags_with_filter(paths, None)
 }

@@ -198,6 +198,8 @@ impl Reader<'_> {
         let failed = |error: vulcan_core::GraphQueryError| McpMethodError::tool(error.to_string());
         Ok(match route {
             "notes" => notes(self)?,
+            "canvas" => json!({ "canvases": canvas::readable_canvases(self)? }),
+            item if item.starts_with("canvas/") => canvas::canvas(self, &item["canvas/".len()..])?,
             "note" => note(self, required("path")?)?,
             "folder" => folder(self, query.get("path").unwrap_or_default())?,
             "preview" => preview(self, required("path")?, query.get("heading"))?,
@@ -289,7 +291,8 @@ fn notes(reader: &Reader<'_>) -> Result<Value, Refusal> {
             })
         })
         .collect::<Vec<_>>();
-    Ok(json!({ "notes": notes, "site": site }))
+    let canvases = canvas::readable_canvases(reader)?;
+    Ok(json!({ "notes": notes, "site": site, "canvases": canvases }))
 }
 
 /// A note as the app shows it: rendered HTML with app links, properties,
@@ -691,15 +694,18 @@ fn link_targets(
         .filter_map(|link| link.resolved_target_path.as_ref())
         .filter(|target| !note_hrefs.contains_key(*target) && guard.check_read_path(target).is_ok())
         .map(|target| {
-            (
-                target.clone(),
+            // A canvas opens in the canvas view, any other file as itself.
+            let href = if canvas::is_canvas_path(target) {
+                format!("{vault}/c/{}", encode_path(target))
+            } else {
                 format!(
                     "{}api/{}/files/{}",
                     address.base,
                     encode_segment(address.vault),
                     encode_path(target)
-                ),
-            )
+                )
+            };
+            (target.clone(), href)
         })
         .collect();
     Ok(HtmlLinkTargets {
@@ -904,15 +910,18 @@ fn attachment(paths: &VaultPaths, guard: &ProfilePermissionGuard, path: &str) ->
 
 /// A vault-relative path with no parent, root or empty segments.
 fn decode_path(encoded: &str) -> Option<String> {
-    let decoded = percent_decode(encoded)?;
-    let valid = !decoded.is_empty()
-        && !decoded.starts_with('/')
-        && !decoded.contains('\\')
-        && !decoded.contains('\0')
-        && decoded
+    percent_decode(encoded).filter(|decoded| is_vault_path(decoded))
+}
+
+/// Whether `path` is vault-relative with no parent, root or empty segments.
+fn is_vault_path(path: &str) -> bool {
+    !path.is_empty()
+        && !path.starts_with('/')
+        && !path.contains('\\')
+        && !path.contains('\0')
+        && path
             .split('/')
-            .all(|segment| !segment.is_empty() && segment != "." && segment != "..");
-    valid.then_some(decoded)
+            .all(|segment| !segment.is_empty() && segment != "." && segment != "..")
 }
 
 /// Percent-decodes one address component (`+` stays `+`); `None` when it
@@ -1033,12 +1042,15 @@ impl Query {
     }
 }
 
+mod canvas;
 pub mod live;
 mod search;
 pub mod sites;
 pub mod universe;
 pub mod work;
 
+#[cfg(test)]
+mod canvas_tests;
 #[cfg(test)]
 mod search_tests;
 #[cfg(test)]
