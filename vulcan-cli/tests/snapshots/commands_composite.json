@@ -22300,7 +22300,7 @@
       },
       {
         "about": "Inspect the vault for broken or suspicious state",
-        "after_help": "Checks performed:\n  - Broken wikilinks and unresolved note references\n  - Dangling block references and heading links\n  - Notes missing from the cache that exist on disk\n  - Cache entries for notes no longer on disk\n  - Frontmatter parse errors and malformed YAML\n\nNotes:\n  `--fix` applies only deterministic repairs (cache pruning, rescan of missing notes).\n  Ambiguous issues such as broken links are reported but never auto-repaired.\n  Use `--fail-on-issues` in CI pipelines to gate on vault health.\n\nExamples:\n  vulcan doctor\n  vulcan doctor --fix\n  vulcan doctor --dry-run --fix\n  vulcan doctor --fail-on-issues\n  vulcan --output json doctor",
+        "after_help": "Checks performed:\n  - Unresolved, ambiguous, and vault-escaping links (wikilinks, Markdown links, embeds)\n  - Links to missing headings or block ids, and malformed subpaths\n  - Notes missing from the cache that exist on disk\n  - Cache entries for notes no longer on disk\n  - Frontmatter parse errors and malformed YAML\n\nNotes:\n  `--fix` applies only deterministic repairs (cache pruning, rescan of missing notes).\n  Ambiguous issues such as broken links are reported but never auto-repaired;\n  link issues list suggested repairs to apply with `note patch` or `refactor`.\n  Use `--fail-on-issues` in CI pipelines to gate on vault health.\n\nExamples:\n  vulcan doctor\n  vulcan doctor --fix\n  vulcan doctor --dry-run --fix\n  vulcan doctor --fail-on-issues\n  vulcan --output json doctor",
         "name": "doctor",
         "options": [
           {

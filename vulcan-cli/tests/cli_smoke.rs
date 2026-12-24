@@ -22397,6 +22397,57 @@ fn doctor_json_output_reports_broken_frontmatter_vault() {
 }
 
 #[test]
+fn doctor_reports_broken_heading_links_with_codes_and_suggestions() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path().join("vault");
+    fs::create_dir_all(vault_root.join(".vulcan")).expect("vault should be created");
+    fs::write(vault_root.join("Target.md"), "# Status: open\n").expect("target");
+    fs::write(vault_root.join("Home.md"), "[[Target#Statos open]]\n").expect("source");
+    run_scan(&vault_root);
+    let root = vault_root
+        .to_str()
+        .expect("vault path should be valid utf-8");
+
+    let assert = Command::cargo_bin("vulcan")
+        .expect("binary should build")
+        .args(["--root", root, "--output", "json", "doctor"])
+        .assert()
+        .success();
+    let json = parse_stdout_json(&assert);
+    assert_eq!(json["summary"]["broken_subpaths"], 1);
+    let issue = &json["broken_subpaths"][0];
+    assert_eq!(issue["code"], "missing-heading");
+    assert_eq!(issue["document_path"], "Home.md");
+    assert_eq!(issue["resolved_path"], "Target.md");
+    assert_eq!(issue["subpath"], "Statos open");
+    assert_eq!(
+        issue["byte_range"],
+        serde_json::json!({"start": 0, "end": 22})
+    );
+    assert_eq!(issue["suggestions"][0]["kind"], "rewrite-subpath");
+    assert_eq!(
+        issue["suggestions"][0]["replacement"],
+        "[[Target#Status: open]]"
+    );
+    assert_eq!(issue["suggestions"][1]["kind"], "remove-subpath");
+
+    Command::cargo_bin("vulcan")
+        .expect("binary should build")
+        .args(["--root", root, "doctor", "--fail-on-issues"])
+        .assert()
+        .code(2)
+        .stdout(predicate::str::contains(
+            "broken heading and block links: 1",
+        ))
+        .stdout(predicate::str::contains("→ [[Target#Status: open]]"));
+    // Doctor reports repairs; it does not apply them.
+    assert_eq!(
+        fs::read_to_string(vault_root.join("Home.md")).expect("source"),
+        "[[Target#Statos open]]\n"
+    );
+}
+
+#[test]
 fn doctor_json_output_reports_dataview_specific_issues() {
     let temp_dir = TempDir::new().expect("temp dir should be created");
     let vault_root = temp_dir.path().join("vault");

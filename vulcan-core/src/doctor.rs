@@ -1,7 +1,11 @@
 use crate::dql::parse_dql_with_diagnostics;
-use crate::link_diagnostics::LinkRepairSuggestion;
+use crate::link_diagnostics::{
+    diagnose_link, LinkDiagnosticCode, LinkOutcome, LinkRepairSuggestion, TargetAnchors,
+};
 use crate::maintenance::{repair_fts, RepairFtsQuery};
+use crate::parser::{OriginContext, RawLink};
 use crate::scan::discover_relative_paths;
+use crate::scan::parse_link_kind;
 use crate::{initialize_vault, VaultPaths};
 use rusqlite::Connection;
 use serde::Serialize;
@@ -69,6 +73,13 @@ pub struct DoctorReport {
     pub summary: DoctorSummary,
     pub unresolved_links: Vec<DoctorLinkIssue>,
     pub ambiguous_links: Vec<DoctorLinkIssue>,
+    /// Links that reach their note but not the heading or block they name,
+    /// or whose subpath is malformed (codes `missing-heading`,
+    /// `missing-block`, `malformed-subpath`). Checked against the index when
+    /// doctor runs, so a renamed heading shows without rescanning the notes
+    /// that link to it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub broken_subpaths: Vec<DoctorLinkIssue>,
     pub broken_embeds: Vec<DoctorLinkIssue>,
     pub parse_failures: Vec<DoctorDiagnosticIssue>,
     pub type_mismatches: Vec<DoctorDiagnosticIssue>,
@@ -159,6 +170,8 @@ pub struct DoctorAudienceIssue {
 pub struct DoctorSummary {
     pub unresolved_links: usize,
     pub ambiguous_links: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub broken_subpaths: usize,
     pub broken_embeds: usize,
     pub parse_failures: usize,
     pub type_mismatches: usize,
@@ -200,7 +213,7 @@ pub struct DoctorFixAction {
     pub description: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct DoctorLinkIssue {
     pub document_path: Option<String>,
     pub message: String,
@@ -212,6 +225,26 @@ pub struct DoctorLinkIssue {
     /// The 1-based line of `byte_offset`, when known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line: Option<usize>,
+    /// The stable code of the problem (`unresolved-link`, `ambiguous-link`,
+    /// `outside-vault-link`, `missing-heading`, `missing-block`,
+    /// `malformed-subpath`), when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// The link's bytes in its note, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub byte_range: Option<DoctorByteRange>,
+    /// The link as written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_text: Option<String>,
+    /// The note a link with a broken subpath resolved to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolved_path: Option<String>,
+    /// The subpath as written: `Heading`, `Parent#Child`, or `^block`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subpath: Option<String>,
+    /// Repairs Vulcan proposes but never applies.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub suggestions: Vec<LinkRepairSuggestion>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -302,7 +335,8 @@ pub fn doctor_vault(paths: &VaultPaths) -> Result<DoctorReport, DoctorError> {
     .with_plugin_settings(paths)
     .with_config_diagnostics(paths)
     .with_site_diagnostics(paths)
-    .with_task_identity(paths, &connection)?;
+    .with_task_identity(paths, &connection)?
+    .with_link_checks(&connection)?;
     fill_issue_lines(paths, &mut report);
     Ok(report)
 }
@@ -440,6 +474,12 @@ fn fix_suggestions(summary: &DoctorSummary) -> Vec<String> {
         suggestions
             .push("Disambiguate ambiguous links by using longer or explicit targets.".to_string());
     }
+    if summary.broken_subpaths > 0 {
+        suggestions.push(
+            "Point broken heading and block links at an existing heading or block, or drop the subpath; each issue lists suggested replacements."
+                .to_string(),
+        );
+    }
     if summary.parse_failures > 0 {
         suggestions.push(
             "Fix malformed frontmatter before expecting property queries to be correct."
@@ -519,6 +559,90 @@ impl DoctorReport {
         self.summary.audience = issues.len();
         self.audience = issues;
         self
+    }
+
+    /// Codes, byte ranges, and repair suggestions for the stored unresolved
+    /// and ambiguous links, and the subpath problems of resolved links,
+    /// checked against the indexed headings and block ids of their targets.
+    fn with_link_checks(mut self, connection: &Connection) -> Result<Self, DoctorError> {
+        let links = load_checked_links(connection)?;
+        let anchors = load_target_anchors(
+            connection,
+            links
+                .iter()
+                .filter(|link| link.target_is_note)
+                .filter_map(|link| link.resolved_id.as_deref()),
+        )?;
+        let by_site = links
+            .iter()
+            .map(|link| ((link.source_path.as_str(), link.link.byte_offset), link))
+            .collect::<HashMap<_, _>>();
+        for issue in self
+            .unresolved_links
+            .iter_mut()
+            .chain(self.ambiguous_links.iter_mut())
+        {
+            let (Some(path), Some(offset)) = (issue.document_path.as_deref(), issue.byte_offset)
+            else {
+                continue;
+            };
+            let Some(checked) = by_site.get(&(path, offset)) else {
+                continue;
+            };
+            let outcome = match issue.code.as_deref() {
+                Some("ambiguous-link") => LinkOutcome::Ambiguous(issue.matches.clone()),
+                Some("outside-vault-link") => LinkOutcome::OutsideVault,
+                _ => LinkOutcome::Unresolved,
+            };
+            if let Some(diagnostic) = diagnose_link(path, &checked.link, &outcome) {
+                issue.byte_range = Some(DoctorByteRange {
+                    start: diagnostic.byte_range.start,
+                    end: diagnostic.byte_range.end,
+                });
+                issue.raw_text = Some(diagnostic.raw_text);
+                issue.subpath = diagnostic.subpath;
+                issue.suggestions = diagnostic.suggestions;
+            }
+        }
+        for checked in &links {
+            let (Some(resolved_path), true) = (
+                checked.resolved_path.as_deref(),
+                checked.link.target_heading.is_some() || checked.link.target_block.is_some(),
+            ) else {
+                continue;
+            };
+            let outcome = LinkOutcome::Resolved {
+                path: resolved_path,
+                anchors: checked
+                    .resolved_id
+                    .as_deref()
+                    .filter(|_| checked.target_is_note)
+                    .map(|id| anchors.get(id).unwrap_or(&EMPTY_ANCHORS)),
+            };
+            let Some(diagnostic) = diagnose_link(&checked.source_path, &checked.link, &outcome)
+            else {
+                continue;
+            };
+            self.broken_subpaths.push(DoctorLinkIssue {
+                document_path: Some(checked.source_path.clone()),
+                message: diagnostic.message,
+                target: diagnostic.target,
+                matches: Vec::new(),
+                byte_offset: Some(diagnostic.byte_range.start),
+                line: None,
+                code: Some(diagnostic.code.as_str().to_string()),
+                byte_range: Some(DoctorByteRange {
+                    start: diagnostic.byte_range.start,
+                    end: diagnostic.byte_range.end,
+                }),
+                raw_text: Some(diagnostic.raw_text),
+                resolved_path: diagnostic.resolved_path,
+                subpath: diagnostic.subpath,
+                suggestions: diagnostic.suggestions,
+            });
+        }
+        self.summary.broken_subpaths = self.broken_subpaths.len();
+        Ok(self)
     }
 
     fn with_task_identity(
@@ -633,6 +757,7 @@ impl DoctorReport {
             summary: DoctorSummary {
                 unresolved_links: unresolved_links.len(),
                 ambiguous_links: ambiguous_links.len(),
+                broken_subpaths: 0,
                 broken_embeds: broken_embeds.len(),
                 parse_failures: parse_failures.len(),
                 type_mismatches: type_mismatches.len(),
@@ -651,6 +776,7 @@ impl DoctorReport {
             },
             unresolved_links,
             ambiguous_links,
+            broken_subpaths: Vec::new(),
             broken_embeds,
             parse_failures,
             type_mismatches,
@@ -824,6 +950,7 @@ fn load_broken_embeds(connection: &Connection) -> Result<Vec<DoctorLinkIssue>, D
                 .ok()
                 .and_then(|offset| usize::try_from(offset).ok()),
             line: None,
+            ..Default::default()
         })
     })?;
 
@@ -1008,23 +1135,31 @@ fn classify_link_issue(
 ) {
     let target = detail_target(detail);
 
-    if detail_reason(detail) == Some("ambiguous") {
+    let reason = detail_reason(detail);
+    if reason == Some("ambiguous") {
         sections.ambiguous_links.push(DoctorLinkIssue {
             document_path: diagnostic.document_path,
             message: diagnostic.message,
             target,
             matches: detail_matches(detail, path_by_id),
             byte_offset: detail_byte_offset(detail),
-            line: None,
+            code: Some(LinkDiagnosticCode::AmbiguousLink.as_str().to_string()),
+            ..Default::default()
         });
     } else {
+        let code = if reason == Some("outside_vault") {
+            LinkDiagnosticCode::OutsideVaultLink
+        } else {
+            LinkDiagnosticCode::UnresolvedLink
+        };
         sections.unresolved_links.push(DoctorLinkIssue {
             document_path: diagnostic.document_path,
             message: diagnostic.message,
             target,
             matches: Vec::new(),
             byte_offset: detail_byte_offset(detail),
-            line: None,
+            code: Some(code.as_str().to_string()),
+            ..Default::default()
         });
     }
 }
@@ -1059,6 +1194,7 @@ fn fill_issue_lines(paths: &VaultPaths, report: &mut DoctorReport) {
         .unresolved_links
         .iter_mut()
         .chain(report.ambiguous_links.iter_mut())
+        .chain(report.broken_subpaths.iter_mut())
         .chain(report.broken_embeds.iter_mut())
     {
         issue.line = line_of(issue.document_path.as_ref(), issue.byte_offset).or(issue.line);
@@ -1111,6 +1247,101 @@ fn detail_byte_range(detail: Option<&Value>) -> Option<DoctorByteRange> {
         start: usize::try_from(byte_range.get("start")?.as_u64()?).ok()?,
         end: usize::try_from(byte_range.get("end")?.as_u64()?).ok()?,
     })
+}
+
+static EMPTY_ANCHORS: TargetAnchors = TargetAnchors {
+    headings: Vec::new(),
+    blocks: Vec::new(),
+};
+
+/// A link doctor checks: unresolved, or resolved with a subpath.
+struct CheckedLink {
+    source_path: String,
+    link: RawLink,
+    resolved_id: Option<String>,
+    resolved_path: Option<String>,
+    target_is_note: bool,
+}
+
+fn load_checked_links(connection: &Connection) -> Result<Vec<CheckedLink>, DoctorError> {
+    let mut statement = connection.prepare(
+        "
+        SELECT source.path, links.raw_text, links.link_kind, links.display_text,
+            links.target_path_candidate, links.target_heading, links.target_block,
+            links.byte_offset, links.resolved_target_id, target.path, target.extension
+        FROM links
+        JOIN documents AS source ON source.id = links.source_document_id
+        LEFT JOIN documents AS target ON target.id = links.resolved_target_id
+        WHERE links.link_kind != 'external'
+          AND (links.resolved_target_id IS NULL
+               OR links.target_heading IS NOT NULL
+               OR links.target_block IS NOT NULL)
+        ORDER BY source.path, links.byte_offset
+        ",
+    )?;
+    let rows = statement.query_map([], |row| {
+        let link_kind = parse_link_kind(&row.get::<_, String>(2)?);
+        Ok(CheckedLink {
+            source_path: row.get(0)?,
+            link: RawLink {
+                raw_text: row.get(1)?,
+                link_kind,
+                display_text: row.get(3)?,
+                target_path_candidate: row.get(4)?,
+                target_heading: row.get(5)?,
+                target_block: row.get(6)?,
+                origin_context: OriginContext::Body,
+                byte_offset: usize::try_from(row.get::<_, i64>(7)?).unwrap_or_default(),
+                is_note_embed: false,
+            },
+            resolved_id: row.get(8)?,
+            resolved_path: row.get(9)?,
+            target_is_note: row.get::<_, Option<String>>(10)?.as_deref() == Some("md"),
+        })
+    })?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(DoctorError::from)
+}
+
+/// The indexed headings and block ids of the given documents.
+fn load_target_anchors<'a>(
+    connection: &Connection,
+    ids: impl Iterator<Item = &'a str>,
+) -> Result<HashMap<String, TargetAnchors>, DoctorError> {
+    let ids = ids.collect::<BTreeSet<_>>();
+    let mut anchors = HashMap::<String, TargetAnchors>::new();
+    if ids.is_empty() {
+        return Ok(anchors);
+    }
+    let id_list = serde_json::to_string(&ids).unwrap_or_default();
+    let mut headings = connection.prepare(
+        "SELECT document_id, level, text FROM headings
+         WHERE document_id IN (SELECT value FROM json_each(?1))
+         ORDER BY document_id, byte_offset",
+    )?;
+    let rows = headings.query_map([&id_list], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            u8::try_from(row.get::<_, i64>(1)?).unwrap_or(6),
+            row.get::<_, String>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (id, level, text) = row?;
+        anchors.entry(id).or_default().headings.push((level, text));
+    }
+    let mut blocks = connection.prepare(
+        "SELECT document_id, block_id_text FROM block_refs
+         WHERE document_id IN (SELECT value FROM json_each(?1))",
+    )?;
+    let rows = blocks.query_map([&id_list], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    for row in rows {
+        let (id, block) = row?;
+        anchors.entry(id).or_default().blocks.push(block);
+    }
+    Ok(anchors)
 }
 
 fn load_dataview_parse_failures(
@@ -1229,6 +1460,7 @@ mod tests {
             DoctorSummary {
                 unresolved_links: 0,
                 ambiguous_links: 0,
+                broken_subpaths: 0,
                 broken_embeds: 0,
                 parse_failures: 0,
                 type_mismatches: 0,
@@ -1264,6 +1496,7 @@ mod tests {
                 DoctorSummary {
                     unresolved_links: 0,
                     ambiguous_links: 0,
+                    broken_subpaths: 0,
                     broken_embeds: 0,
                     parse_failures: 0,
                     type_mismatches: 0,
@@ -1428,6 +1661,136 @@ mod tests {
         scan_vault(&missing_paths, ScanMode::Incremental).expect("scan should succeed");
         let missing_report = doctor_vault(&missing_paths).expect("doctor should succeed");
         assert_eq!(missing_report.unresolved_links[0].line, Some(4));
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn doctor_tells_link_and_subpath_problems_apart() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let root = temp_dir.path().join("vault");
+        fs::create_dir_all(root.join(".vulcan")).expect(".vulcan dir should be created");
+        fs::create_dir_all(root.join("private")).expect("private dir");
+        fs::write(root.join(".ignore"), "private/\n").expect("ignore file");
+        fs::write(root.join("private/Secret.md"), "# Hidden\n").expect("excluded note");
+        fs::write(
+            root.join("Target.md"),
+            "---\naliases: [Goal]\n---\n# Status: open\n\n## Notes\n\n# Notes\n\n# Ünïcode Überschrift\n\ntext ^anchor\n",
+        )
+        .expect("target");
+        let source = concat!(
+            "# Home\n",
+            "[[Target#Status open]] [[Target#Notes]] [[Goal#Notes]] [[#Home]]\n",
+            "[x](Target.md#Status%20open) [y](Target.md#%C3%BCn%C3%AFcode-%C3%BCberschrift)\n",
+            "![[Target#^anchor]] [[Target#ünïcode überschrift]]\n",
+            "[[Target#Statos open]] ![[Target#^gone]] [[#Nowhere]] [[Target#^bad id]]\n",
+            "[[Secret#Hidden]] [[Ghost]]\n",
+        );
+        fs::write(root.join("Home.md"), source).expect("source");
+        let paths = VaultPaths::new(&root);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+
+        let report = doctor_vault(&paths).expect("doctor should succeed");
+        let codes = report
+            .broken_subpaths
+            .iter()
+            .map(|issue| {
+                (
+                    issue.raw_text.as_deref().unwrap(),
+                    issue.code.as_deref().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            codes,
+            [
+                ("[[Target#Statos open]]", "missing-heading"),
+                ("![[Target#^gone]]", "missing-block"),
+                ("[[#Nowhere]]", "missing-heading"),
+                ("[[Target#^bad id]]", "malformed-subpath"),
+            ]
+        );
+        assert_eq!(report.summary.broken_subpaths, 4);
+        let renamed = &report.broken_subpaths[0];
+        assert_eq!(renamed.resolved_path.as_deref(), Some("Target.md"));
+        assert_eq!(renamed.subpath.as_deref(), Some("Statos open"));
+        assert_eq!(renamed.line, Some(5));
+        let start = source.find("[[Target#Statos").unwrap();
+        assert_eq!(
+            renamed.byte_range,
+            Some(DoctorByteRange {
+                start,
+                end: start + "[[Target#Statos open]]".len()
+            })
+        );
+        assert_eq!(
+            renamed.suggestions[0].replacement.as_deref(),
+            Some("[[Target#Status: open]]")
+        );
+        assert_eq!(
+            report.broken_subpaths[2].resolved_path.as_deref(),
+            Some("Home.md")
+        );
+
+        // An excluded note is missing, not a note without the heading.
+        let unresolved = report
+            .unresolved_links
+            .iter()
+            .map(|issue| {
+                (
+                    issue.raw_text.as_deref().unwrap_or_default(),
+                    issue.code.as_deref().unwrap_or_default(),
+                    issue.suggestions.first().and_then(|s| s.path.as_deref()),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            unresolved,
+            [
+                ("[[Ghost]]", "unresolved-link", Some("Ghost.md")),
+                ("[[Secret#Hidden]]", "unresolved-link", Some("Secret.md")),
+            ]
+        );
+        // Suggestions are reported, never applied.
+        assert_eq!(fs::read_to_string(root.join("Home.md")).unwrap(), source);
+
+        // Renaming a heading breaks links from notes that did not change,
+        // and restoring it heals them, after incremental scans.
+        fs::write(
+            root.join("Target.md"),
+            "---\naliases: [Goal]\n---\n# Status: opened\n\n## Notes\n\n# Notes\n\n# Ünïcode Überschrift\n\ntext ^renamed\n",
+        )
+        .expect("target");
+        scan_vault(&paths, ScanMode::Incremental).expect("scan should succeed");
+        let report = doctor_vault(&paths).expect("doctor should succeed");
+        let broken = report
+            .broken_subpaths
+            .iter()
+            .map(|issue| issue.raw_text.as_deref().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            broken,
+            [
+                "[[Target#Status open]]",
+                "[x](Target.md#Status%20open)",
+                "![[Target#^anchor]]",
+                "[[Target#Statos open]]",
+                "![[Target#^gone]]",
+                "[[#Nowhere]]",
+                "[[Target#^bad id]]",
+            ]
+        );
+        assert_eq!(
+            report.broken_subpaths[0].suggestions[0]
+                .replacement
+                .as_deref(),
+            Some("[[Target#Status: opened]]")
+        );
+        assert_eq!(
+            report.broken_subpaths[1].suggestions[0]
+                .replacement
+                .as_deref(),
+            Some("[x](Target.md#Status:%20opened)")
+        );
     }
 
     #[test]

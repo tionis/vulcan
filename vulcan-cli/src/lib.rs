@@ -4578,6 +4578,7 @@ fn run_saved_reports_batch(
 fn doctor_summary_has_issues(summary: &vulcan_core::DoctorSummary) -> bool {
     summary.unresolved_links > 0
         || summary.ambiguous_links > 0
+        || summary.broken_subpaths > 0
         || summary.broken_embeds > 0
         || summary.parse_failures > 0
         || summary.type_mismatches > 0
@@ -9067,6 +9068,12 @@ fn print_doctor_report(
                 "- ambiguous link targets: {}",
                 report.summary.ambiguous_links
             );
+            if report.summary.broken_subpaths > 0 {
+                println!(
+                    "- broken heading and block links: {}",
+                    report.summary.broken_subpaths
+                );
+            }
             println!("- broken embeds: {}", report.summary.broken_embeds);
             println!("- parse failures: {}", report.summary.parse_failures);
             println!("- type mismatches: {}", report.summary.type_mismatches);
@@ -9108,6 +9115,7 @@ fn print_doctor_report(
 
             print_link_section("Unresolved links", &report.unresolved_links);
             print_link_section("Ambiguous link targets", &report.ambiguous_links);
+            print_link_section("Broken heading and block links", &report.broken_subpaths);
             print_link_section("Broken embeds", &report.broken_embeds);
             print_diagnostic_section("Parse failures", &report.parse_failures);
             print_diagnostic_section("Type mismatches", &report.type_mismatches);
@@ -10780,6 +10788,14 @@ fn print_link_section(title: &str, issues: &[DoctorLinkIssue]) {
         } else {
             println!("- {path}: {} [{}]", issue.message, issue.matches.join(", "));
         }
+        for suggestion in &issue.suggestions {
+            match suggestion.replacement.as_deref() {
+                Some(replacement) => {
+                    println!("  suggestion: {} → {replacement}", suggestion.description);
+                }
+                None => println!("  suggestion: {}", suggestion.description),
+            }
+        }
     }
 }
 
@@ -11331,6 +11347,7 @@ fn zero_summary() -> vulcan_core::DoctorSummary {
     vulcan_core::DoctorSummary {
         unresolved_links: 0,
         ambiguous_links: 0,
+        broken_subpaths: 0,
         broken_embeds: 0,
         parse_failures: 0,
         type_mismatches: 0,

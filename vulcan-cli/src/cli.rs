@@ -1150,15 +1150,16 @@ Examples:
 
 const DOCTOR_COMMAND_AFTER_HELP: &str = "\
 Checks performed:
-  - Broken wikilinks and unresolved note references
-  - Dangling block references and heading links
+  - Unresolved, ambiguous, and vault-escaping links (wikilinks, Markdown links, embeds)
+  - Links to missing headings or block ids, and malformed subpaths
   - Notes missing from the cache that exist on disk
   - Cache entries for notes no longer on disk
   - Frontmatter parse errors and malformed YAML
 
 Notes:
   `--fix` applies only deterministic repairs (cache pruning, rescan of missing notes).
-  Ambiguous issues such as broken links are reported but never auto-repaired.
+  Ambiguous issues such as broken links are reported but never auto-repaired;
+  link issues list suggested repairs to apply with `note patch` or `refactor`.
   Use `--fail-on-issues` in CI pipelines to gate on vault health.
 
 Examples:

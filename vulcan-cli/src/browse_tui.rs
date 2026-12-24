@@ -3484,6 +3484,13 @@ fn doctor_issues_for_note(
     );
     issues.extend(
         report
+            .broken_subpaths
+            .iter()
+            .filter(|issue| issue.document_path.as_deref() == Some(note_path))
+            .map(|issue| doctor_link_issue_row("Broken subpath", issue)),
+    );
+    issues.extend(
+        report
             .broken_embeds
             .iter()
             .filter(|issue| issue.document_path.as_deref() == Some(note_path))
@@ -3540,6 +3547,15 @@ fn doctor_link_issue_row(kind: &str, issue: &DoctorLinkIssue) -> DoctorIssueRow 
     }
     if !issue.matches.is_empty() {
         detail_lines.push(format!("Matches: {}", issue.matches.join(", ")));
+    }
+    // Candidate targets are listed (and filtered) as matches above.
+    for suggestion in issue.suggestions.iter().filter(|suggestion| {
+        suggestion.kind != vulcan_core::link_diagnostics::LinkRepairKind::ChooseTarget
+    }) {
+        detail_lines.push(match suggestion.replacement.as_deref() {
+            Some(replacement) => format!("Suggestion: {replacement}"),
+            None => format!("Suggestion: {}", suggestion.description),
+        });
     }
     DoctorIssueRow {
         kind: kind.to_string(),
@@ -4890,6 +4906,13 @@ mod tests {
             matches: vec!["Private/Dup.md".to_string(), "Public/Dup.md".to_string()],
             byte_offset: None,
             line: None,
+            suggestions: vec![vulcan_core::link_diagnostics::LinkRepairSuggestion {
+                kind: vulcan_core::link_diagnostics::LinkRepairKind::ChooseTarget,
+                description: "Link to `Private/Dup.md`".to_string(),
+                replacement: Some("[[Private/Dup]]".to_string()),
+                path: None,
+            }],
+            ..Default::default()
         });
         report.orphan_notes.push("Public/Home.md".to_string());
         let rows = |authority: &BrowseAuthority| {
