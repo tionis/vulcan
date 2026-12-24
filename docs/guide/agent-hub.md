@@ -157,7 +157,11 @@ Agents are named by their **connection grant**: the name the approver gave the c
 consent page (`vulcan mcp connections rename <id> <name>` changes it). Connections without OAuth
 are `stdio@<device>`, `token@<device>`, `loopback@<device>`, and the CLI is `cli@<device>`. A
 hub call may add a **session label** (`session`) to tell several agents on one connection apart;
-it is shown as self-declared and is a routing hint, not a security boundary.
+it is shown as self-declared and is a routing hint, not a security boundary. Later calls on the
+same MCP connection (a stdio server, or one `Mcp-Session-Id`) keep the label without repeating
+it. A call that names none on a new connection, or a stateless request, acts as the bare grant
+with the grant's read position; when the grant's newest post carried a label, its result has a
+`warnings` entry saying so.
 
 | Address | Means |
 |---|---|

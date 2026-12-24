@@ -442,6 +442,59 @@ fn the_protocol_core_lists_serves_and_annotates_hub_tools() {
         inbox["result"]["structuredContent"]["items"][0]["sender"]["display"],
         "claude.ai"
     );
+
+    // A later hub call on the connection without `session` keeps hers.
+    let again = request(
+        &mut alice,
+        6,
+        "tools/call",
+        &json!({"name": "post", "arguments": {"thread": thread, "body": "Still me"}}),
+    );
+    let again = &again["result"]["structuredContent"];
+    assert_eq!(again["post"]["sender"]["session"], "gandalf-ec", "{again}");
+    assert!(again.get("warnings").is_none(), "{again}");
+}
+
+#[test]
+fn a_new_connection_without_a_session_is_warned_it_acts_as_the_grant() {
+    let (_temporary, paths) = vault(HUB);
+    let mut alice = protocol(&paths, "01ALICE", "claude-code@normandy");
+    let mut bob = protocol(&paths, "01BOB", "claude.ai");
+    request(
+        &mut alice,
+        1,
+        "tools/call",
+        &json!({"name": "post", "arguments": {"to": "topic:coordination", "body": "Hello", "session": "gandalf-ec"}}),
+    );
+    // A new connection of her grant that names no session acts as the
+    // bare grant, and the result says so.
+    let mut reconnected = protocol(&paths, "01ALICE", "claude-code@normandy");
+    let fresh = request(
+        &mut reconnected,
+        1,
+        "tools/call",
+        &json!({"name": "inbox", "arguments": {}}),
+    );
+    let warnings = fresh["result"]["structuredContent"]["warnings"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{fresh}"));
+    assert!(
+        warnings[0].as_str().unwrap().contains("`gandalf-ec`"),
+        "{warnings:?}"
+    );
+    // Bob never used a session label: no warning.
+    let plain = request(
+        &mut bob,
+        1,
+        "tools/call",
+        &json!({"name": "inbox", "arguments": {}}),
+    );
+    assert!(
+        plain["result"]["structuredContent"]
+            .get("warnings")
+            .is_none(),
+        "{plain}"
+    );
 }
 
 #[test]

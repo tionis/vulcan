@@ -1442,6 +1442,27 @@ impl Hub {
             .map_err(sql)
     }
 
+    /// The session label grant `grant_key` gave on its newest post, `None`
+    /// when that post had none or the grant never posted.
+    pub fn last_session_label(
+        &self,
+        grant_key: &str,
+        now: jiff::Timestamp,
+    ) -> Result<Option<String>, HubError> {
+        let connection = self.connection(now)?;
+        connection
+            .query_row(
+                "SELECT sender_session FROM posts
+                 WHERE sender_key = ?1 AND sender_human IS NULL
+                 ORDER BY seq DESC LIMIT 1",
+                [grant_key],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map(Option::flatten)
+            .map_err(sql)
+    }
+
     /// The topics `caller` may read, with descriptions.
     #[must_use]
     pub fn topics(&self, caller: &HubCaller) -> Vec<TopicView> {

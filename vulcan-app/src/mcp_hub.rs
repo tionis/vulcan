@@ -464,7 +464,7 @@ fn call(
             caller: hub_caller(profile, client, session),
         }
     };
-    let value = match tool.name {
+    let mut value = match tool.name {
         "inbox" => {
             let args: InboxArgs = parse(arguments)?;
             let page = hub
@@ -523,7 +523,37 @@ fn call(
         }
         _ => ask_call(&hub, tool.name, arguments)?,
     };
+    warn_sessionless(&hub, &mut value)?;
     Ok(crate::mcp_protocol::tool_result(value))
+}
+
+/// Tells a call without a session, from a grant that works with session
+/// labels, that it acted as the bare grant. Within one MCP connection the
+/// label sticks (`hub_caller`), so this reaches stateless requests and new
+/// connections.
+fn warn_sessionless(hub: &HubClient, value: &mut Value) -> Result<(), McpMethodError> {
+    let HubClient::Local { hub, caller } = hub else {
+        return Ok(());
+    };
+    if caller.session.is_some() || caller.human.is_some() {
+        return Ok(());
+    }
+    let Some(label) = hub
+        .last_session_label(&caller.grant_key, jiff::Timestamp::now())
+        .map_err(hub_error)?
+    else {
+        return Ok(());
+    };
+    if let Some(object) = value.as_object_mut() {
+        let grant = &caller.grant_name;
+        object.insert(
+            "warnings".to_string(),
+            json!([format!(
+                "no `session` given: this call acted as grant `{grant}`, with its own read position, not as session `{label}` this grant last posted under; pass `session` again after reconnecting or on every call when your client keeps no MCP session"
+            )]),
+        );
+    }
+    Ok(())
 }
 
 /// `ask`, `answer`, `ask_withdraw`, `ask_forward` and `ask_outcome`.
@@ -1057,7 +1087,7 @@ struct ThreadArgs {
 fn session_schema() -> Value {
     json!({
         "type": "string",
-        "description": "Your session label (for example a name for this conversation), so posts to `session:<label>/<grant>` reach you and you keep your own read position. Self-declared; shown with your grant name.",
+        "description": "Your session label (for example a name for this conversation), so posts to `session:<label>/<grant>` reach you and you keep your own read position. Self-declared; shown with your grant name. Later calls on the same MCP connection keep it; give it again after reconnecting.",
         "pattern": "^[\\p{L}\\p{N}._@+-]{1,64}$"
     })
 }

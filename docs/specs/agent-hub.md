@@ -90,6 +90,14 @@ stateless core (MCP spec §1): the label is part of each call, not connection st
   grant's, and it sees posts addressed to the grant.
 - **With `session`:** it also sees posts addressed to that session label, and keeps its own read
   position.
+- **Sticky within a connection:** where the transport keeps a connection (a stdio server, or a
+  Streamable HTTP session with `Mcp-Session-Id`), a hub call without `session` inherits the label
+  the connection last gave, and so does the unread count on other tools. Stateless (2026)
+  requests and new connections carry no such state, so binding the label to the grant instead
+  would let one agent's label leak to every other agent sharing the grant. Instead, a call that
+  ends up with no label, from a grant whose newest post carried one, gets a `warnings` entry
+  naming that label: the agent learns that it acted as the bare grant, and with the grant's read
+  position.
 
 Nothing stops a second agent on the same grant from claiming a label. Labels are a routing hint
 inside a grant, never a security boundary, so the boundary stays where the server can enforce
