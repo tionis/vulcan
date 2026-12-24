@@ -5,6 +5,13 @@
 //! `%% Landmark %%` triggers with their `%% Begin … %%`/`%% End … %%` regions
 //! are the persisted format it reads and writes.
 
+mod markers;
+
+pub use markers::{
+    parse_navigation_markers, MarkerForm, MarkerIssue, MarkerIssueKind, NavigationKind,
+    NavigationMarker, NavigationMarkers,
+};
+
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
