@@ -4580,6 +4580,7 @@ fn doctor_summary_has_issues(summary: &vulcan_core::DoctorSummary) -> bool {
         || summary.ambiguous_links > 0
         || summary.broken_subpaths > 0
         || summary.broken_embeds > 0
+        || summary.broken_canvas_refs > 0
         || summary.parse_failures > 0
         || summary.type_mismatches > 0
         || summary.unsupported_syntax > 0
@@ -9075,6 +9076,12 @@ fn print_doctor_report(
                 );
             }
             println!("- broken embeds: {}", report.summary.broken_embeds);
+            if report.summary.broken_canvas_refs > 0 {
+                println!(
+                    "- broken canvas references: {}",
+                    report.summary.broken_canvas_refs
+                );
+            }
             println!("- parse failures: {}", report.summary.parse_failures);
             println!("- type mismatches: {}", report.summary.type_mismatches);
             println!(
@@ -9117,6 +9124,7 @@ fn print_doctor_report(
             print_link_section("Ambiguous link targets", &report.ambiguous_links);
             print_link_section("Broken heading and block links", &report.broken_subpaths);
             print_link_section("Broken embeds", &report.broken_embeds);
+            print_link_section("Broken canvas references", &report.broken_canvas_refs);
             print_diagnostic_section("Parse failures", &report.parse_failures);
             print_diagnostic_section("Type mismatches", &report.type_mismatches);
             print_diagnostic_section("Unsupported syntax", &report.unsupported_syntax);
@@ -11349,6 +11357,7 @@ fn zero_summary() -> vulcan_core::DoctorSummary {
         ambiguous_links: 0,
         broken_subpaths: 0,
         broken_embeds: 0,
+        broken_canvas_refs: 0,
         parse_failures: 0,
         type_mismatches: 0,
         unsupported_syntax: 0,

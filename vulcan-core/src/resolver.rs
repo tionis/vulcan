@@ -112,6 +112,11 @@ impl ResolverIndex {
             };
         };
 
+        // A canvas names its files by vault path, which Obsidian reads exactly.
+        if matches!(link.link_kind, LinkKind::CanvasFileRef) {
+            return self.resolve_absolute_indexed(target);
+        }
+
         // `absolute` and `relative` only choose which exact path interpretation wins. Obsidian
         // resolves every link by name and alias regardless of its `newLinkFormat`, so an exact
         // miss falls back to the shortest-path matcher.
@@ -430,6 +435,9 @@ pub fn resolve_link(
         };
     };
 
+    if matches!(link.link_kind, LinkKind::CanvasFileRef) {
+        return resolve_absolute(documents, target);
+    }
     let exact = match mode {
         LinkResolutionMode::Absolute => resolve_absolute(documents, target),
         LinkResolutionMode::Relative => resolve_relative(documents, &link.source_path, target),

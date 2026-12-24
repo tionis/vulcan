@@ -335,6 +335,205 @@ fn parse_edge(value: &Value, location: &str) -> Result<CanvasEdge, CanvasError> 
     })
 }
 
+/// The version of what the index stores for each canvas (nodes, edges,
+/// text chunks, file references); a change re-reads every canvas.
+pub const CANVAS_INDEX_VERSION: u32 = 1;
+
+/// Which field of a node names a vault file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CanvasRefField {
+    /// A file node's `file`.
+    File,
+    /// A group's `background` image.
+    Background,
+}
+
+/// A vault file a node names: a file node's file or a group's background.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CanvasFileRef<'a> {
+    pub node_id: &'a str,
+    pub field: CanvasRefField,
+    pub path: &'a str,
+    /// A file node's heading or block, starting with `#`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subpath: Option<&'a str>,
+}
+
+impl Canvas {
+    /// For each node, the index of the innermost group whose bounds hold
+    /// it (the smallest, when groups nest), as Obsidian groups by area.
+    #[must_use]
+    pub fn group_membership(&self) -> Vec<Option<usize>> {
+        let groups = self
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| matches!(node, CanvasNode::Group { .. }))
+            .map(|(index, node)| (index, node.rect()))
+            .collect::<Vec<_>>();
+        self.nodes
+            .iter()
+            .enumerate()
+            .map(|(index, node)| {
+                let rect = node.rect();
+                groups
+                    .iter()
+                    .filter(|(group, bounds)| *group != index && bounds.contains(&rect))
+                    .min_by(|(_, left), (_, right)| left.area().total_cmp(&right.area()))
+                    .map(|(group, _)| *group)
+            })
+            .collect()
+    }
+
+    /// The vault files the nodes name, in node order.
+    #[must_use]
+    pub fn file_refs(&self) -> Vec<CanvasFileRef<'_>> {
+        self.nodes
+            .iter()
+            .filter_map(|node| match node {
+                CanvasNode::File {
+                    id, file, subpath, ..
+                } => Some(CanvasFileRef {
+                    node_id: id,
+                    field: CanvasRefField::File,
+                    path: file,
+                    subpath: subpath.as_deref(),
+                }),
+                CanvasNode::Group {
+                    id,
+                    background: Some(background),
+                    ..
+                } => Some(CanvasFileRef {
+                    node_id: id,
+                    field: CanvasRefField::Background,
+                    path: background,
+                    subpath: None,
+                }),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The labels of the edges that touch a node, in edge order.
+    #[must_use]
+    pub fn edge_labels_of(&self, node_id: &str) -> Vec<&str> {
+        self.edges
+            .iter()
+            .filter(|edge| edge.from_node == node_id || edge.to_node == node_id)
+            .filter_map(|edge| edge.label.as_deref())
+            .collect()
+    }
+}
+
+impl CanvasRect {
+    /// Whether `other` lies wholly within this rectangle.
+    #[must_use]
+    pub fn contains(&self, other: &CanvasRect) -> bool {
+        other.x >= self.x
+            && other.y >= self.y
+            && other.x + other.width <= self.x + self.width
+            && other.y + other.height <= self.y + self.height
+    }
+
+    #[must_use]
+    pub fn area(&self) -> f64 {
+        self.width * self.height
+    }
+
+    /// Whether the two rectangles share some area (touching edges do not).
+    #[must_use]
+    pub fn overlaps(&self, other: &CanvasRect) -> bool {
+        self.x < other.x + other.width
+            && other.x < self.x + self.width
+            && self.y < other.y + other.height
+            && other.y < self.y + self.height
+    }
+}
+
+/// Where a node or edge with `id` is written in `source`: the first
+/// occurrence of the ID as a JSON string, 0 when absent. IDs are unique, but
+/// an edge names its nodes too, so this is the node only when it comes
+/// before its edges, as Obsidian writes canvases.
+#[must_use]
+pub fn id_offset(source: &str, id: &str) -> usize {
+    serde_json::to_string(id)
+        .ok()
+        .and_then(|quoted| source.find(&quoted))
+        .unwrap_or(0)
+}
+
+/// `source` with every `file` and `background` value naming `from` (as a
+/// vault path, ignoring a leading `./` or `/`) set to `to`, and how many it
+/// changed. Only those JSON strings are rewritten, so the file keeps its
+/// formatting and everything else byte for byte; a string that only
+/// contains such text (say, in a text node) is left alone.
+#[must_use]
+pub fn rewrite_file_paths(source: &str, from: &str, to: &str) -> (String, usize) {
+    let normalize = |path: &str| {
+        path.trim_start_matches("./")
+            .trim_start_matches('/')
+            .to_string()
+    };
+    let from = normalize(from);
+    let mut output = String::with_capacity(source.len());
+    let mut changed = 0;
+    let mut copied = 0;
+    // The key whose value comes next, once its colon has been read.
+    let mut key: Option<String> = None;
+    let mut after_colon = false;
+    let bytes = source.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'"' => {
+                let start = index;
+                index += 1;
+                while index < bytes.len() && bytes[index] != b'"' {
+                    index += if bytes[index] == b'\\' { 2 } else { 1 };
+                }
+                let end = (index + 1).min(bytes.len());
+                let token = &source[start..end];
+                index = end;
+                let next = bytes[index..]
+                    .iter()
+                    .find(|byte| !byte.is_ascii_whitespace())
+                    .copied();
+                let text = serde_json::from_str::<String>(token).ok();
+                if next == Some(b':') && !after_colon {
+                    key = text;
+                    continue;
+                }
+                if after_colon
+                    && matches!(key.as_deref(), Some("file" | "background"))
+                    && text.is_some_and(|value| normalize(&value) == from)
+                {
+                    if let Ok(quoted) = serde_json::to_string(to) {
+                        output.push_str(&source[copied..start]);
+                        output.push_str(&quoted);
+                        copied = end;
+                        changed += 1;
+                    }
+                }
+                key = None;
+                after_colon = false;
+            }
+            b':' if key.is_some() => {
+                after_colon = true;
+                index += 1;
+            }
+            byte if byte.is_ascii_whitespace() => index += 1,
+            _ => {
+                key = None;
+                after_colon = false;
+                index += 1;
+            }
+        }
+    }
+    output.push_str(&source[copied..]);
+    (output, changed)
+}
+
 /// One node's or edge's object, read field by field with locations.
 struct Fields<'a> {
     object: &'a serde_json::Map<String, Value>,
@@ -409,6 +608,92 @@ mod tests {
 
     fn error_of(content: &str) -> String {
         parse_canvas(content).expect_err("invalid").to_string()
+    }
+
+    #[test]
+    fn nodes_belong_to_their_innermost_group_and_name_files() {
+        let canvas = parse_canvas(
+            &json!({
+                "nodes": [
+                    {"id": "outer", "type": "group", "x": 0, "y": 0, "width": 1000,
+                     "height": 1000, "background": "bg.png"},
+                    {"id": "inner", "type": "group", "x": 100, "y": 100, "width": 400,
+                     "height": 400, "label": "Inner"},
+                    {"id": "deep", "type": "file", "file": "A.md", "subpath": "#H",
+                     "x": 150, "y": 150, "width": 100, "height": 100},
+                    {"id": "shallow", "type": "text", "text": "t",
+                     "x": 600, "y": 600, "width": 100, "height": 100},
+                    {"id": "astride", "type": "link", "url": "https://x",
+                     "x": 950, "y": 0, "width": 100, "height": 100}
+                ],
+                "edges": [
+                    {"id": "e1", "fromNode": "shallow", "toNode": "deep", "label": "see"},
+                    {"id": "e2", "fromNode": "deep", "toNode": "astride"}
+                ]
+            })
+            .to_string(),
+        )
+        .expect("valid");
+        assert_eq!(
+            canvas.group_membership(),
+            vec![None, Some(0), Some(1), Some(0), None]
+        );
+        assert_eq!(
+            canvas.file_refs(),
+            vec![
+                CanvasFileRef {
+                    node_id: "outer",
+                    field: CanvasRefField::Background,
+                    path: "bg.png",
+                    subpath: None,
+                },
+                CanvasFileRef {
+                    node_id: "deep",
+                    field: CanvasRefField::File,
+                    path: "A.md",
+                    subpath: Some("#H"),
+                },
+            ]
+        );
+        assert_eq!(canvas.edge_labels_of("deep"), vec!["see"]);
+        assert!(canvas.edge_labels_of("outer").is_empty());
+        let rect = |x, y| CanvasRect {
+            x,
+            y,
+            width: 10.0,
+            height: 10.0,
+        };
+        assert!(rect(0.0, 0.0).overlaps(&rect(5.0, 5.0)));
+        assert!(!rect(0.0, 0.0).overlaps(&rect(10.0, 0.0)));
+    }
+
+    #[test]
+    fn ids_are_found_where_they_are_written() {
+        let source = r#"{"nodes":[{"id":"a\"b","type":"text"}],"edges":[]}"#;
+        assert_eq!(id_offset(source, "a\"b"), 16);
+        assert_eq!(id_offset(source, "missing"), 0);
+    }
+
+    #[test]
+    fn file_paths_are_rewritten_in_place() {
+        let source = "{\n\t\"nodes\":[\n\t\t{\"id\":\"a\",\"type\":\"file\",\"file\":\"Notes/A.md\",\"x\":0},\n\t\t{\"id\":\"g\",\"type\":\"group\",\"background\" : \"./Notes/A.md\"},\n\t\t{\"id\":\"t\",\"type\":\"text\",\"text\":\"\\\"file\\\":\\\"Notes/A.md\\\"\"},\n\t\t{\"id\":\"Notes/A.md\",\"type\":\"file\",\"file\":\"Notes/B.md\"}\n\t]\n}";
+        let (rewritten, changed) = rewrite_file_paths(source, "Notes/A.md", "Archive/A \"1\".md");
+        assert_eq!(changed, 2);
+        let expected = source
+            .replacen(
+                "\"file\":\"Notes/A.md\"",
+                "\"file\":\"Archive/A \\\"1\\\".md\"",
+                1,
+            )
+            .replacen("\"./Notes/A.md\"", "\"Archive/A \\\"1\\\".md\"", 1);
+        assert_eq!(rewritten, expected);
+        let json: Value = serde_json::from_str(&rewritten).expect("still JSON");
+        assert_eq!(json["nodes"][0]["file"], "Archive/A \"1\".md");
+        assert_eq!(json["nodes"][2]["text"], "\"file\":\"Notes/A.md\"");
+        assert_eq!(
+            rewrite_file_paths(source, "Missing.md", "X.md"),
+            (source.to_string(), 0)
+        );
     }
 
     #[test]

@@ -757,6 +757,16 @@ fn plan_rewrites(
     for (original_path, links) in links_by_file {
         let source_contents =
             crate::paths::secure_read_to_string(paths.vault_root(), Path::new(&original_path))?;
+        if is_canvas_path(&original_path) {
+            plans.push(plan_canvas_rewrite(
+                &original_path,
+                source_path,
+                destination_path,
+                &links,
+                source_contents,
+            ));
+            continue;
+        }
         let parsed = parse_document(&source_contents, config);
         let output_path = if original_path == source_path {
             destination_path.to_string()
@@ -831,6 +841,48 @@ fn plan_rewrites(
     }
 
     Ok(plans)
+}
+
+fn is_canvas_path(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("canvas"))
+}
+
+/// A canvas names files by vault path, so only references to the moved
+/// file change, wherever the canvas itself lives: their `file` (or group
+/// `background`) becomes the destination, keeping the rest of the JSON.
+fn plan_canvas_rewrite(
+    canvas_path: &str,
+    source_path: &str,
+    destination_path: &str,
+    links: &[CachedMoveLink],
+    source_contents: String,
+) -> FileRewritePlan {
+    let output_path = if canvas_path == source_path {
+        destination_path.to_string()
+    } else {
+        canvas_path.to_string()
+    };
+    let mut changes = Vec::new();
+    let mut updated_contents = source_contents.clone();
+    if links.iter().any(|link| link.target_path == source_path) {
+        let (rewritten, count) =
+            crate::canvas::rewrite_file_paths(&source_contents, source_path, destination_path);
+        updated_contents = rewritten;
+        changes.extend((0..count).map(|_| LinkChange {
+            before: source_path.to_string(),
+            after: destination_path.to_string(),
+        }));
+    }
+    FileRewritePlan {
+        original_path: canvas_path.to_string(),
+        output_path,
+        original_contents: source_contents,
+        updated_contents,
+        changes,
+    }
 }
 
 fn rewrite_link(
@@ -1297,6 +1349,56 @@ mod tests {
     use std::sync::{Arc, Barrier};
     use std::thread;
     use tempfile::TempDir;
+
+    #[test]
+    fn moving_a_file_a_canvas_names_rewrites_the_canvas_reference() {
+        let temporary = TempDir::new().expect("temporary vault");
+        let vault_root = temporary.path().join("vault");
+        copy_fixture_vault("canvas", &vault_root);
+        let paths = VaultPaths::new(&vault_root);
+        scan_vault(&paths, ScanMode::Full).expect("scan");
+        let before = fs::read_to_string(vault_root.join("Boards/Plan.canvas")).unwrap();
+
+        let preview =
+            move_note(&paths, "Projects/Alpha.md", "Archive/Alpha.md", true).expect("preview");
+        assert_eq!(
+            preview.rewritten_files,
+            vec![RewrittenFile {
+                path: "Boards/Plan.canvas".to_string(),
+                changes: vec![LinkChange {
+                    before: "Projects/Alpha.md".to_string(),
+                    after: "Archive/Alpha.md".to_string(),
+                }],
+            }]
+        );
+        move_note(&paths, "Projects/Alpha.md", "Archive/Alpha.md", false).expect("move");
+        let after = fs::read_to_string(vault_root.join("Boards/Plan.canvas")).unwrap();
+        assert_eq!(
+            after,
+            before.replace(
+                "\"file\":\"Projects/Alpha.md\"",
+                "\"file\":\"Archive/Alpha.md\""
+            )
+        );
+        let backlinks = crate::query_backlinks(&paths, "Archive/Alpha").expect("backlinks");
+        assert_eq!(backlinks.backlinks[0].source_path, "Boards/Plan.canvas");
+
+        // Group backgrounds follow too, and a moved canvas keeps its
+        // vault paths while links to it are rewritten.
+        move_note(&paths, "Assets/backdrop.png", "Assets/bg.png", false).expect("move image");
+        assert!(fs::read_to_string(vault_root.join("Boards/Plan.canvas"))
+            .unwrap()
+            .contains("\"background\":\"Assets/bg.png\""));
+        let canvas = fs::read_to_string(vault_root.join("Boards/Plan.canvas")).unwrap();
+        move_note(&paths, "Boards/Plan.canvas", "Old/Plan.canvas", false).expect("move canvas");
+        assert_eq!(
+            fs::read_to_string(vault_root.join("Old/Plan.canvas")).unwrap(),
+            canvas
+        );
+        let report = crate::doctor_vault(&paths).expect("doctor");
+        assert_eq!(report.summary.unresolved_links, 0);
+        assert_eq!(report.summary.broken_canvas_refs, 1);
+    }
 
     #[test]
     fn move_candidates_list_every_file_the_move_could_write() {

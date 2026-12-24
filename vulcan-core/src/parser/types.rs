@@ -55,6 +55,9 @@ pub enum LinkKind {
     Markdown,
     Embed,
     External,
+    /// A JSON Canvas file node's `file`: a vault path from the root,
+    /// resolved exactly.
+    CanvasFileRef,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

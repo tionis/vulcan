@@ -436,6 +436,7 @@ fn render_export_link_kind(kind: LinkKind) -> String {
         LinkKind::Markdown => "markdown",
         LinkKind::Embed => "embed",
         LinkKind::External => "external",
+        LinkKind::CanvasFileRef => "canvas_file_ref",
     }
     .to_string()
 }

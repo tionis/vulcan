@@ -397,8 +397,12 @@ pub struct NamedCount {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GraphAnalyticsReport {
+    /// The graph's nodes: notes and canvases.
     pub note_count: usize,
     pub attachment_count: usize,
+    /// Canvases, which are graph nodes (counted in `note_count` too).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub canvas_count: usize,
     pub base_count: usize,
     pub resolved_note_links: usize,
     pub average_outbound_links: f64,
@@ -1147,12 +1151,28 @@ pub fn query_backlinks_with_filter(
             if filter.is_some_and(|filter| !filter.is_allowed(&row.source_path)) {
                 return Ok(None);
             }
+            let mut context =
+                load_context(paths, &row.source_path, row.byte_offset, &mut source_cache);
+            // A canvas's JSON line says little: name the canvas and the
+            // labels of the edges at the node instead.
+            if row.link_kind == "canvas_file_ref" {
+                if let Some(context) = context.as_mut() {
+                    let name = row
+                        .source_path
+                        .rsplit_once('/')
+                        .map_or(row.source_path.as_str(), |(_, name)| name);
+                    context.text = match row.display_text.as_deref() {
+                        Some(labels) => format!("{name}: {labels}"),
+                        None => name.to_string(),
+                    };
+                }
+            }
             Ok(Some(BacklinkRecord {
                 source_path: row.source_path.clone(),
                 raw_text: row.raw_text,
                 link_kind: row.link_kind,
                 display_text: row.display_text,
-                context: load_context(paths, &row.source_path, row.byte_offset, &mut source_cache),
+                context,
             }))
         })
         .collect::<Result<Vec<_>, GraphQueryError>>()?
@@ -2109,6 +2129,11 @@ fn build_graph_analytics_report(
     Ok(GraphAnalyticsReport {
         note_count,
         attachment_count: count_documents_by_extension_group(connection, "attachment")?,
+        canvas_count: notes
+            .notes
+            .iter()
+            .filter(|note| is_canvas_path(&note.path))
+            .count(),
         base_count: count_documents_by_extension_group(connection, "base")?,
         resolved_note_links,
         average_outbound_links: if note_count == 0 {
@@ -2146,8 +2171,11 @@ fn load_indexed_notes(connection: &Connection) -> Result<IndexedNoteSet, GraphQu
             .push(alias_text);
     }
 
-    let mut statement = connection
-        .prepare("SELECT id, path, filename FROM documents WHERE extension = 'md' ORDER BY path")?;
+    // Canvases are graph nodes too: their file references are edges.
+    let mut statement = connection.prepare(
+        "SELECT id, path, filename FROM documents WHERE extension IN ('md', 'canvas')
+         ORDER BY path",
+    )?;
     let rows = statement.query_map([], |row| {
         let id: String = row.get(0)?;
         Ok(IndexedNote {
@@ -2285,6 +2313,16 @@ fn filtered_graph_adjacency(
     GraphAdjacency::load_for(connection, notes)
 }
 
+fn is_canvas_path(path: &str) -> bool {
+    path.rsplit_once('.')
+        .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("canvas"))
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(value: &usize) -> bool {
+    *value == 0
+}
+
 fn strip_markdown_extension(path: &str) -> &str {
     path.strip_suffix(".md").unwrap_or(path)
 }
@@ -2363,7 +2401,9 @@ fn count_documents_by_extension_group(
     group: &str,
 ) -> Result<usize, GraphQueryError> {
     let sql = match group {
-        "attachment" => "SELECT COUNT(*) FROM documents WHERE extension NOT IN ('md', 'base')",
+        "attachment" => {
+            "SELECT COUNT(*) FROM documents WHERE extension NOT IN ('md', 'base', 'canvas')"
+        }
         "base" => "SELECT COUNT(*) FROM documents WHERE extension = 'base'",
         _ => unreachable!(),
     };
@@ -3069,6 +3109,53 @@ mod tests {
             vec![
                 ("Home.md".to_string(), Some(10)),
                 ("People/Bob.md".to_string(), Some(8))
+            ]
+        );
+    }
+
+    #[test]
+    fn canvases_are_backlinks_and_graph_nodes() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let vault_root = temp_dir.path().join("vault");
+        copy_fixture_vault("canvas", &vault_root);
+        std::fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
+        let paths = VaultPaths::new(&vault_root);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+
+        let report = query_backlinks(&paths, "Projects/Alpha").expect("query should succeed");
+        assert_eq!(report.backlinks.len(), 1);
+        let backlink = &report.backlinks[0];
+        assert_eq!(backlink.source_path, "Boards/Plan.canvas");
+        assert_eq!(backlink.link_kind, "canvas_file_ref");
+        assert_eq!(backlink.raw_text, "Projects/Alpha.md#Goals");
+        let context = backlink.context.as_ref().expect("context");
+        assert_eq!(
+            (context.line, context.text.as_str()),
+            (5, "Plan.canvas: informs")
+        );
+        let beta = query_backlinks(&paths, "Projects/Beta").expect("query should succeed");
+        assert_eq!(
+            beta.backlinks[0].context.as_ref().map(|c| c.text.as_str()),
+            Some("Plan.canvas")
+        );
+
+        let analytics = query_graph_analytics(&paths).expect("analytics should succeed");
+        assert_eq!(analytics.canvas_count, 2);
+        // Home, Alpha, Beta, and the two canvases.
+        assert_eq!(analytics.note_count, 5);
+        // The backdrop image is the only attachment.
+        assert_eq!(analytics.attachment_count, 1);
+        // Home links the canvas, which links Alpha and Beta.
+        assert_eq!(analytics.resolved_note_links, 3);
+        let hubs = query_graph_hubs(&paths).expect("hubs should succeed");
+        assert_eq!(hubs.notes[0].document_path, "Boards/Plan.canvas");
+        let path = query_graph_path(&paths, "Home", "Projects/Beta").expect("path");
+        assert_eq!(
+            path.path,
+            vec![
+                "Home.md".to_string(),
+                "Boards/Plan.canvas".to_string(),
+                "Projects/Beta.md".to_string()
             ]
         );
     }

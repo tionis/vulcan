@@ -444,7 +444,7 @@ fn parsed_body_link(link: &RawLink) -> Option<ParsedLink> {
         format: match link.link_kind {
             LinkKind::Wikilink | LinkKind::Embed => MdbaseLinkFormat::Wikilink,
             LinkKind::Markdown => MdbaseLinkFormat::Markdown,
-            LinkKind::External => return None,
+            LinkKind::External | LinkKind::CanvasFileRef => return None,
         },
         embed: link.link_kind == LinkKind::Embed,
     })

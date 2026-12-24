@@ -81,6 +81,10 @@ pub struct DoctorReport {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub broken_subpaths: Vec<DoctorLinkIssue>,
     pub broken_embeds: Vec<DoctorLinkIssue>,
+    /// Canvas file nodes and group backgrounds naming a vault file that
+    /// does not exist. Their unresolved links are reported here only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub broken_canvas_refs: Vec<DoctorLinkIssue>,
     pub parse_failures: Vec<DoctorDiagnosticIssue>,
     pub type_mismatches: Vec<DoctorDiagnosticIssue>,
     pub unsupported_syntax: Vec<DoctorDiagnosticIssue>,
@@ -173,6 +177,8 @@ pub struct DoctorSummary {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub broken_subpaths: usize,
     pub broken_embeds: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub broken_canvas_refs: usize,
     pub parse_failures: usize,
     pub type_mismatches: usize,
     pub unsupported_syntax: usize,
@@ -335,6 +341,7 @@ pub fn doctor_vault(paths: &VaultPaths) -> Result<DoctorReport, DoctorError> {
     .with_plugin_settings(paths)
     .with_config_diagnostics(paths)
     .with_site_diagnostics(paths)
+    .with_broken_canvas_refs(&connection)?
     .with_task_identity(paths, &connection)?
     .with_link_checks(&connection)?;
     fill_issue_lines(paths, &mut report);
@@ -739,6 +746,34 @@ impl DoctorReport {
         self
     }
 
+    /// Canvas file references whose file is not in the vault.
+    fn with_broken_canvas_refs(mut self, connection: &Connection) -> Result<Self, DoctorError> {
+        let mut statement = connection.prepare(
+            "SELECT source.path, links.target_path_candidate, links.byte_offset
+             FROM links
+             JOIN documents AS source ON source.id = links.source_document_id
+             WHERE links.link_kind = 'canvas_file_ref'
+               AND links.resolved_target_id IS NULL
+               AND links.target_path_candidate IS NOT NULL
+             ORDER BY source.path, links.byte_offset",
+        )?;
+        let rows = statement.query_map([], |row| {
+            let target = row.get::<_, String>(1)?;
+            Ok(DoctorLinkIssue {
+                document_path: Some(row.get(0)?),
+                message: format!("Broken canvas reference: {target}"),
+                target: Some(target.clone()),
+                byte_offset: usize::try_from(row.get::<_, i64>(2)?).ok(),
+                code: Some("broken-canvas-ref".to_string()),
+                raw_text: Some(target),
+                ..DoctorLinkIssue::default()
+            })
+        })?;
+        self.broken_canvas_refs = rows.collect::<Result<_, _>>()?;
+        self.summary.broken_canvas_refs = self.broken_canvas_refs.len();
+        Ok(self)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn new(
         unresolved_links: Vec<DoctorLinkIssue>,
@@ -759,6 +794,7 @@ impl DoctorReport {
                 ambiguous_links: ambiguous_links.len(),
                 broken_subpaths: 0,
                 broken_embeds: broken_embeds.len(),
+                broken_canvas_refs: 0,
                 parse_failures: parse_failures.len(),
                 type_mismatches: type_mismatches.len(),
                 unsupported_syntax: unsupported_syntax.len(),
@@ -778,6 +814,7 @@ impl DoctorReport {
             ambiguous_links,
             broken_subpaths: Vec::new(),
             broken_embeds,
+            broken_canvas_refs: Vec::new(),
             parse_failures,
             type_mismatches,
             unsupported_syntax,
@@ -1135,6 +1172,14 @@ fn classify_link_issue(
 ) {
     let target = detail_target(detail);
 
+    // Reported as broken canvas references, from the links themselves.
+    if detail
+        .and_then(|value| value.get("link_kind"))
+        .and_then(Value::as_str)
+        == Some("canvas_file_ref")
+    {
+        return;
+    }
     let reason = detail_reason(detail);
     if reason == Some("ambiguous") {
         sections.ambiguous_links.push(DoctorLinkIssue {
@@ -1196,6 +1241,7 @@ fn fill_issue_lines(paths: &VaultPaths, report: &mut DoctorReport) {
         .chain(report.ambiguous_links.iter_mut())
         .chain(report.broken_subpaths.iter_mut())
         .chain(report.broken_embeds.iter_mut())
+        .chain(report.broken_canvas_refs.iter_mut())
     {
         issue.line = line_of(issue.document_path.as_ref(), issue.byte_offset).or(issue.line);
     }
@@ -1263,6 +1309,8 @@ struct CheckedLink {
     target_is_note: bool,
 }
 
+// Canvas references are vault paths, not link syntax: they are checked as
+// `broken_canvas_refs`.
 fn load_checked_links(connection: &Connection) -> Result<Vec<CheckedLink>, DoctorError> {
     let mut statement = connection.prepare(
         "
@@ -1272,7 +1320,7 @@ fn load_checked_links(connection: &Connection) -> Result<Vec<CheckedLink>, Docto
         FROM links
         JOIN documents AS source ON source.id = links.source_document_id
         LEFT JOIN documents AS target ON target.id = links.resolved_target_id
-        WHERE links.link_kind != 'external'
+        WHERE links.link_kind NOT IN ('external', 'canvas_file_ref')
           AND (links.resolved_target_id IS NULL
                OR links.target_heading IS NOT NULL
                OR links.target_block IS NOT NULL)
@@ -1462,6 +1510,7 @@ mod tests {
                 ambiguous_links: 0,
                 broken_subpaths: 0,
                 broken_embeds: 0,
+                broken_canvas_refs: 0,
                 parse_failures: 0,
                 type_mismatches: 0,
                 unsupported_syntax: 0,
@@ -1498,6 +1547,7 @@ mod tests {
                     ambiguous_links: 0,
                     broken_subpaths: 0,
                     broken_embeds: 0,
+                    broken_canvas_refs: 0,
                     parse_failures: 0,
                     type_mismatches: 0,
                     unsupported_syntax: 0,
@@ -1609,6 +1659,43 @@ mod tests {
             Some("Dashboard.md")
         );
         assert!(report.type_mismatches[0].message.contains("priority"));
+    }
+
+    #[test]
+    fn doctor_reports_broken_canvas_references_and_invalid_canvases() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let vault_root = temp_dir.path().join("vault");
+        copy_fixture_vault("canvas", &vault_root);
+        let paths = VaultPaths::new(&vault_root);
+
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+        let report = doctor_vault(&paths).expect("doctor should succeed");
+
+        assert_eq!(report.summary.broken_canvas_refs, 1);
+        assert_eq!(report.summary.unresolved_links, 0);
+        let issue = &report.broken_canvas_refs[0];
+        assert_eq!(issue.document_path.as_deref(), Some("Boards/Plan.canvas"));
+        assert_eq!(issue.target.as_deref(), Some("Projects/Gone.md"));
+        assert_eq!(issue.message, "Broken canvas reference: Projects/Gone.md");
+        assert_eq!(issue.code.as_deref(), Some("broken-canvas-ref"));
+        assert_eq!(report.summary.broken_subpaths, 0);
+        assert_eq!(issue.line, Some(7));
+        assert_eq!(report.summary.parse_failures, 1);
+        assert_eq!(
+            report.parse_failures[0].document_path.as_deref(),
+            Some("Boards/Broken.canvas")
+        );
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["summary"]["broken_canvas_refs"], 1);
+        assert_eq!(json["broken_canvas_refs"][0]["target"], "Projects/Gone.md");
+
+        fs::write(vault_root.join("Projects/Gone.md"), "# Back\n").unwrap();
+        scan_vault(&paths, ScanMode::Incremental).expect("rescan should succeed");
+        let report = doctor_vault(&paths).expect("doctor should succeed");
+        assert_eq!(report.summary.broken_canvas_refs, 0);
+        assert!(serde_json::to_value(&report).unwrap()["summary"]
+            .get("broken_canvas_refs")
+            .is_none());
     }
 
     #[test]

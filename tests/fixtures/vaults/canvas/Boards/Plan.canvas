@@ -1,0 +1,14 @@
+{
+	"nodes":[
+		{"id":"research","type":"group","x":-40,"y":-40,"width":700,"height":400,"label":"Research","background":"Assets/backdrop.png","backgroundStyle":"cover"},
+		{"id":"idea","type":"text","text":"Brainstorm about quokkas and their habitats","x":0,"y":0,"width":250,"height":120,"color":"4"},
+		{"id":"alpha","type":"file","file":"Projects/Alpha.md","subpath":"#Goals","x":300,"y":0,"width":300,"height":200},
+		{"id":"beta","type":"file","file":"Projects/Beta.md","x":800,"y":0,"width":300,"height":200,"color":"#ff8800"},
+		{"id":"gone","type":"file","file":"Projects/Gone.md","x":800,"y":300,"width":300,"height":200},
+		{"id":"site","type":"link","url":"https://jsoncanvas.org","x":0,"y":500,"width":300,"height":80}
+	],
+	"edges":[
+		{"id":"e1","fromNode":"idea","fromSide":"right","toNode":"alpha","toSide":"left","label":"informs"},
+		{"id":"e2","fromNode":"alpha","toNode":"beta","toEnd":"none","color":"2"}
+	]
+}

@@ -84,7 +84,7 @@ impl EditorSession {
                 LinkKind::Wikilink => EditorTokenKind::WikiLink,
                 LinkKind::Markdown => EditorTokenKind::MarkdownLink,
                 LinkKind::Embed => EditorTokenKind::Embed,
-                LinkKind::External => continue,
+                LinkKind::External | LinkKind::CanvasFileRef => continue,
             };
             let range = link_range(link);
             if text.get(range.clone()) != Some(link.raw_text.as_str()) {

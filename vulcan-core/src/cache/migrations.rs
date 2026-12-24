@@ -232,6 +232,7 @@ impl MigrationRegistry {
                 "store each note's frontmatter as JSON",
                 schema::apply_schema_v42,
             ),
+            Migration::new(43, "store canvas nodes and edges", schema::apply_schema_v43),
         ])
     }
 
@@ -902,6 +903,64 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn canvas_tables_migrate_onto_existing_documents_and_follow_their_deletion() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        connection
+            .pragma_update(None, "foreign_keys", "ON")
+            .unwrap();
+        let mut old_registry = MigrationRegistry::schema_v1();
+        old_registry
+            .migrations
+            .retain(|migration| migration.version <= 42);
+        old_registry.migrate(&mut connection).unwrap();
+        connection
+            .execute(
+                "INSERT INTO documents (id, path, filename, extension, content_hash,
+                     raw_frontmatter, file_size, file_mtime, parser_version, indexed_at)
+                 VALUES ('c1', 'Board.canvas', 'Board', 'canvas', X'01', NULL, 2, 3, 1, '1')",
+                [],
+            )
+            .unwrap();
+        MigrationRegistry::schema_v1()
+            .migrate(&mut connection)
+            .unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO canvas_nodes (id, canvas_document_id, position, node_type, x, y,
+                     width, height, content)
+                 VALUES ('n1', 'c1', 0, 'text', 0.5, 0, 10, 10, 'hello'),
+                        ('n2', 'c1', 1, 'file', 20, 0, 10, 10, 'A.md');
+                 INSERT INTO canvas_edges (id, canvas_document_id, position, from_node, to_node,
+                     from_end, to_end)
+                 VALUES ('e1', 'c1', 0, 'n1', 'n2', 'none', 'arrow');",
+            )
+            .unwrap();
+        assert_eq!(count(&connection, "canvas_nodes"), 2);
+        assert_eq!(
+            connection
+                .query_row("SELECT x FROM canvas_nodes WHERE id = 'n1'", [], |row| row
+                    .get::<_, f64>(
+                    0
+                ))
+                .unwrap(),
+            0.5
+        );
+        connection
+            .execute("DELETE FROM documents WHERE id = 'c1'", [])
+            .unwrap();
+        assert_eq!(count(&connection, "canvas_nodes"), 0);
+        assert_eq!(count(&connection, "canvas_edges"), 0);
+    }
+
+    fn count(connection: &Connection, table: &str) -> i64 {
+        connection
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap()
     }
 
     #[test]

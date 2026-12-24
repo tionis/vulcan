@@ -1,4 +1,5 @@
 use crate::cache::{drop_fts_triggers, rebuild_fts_index, restore_fts_triggers, CacheError};
+use crate::canvas::CanvasNode;
 use crate::extraction::extract_attachment_chunks;
 use crate::ordinary_write::{recover_ordinary_write_batch_unlocked, OrdinaryWriteError};
 use crate::parser::{parse_document, LinkKind, OriginContext, ParseDiagnosticKind, ParsedDocument};
@@ -43,6 +44,8 @@ pub enum DocumentKind {
     Note,
     Base,
     Attachment,
+    /// A JSON Canvas file (`.canvas`).
+    Canvas,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -258,11 +261,35 @@ struct PreparedNoteContent {
     periodic: Option<crate::PeriodicNoteMatch>,
 }
 
+/// A canvas as read: its source and the parsed canvas, or why it could
+/// not be parsed (including a file that is not UTF-8).
+#[derive(Debug, Clone, PartialEq)]
+struct PreparedCanvasContent {
+    source: String,
+    canvas: Result<crate::canvas::Canvas, String>,
+}
+
+impl PreparedCanvasContent {
+    fn new(bytes: Vec<u8>) -> Self {
+        match String::from_utf8(bytes) {
+            Ok(source) => Self {
+                canvas: crate::canvas::parse_canvas(&source).map_err(|error| error.to_string()),
+                source,
+            },
+            Err(error) => Self {
+                source: String::new(),
+                canvas: Err(format!("not UTF-8: {error}")),
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 enum PreparedDerivedContent {
     None,
     Note(PreparedNoteContent),
     Attachment(Vec<crate::ChunkText>),
+    Canvas(PreparedCanvasContent),
 }
 
 #[must_use]
@@ -275,6 +302,7 @@ pub fn detect_document_kind(path: &Path) -> DocumentKind {
     {
         Some("md") => DocumentKind::Note,
         Some("base") => DocumentKind::Base,
+        Some("canvas") => DocumentKind::Canvas,
         _ => DocumentKind::Attachment,
     }
 }
@@ -999,6 +1027,12 @@ fn prepare_derived_content(
         DocumentKind::Attachment => Ok(PreparedDerivedContent::Attachment(
             extract_attachment_chunks(config, &file.absolute_path, &file.relative_path)?,
         )),
+        DocumentKind::Canvas => Ok(PreparedDerivedContent::Canvas(PreparedCanvasContent::new(
+            match content_bytes {
+                Some(bytes) => bytes,
+                None => fs::read(&file.absolute_path)?,
+            },
+        ))),
         DocumentKind::Base => Ok(PreparedDerivedContent::None),
     }
 }
@@ -1110,6 +1144,7 @@ fn apply_incremental_scan(
     let note_version = document_index_version(DocumentKind::Note, config);
     let attachment_version = document_index_version(DocumentKind::Attachment, config);
     let base_version = document_index_version(DocumentKind::Base, config);
+    let canvas_version = document_index_version(DocumentKind::Canvas, config);
 
     let mut work_items: Vec<IncrementalWorkItem<'_>> = Vec::new();
     for file in discovered {
@@ -1117,6 +1152,7 @@ fn apply_incremental_scan(
             DocumentKind::Note => note_version,
             DocumentKind::Attachment => attachment_version,
             DocumentKind::Base => base_version,
+            DocumentKind::Canvas => canvas_version,
         };
         match existing.get(&file.relative_path) {
             Some(cached)
@@ -1267,11 +1303,13 @@ fn apply_incremental_scan(
                                 note.parsed.raw_frontmatter.as_deref()
                             }
                             PreparedDerivedContent::Attachment(_)
+                            | PreparedDerivedContent::Canvas(_)
                             | PreparedDerivedContent::None => None,
                         },
                         match &derived {
                             PreparedDerivedContent::Note(note) => note.periodic.as_ref(),
                             PreparedDerivedContent::Attachment(_)
+                            | PreparedDerivedContent::Canvas(_)
                             | PreparedDerivedContent::None => None,
                         },
                         current_version,
@@ -1320,6 +1358,17 @@ fn apply_incremental_scan(
                                 is_new,
                                 chunks,
                             )?;
+                        }
+                        PreparedDerivedContent::Canvas(canvas) => {
+                            replace_canvas_rows(
+                                transaction,
+                                &id,
+                                &item.file.relative_path,
+                                &item.file.filename,
+                                is_new,
+                                canvas,
+                            )?;
+                            result.requires_link_resolution = true;
                         }
                         PreparedDerivedContent::None => {}
                     }
@@ -1791,21 +1840,23 @@ fn prepare_full_scan_document(
 ) -> Result<PreparedFullScanDocument, ScanError> {
     let bytes = fs::read(&file.absolute_path)?;
     let content_hash = blake3::hash(&bytes).as_bytes().to_vec();
-    let derived =
-        match file.kind {
-            DocumentKind::Note => {
-                let source = decode_note_source(bytes, &file.absolute_path)?;
-                PreparedDerivedContent::Note(PreparedNoteContent {
-                    periodic: match_periodic_note_path(&config.periodic, &file.relative_path),
-                    parsed: Box::new(parse_document(&source, config)),
-                    source,
-                })
-            }
-            DocumentKind::Attachment => PreparedDerivedContent::Attachment(
-                extract_attachment_chunks(config, &file.absolute_path, &file.relative_path)?,
-            ),
-            DocumentKind::Base => PreparedDerivedContent::None,
-        };
+    let derived = match file.kind {
+        DocumentKind::Note => {
+            let source = decode_note_source(bytes, &file.absolute_path)?;
+            PreparedDerivedContent::Note(PreparedNoteContent {
+                periodic: match_periodic_note_path(&config.periodic, &file.relative_path),
+                parsed: Box::new(parse_document(&source, config)),
+                source,
+            })
+        }
+        DocumentKind::Attachment => PreparedDerivedContent::Attachment(extract_attachment_chunks(
+            config,
+            &file.absolute_path,
+            &file.relative_path,
+        )?),
+        DocumentKind::Canvas => PreparedDerivedContent::Canvas(PreparedCanvasContent::new(bytes)),
+        DocumentKind::Base => PreparedDerivedContent::None,
+    };
 
     Ok(PreparedFullScanDocument {
         file: file.clone(),
@@ -1963,11 +2014,15 @@ fn apply_prepared_full_scan_document(
         &prepared.content_hash,
         match &prepared.derived {
             PreparedDerivedContent::Note(note) => note.parsed.raw_frontmatter.as_deref(),
-            PreparedDerivedContent::Attachment(_) | PreparedDerivedContent::None => None,
+            PreparedDerivedContent::Attachment(_)
+            | PreparedDerivedContent::Canvas(_)
+            | PreparedDerivedContent::None => None,
         },
         match &prepared.derived {
             PreparedDerivedContent::Note(note) => note.periodic.as_ref(),
-            PreparedDerivedContent::Attachment(_) | PreparedDerivedContent::None => None,
+            PreparedDerivedContent::Attachment(_)
+            | PreparedDerivedContent::Canvas(_)
+            | PreparedDerivedContent::None => None,
         },
         document_index_version(prepared.file.kind, config),
     )?;
@@ -1985,6 +2040,16 @@ fn apply_prepared_full_scan_document(
         }
         PreparedDerivedContent::Attachment(chunks) => {
             replace_attachment_rows(transaction, id, &prepared.file.filename, true, chunks)?;
+        }
+        PreparedDerivedContent::Canvas(canvas) => {
+            replace_canvas_rows(
+                transaction,
+                id,
+                &prepared.file.relative_path,
+                &prepared.file.filename,
+                true,
+                canvas,
+            )?;
         }
         PreparedDerivedContent::None => {}
     }
@@ -2141,6 +2206,208 @@ fn replace_attachment_rows(
         reusable_chunk_ids,
     )?;
     Ok(())
+}
+
+/// A canvas's rows: its nodes and edges, a search chunk per text node
+/// (under the canvas's name and the node's group label), a
+/// `canvas_file_ref` link per file node and group background, and a
+/// `parse_error` diagnostic when the canvas cannot be read.
+fn replace_canvas_rows(
+    transaction: &Transaction<'_>,
+    document_id: &str,
+    document_path: &str,
+    document_title: &str,
+    is_new: bool,
+    content: &PreparedCanvasContent,
+) -> Result<(), ScanError> {
+    let reusable_chunk_ids = if is_new {
+        HashMap::new()
+    } else {
+        load_reusable_chunk_ids(transaction, document_id)?
+    };
+    if !is_new {
+        clear_derived_rows(transaction, document_id)?;
+    }
+    let canvas = match &content.canvas {
+        Ok(canvas) => canvas,
+        Err(message) => {
+            insert_links(transaction, document_id, document_path, &[])?;
+            insert_diagnostics(
+                transaction,
+                document_id,
+                &[crate::ParseDiagnostic {
+                    kind: ParseDiagnosticKind::MalformedFrontmatter,
+                    message: format!("Invalid canvas: {message}"),
+                    byte_range: None,
+                }],
+            )?;
+            return Ok(());
+        }
+    };
+    let chunks = insert_canvas_nodes(transaction, document_id, document_path, content, canvas)?;
+    insert_canvas_edges(transaction, document_id, canvas)?;
+    let links = canvas_links(&content.source, canvas);
+    insert_links(transaction, document_id, document_path, &links)?;
+    insert_chunks_with_search(
+        transaction,
+        document_id,
+        document_title,
+        "",
+        &chunks,
+        reusable_chunk_ids,
+    )?;
+    Ok(())
+}
+
+/// Stores a canvas's nodes and returns a search chunk per text node.
+fn insert_canvas_nodes(
+    transaction: &Transaction<'_>,
+    document_id: &str,
+    document_path: &str,
+    content: &PreparedCanvasContent,
+    canvas: &crate::canvas::Canvas,
+) -> Result<Vec<crate::ChunkText>, ScanError> {
+    let groups = canvas.group_membership();
+    let canvas_name = document_path
+        .rsplit_once('/')
+        .map_or(document_path, |(_, name)| name);
+    let mut node_statement = transaction.prepare_cached(
+        "INSERT INTO canvas_nodes (id, canvas_document_id, position, node_type, x, y, width,
+             height, content, subpath, background, color, group_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+    )?;
+    let mut chunks = Vec::new();
+    for (position, (node, group)) in canvas.nodes.iter().zip(&groups).enumerate() {
+        let group = group.map(|index| &canvas.nodes[index]);
+        let (text, subpath, background, color) = match node {
+            CanvasNode::Text { text, color, .. } => (Some(text), None, None, color),
+            CanvasNode::File {
+                file,
+                subpath,
+                color,
+                ..
+            } => (Some(file), subpath.as_ref(), None, color),
+            CanvasNode::Link { url, color, .. } => (Some(url), None, None, color),
+            CanvasNode::Group {
+                label,
+                background,
+                color,
+                ..
+            } => (label.as_ref(), None, background.as_ref(), color),
+        };
+        let rect = node.rect();
+        node_statement.execute(params![
+            node.id(),
+            document_id,
+            i64::try_from(position).unwrap_or(i64::MAX),
+            node.kind(),
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height,
+            text,
+            subpath,
+            background,
+            color.as_ref().map(canvas_color_text),
+            group.map(CanvasNode::id),
+        ])?;
+        if let CanvasNode::Text { id, text, .. } = node {
+            let mut heading_path = vec![canvas_name.to_string()];
+            if let Some(CanvasNode::Group {
+                label: Some(label), ..
+            }) = group
+            {
+                heading_path.push(label.clone());
+            }
+            let start = crate::canvas::id_offset(&content.source, id);
+            chunks.push(crate::ChunkText::new(
+                text.clone(),
+                chunks.len(),
+                heading_path,
+                start,
+                start,
+                "canvas_text".to_string(),
+                crate::canvas::CANVAS_INDEX_VERSION,
+            ));
+        }
+    }
+    Ok(chunks)
+}
+
+fn insert_canvas_edges(
+    transaction: &Transaction<'_>,
+    document_id: &str,
+    canvas: &crate::canvas::Canvas,
+) -> Result<(), ScanError> {
+    let mut edge_statement = transaction.prepare_cached(
+        "INSERT INTO canvas_edges (id, canvas_document_id, position, from_node, to_node,
+             from_side, to_side, from_end, to_end, label, color)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+    )?;
+    for (position, edge) in canvas.edges.iter().enumerate() {
+        edge_statement.execute(params![
+            &edge.id,
+            document_id,
+            i64::try_from(position).unwrap_or(i64::MAX),
+            &edge.from_node,
+            &edge.to_node,
+            edge.from_side.map(canvas_enum_text),
+            edge.to_side.map(canvas_enum_text),
+            canvas_enum_text(edge.from_end),
+            canvas_enum_text(edge.to_end),
+            edge.label.as_deref(),
+            edge.color.as_ref().map(canvas_color_text),
+        ])?;
+    }
+    Ok(())
+}
+
+/// A `canvas_file_ref` link per file node and group background; the
+/// labels of the edges at the node are its display text.
+fn canvas_links(source: &str, canvas: &crate::canvas::Canvas) -> Vec<crate::RawLink> {
+    canvas
+        .file_refs()
+        .into_iter()
+        .map(|reference| {
+            let subpath = reference
+                .subpath
+                .and_then(|subpath| subpath.strip_prefix('#'));
+            let (heading, block) = match subpath {
+                Some(subpath) => match subpath.strip_prefix('^') {
+                    Some(block) => (None, Some(block.to_string())),
+                    None => (Some(subpath.to_string()), None),
+                },
+                None => (None, None),
+            };
+            let labels = canvas.edge_labels_of(reference.node_id);
+            crate::RawLink {
+                raw_text: format!("{}{}", reference.path, reference.subpath.unwrap_or("")),
+                link_kind: LinkKind::CanvasFileRef,
+                display_text: (!labels.is_empty()).then(|| labels.join("; ")),
+                target_path_candidate: Some(reference.path.to_string()),
+                target_heading: heading,
+                target_block: block,
+                origin_context: OriginContext::Body,
+                byte_offset: crate::canvas::id_offset(source, reference.node_id),
+                is_note_embed: false,
+            }
+        })
+        .collect()
+}
+
+fn canvas_color_text(color: &crate::canvas::CanvasColor) -> String {
+    match color {
+        crate::canvas::CanvasColor::Preset(preset) => preset.to_string(),
+        crate::canvas::CanvasColor::Hex(hex) => hex.clone(),
+    }
+}
+
+/// A side's or end's name as JSON Canvas writes it.
+fn canvas_enum_text<T: Serialize>(value: T) -> String {
+    serde_json::to_value(value)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_string))
+        .unwrap_or_default()
 }
 
 fn insert_chunks_with_search(
@@ -3536,6 +3803,8 @@ fn clear_derived_rows(
         "DELETE FROM search_chunk_content WHERE document_id = ?1",
         "DELETE FROM chunks WHERE document_id = ?1",
         "DELETE FROM diagnostics WHERE document_id = ?1",
+        "DELETE FROM canvas_nodes WHERE canvas_document_id = ?1",
+        "DELETE FROM canvas_edges WHERE canvas_document_id = ?1",
     ];
     for sql in CLEAR_STATEMENTS {
         transaction.prepare_cached(sql)?.execute([document_id])?;
@@ -3783,6 +4052,19 @@ fn resolution_problem_detail(
     link: &ResolverLink,
     byte_offset: i64,
 ) -> serde_json::Value {
+    let mut detail = resolution_problem_reason(problem, link, byte_offset);
+    // Doctor reports canvas references in their own section.
+    if link.link_kind == LinkKind::CanvasFileRef {
+        detail["link_kind"] = json!("canvas_file_ref");
+    }
+    detail
+}
+
+fn resolution_problem_reason(
+    problem: &LinkResolutionProblem,
+    link: &ResolverLink,
+    byte_offset: i64,
+) -> serde_json::Value {
     match problem {
         LinkResolutionProblem::Unresolved => json!({
             "reason": "unresolved",
@@ -3808,6 +4090,7 @@ pub(crate) fn parse_link_kind(link_kind: &str) -> LinkKind {
         "wikilink" => LinkKind::Wikilink,
         "embed" => LinkKind::Embed,
         "external" => LinkKind::External,
+        "canvas_file_ref" => LinkKind::CanvasFileRef,
         _ => LinkKind::Markdown,
     }
 }
@@ -3825,6 +4108,7 @@ fn link_kind_name(link_kind: LinkKind) -> &'static str {
         LinkKind::Markdown => "markdown",
         LinkKind::Embed => "embed",
         LinkKind::External => "external",
+        LinkKind::CanvasFileRef => "canvas_file_ref",
     }
 }
 
@@ -3858,6 +4142,9 @@ fn document_index_version(kind: DocumentKind, config: &crate::VaultConfig) -> u3
     match kind {
         DocumentKind::Attachment => attachment_index_version(config),
         DocumentKind::Note | DocumentKind::Base => PARSER_VERSION,
+        // Distinct from every parser version, so canvases indexed as
+        // attachments before are re-read.
+        DocumentKind::Canvas => 0x4356_0000 | crate::canvas::CANVAS_INDEX_VERSION,
     }
 }
 
@@ -4699,6 +4986,288 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
+    fn canvases_are_indexed_as_nodes_edges_chunks_and_file_references() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let vault_root = temp_dir.path().join("vault");
+        copy_fixture_vault("canvas", &vault_root);
+        let paths = VaultPaths::new(&vault_root);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+        let database = CacheDatabase::open(&paths).expect("database should open");
+        let connection = database.connection();
+
+        let nodes = connection
+            .prepare(
+                "SELECT canvas_nodes.id, node_type, x, width, content, subpath, color, group_id
+                 FROM canvas_nodes JOIN documents ON documents.id = canvas_document_id
+                 WHERE documents.path = 'Boards/Plan.canvas' ORDER BY position",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, f64>(2)?,
+                    row.get::<_, f64>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                    row.get::<_, Option<String>>(7)?,
+                ))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let summary = nodes
+            .iter()
+            .map(|(id, kind, _, _, _, _, _, group)| (id.as_str(), kind.as_str(), group.as_deref()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            summary,
+            vec![
+                ("research", "group", None),
+                ("idea", "text", Some("research")),
+                ("alpha", "file", Some("research")),
+                ("beta", "file", None),
+                ("gone", "file", None),
+                ("site", "link", None),
+            ]
+        );
+        assert_eq!(nodes[0].2, -40.0);
+        assert_eq!(nodes[0].4.as_deref(), Some("Research"));
+        assert_eq!(nodes[1].6.as_deref(), Some("4"));
+        assert_eq!(nodes[2].4.as_deref(), Some("Projects/Alpha.md"));
+        assert_eq!(nodes[2].5.as_deref(), Some("#Goals"));
+        assert_eq!(nodes[3].6.as_deref(), Some("#ff8800"));
+        assert_eq!(nodes[5].4.as_deref(), Some("https://jsoncanvas.org"));
+
+        let edges = connection
+            .prepare(
+                "SELECT id, from_node, to_node, from_side, to_side, from_end, to_end, label, color
+                 FROM canvas_edges ORDER BY position",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                Ok([0, 1, 2, 3, 4, 5, 6, 7, 8]
+                    .map(|index| row.get::<_, Option<String>>(index).unwrap()))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let text = |value: &str| Some(value.to_string());
+        assert_eq!(
+            edges,
+            vec![
+                [
+                    text("e1"),
+                    text("idea"),
+                    text("alpha"),
+                    text("right"),
+                    text("left"),
+                    text("none"),
+                    text("arrow"),
+                    text("informs"),
+                    None
+                ],
+                [
+                    text("e2"),
+                    text("alpha"),
+                    text("beta"),
+                    None,
+                    None,
+                    text("none"),
+                    text("none"),
+                    None,
+                    text("2")
+                ],
+            ]
+        );
+
+        let chunk: (String, String, String) = connection
+            .query_row(
+                "SELECT content, heading_path, chunk_strategy FROM chunks
+                 JOIN documents ON documents.id = chunks.document_id
+                 WHERE documents.path = 'Boards/Plan.canvas'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            chunk,
+            (
+                "Brainstorm about quokkas and their habitats".to_string(),
+                "[\"Plan.canvas\",\"Research\"]".to_string(),
+                "canvas_text".to_string()
+            )
+        );
+        assert_eq!(
+            search_chunk_paths(connection, "quokkas"),
+            vec!["Boards/Plan.canvas".to_string()]
+        );
+
+        let links = connection
+            .prepare(
+                "SELECT links.raw_text, links.display_text, links.target_heading, target.path
+                 FROM links
+                 JOIN documents AS source ON source.id = links.source_document_id
+                 LEFT JOIN documents AS target ON target.id = links.resolved_target_id
+                 WHERE source.path = 'Boards/Plan.canvas' AND links.link_kind = 'canvas_file_ref'
+                 ORDER BY links.byte_offset",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                Ok([0, 1, 2, 3].map(|index| row.get::<_, Option<String>>(index).unwrap()))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            links,
+            vec![
+                [
+                    text("Assets/backdrop.png"),
+                    None,
+                    None,
+                    text("Assets/backdrop.png")
+                ],
+                [
+                    text("Projects/Alpha.md#Goals"),
+                    text("informs"),
+                    text("Goals"),
+                    text("Projects/Alpha.md")
+                ],
+                [
+                    text("Projects/Beta.md"),
+                    None,
+                    None,
+                    text("Projects/Beta.md")
+                ],
+                [text("Projects/Gone.md"), None, None, None],
+            ]
+        );
+        let unresolved: String = connection
+            .query_row(
+                "SELECT diagnostics.message FROM diagnostics
+                 JOIN documents ON documents.id = diagnostics.document_id
+                 WHERE documents.path = 'Boards/Plan.canvas' AND kind = 'unresolved_link'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(unresolved.contains("Projects/Gone.md"), "{unresolved}");
+
+        let invalid: (String, String) = connection
+            .query_row(
+                "SELECT kind, message FROM diagnostics
+                 JOIN documents ON documents.id = diagnostics.document_id
+                 WHERE documents.path = 'Boards/Broken.canvas'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(invalid.0, "parse_error");
+        assert!(
+            invalid.1.starts_with("Invalid canvas: nodes[0]"),
+            "{}",
+            invalid.1
+        );
+    }
+
+    #[test]
+    fn canvas_rows_follow_edits_deletions_and_new_targets_incrementally() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let vault_root = temp_dir.path().join("vault");
+        copy_fixture_vault("canvas", &vault_root);
+        let paths = VaultPaths::new(&vault_root);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+        let unchanged = scan_vault(&paths, ScanMode::Incremental).expect("rescan should succeed");
+        assert_eq!(unchanged.updated + unchanged.added, 0);
+
+        // A missing target appearing resolves the canvas's reference.
+        fs::write(vault_root.join("Projects/Gone.md"), "# Back\n").unwrap();
+        scan_vault(&paths, ScanMode::Incremental).expect("rescan should succeed");
+        let database = CacheDatabase::open(&paths).expect("database should open");
+        let unresolved: i64 = database
+            .connection()
+            .query_row(
+                "SELECT COUNT(*) FROM links WHERE link_kind = 'canvas_file_ref'
+                 AND resolved_target_id IS NULL",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(unresolved, 0);
+        drop(database);
+
+        fs::write(
+            vault_root.join("Boards/Plan.canvas"),
+            r#"{"nodes":[{"id":"n","type":"text","text":"wombats only","x":0,"y":0,"width":1,"height":1}]}"#,
+        )
+        .unwrap();
+        fs::write(
+            vault_root.join("Boards/Broken.canvas"),
+            r#"{"nodes":[{"id":"a","type":"text","text":"fixed","x":0,"y":0,"width":1,"height":1}]}"#,
+        )
+        .unwrap();
+        scan_vault(&paths, ScanMode::Incremental).expect("rescan should succeed");
+        let database = CacheDatabase::open(&paths).expect("database should open");
+        let connection = database.connection();
+        assert_eq!(count_rows(connection, "canvas_nodes"), 2);
+        assert_eq!(count_rows(connection, "canvas_edges"), 0);
+        assert!(search_chunk_paths(connection, "quokkas").is_empty());
+        assert_eq!(
+            search_chunk_paths(connection, "wombats"),
+            vec!["Boards/Plan.canvas".to_string()]
+        );
+        let canvas_links: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM links WHERE link_kind = 'canvas_file_ref'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(canvas_links, 0);
+        let canvas_diagnostics: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM diagnostics JOIN documents ON documents.id = document_id
+                 WHERE documents.extension = 'canvas'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(canvas_diagnostics, 0);
+        drop(database);
+
+        fs::remove_file(vault_root.join("Boards/Plan.canvas")).unwrap();
+        scan_vault(&paths, ScanMode::Incremental).expect("rescan should succeed");
+        let database = CacheDatabase::open(&paths).expect("database should open");
+        assert_eq!(count_rows(database.connection(), "canvas_nodes"), 1);
+    }
+
+    #[test]
+    fn canvases_indexed_as_attachments_are_reindexed_as_canvases() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let vault_root = temp_dir.path().join("vault");
+        copy_fixture_vault("canvas", &vault_root);
+        let paths = VaultPaths::new(&vault_root);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+        let database = CacheDatabase::open(&paths).expect("database should open");
+        // What a cache from before canvases had: attachment rows only.
+        database
+            .connection()
+            .execute_batch(
+                "DELETE FROM canvas_nodes; DELETE FROM canvas_edges;
+                 UPDATE documents SET parser_version = 1 WHERE extension = 'canvas';",
+            )
+            .unwrap();
+        drop(database);
+        let summary = scan_vault(&paths, ScanMode::Incremental).expect("rescan should succeed");
+        assert_eq!(summary.updated, 2);
+        let database = CacheDatabase::open(&paths).expect("database should open");
+        assert_eq!(count_rows(database.connection(), "canvas_nodes"), 6);
+    }
+
+    #[test]
     fn document_kind_detection_matches_extensions() {
         assert_eq!(
             detect_document_kind(Path::new("note.md")),
@@ -4711,6 +5280,10 @@ mod tests {
         assert_eq!(
             detect_document_kind(Path::new("image.png")),
             DocumentKind::Attachment
+        );
+        assert_eq!(
+            detect_document_kind(Path::new("Board.Canvas")),
+            DocumentKind::Canvas
         );
     }
 

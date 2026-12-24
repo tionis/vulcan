@@ -1,5 +1,46 @@
 use rusqlite::Transaction;
 
+/// JSON Canvas files' nodes and edges, in file order (`position`), so
+/// canvases can be listed and inspected without reading them. Geometry is
+/// REAL: other tools write fractional positions. A node's `content` is its
+/// text, file path, URL, or group label (a group's background image is in
+/// `background`); `group_id` is the innermost group whose bounds hold it. Canvases indexed before this were attachments, and
+/// their index version changes, so the next scan re-reads them.
+pub fn apply_schema_v43(transaction: &Transaction<'_>) -> Result<(), rusqlite::Error> {
+    transaction.execute_batch(
+        "CREATE TABLE canvas_nodes (
+            id TEXT NOT NULL,
+            canvas_document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+            position INTEGER NOT NULL,
+            node_type TEXT NOT NULL,
+            x REAL NOT NULL,
+            y REAL NOT NULL,
+            width REAL NOT NULL,
+            height REAL NOT NULL,
+            content TEXT,
+            subpath TEXT,
+            background TEXT,
+            color TEXT,
+            group_id TEXT,
+            PRIMARY KEY (canvas_document_id, id)
+         ) WITHOUT ROWID;
+         CREATE TABLE canvas_edges (
+            id TEXT NOT NULL,
+            canvas_document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+            position INTEGER NOT NULL,
+            from_node TEXT NOT NULL,
+            to_node TEXT NOT NULL,
+            from_side TEXT,
+            to_side TEXT,
+            from_end TEXT NOT NULL,
+            to_end TEXT NOT NULL,
+            label TEXT,
+            color TEXT,
+            PRIMARY KEY (canvas_document_id, id)
+         ) WITHOUT ROWID;",
+    )
+}
+
 /// Each note's frontmatter as JSON, so loading notes parses no YAML. Rows
 /// from before the parser version bump that came with it hold NULL and
 /// parse their raw YAML until re-parsed.
