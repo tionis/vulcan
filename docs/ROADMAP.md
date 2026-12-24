@@ -1487,8 +1487,8 @@ Read and respect Dataview's per-vault configuration from `.obsidian/plugins/data
 
 #### 9.8.10 Cross-cutting integration
 
-- [x] **Search:** DQL code blocks and inline expressions are stored as metadata but excluded from FTS content indexing (they are queries, not prose). Inline field *values* are included in FTS.
-- [x] **Doctor:** Report notes with DQL blocks that fail to parse. Report inline fields with type inconsistencies against the property catalog. Report DataviewJS blocks (diagnosed when feature not compiled in).
+- [x] **Search:** DQL code blocks and inline expressions are stored as metadata but excluded from FTS content indexing (they are queries, not prose). Inline field *values* are included in FTS. (2026-12-24): `type:canvas` and `type:note` filter by type; `path:` and `file:` cover canvases as well as notes (filters saw notes only before).
+- [x] **Doctor:** Report notes with DQL blocks that fail to parse. Report inline fields with type inconsistencies against the property catalog. Report DataviewJS blocks (diagnosed when feature not compiled in). (2026-12-24)
 - [x] **Browse TUI:** The detail pane shows the selected note rendered, with inline expressions, DQL/Tasks blocks, `.base` embeds, and DataviewJS (configured sandbox tier) evaluated under the session's profile; `Ctrl-V` toggles to the source (or, in full-text mode, from the snippet to the rendered note) and `PageUp`/`PageDown` scroll it. This replaced the earlier Dataview inspector.
 - [x] **Shared evaluated rendering:** `vulcan-core::dynamic_content` evaluates a note's dynamic regions once under one `DataviewJsRenderPolicy` (`off`/`static`/`on`) and an optional read guard; the HTML renderer and the evaluated-Markdown renderer only format the outcomes. `note get --evaluate`, `note get --mode html`, `render`, MCP `note_get` (`evaluate`, `dataview_js`), and browse all use it, so reads respect the selected `--permissions` profile. The terminal renderer lays Markdown out as styled, width-aware lines shared by CLI output and TUI panes.
 - [x] **Rendering follow-ups:** Renders run DataviewJS read-only (no writes, refactors, or host execution) at any sandbox tier. Evaluated Markdown transcludes note embeds (depth and cycle limits as in HTML), hides `%% comments %%` (HTML too), evaluates inline DataviewJS where `dataview.enable_inline_dataview_js` is set, writes inline fields as Dataview's reading view does, and honors Obsidian's `strictLineBreaks` (HTML too). DQL `FROM ""` is the whole vault. Browse evaluates previews on a worker thread, caches evaluated previews per unchanged source, and shows the full scrollable source. Terminal tables wrap cells instead of truncating, and tags are highlighted. `dataview query`/`eval` print through the shared formatter. `daily show`/`latest`/`periodic show` evaluate in human output and now check read access. `[dataview] render_dataview_js` sets the default `--dataviewjs` policy.
@@ -7801,7 +7801,7 @@ New module `vulcan-core/src/canvas.rs`:
 
 Extend the cache schema and scanner to handle `.canvas` files:
 
-- [ ] New cache tables:
+- [x] New cache tables (2026-12-24): schema v43, with `position` (z-order), REAL geometry (other tools write fractions), `subpath`, `background`, and `group_id` (the innermost group by bounds); rows cascade with their document:
   ```sql
   CREATE TABLE canvas_nodes (
     id TEXT NOT NULL,
@@ -7824,22 +7824,22 @@ Extend the cache schema and scanner to handle `.canvas` files:
     PRIMARY KEY (canvas_document_id, id)
   );
   ```
-- [ ] Scanner: detect `.canvas` extension, parse with `parse_canvas()`, populate `canvas_nodes` and `canvas_edges` tables
-- [ ] Text node content indexed in FTS5: each text node becomes a search chunk with `chunk_strategy = "canvas_text"`, heading_path set to `["<canvas filename>", "<group label if any>"]`
-- [ ] File node references registered as links in the existing `links` table (link type: `canvas_file_ref`), so they appear in backlinks and graph queries
-- [ ] Link nodes (external URLs) stored but not indexed as vault links
-- [ ] Incremental rescan: canvas files are rescanned on change like any other document
-- [ ] Schema migration: bump `SCHEMA_VERSION`, add migration for new tables
+- [x] Scanner: detect `.canvas` extension, parse with `parse_canvas()`, populate `canvas_nodes` and `canvas_edges` tables (2026-12-24): a new `DocumentKind::Canvas`; an unreadable canvas (bad JSON, a structural error, not UTF-8) is a `parse_error` diagnostic `Invalid canvas: …`.
+- [x] Text node content indexed in FTS5: each text node becomes a search chunk with `chunk_strategy = "canvas_text"`, heading_path set to `["<canvas filename>", "<group label if any>"]` (2026-12-24)
+- [x] File node references registered as links in the existing `links` table (link type: `canvas_file_ref`), so they appear in backlinks and graph queries (2026-12-24): group backgrounds too; resolved by exact vault path only (`LinkKind::CanvasFileRef`), the subpath as heading or block, the labels of the node's edges as display text.
+- [x] Link nodes (external URLs) stored but not indexed as vault links (2026-12-24)
+- [x] Incremental rescan: canvas files are rescanned on change like any other document (2026-12-24): canvases indexed as attachments before are re-read, their index version being new.
+- [x] Schema migration: bump `SCHEMA_VERSION`, add migration for new tables (2026-12-24): v43, additive.
 
 ### 18.3 Graph integration
 
 Canvas files participate in the vault knowledge graph:
 
-- [ ] Canvas documents appear as nodes in graph queries (`query_graph_analytics`, `query_hub_notes`, etc.)
-- [ ] File-node references create edges from the canvas to the referenced note (edge type: `canvas_ref`)
-- [ ] `query_backlinks()` for a note returns canvas references alongside wikilink backlinks, with context showing the canvas name and any edge labels
-- [ ] `doctor` validates canvas references: file nodes pointing to non-existent vault files are reported as broken links
-- [ ] Canvas-internal edges (between canvas nodes) are stored but not mixed into the vault-level graph — they are a canvas-level concern
+- [x] Canvas documents appear as nodes in graph queries (`query_graph_analytics`, `query_hub_notes`, etc.) (2026-12-24): `graph stats` adds `canvas_count` (canvases count in `note_count` too) and no longer counts them as attachments. Note references (`note links`, `graph path` endpoints) still name notes only.
+- [x] File-node references create edges from the canvas to the referenced note (edge type: `canvas_ref`) (2026-12-24): the links' kind is `canvas_file_ref`; no separate edge type.
+- [x] `query_backlinks()` for a note returns canvas references alongside wikilink backlinks, with context showing the canvas name and any edge labels (2026-12-24): context text `Plan.canvas: informs`, its line the node's line in the JSON.
+- [x] `doctor` validates canvas references: file nodes pointing to non-existent vault files are reported as broken links (2026-12-24): section and summary key `broken_canvas_refs` (shown only when non-empty, not repeated under `unresolved_links`).
+- [x] Canvas-internal edges (between canvas nodes) are stored but not mixed into the vault-level graph — they are a canvas-level concern (2026-12-24)
 
 ### 18.4 CLI commands
 
@@ -7852,14 +7852,14 @@ vulcan canvas validate <path>         # validate canvas structure, report errors
 vulcan canvas refs <path>             # list all file references and their resolution status
 ```
 
-- [ ] `vulcan canvas <path>`: summary view — node count by type, edge count, referenced files (resolved/broken), group structure
-- [ ] `vulcan canvas list`: list all `.canvas` files with node/edge counts
-- [ ] `vulcan canvas nodes <path>`: table of nodes with id, type, position, content preview (truncated text or file path)
-- [ ] `vulcan canvas edges <path>`: table of edges with from→to labels and connection details
-- [ ] `vulcan canvas validate <path>`: structural validation — ID uniqueness, edge reference integrity, required fields, overlapping nodes warning
-- [ ] `vulcan canvas refs <path>`: file references with resolution status (found/missing), useful for vault maintenance
-- [ ] `--output json` support on all subcommands
-- [ ] Browse TUI: `.canvas` files appear in the note list; pressing Enter on a canvas shows a text summary (node list, edge list) rather than opening in `$EDITOR` (JSON editing is awkward). `o` opens in `$EDITOR` for raw editing.
+- [x] `vulcan canvas <path>`: summary view — node count by type, edge count, referenced files (resolved/broken), group structure (2026-12-24)
+- [x] `vulcan canvas list`: list all `.canvas` files with node/edge counts (2026-12-24)
+- [x] `vulcan canvas nodes <path>`: table of nodes with id, type, position, content preview (truncated text or file path) (2026-12-24)
+- [x] `vulcan canvas edges <path>`: table of edges with from→to labels and connection details (2026-12-24)
+- [x] `vulcan canvas validate <path>`: structural validation — ID uniqueness, edge reference integrity, required fields, overlapping nodes warning (2026-12-24)
+- [x] `vulcan canvas refs <path>`: file references with resolution status (found/missing), useful for vault maintenance (2026-12-24)
+- [x] `--output json` support on all subcommands (2026-12-24)
+- [ ] Browse TUI (not done; left for later, 2026-12-24): `.canvas` files appear in the note list; pressing Enter on a canvas shows a text summary (node list, edge list) rather than opening in `$EDITOR` (JSON editing is awkward). `o` opens in `$EDITOR` for raw editing.
 
 ### 18.5 WebUI canvas rendering (read-only)
 
@@ -7895,9 +7895,9 @@ A visual canvas editor in the web interface, completing the Obsidian canvas expe
 
 ### 18.7 Cross-cutting integration
 
-- [ ] **Search:** `vulcan search` finds text inside canvas text nodes. The `file:` search operator (9.6.2) matches `.canvas` files. A `type:canvas` or `type:note` operator could filter by document type.
-- [ ] **Doctor:** Canvas file references are validated alongside wikilinks. Broken canvas references reported in `vulcan doctor` output.
-- [ ] **Move/rename:** When a note referenced by a canvas file node is moved/renamed, the canvas `file` field is updated by the rewrite engine (same mechanism as wikilink rewriting).
+- [x] **Search:** `vulcan search` finds text inside canvas text nodes. The `file:` search operator (9.6.2) matches `.canvas` files. A `type:canvas` or `type:note` operator could filter by document type.
+- [x] **Doctor:** Canvas file references are validated alongside wikilinks. Broken canvas references reported in `vulcan doctor` output.
+- [x] **Move/rename:** When a note referenced by a canvas file node is moved/renamed, the canvas `file` field is updated by the rewrite engine (same mechanism as wikilink rewriting). (2026-12-24): `canvas::rewrite_file_paths` changes only the matching `file`/`background` JSON strings, keeping the file otherwise byte for byte; a moved canvas keeps its vault paths.
 - [ ] **HTTP API:** All canvas data accessible via the daemon API. `GET /{id}/canvas/` lists canvases, `GET /{id}/canvas/{path}` returns parsed data. Search results include canvas hits with `document_type: "canvas"`.
 - [ ] **Permission filtering (Phase 17):** Canvas files and referenced notes use the same resolved capability filter. File nodes referencing unreadable notes render as `[restricted]`.
 - [ ] **Export:** Canvas data included in vault export/backup operations.
