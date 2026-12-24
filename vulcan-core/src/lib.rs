@@ -60,6 +60,7 @@ pub(crate) mod bases_chart_vega;
 pub mod bases_charts;
 pub mod bindings;
 pub mod cache;
+pub mod canvas;
 pub mod chunking;
 pub mod config;
 pub mod content_transforms;

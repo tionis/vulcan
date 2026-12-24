@@ -7789,13 +7789,13 @@ Planned but not in initial scope. Deferred until local identity and capability d
 
 New module `vulcan-core/src/canvas.rs`:
 
-- [ ] `Canvas` struct: `nodes: Vec<CanvasNode>`, `edges: Vec<CanvasEdge>`
-- [ ] `CanvasNode` enum variants: `Text { id, x, y, width, height, text, color }`, `File { id, x, y, width, height, file, subpath, color }`, `Link { id, x, y, width, height, url, color }`, `Group { id, x, y, width, height, label, background, background_style, color }`
-- [ ] `CanvasEdge` struct: `id, from_node, from_side, from_end, to_node, to_side, to_end, color, label`
-- [ ] `parse_canvas(content: &str) -> Result<Canvas>`: deserialize JSON, validate node types, validate edge references (all `from_node`/`to_node` resolve to existing node IDs)
-- [ ] `CanvasColor` type: preset `"1"`–`"6"` or hex string
-- [ ] Validation: unique IDs across nodes and edges, valid side/end enum values, required fields per node type
-- [ ] Unit tests: parse all examples from `references/obsidian-skills/skills/json-canvas/references/EXAMPLES.md`
+- [x] `Canvas` struct: `nodes: Vec<CanvasNode>`, `edges: Vec<CanvasEdge>` (2026-12-24): nodes kept in file order, their z-order.
+- [x] `CanvasNode` enum variants: `Text { id, x, y, width, height, text, color }`, `File { id, x, y, width, height, file, subpath, color }`, `Link { id, x, y, width, height, url, color }`, `Group { id, x, y, width, height, label, background, background_style, color }` (2026-12-24): geometry is a shared `CanvasRect` of `f64`, since other tools write fractional positions.
+- [x] `CanvasEdge` struct: `id, from_node, from_side, from_end, to_node, to_side, to_end, color, label` (2026-12-24): ends default as the spec says (`none` at `from`, `arrow` at `to`).
+- [x] `parse_canvas(content: &str) -> Result<Canvas>`: deserialize JSON, validate node types, validate edge references (all `from_node`/`to_node` resolve to existing node IDs) (2026-12-24): errors name where the problem is (`edges[0]: no node `z``); an empty file is an empty canvas, as Obsidian creates one.
+- [x] `CanvasColor` type: preset `"1"`–`"6"` or hex string (2026-12-24): serialized back as a string either way.
+- [x] Validation: unique IDs across nodes and edges, valid side/end enum values, required fields per node type (2026-12-24): also colours and `backgroundStyle`; overlapping-node warnings are left to `canvas validate` (18.4).
+- [x] Unit tests: parse all examples from `references/obsidian-skills/skills/json-canvas/references/EXAMPLES.md` (2026-12-24): `references/` is not checked out here, so the tests cover the spec's node types, edges and colours directly, plus every rejection.
 
 ### 18.2 Indexing and cache schema
 
