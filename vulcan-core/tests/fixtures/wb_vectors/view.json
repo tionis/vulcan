@@ -340,6 +340,79 @@
         "rotation": 0
       }
     },
+    "Nebelinsel": {
+      "$note": "Nebelinsel",
+      "type": "location",
+      "canon": "table",
+      "tags": [
+        "audience/players"
+      ],
+      "universe": "w",
+      "world": "[[Kontinent]]",
+      "geometry": [
+        {
+          "frame": "[[Karte]]",
+          "shape": "polygon",
+          "points": [
+            {
+              "x": 500,
+              "y": 500
+            },
+            {
+              "x": 600,
+              "y": 500
+            },
+            {
+              "x": 550,
+              "y": 600
+            }
+          ],
+          "timeline": "[[Sternzeit]]",
+          "from": {
+            "kind": "exact",
+            "t": 1050
+          },
+          "key": "n1"
+        },
+        {
+          "frame": "[[Karte]]",
+          "shape": "line",
+          "track": "mix",
+          "points": [
+            {
+              "x": 0,
+              "y": 0
+            },
+            {
+              "x": 1,
+              "y": 1
+            }
+          ],
+          "timeline": "[[Sternzeit]]",
+          "key": "n2"
+        },
+        {
+          "frame": "[[Karte]]",
+          "shape": "line",
+          "track": "mix",
+          "points": [
+            {
+              "x": 2,
+              "y": 2
+            },
+            {
+              "x": 3,
+              "y": 3
+            }
+          ],
+          "from": {
+            "kind": "exact",
+            "t": 900
+          },
+          "key": "n3"
+        }
+      ]
+    },
     "Leerzeit": {
       "$note": "Leerzeit",
       "type": "timeline",
@@ -3200,6 +3273,72 @@
             }
           },
           "approximate": false
+        }
+      }
+    },
+    {
+      "name": "Nebelinsel: shape at {kind:exact,t:1000} on Karte for players",
+      "op": "shape",
+      "subject": "Nebelinsel",
+      "view": {
+        "audience": "players"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "frame": "Karte",
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "shape": "polygon",
+            "points": [
+              {
+                "x": 500,
+                "y": 500
+              },
+              {
+                "x": 600,
+                "y": 500
+              },
+              {
+                "x": 550,
+                "y": 600
+              }
+            ],
+            "key": "n1",
+            "source": {
+              "note": "Nebelinsel",
+              "canon": "table",
+              "layer": "subject"
+            }
+          },
+          "approximate": false
+        },
+        "mix": {
+          "status": "unsupported",
+          "what": "mixed timelines in a track"
+        }
+      }
+    },
+    {
+      "name": "Nebelinsel: shape at {kind:exact,t:940} on Karte for players",
+      "op": "shape",
+      "subject": "Nebelinsel",
+      "view": {
+        "audience": "players"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 940
+      },
+      "frame": "Karte",
+      "expect": {
+        "mix": {
+          "status": "unsupported",
+          "what": "mixed timelines in a track"
         }
       }
     }

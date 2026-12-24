@@ -3,7 +3,7 @@
 //! cheapest paths over connections, network frames and measured legs.
 
 use super::distance::{DistanceAnswer, Frame, Point};
-use super::position::{PlaceAnswer, Placement, Position, PositionContext, ShapeGap};
+use super::position::{PlaceAnswer, Placement, Position, PositionContext, ShapeGap, TrackGap};
 use super::time::{reference_name, Bounds, Comparison, Line, Recur, Resolution, Span, TimeValue};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize, Serializer};
@@ -803,6 +803,17 @@ impl SpaceContext<'_> {
         };
         let mut out = Vec::new();
         for (track, selected) in tracks {
+            let selected = match selected {
+                Ok(selected) => selected,
+                Err(TrackGap::Unsupported(what)) => {
+                    out.push((track, Answer::Unsupported(what)));
+                    continue;
+                }
+                Err(TrackGap::Unknown(why)) => {
+                    out.push((track, Answer::Unknown(why)));
+                    continue;
+                }
+            };
             // Items in `frame` (a map stands for its frame) or in a frame
             // embedded in it.
             let kept: Vec<&(Placement, Comparison)> = selected

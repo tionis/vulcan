@@ -559,7 +559,14 @@ impl PositionContext<'_> {
 
 /// The selected geometry items of one track on one line (A.6.4 step 3),
 /// each with how it holds at the query time.
-pub(crate) type ShapeTrack = (String, Vec<(Placement, Comparison)>);
+pub(crate) type ShapeTrack = (String, Result<Vec<(Placement, Comparison)>, TrackGap>);
+
+/// Why a geometry track gives no items: its items mix timelines, or `t`
+/// does not convert to theirs (C74).
+pub(crate) enum TrackGap {
+    Unsupported(String),
+    Unknown(String),
+}
 
 /// Why a line has no geometry to select from.
 pub(crate) enum ShapeGap {
@@ -615,16 +622,65 @@ impl PositionContext<'_> {
                     .copied()
                     .filter(|item| item.track() == track)
                     .collect();
-                let closed =
-                    self.time
-                        .close_track(&in_track, &entity.type_name, entity.span.to.as_ref());
-                let selected = self
-                    .time
-                    .select(&closed, q)
-                    .into_iter()
-                    .map(|(entry, holds)| (entry.item.clone(), holds))
-                    .collect();
-                (track.to_string(), selected)
+                // A track is read on its items' timeline, with `t`
+                // converted there (C51, C74).
+                let mut timelines: Vec<Option<String>> = Vec::new();
+                for item in &in_track {
+                    let timeline = self.placement_timeline(item, name, entity);
+                    if !timelines.contains(&timeline) {
+                        timelines.push(timeline);
+                    }
+                }
+                if timelines.len() > 1 {
+                    return (
+                        track.to_string(),
+                        Err(TrackGap::Unsupported(
+                            "mixed timelines in a track".to_string(),
+                        )),
+                    );
+                }
+                let timeline = timelines.into_iter().next().flatten();
+                let (_, readings) = self.on_timeline(timeline.as_deref(), q);
+                let mut selected: Option<Vec<(Placement, Comparison)>> = None;
+                let mut unknown = None;
+                for (_, reading) in readings {
+                    let (time, q) = match reading {
+                        Ok(reading) => reading,
+                        Err(why) => {
+                            unknown.get_or_insert(why);
+                            continue;
+                        }
+                    };
+                    let closed =
+                        time.close_track(&in_track, &entity.type_name, entity.span.to.as_ref());
+                    let these: Vec<(Placement, Comparison)> = time
+                        .select(&closed, &q)
+                        .into_iter()
+                        .map(|(entry, holds)| (entry.item.clone(), holds))
+                        .collect();
+                    // Readings that disagree leave each item only possible.
+                    selected = Some(match selected {
+                        None => these,
+                        Some(before) if before == these => before,
+                        Some(mut before) => {
+                            for item in these {
+                                if !before.iter().any(|(known, _)| *known == item.0) {
+                                    before.push(item);
+                                }
+                            }
+                            for (_, holds) in &mut before {
+                                *holds = Comparison::Possibly;
+                            }
+                            before
+                        }
+                    });
+                }
+                let result = match (selected, unknown) {
+                    (Some(selected), _) => Ok(selected),
+                    (None, Some(why)) => Err(TrackGap::Unknown(why)),
+                    (None, None) => Ok(Vec::new()),
+                };
+                (track.to_string(), result)
             })
             .collect())
     }
