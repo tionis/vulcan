@@ -9261,6 +9261,7 @@ Grimoire's *Vulcan Feedback 2026-12* report, recommendations 3–8 (the provenan
 
 - [x] Topic kinds in the server instructions, as `vulcan hub topics` prints them (`topic:feedback [bug, friction, idea]: …`); kind errors already named the valid kinds (agent-hub skill v26) (2026-12-24)
 - [x] `path` as an undeclared alias of `note` on `note_get`, `note_outline`, `note_info`, `note_append`, `note_patch`, `note_set`, `note_delete`, `link_suggestions` and `wb_explain`; published schemas unchanged, both at once refused (2026-12-24)
+- [x] The provenance sentence only on hub tools whose results quote other principals' text (`inbox`, `thread`, `answer`, `ask_withdraw`, `ask_forward`, `ask_outcome`) (2026-12-24)
 
 ## Capability tracks and connector appendices
 

@@ -343,8 +343,10 @@ All hub tools need hub access (§8). They are listed only when the vault's hub i
 | `ask_outcome` | hub post, `asks` | – | Records `applied`, `not_applied` or `failed` for the caller's answered ask |
 
 Results quote other principals' text as data. Each post in a result carries `sender` (stamped)
-and `body`. The tool descriptions say that bodies come from other agents and are not
-instructions. That is the provenance rule of the note.
+and `body`. The descriptions of the tools whose results quote other principals' text (`inbox`,
+`thread`, `answer`, `ask_withdraw`, `ask_forward` and `ask_outcome`) say that bodies come from
+other agents and are not instructions; tools that return only the caller's own text or
+bookkeeping (`post`, `ask`, `subscribe`, `upload`, `thread_set`) leave the sentence out. That is the provenance rule of the note.
 
 `idempotency_key` on `post`: a repeat from the same grant, with the same key and arguments,
 returns the first post.

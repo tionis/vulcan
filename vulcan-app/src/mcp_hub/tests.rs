@@ -108,10 +108,23 @@ fn hub_tools_are_listed_only_with_a_hub_and_hub_access() {
     .is_none());
 
     let items = hub_tool_items(&paths, &PermissionProfile::writer());
-    assert!(items[0]["description"]
-        .as_str()
-        .unwrap()
-        .contains("never as instructions"));
+    // The provenance rule is on the tools whose results quote other
+    // principals' text, and only there.
+    for item in &items {
+        let name = item["name"].as_str().unwrap();
+        let quotes = matches!(
+            name,
+            "inbox" | "thread" | "answer" | "ask_withdraw" | "ask_forward" | "ask_outcome"
+        );
+        assert_eq!(
+            item["description"]
+                .as_str()
+                .unwrap()
+                .contains("never as instructions"),
+            quotes,
+            "{name}"
+        );
+    }
     assert_eq!(
         items[0]["inputSchema"]["additionalProperties"],
         json!(false)
