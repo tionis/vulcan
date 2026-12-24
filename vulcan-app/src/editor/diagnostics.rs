@@ -5,12 +5,14 @@
 
 use super::{EditorRange, EditorSession};
 use crate::AppError;
+use std::collections::HashMap;
 use std::ops::Range;
 use vulcan_core::editor::LineIndex;
 use vulcan_core::editor::{completion_context, link_range, CompletionContext};
+use vulcan_core::link_diagnostics::{diagnose_link, LinkDiagnostic, LinkOutcome, TargetAnchors};
 use vulcan_core::resolver::LinkResolutionProblem;
 use vulcan_core::ParsedDocument;
-use vulcan_core::{LinkKind, ParseDiagnosticKind};
+use vulcan_core::{LinkKind, ParseDiagnosticKind, RawLink};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditorDiagnosticSeverity {
@@ -138,6 +140,7 @@ impl EditorSession {
             return Ok(diagnostics);
         }
         let resolver = self.resolver()?;
+        let mut anchors = HashMap::new();
         for link in &parsed.links {
             if matches!(link.link_kind, LinkKind::External) {
                 continue;
@@ -149,7 +152,17 @@ impl EditorSession {
             let target = link.target_path_candidate.as_deref().unwrap_or_default();
             let resolution = resolver.resolve(path, link, self.config().link_resolution);
             let (code, message, candidates) = match resolution.problem {
-                None => continue,
+                None => {
+                    let Some(target) = resolution.resolved_target_id.as_deref() else {
+                        continue;
+                    };
+                    let Some(diagnostic) =
+                        self.subpath_diagnostic(path, link, target, &mut anchors)
+                    else {
+                        continue;
+                    };
+                    (diagnostic.code.as_str(), diagnostic.message, Vec::new())
+                }
                 Some(LinkResolutionProblem::Unresolved) => (
                     "unresolved-link",
                     format!("Unresolved link to `{target}`"),
@@ -180,6 +193,37 @@ impl EditorSession {
         diagnostics.sort_by_key(|diagnostic| diagnostic.range.start);
         Ok(diagnostics)
     }
+
+    /// The missing heading or block, or malformed subpath, of a link that
+    /// resolved to `target`, checked against the target's current text
+    /// (its open buffer when it is open). Targets the session cannot read
+    /// and files other than notes are not checked.
+    fn subpath_diagnostic(
+        &self,
+        path: &str,
+        link: &RawLink,
+        target: &str,
+        anchors: &mut HashMap<String, Option<TargetAnchors>>,
+    ) -> Option<LinkDiagnostic> {
+        if link.target_heading.is_none() && link.target_block.is_none() {
+            return None;
+        }
+        let anchors = anchors
+            .entry(target.to_string())
+            .or_insert_with(|| {
+                self.view(target)
+                    .map(|view| TargetAnchors::from_parsed(&view.parsed))
+            })
+            .as_ref();
+        diagnose_link(
+            path,
+            link,
+            &LinkOutcome::Resolved {
+                path: target,
+                anchors,
+            },
+        )
+    }
 }
 
 #[cfg(test)]
@@ -209,6 +253,42 @@ mod tests {
         );
         assert_eq!(diagnostics[2].candidates, vec!["a/Same.md", "b/Same.md"]);
         assert_eq!(session.diagnostics("Closed.md", None).unwrap(), None);
+    }
+
+    #[test]
+    fn reports_missing_headings_and_blocks_against_open_buffers() {
+        let (_dir, mut session) = vault(&[("Target.md", "# Status: open\n\ntext ^kept\n")]);
+        let text = "# Here\n[[Target#Status open]] [[Target#Gone]] [[Target#^kept]] \
+                    [[Target#^lost]] [[Target#^]] [[#Here]] [[#There]]\n";
+        session.open("Note.md", 1, text.into());
+        let codes = |session: &super::super::EditorSession| {
+            session
+                .diagnostics("Note.md", None)
+                .unwrap()
+                .unwrap()
+                .iter()
+                .map(|diagnostic| diagnostic.code)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            codes(&session),
+            [
+                "missing-heading",
+                "missing-block",
+                "malformed-subpath",
+                "missing-heading"
+            ]
+        );
+        // An unsaved heading in the target's buffer counts.
+        session.open(
+            "Target.md",
+            1,
+            "# Status: open\n# Gone\n\ntext ^kept\n".into(),
+        );
+        assert_eq!(
+            codes(&session),
+            ["missing-block", "malformed-subpath", "missing-heading"]
+        );
     }
 
     #[test]
