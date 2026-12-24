@@ -5225,23 +5225,33 @@ fn sync_tools_require_full_read_and_git_and_only_triggers_mutate() {
 }
 
 #[test]
-fn daily_wiki_agent_can_use_index_scan_when_index_pack_is_selected() {
+fn daily_wiki_agent_can_use_index_scan_when_it_has_the_admin_pack() {
     let tmp = tempfile::tempdir().expect("tempdir should be created");
     let paths = VaultPaths::new(tmp.path());
     vulcan_core::initialize_vulcan_dir(&paths).expect("vault should initialize");
     fs::write(tmp.path().join("Home.md"), "# Home\n").expect("note should write");
+    let lists_scan = |paths: &VaultPaths| {
+        McpServerCore::new(paths, Some("daily-wiki-agent"))
+            .expect("MCP core should initialize")
+            .authority()
+            .discovery()
+            .visible_tool_items()
+            .expect("visible tools")
+            .iter()
+            .any(|tool| tool["name"] == "index_scan")
+    };
+    assert!(
+        !lists_scan(&paths),
+        "index_scan is in the admin pack, which daily-wiki-agent lacks"
+    );
+    fs::write(
+        tmp.path().join(".vulcan/config.local.toml"),
+        "[permissions.profiles.daily-wiki-agent]\nadmin_tools = true\n",
+    )
+    .expect("local config should write");
+    assert!(lists_scan(&paths), "the admin pack lists index_scan");
     let core =
         McpServerCore::new(&paths, Some("daily-wiki-agent")).expect("MCP core should initialize");
-
-    let tools = core
-        .authority()
-        .discovery()
-        .visible_tool_items()
-        .expect("visible tools");
-    assert!(
-        tools.iter().any(|tool| tool["name"] == "index_scan"),
-        "index pack should expose index_scan under daily-wiki-agent"
-    );
     let result = core
         .authority()
         .call_tool(

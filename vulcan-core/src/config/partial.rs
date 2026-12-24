@@ -395,6 +395,7 @@ pub(super) struct PartialPermissionProfile {
     pub(super) sources: Option<SourcePermissionConfig>,
     pub(super) publication: Option<super::PublicationRulesConfig>,
     pub(super) hub: Option<HubPermissionConfig>,
+    pub(super) admin_tools: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Default)]

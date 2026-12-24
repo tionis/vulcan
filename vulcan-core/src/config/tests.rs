@@ -534,6 +534,7 @@ fn permission_profile_strategy() -> impl Strategy<Value = PermissionProfile> {
                 sources: SourcePermissionConfig::default(),
                 publication: None,
                 hub: crate::config::HubPermissionConfig::default(),
+                admin_tools: false,
             },
         )
 }
@@ -585,6 +586,7 @@ fn partial_permission_profile_strategy() -> impl Strategy<Value = PartialPermiss
                 sources: None,
                 publication: None,
                 hub: None,
+                admin_tools: None,
             },
         )
 }

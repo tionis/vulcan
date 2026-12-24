@@ -8,9 +8,6 @@
       "query",
       "status",
       "daily",
-      "graph_communities",
-      "link_suggestions",
-      "link_suggestion_resolve",
       "task_query",
       "task_create",
       "task_set",
@@ -22,8 +19,6 @@
       "note_append",
       "note_patch",
       "note_info",
-      "config_get",
-      "index_scan",
       "file_get",
       "file_put",
       "operation_get"
@@ -89,11 +84,8 @@
       "query",
       "status",
       "daily",
-      "graph_communities",
-      "link_suggestions",
       "task_query",
       "note_info",
-      "config_get",
       "file_get",
       "operation_get"
     ]
@@ -107,13 +99,10 @@
       "query",
       "status",
       "daily",
-      "graph_communities",
-      "link_suggestions",
       "task_query",
       "note_info",
       "web_search",
       "web_fetch",
-      "config_get",
       "file_get",
       "operation_get"
     ]
@@ -2734,7 +2723,7 @@
     }
   ],
   "writer": {
-    "changeset_argument": true,
+    "changeset_argument": false,
     "tools": [
       "note_get",
       "note_outline",
@@ -2742,9 +2731,6 @@
       "query",
       "status",
       "daily",
-      "graph_communities",
-      "link_suggestions",
-      "link_suggestion_resolve",
       "task_query",
       "task_create",
       "task_set",
@@ -2759,25 +2745,14 @@
       "note_info",
       "note_set",
       "note_delete",
-      "config_get",
-      "index_scan",
-      "sync_status",
-      "sync_doctor",
-      "sync_conflicts",
       "file_get",
       "file_put",
-      "sync_refresh",
-      "sync_resume",
       "note_move",
       "git_status",
       "git_diff",
       "git_log",
       "git_blame",
       "git_commit",
-      "changeset_begin",
-      "changeset_list",
-      "changeset_land",
-      "changeset_abandon",
       "operation_get"
     ]
   }

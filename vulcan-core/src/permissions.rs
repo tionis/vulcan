@@ -1751,6 +1751,7 @@ fn policy_hook_profile() -> PermissionProfile {
         sources: crate::config::SourcePermissionConfig::default(),
         publication: None,
         hub: crate::config::HubPermissionConfig::default(),
+        admin_tools: false,
     }
 }
 
@@ -2296,6 +2297,7 @@ mod tests {
             sources: crate::config::SourcePermissionConfig::default(),
             publication: None,
             hub: crate::config::HubPermissionConfig::default(),
+            admin_tools: false,
         };
 
         let grant = PermissionGrant::from_profile(&profile);

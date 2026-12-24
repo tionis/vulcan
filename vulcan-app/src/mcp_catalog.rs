@@ -850,13 +850,39 @@ pub fn accepts_changeset(id: McpToolId) -> bool {
     )
 }
 
+/// Tools of the admin pack: listed only to profiles with `admin_tools`.
+pub fn in_admin_pack(id: McpToolId) -> bool {
+    matches!(
+        id,
+        McpToolId::IndexScan
+            | McpToolId::ConfigGet
+            | McpToolId::ConfigSet
+            | McpToolId::GraphCommunities
+            | McpToolId::LinkSuggestions
+            | McpToolId::LinkSuggestionResolve
+            | McpToolId::ChangesetBegin
+            | McpToolId::ChangesetList
+            | McpToolId::ChangesetLand
+            | McpToolId::ChangesetAbandon
+            | McpToolId::SyncStatus
+            | McpToolId::SyncDoctor
+            | McpToolId::SyncConflicts
+            | McpToolId::SyncRefresh
+            | McpToolId::SyncResume
+    )
+}
+
+/// Whether `profile` may work in changesets: it has the admin pack, which
+/// holds the changeset tools, and may commit.
+pub fn uses_changesets(profile: &PermissionProfile) -> bool {
+    profile.admin_tools && requirement_met(McpVisibilityRequirement::GitCommit, false, profile)
+}
+
 /// A built-in tool's input schema as `profile` sees it: with the `changeset`
 /// argument where the tool takes one and the profile may use changesets.
 pub fn tool_input_schema(tool: &McpToolCatalogEntry, profile: &PermissionProfile) -> Value {
     let schema = (tool.input_schema)();
-    if accepts_changeset(tool.id)
-        && requirement_met(McpVisibilityRequirement::GitCommit, false, profile)
-    {
+    if accepts_changeset(tool.id) && uses_changesets(profile) {
         crate::mcp_schemas::with_changeset_argument(schema)
     } else {
         schema
@@ -884,14 +910,20 @@ pub fn authorize_builtin_tool_call(
         return Ok(None);
     };
     if !tool_visible(tool, profile) {
-        let requirement = if tool.destructive
+        let requirement = if in_admin_pack(tool.id)
+            && !profile.admin_tools
+            && requirement_met(tool.visibility, tool.destructive, profile)
+        {
+            "the admin tool pack (`admin_tools = true`)"
+        } else if tool.destructive
             && tool_visible(
                 &McpToolCatalogEntry {
                     destructive: false,
                     ..*tool
                 },
                 profile,
-            ) {
+            )
+        {
             "destructive access (overwrite or delete)"
         } else {
             visibility_requirement_name(tool.visibility)
@@ -989,10 +1021,11 @@ pub fn active_tool_names(profile: &PermissionProfile) -> Vec<String> {
         .collect()
 }
 
-/// Whether `profile` grants what `tool` needs; the only gate on listing and
-/// calling a built-in tool.
+/// Whether `profile` grants what `tool` needs, and has the admin pack for
+/// its tools; the only gate on listing and calling a built-in tool.
 pub fn tool_visible(tool: &McpToolCatalogEntry, profile: &PermissionProfile) -> bool {
-    requirement_met(tool.visibility, tool.destructive, profile)
+    (profile.admin_tools || !in_admin_pack(tool.id))
+        && requirement_met(tool.visibility, tool.destructive, profile)
 }
 
 /// Whether `profile` grants `requirement` (and `destructive`, when set).
@@ -1035,6 +1068,79 @@ pub fn requirement_met(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn admin_tools_are_listed_only_to_profiles_with_the_admin_pack() {
+        let admin_names = |profile: &PermissionProfile| {
+            active_tool_names(profile)
+                .into_iter()
+                .filter(|name| in_admin_pack(tool_by_name(name).unwrap().id))
+                .collect::<Vec<_>>()
+        };
+        // Built-in profiles without the pack list none of its tools, even
+        // where they grant what the tools need.
+        for profile in [
+            PermissionProfile::readonly(),
+            PermissionProfile::writer(),
+            PermissionProfile::daily_wiki_agent(),
+            PermissionProfile::researcher(),
+        ] {
+            assert!(admin_names(&profile).is_empty(), "{profile:?}");
+            assert!(!uses_changesets(&profile));
+        }
+        let unrestricted = admin_names(&PermissionProfile::unrestricted());
+        assert_eq!(
+            unrestricted.len(),
+            MCP_TOOL_CATALOG
+                .iter()
+                .filter(|tool| in_admin_pack(tool.id))
+                .count()
+        );
+        assert!(uses_changesets(&PermissionProfile::unrestricted()));
+        // maintainer has the pack, within its permissions.
+        let maintainer = admin_names(&PermissionProfile::maintainer());
+        assert!(maintainer.contains(&"config_set".to_string()));
+        assert!(maintainer.contains(&"changeset_begin".to_string()));
+
+        // Opting in keeps the other gates: readonly with the pack sees the
+        // read-side admin tools only.
+        let readonly_admin = PermissionProfile {
+            admin_tools: true,
+            ..PermissionProfile::readonly()
+        };
+        assert_eq!(
+            admin_names(&readonly_admin),
+            ["graph_communities", "link_suggestions", "config_get"]
+        );
+
+        // Calling a tool of the pack without it is refused, naming the pack.
+        let Err(McpMethodError::Tool { message, .. }) =
+            authorize_builtin_tool_call("config_get", &PermissionProfile::readonly(), "readonly")
+        else {
+            panic!("config_get should need the admin pack");
+        };
+        assert!(message.contains("admin tool pack"), "{message}");
+        // Lacking the permission itself names the permission.
+        let Err(McpMethodError::Tool { message, .. }) =
+            authorize_builtin_tool_call("config_set", &readonly_admin, "readonly-admin")
+        else {
+            panic!("config_set should need config write access");
+        };
+        assert!(message.contains("config write access"), "{message}");
+
+        // The `changeset` argument appears only where changesets can be used.
+        let note_create = tool_by_name("note_create").unwrap();
+        assert!(
+            tool_input_schema(note_create, &PermissionProfile::writer())["properties"]
+                .get("changeset")
+                .is_none()
+        );
+        assert!(
+            tool_input_schema(note_create, &PermissionProfile::maintainer())["properties"]
+                .get("changeset")
+                .is_some()
+        );
+    }
 
     #[test]
     fn wb_tools_are_listed_only_in_worldbuilding_collections() {

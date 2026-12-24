@@ -9270,6 +9270,7 @@ Grimoire's *Vulcan Feedback 2026-12* report, recommendations 3–8 (the provenan
 From the December agent feedback (Grimoire *Vulcan Feedback 2026-12* §2 E and F).
 
 - [x] One hub (2026-12-24): MCP lists the hub tools and the hub part of the instructions together, where `hub.enabled` is set or `[hub.remote]` is used (the instructions used to ignore `[hub.remote]`); the agent-hub guide says how to retire a vault's hub. Mimir and Saga turn theirs off in Citadel's config (`hub.enabled = false`), not with a new Vulcan default
+- [x] Admin tool pack (2026-12-24): `index_scan`, `config_get`, `config_set`, `graph_communities`, `link_suggestions`, `link_suggestion_resolve`, `changeset_*`, `sync_*` and the `changeset` argument are listed and callable only under profiles with `admin_tools = true` (`maintainer`, `unrestricted`); the instructions name changesets only with them
 
 ## Capability tracks and connector appendices
 

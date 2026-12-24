@@ -262,10 +262,16 @@ skill command tools is listed with the first 64 by name and a diagnostic.
 | `operation_get` | none (caller-bound) | ro, idem | Status and outcome of an operation id from an indeterminate or task-backed call; the legacy-era counterpart of `tasks/get` |
 | `skill_<skill>_<command>` | per command | from sandbox tier | Description from the command, not the skill; `outputSchema` omitted unless declared |
 
+The admin tool pack (`index_scan`, `config_get`, `config_set`, `graph_communities`,
+`link_suggestions`, `link_suggestion_resolve`, `changeset_*` and `sync_*`) is listed, and callable,
+only under a profile with `admin_tools = true` (`maintainer` and `unrestricted`), on top of each
+tool's requirement above; so is the `changeset` argument of other tools. A call without the pack is
+a tool error naming it. The server instructions mention only the families the caller has.
+
 Removed: `capabilities`, `daily_show`, `daily_list`, `task_list`, `sync_plan`, `suggest_links`,
 `config_show`, `changeset_switch`, `tool_packs` and its `tool_pack_*` aliases.
 
-45 built-in tools (44 outside a worldbuilding collection); 13 under a read-only profile (12).
+45 built-in tools (44 outside a worldbuilding collection); 10 under the read-only profile outside a worldbuilding collection, which has no admin pack.
 
 ## 7. Results
 

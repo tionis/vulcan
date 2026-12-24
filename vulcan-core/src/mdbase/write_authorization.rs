@@ -320,6 +320,7 @@ mod tests {
             sources: crate::config::SourcePermissionConfig::default(),
             publication: None,
             hub: crate::config::HubPermissionConfig::default(),
+            admin_tools: false,
         };
         ProfilePermissionGuard::new(
             &VaultPaths::new(root),

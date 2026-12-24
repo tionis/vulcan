@@ -38105,6 +38105,118 @@ Use this skill to review the day.
     assert!(session.finish().is_empty());
 }
 
+/// The admin tools are listed only to a profile that opts into the admin
+/// pack, and the instructions mention only what is listed.
+#[test]
+fn mcp_admin_tools_are_listed_only_to_profiles_with_the_admin_pack() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path().join("vault");
+    copy_fixture_vault("basic", &vault_root);
+    run_scan(&vault_root);
+    fs::create_dir_all(vault_root.join(".vulcan")).expect("config dir should exist");
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        r#"[permissions.profiles.agent]
+read = "all"
+write = "all"
+git = "allow"
+index = "allow"
+config = "read"
+
+[permissions.profiles.agent-admin]
+read = "all"
+write = "all"
+git = "allow"
+index = "allow"
+config = "read"
+admin_tools = true
+"#,
+    )
+    .expect("config should be written");
+    pin_profiles(&vault_root);
+    let admin = [
+        "index_scan",
+        "config_get",
+        "graph_communities",
+        "link_suggestions",
+        "link_suggestion_resolve",
+        "changeset_begin",
+        "changeset_list",
+        "sync_status",
+    ];
+    for (profile, listed) in [("agent", false), ("agent-admin", true)] {
+        let mut session = McpSession::start(&vault_root, &["--permissions", profile]);
+        let initialized = session.send(serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": { "protocolVersion": "2025-06-18", "capabilities": {},
+                "clientInfo": { "name": "test", "version": "0.0.1" } }
+        }));
+        let instructions = initialized.last().expect("initialize response")["result"]
+            ["instructions"]
+            .as_str()
+            .expect("instructions")
+            .to_string();
+        let tools = session.send(serde_json::json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/list"
+        }));
+        let tools = tools
+            .last()
+            .and_then(|response| response["result"]["tools"].as_array())
+            .expect("tools/list should return tools")
+            .clone();
+        let has = |name: &str| tools.iter().any(|tool| tool["name"] == name);
+        assert!(has("note_get") && has("git_commit"), "{profile}");
+        for tool in admin {
+            assert_eq!(has(tool), listed, "{profile}: `{tool}`");
+            if !listed {
+                assert!(!instructions.contains(tool), "{profile}: {instructions}");
+            }
+        }
+        for tool in [
+            "index_scan",
+            "config_get",
+            "graph_communities",
+            "changeset_begin",
+        ] {
+            assert_eq!(
+                instructions.contains(tool),
+                listed,
+                "{profile}: {instructions}"
+            );
+        }
+        let note_create = tools
+            .iter()
+            .find(|tool| tool["name"] == "note_create")
+            .expect("note_create");
+        assert_eq!(
+            note_create["inputSchema"]["properties"]
+                .get("changeset")
+                .is_some(),
+            listed,
+            "{profile}"
+        );
+        let called = session.send(serde_json::json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": { "name": "config_get", "arguments": { "section": "git" } }
+        }));
+        let result = &called.last().expect("tools/call response")["result"];
+        assert_eq!(
+            result["isError"].as_bool(),
+            Some(!listed),
+            "{profile}: {result}"
+        );
+        if !listed {
+            assert!(
+                result["content"][0]["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("admin tool pack")),
+                "{result}"
+            );
+        }
+        assert!(session.finish().is_empty());
+    }
+}
+
 #[test]
 fn mcp_server_permission_filters_resources_prompts_and_hidden_tools() {
     let temp_dir = TempDir::new().expect("temp dir should be created");

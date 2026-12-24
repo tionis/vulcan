@@ -70,8 +70,12 @@ const INSTRUCTION_FAMILIES: &[(&[&str], &str)] = &[
         "Web: web_search and web_fetch reach outside the vault.",
     ),
     (
-        &["git_status", "git_commit", "changeset_begin"],
-        "History: git_status, git_diff, git_log, git_blame, and git_commit; changesets stage larger changes on a branch until changeset_land.",
+        &["git_status", "git_commit"],
+        "History: git_status, git_diff, git_log, git_blame, and git_commit.",
+    ),
+    (
+        &["changeset_begin"],
+        "Changesets: changeset_begin stages larger changes on a branch (pass its id as `changeset`) until changeset_land.",
     ),
     (
         &["sync_status", "sync_refresh"],
@@ -1171,6 +1175,36 @@ mod tests {
         let opening = &full[..full.find(" Edit notes").unwrap()];
         assert!(opening.len() <= 512, "{} characters", opening.len());
         assert!(opening.contains("note_get") && opening.contains("search"));
+    }
+
+    #[test]
+    fn instructions_mention_admin_tools_only_with_the_admin_pack() {
+        let writer = vulcan_core::PermissionProfile::writer();
+        let without = server_instructions(&crate::mcp_catalog::active_tool_names(&writer));
+        assert!(without.contains("History: git_status"));
+        for tool in [
+            "changeset",
+            "index_scan",
+            "config_get",
+            "graph_communities",
+            "link_suggestions",
+            "sync_",
+        ] {
+            assert!(!without.contains(tool), "{tool}: {without}");
+        }
+        let admin = vulcan_core::PermissionProfile {
+            admin_tools: true,
+            ..writer
+        };
+        let with = server_instructions(&crate::mcp_catalog::active_tool_names(&admin));
+        for tool in [
+            "changeset_begin",
+            "index_scan",
+            "graph_communities",
+            "sync_status",
+        ] {
+            assert!(with.contains(tool), "{tool}: {with}");
+        }
     }
 
     #[test]

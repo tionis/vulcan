@@ -6,7 +6,8 @@ use serde_json::{json, Map, Value};
 use vulcan_core::{PermissionProfile, ProfilePermissionGuard, VaultPaths};
 
 use crate::mcp_catalog::{
-    accepts_changeset, authorize_builtin_tool_call, tool_by_name, vault_offers, McpToolId,
+    accepts_changeset, authorize_builtin_tool_call, tool_by_name, uses_changesets, vault_offers,
+    McpToolId,
 };
 use crate::mcp_protocol::{
     self, McpConfigGetArgs, McpConfigSetArgs, McpDailyArgs, McpGraphCommunitiesArgs,
@@ -60,6 +61,12 @@ impl McpToolExecution<'_> {
         };
         // Authorize first, so a hidden tool stays unknown.
         authorize_builtin_tool_call(name, self.profile, self.profile_name)?;
+        if !uses_changesets(self.profile) {
+            return Err(McpMethodError::invalid_argument(
+                format!("changesets need the admin tool pack (`admin_tools = true`) and Git commit access under profile `{}`; call `{name}` without `changeset`", self.profile_name),
+                Some("changeset".to_string()),
+            ));
+        }
         if builtin.is_some_and(|tool| !accepts_changeset(tool.id)) {
             return Err(McpMethodError::invalid_argument(
                 format!("`{name}` does not work in a changeset; call it without `changeset`"),

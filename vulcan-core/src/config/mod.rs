@@ -2516,6 +2516,13 @@ pub struct PermissionProfile {
     /// What the profile may do in the vault's agent hub; nothing when unset.
     #[serde(default, skip_serializing_if = "HubPermissionConfig::is_default")]
     pub hub: HubPermissionConfig,
+    /// List the MCP admin tool pack (`index_scan`, `config_get`,
+    /// `config_set`, `graph_communities`, `link_suggestions`,
+    /// `link_suggestion_resolve`, `changeset_*` and `sync_*`), each still
+    /// subject to the permission it needs. Off unless a profile opts in, so
+    /// the tool list stays short; only `unrestricted` and `maintainer` have it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub admin_tools: bool,
 }
 
 fn is_default_sources(sources: &SourcePermissionConfig) -> bool {
@@ -2622,6 +2629,7 @@ impl Default for PermissionProfile {
             sources: SourcePermissionConfig::default(),
             publication: None,
             hub: HubPermissionConfig::default(),
+            admin_tools: false,
         }
     }
 }
@@ -2647,6 +2655,7 @@ impl PermissionProfile {
             sources: SourcePermissionConfig::all(),
             publication: None,
             hub: HubPermissionConfig::everything(),
+            admin_tools: true,
         }
     }
 
@@ -2704,6 +2713,7 @@ impl PermissionProfile {
         Self {
             network: NetworkPermissionConfig::Mode(PermissionMode::Allow),
             config: ConfigPermissionMode::Write,
+            admin_tools: true,
             ..Self::writer()
         }
     }
@@ -7279,6 +7289,9 @@ fn apply_partial_permission_profile(
     }
     if let Some(hub) = overrides.hub {
         profile.hub = hub;
+    }
+    if let Some(admin_tools) = overrides.admin_tools {
+        profile.admin_tools = admin_tools;
     }
 }
 

@@ -76,6 +76,13 @@ any profile that does not set `sources`, sees none. A remote client (an MCP remo
 the chat bot's digest) therefore gets no calendar or contact data unless its profile names the
 source. Grants issued before `sources` existed deny every source.
 
+`admin_tools = true` lists the MCP admin tool pack: `index_scan`, `config_get`, `config_set`,
+`graph_communities`, `link_suggestions`, `link_suggestion_resolve`, the `changeset_*` tools (and
+the `changeset` argument of other tools) and the `sync_*` tools. Each still needs its own
+permission (`index`, `config`, `git` and so on), but without the pack an MCP connection does not see
+them, so everyday agents get a shorter tool list. Only `maintainer` and `unrestricted` have it; a
+custom profile that should keep these tools sets it. The CLI is not affected.
+
 All but `readonly` and `unrestricted` cap JavaScript at 5 s CPU, 64 MB memory and a 256 KB stack.
 `vulcan config permissions profile show <name>` prints one in full. A profile with a built-in's name
 in a vault or device file changes only the fields it sets; the rest keep the built-in's values, so

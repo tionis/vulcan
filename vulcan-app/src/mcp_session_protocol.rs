@@ -551,7 +551,7 @@ mod tests {
         std::fs::write(vault.path().join("Home.md"), "# Home\n").unwrap();
         let mut core = McpProtocolCore::new(
             &paths,
-            Some("daily-wiki-agent"),
+            Some("maintainer"),
             McpProtocolHost {
                 command_help: no_command_help,
                 help_candidates: no_help_candidates,
