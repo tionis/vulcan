@@ -878,6 +878,65 @@ mod tests {
         }
     }
 
+    #[test]
+    fn note_tools_accept_path_as_an_alias_of_note() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        let paths = VaultPaths::new(root);
+        vulcan_core::paths::initialize_vulcan_dir(&paths).unwrap();
+        std::fs::write(root.join("Home.md"), "# Home\n\nhello\n").unwrap();
+        vulcan_core::scan_vault(&paths, vulcan_core::ScanMode::Full).unwrap();
+
+        let read = call(root, "unrestricted", "note_get", &json!({"path": "Home"})).unwrap();
+        assert!(read["content"].as_str().unwrap().contains("hello"));
+        call(
+            root,
+            "unrestricted",
+            "note_outline",
+            &json!({"path": "Home.md"}),
+        )
+        .unwrap();
+        call(
+            root,
+            "unrestricted",
+            "note_append",
+            &json!({"path": "Home", "text": "more", "no_commit": true}),
+        )
+        .unwrap();
+        call(
+            root,
+            "unrestricted",
+            "note_patch",
+            &json!({"path": "Home", "find": "more", "replace": "less", "no_commit": true}),
+        )
+        .unwrap();
+        assert!(std::fs::read_to_string(root.join("Home.md"))
+            .unwrap()
+            .contains("less"));
+
+        // Both at once is refused rather than silently picking one.
+        let Err(McpMethodError::Tool { message, .. }) = call(
+            root,
+            "unrestricted",
+            "note_get",
+            &json!({"note": "Home", "path": "Home"}),
+        ) else {
+            panic!("note and path together should be refused");
+        };
+        assert!(message.contains("note"), "{message}");
+
+        // A tool that does not take `note` names its arguments in the error.
+        let Err(McpMethodError::Tool { message, .. }) = call(
+            root,
+            "unrestricted",
+            "search",
+            &json!({"query": "x", "note": "Home"}),
+        ) else {
+            panic!("unknown argument should be refused");
+        };
+        assert!(message.contains("expected one of"), "{message}");
+    }
+
     fn git(root: &std::path::Path, arguments: &[&str]) {
         let status = std::process::Command::new("git")
             .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])

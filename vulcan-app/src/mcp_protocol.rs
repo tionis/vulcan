@@ -454,6 +454,7 @@ pub struct McpCompletionContext {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct McpNoteGetArgs {
+    #[serde(alias = "path")]
     pub note: String,
     #[serde(default)]
     pub mode: Option<String>,
@@ -482,6 +483,7 @@ pub struct McpNoteGetArgs {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct McpNoteOutlineArgs {
+    #[serde(alias = "path")]
     pub note: String,
     #[serde(default)]
     pub section_id: Option<String>,
@@ -762,7 +764,7 @@ pub struct McpGraphCommunitiesArgs {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct McpLinkSuggestionsArgs {
-    #[serde(default)]
+    #[serde(alias = "path", default)]
     pub note: Option<String>,
     #[serde(default = "default_suggest_min_score")]
     pub min_score: f64,
@@ -775,6 +777,7 @@ pub struct McpLinkSuggestionsArgs {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct McpWbExplainArgs {
+    #[serde(alias = "path")]
     pub note: String,
     pub at: Value,
     #[serde(default)]
@@ -836,7 +839,7 @@ pub struct McpNoteCreateArgs {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct McpNoteAppendArgs {
-    #[serde(default)]
+    #[serde(alias = "path", default)]
     pub note: Option<String>,
     pub text: String,
     #[serde(default)]
@@ -864,6 +867,7 @@ pub struct McpNoteAppendArgs {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct McpNotePatchArgs {
+    #[serde(alias = "path")]
     pub note: String,
     #[serde(default)]
     pub section_id: Option<String>,
@@ -890,12 +894,14 @@ pub struct McpNotePatchArgs {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct McpNoteInfoArgs {
+    #[serde(alias = "path")]
     pub note: String,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct McpNoteSetArgs {
+    #[serde(alias = "path")]
     pub note: String,
     pub content: String,
     #[serde(default)]
@@ -1022,6 +1028,7 @@ pub struct McpGitCommitArgs {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct McpNoteDeleteArgs {
+    #[serde(alias = "path")]
     pub note: String,
     #[serde(default)]
     pub dry_run: bool,

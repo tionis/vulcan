@@ -180,7 +180,12 @@ skill command tools is listed with the first 64 by name and a diagnostic.
 
 - **Names:** `family_action`, lowercase, unique within the server, at most 40 characters.
 - **Note references:** `note` resolves a reference (path, title or alias) to an existing note;
-  `path` is a literal vault-relative path (creation, files). An ambiguous `note` is an
+  `path` is a literal vault-relative path (creation, files). Tools that take a `note` and no
+  `path` (`note_get`, `note_outline`, `note_info`, `note_append`, `note_patch`, `note_set`,
+  `note_delete`, `link_suggestions`, `wb_explain`) also accept `path` as an alias of `note`,
+  undeclared so the published schemas stay as they were; giving both is refused, and an unknown
+  argument on any tool is an `invalid_argument` error naming the arguments the tool takes.
+  `note_move` takes no alias (its destination is a path). An ambiguous `note` is an
   `ambiguous` tool error listing the candidates, or, on modern clients that support form
   elicitation, an `input_required` choice.
 - **Mutations:** `dry_run` on every mutation; `expected_hash` (from the `content_hash` that every

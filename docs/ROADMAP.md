@@ -9260,6 +9260,7 @@ Contract in `docs/specs/hub-rethink.md` §4 and §9.3; the later slices (H1b onw
 Grimoire's *Vulcan Feedback 2026-12* report, recommendations 3–8 (the provenance part of 3, and 4–6 and 8).
 
 - [x] Topic kinds in the server instructions, as `vulcan hub topics` prints them (`topic:feedback [bug, friction, idea]: …`); kind errors already named the valid kinds (agent-hub skill v26) (2026-12-24)
+- [x] `path` as an undeclared alias of `note` on `note_get`, `note_outline`, `note_info`, `note_append`, `note_patch`, `note_set`, `note_delete`, `link_suggestions` and `wb_explain`; published schemas unchanged, both at once refused (2026-12-24)
 
 ## Capability tracks and connector appendices
 
