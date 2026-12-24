@@ -749,7 +749,11 @@ Size and sinks:
     background thread and keeps its counts (appended, failed, dropped, the last error) in
     `forward.json` beside the day files; `vulcan mcp requests status` shows them.
 - **Readers:** operators (web UI, phase 2) and the device's CLI
-  (`vulcan mcp requests [--grant] [--tool] [--outcome] [--since]`, `vulcan mcp requests show <id>`).
+  (`vulcan mcp requests [--grant] [--tool] [--outcome] [--since] [--until]`, `vulcan mcp requests show <id>`,
+  and `vulcan mcp requests stats` with the same filters: calls, errors per outcome code, truncated
+  and paged results, and median, p95 and maximum latency by nearest rank, overall, per tool (per
+  method for other requests) and per grant under its id and newest name). `since` is inclusive and
+  `until` exclusive; both are compared in UTC, and a date stands for its start.
 - **Feedback links:** a post may cite request ids (`refs: ["request:<id>"]`), and the web UI
   links them.
 
@@ -1016,7 +1020,7 @@ over the JSON API at `<endpoint>/hub/api/`. `<endpoint>/hub` redirects into the 
   - `GET subscriptions`, `POST subscribe`;
   - `GET feed?after=` (the push feed of §11);
   - `GET scheduled`, `POST scheduled/<id>/cancel` (delayed posts, §5);
-  - `GET requests?grant=&tool=&outcome=&since=`, `GET requests/<id>`;
+  - `GET requests?grant=&tool=&outcome=&since=&until=`, `GET requests/<id>`;
   - `GET grants` (each with `kind`, `oauth` or `service_token`, and `state`),
     `POST grants/<id>/rename` (`{"name": "…"}`, `null` clears it) and `POST grants/<id>/revoke`,
     for grants of this remote's vault;

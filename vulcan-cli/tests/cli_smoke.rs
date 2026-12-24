@@ -45913,6 +45913,85 @@ fn mcp_requests_lists_what_the_stdio_server_served() {
 }
 
 #[test]
+fn mcp_requests_stats_aggregate_logged_records_per_tool_and_grant() {
+    let temporary = TempDir::new().expect("temp dir should be created");
+    let state = temporary.path().join("state");
+    let log = state.join("vulcan/request-log");
+    fs::create_dir_all(&log).unwrap();
+    let record = |id: &str, time: &str, tool: &str, outcome: &str, latency: u64| {
+        serde_json::json!({
+            "id": id, "time": time, "server": "http", "vault": "/vault",
+            "grant": "01G", "grant_name": "citadel", "profile": "writer",
+            "method": "tools/call", "tool": tool, "outcome": outcome,
+            "latency_ms": latency, "result_bytes": 10,
+        })
+        .to_string()
+    };
+    fs::write(
+        log.join("2026-12-05.jsonl"),
+        [
+            record("a", "2026-12-05T10:00:00.000Z", "note_get", "ok", 4),
+            record("b", "2026-12-05T10:01:00.000Z", "note_get", "not_found", 8),
+            record("c", "2026-12-05T10:02:00.000Z", "search", "ok", 30),
+        ]
+        .join("\n")
+            + "\n",
+    )
+    .unwrap();
+    fs::write(
+        log.join("2026-12-06.jsonl"),
+        record("d", "2026-12-06T10:00:00.000Z", "note_get", "ok", 2) + "\n",
+    )
+    .unwrap();
+
+    let run = |arguments: &[&str]| -> std::process::Output {
+        let output = std::process::Command::new(assert_cmd::cargo::cargo_bin("vulcan"))
+            .env("XDG_STATE_HOME", &state)
+            .env("NO_COLOR", "1")
+            .args(["mcp", "requests", "stats"])
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output
+    };
+    let json = |arguments: &[&str]| -> Value {
+        let mut all = vec!["--output", "json"];
+        all.extend_from_slice(arguments);
+        serde_json::from_slice(&run(&all).stdout).unwrap()
+    };
+    let all = json(&[]);
+    assert_eq!(all["total"]["calls"], 4, "{all}");
+    assert_eq!(all["total"]["errors"], 1);
+    assert_eq!(all["first"], "2026-12-05T10:00:00.000Z");
+    assert_eq!(all["tools"][0]["name"], "note_get");
+    assert_eq!(all["tools"][0]["calls"], 3);
+    assert_eq!(all["tools"][0]["outcomes"]["not_found"], 1);
+    assert_eq!(all["tools"][0]["latency_ms"]["median"], 4);
+    assert_eq!(all["tools"][0]["latency_ms"]["p95"], 8);
+    assert_eq!(all["grants"][0]["name"], "citadel");
+    assert_eq!(all["grants"][0]["grant"], "01G");
+    let first_day = json(&["--until", "2026-12-06", "--tool", "note_get"]);
+    assert_eq!(first_day["total"]["calls"], 2, "{first_day}");
+    assert_eq!(json(&["--outcome", "nothing"])["total"]["calls"], 0);
+
+    let human = String::from_utf8(run(&["--since", "2026-12-05T10:01:00Z"]).stdout).unwrap();
+    assert!(
+        human.starts_with("3 requests from 2026-12-05T10:01:00.000Z to 2026-12-06T10:00:00.000Z\n"),
+        "{human}"
+    );
+    assert!(human.contains("TOOL      CALLS  ERRORS  MEDIAN"), "{human}");
+    assert!(human.contains("not_found 1"), "{human}");
+    assert!(human.contains("GRANT"), "{human}");
+    let empty = String::from_utf8(run(&["--grant", "other"]).stdout).unwrap();
+    assert_eq!(empty, "No logged MCP requests.\n");
+}
+
+#[test]
 fn mcp_http_hub_events_stream_inbox_items_with_resumable_ids() {
     let temp_dir = TempDir::new().expect("temp dir should be created");
     let vault_root = temp_dir.path().join("vault");

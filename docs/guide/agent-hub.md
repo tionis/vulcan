@@ -761,5 +761,7 @@ device names a file that device does not have.
 Every MCP tool call on the device is logged (who, which tool, outcome, duration, and the
 arguments), whether or not the hub is enabled: `vulcan mcp requests`, `vulcan mcp requests show
 <id>`, and the request log view of the web UI for operators. It is the first place to look when an
-agent reports a failure. Arguments over 64 KiB are kept beside the log, up to 4 MiB. Records are
+agent reports a failure. `vulcan mcp requests stats` (with the same `--grant`, `--tool`,
+`--outcome`, `--since` and `--until` filters) counts calls, errors per outcome code and latency per
+tool and per grant, to see which tools agents use and where they fail. Arguments over 64 KiB are kept beside the log, up to 4 MiB. Records are
 kept 90 days, and `[request_log]` in `daemon.toml` can forward them to a PicoMQ stream.

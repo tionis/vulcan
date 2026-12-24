@@ -608,6 +608,7 @@ fn requests(log: Option<&LocalRequestLog>, path: &str, query: &Query) -> HubApiR
         tool: query.get("tool").map(str::to_string),
         outcome: query.get("outcome").map(str::to_string),
         since: query.get("since").map(str::to_string),
+        until: query.get("until").map(str::to_string),
         limit: query.limit(),
     }) {
         Ok(records) => HubApiResponse::ok(json!({ "requests": records })),

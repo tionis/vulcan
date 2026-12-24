@@ -9212,6 +9212,7 @@ request-log arguments are kept in a local content-addressed store beside the dev
 - [x] `vulcan hub` CLI (inbox, post, thread, topics, rebuild)
 - [x] PicoMQ store adapter with a contract-tested fake
 - [x] Request log of every MCP request (local sink, `vulcan mcp requests`), then the PicoMQ sink
+- [x] Aggregate view (2026-12-24): `vulcan mcp requests stats` counts calls, errors per outcome code, truncated and paged results, and median/p95/max latency overall, per tool and per grant, with the listing's filters plus `--until` (also on the listing and the hub API)
 
 ### 9.45.2 Subscriptions, events, web UI, Telegram (phase 2)
 

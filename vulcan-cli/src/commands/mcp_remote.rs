@@ -1,7 +1,7 @@
 use crate::output::print_json;
 use crate::{
-    mcp, Cli, CliError, McpCommand, McpConnectionsCommand, McpRemoteCommand, McpRequestsCommand,
-    OutputFormat,
+    mcp, Cli, CliError, McpCommand, McpConnectionsCommand, McpRemoteCommand, McpRequestFilters,
+    McpRequestsCommand, OutputFormat,
 };
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -39,41 +39,35 @@ pub(crate) fn handle_mcp_command(cli: &Cli, command: &McpCommand) -> Result<(), 
         McpCommand::Connections { command } => handle_connections(cli, &context, command),
         McpCommand::Requests {
             command,
-            grant,
-            tool,
-            outcome,
-            since,
+            filters,
             limit,
         } => {
             let log = vulcan_app::request_log::LocalRequestLog::at(
                 context.state_root.join("request-log"),
             );
-            if let Some(McpRequestsCommand::Status) = command {
-                return print_forward_status(cli, &log);
-            }
-            if let Some(McpRequestsCommand::Show { id }) = command {
-                let record = log
-                    .show(id)
-                    .map_err(CliError::operation)?
-                    .ok_or_else(|| CliError::operation(format!("no logged MCP request `{id}`")))?;
-                return if cli.output == OutputFormat::Json {
-                    print_json(&record)
-                } else {
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&record).map_err(CliError::operation)?
-                    );
-                    Ok(())
-                };
+            match command {
+                Some(McpRequestsCommand::Status) => return print_forward_status(cli, &log),
+                Some(McpRequestsCommand::Stats { filters }) => {
+                    return print_request_stats(cli, &log, filters)
+                }
+                Some(McpRequestsCommand::Show { id }) => {
+                    let record = log.show(id).map_err(CliError::operation)?.ok_or_else(|| {
+                        CliError::operation(format!("no logged MCP request `{id}`"))
+                    })?;
+                    return if cli.output == OutputFormat::Json {
+                        print_json(&record)
+                    } else {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&record).map_err(CliError::operation)?
+                        );
+                        Ok(())
+                    };
+                }
+                None => {}
             }
             let records = log
-                .query(&vulcan_app::request_log::RequestQuery {
-                    grant: grant.clone(),
-                    tool: tool.clone(),
-                    outcome: outcome.clone(),
-                    since: since.clone(),
-                    limit: *limit,
-                })
+                .query(&request_query(filters, *limit))
                 .map_err(CliError::operation)?;
             if cli.output == OutputFormat::Json {
                 return print_json(&records);
@@ -96,6 +90,106 @@ pub(crate) fn handle_mcp_command(cli: &Cli, command: &McpCommand) -> Result<(), 
             Ok(())
         }
     }
+}
+
+fn request_query(
+    filters: &McpRequestFilters,
+    limit: usize,
+) -> vulcan_app::request_log::RequestQuery {
+    vulcan_app::request_log::RequestQuery {
+        grant: filters.grant.clone(),
+        tool: filters.tool.clone(),
+        outcome: filters.outcome.clone(),
+        since: filters.since.clone(),
+        until: filters.until.clone(),
+        limit,
+    }
+}
+
+fn print_request_stats(
+    cli: &Cli,
+    log: &vulcan_app::request_log::LocalRequestLog,
+    filters: &McpRequestFilters,
+) -> Result<(), CliError> {
+    use crate::output::{render_table_for, Cell};
+    use std::io::IsTerminal as _;
+    use vulcan_app::request_log::{CallStats, GroupStats};
+
+    let stats = log
+        .stats(&request_query(filters, 0))
+        .map_err(CliError::operation)?;
+    if cli.output == OutputFormat::Json {
+        return print_json(&stats);
+    }
+    let (Some(first), Some(last)) = (&stats.first, &stats.last) else {
+        println!("No logged MCP requests.");
+        return Ok(());
+    };
+    let palette = crate::AnsiPalette::new(
+        cli.output == OutputFormat::Human
+            && crate::resolve_use_color(cli.color, std::io::stdout().is_terminal()),
+    );
+    let cells = |name: &str, stats: &CallStats| {
+        let outcomes = stats
+            .outcomes
+            .iter()
+            .map(|(outcome, count)| format!("{outcome} {count}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        vec![
+            Cell::plain(name),
+            Cell::plain(stats.calls.to_string()),
+            if stats.errors > 0 {
+                Cell::styled(stats.errors.to_string(), |text| palette.red(text))
+            } else {
+                Cell::plain("0")
+            },
+            Cell::plain(format!("{}ms", stats.latency_ms.median)),
+            Cell::plain(format!("{}ms", stats.latency_ms.p95)),
+            Cell::plain(format!("{}ms", stats.latency_ms.max)),
+            Cell::plain(stats.truncated.to_string()),
+            Cell::plain(stats.paged.to_string()),
+            Cell::plain(outcomes),
+        ]
+    };
+    let rows = |groups: &[GroupStats]| {
+        groups
+            .iter()
+            .map(|group| cells(&group.name, &group.stats))
+            .chain(std::iter::once(cells("(all)", &stats.total)))
+            .collect::<Vec<_>>()
+    };
+    let headers = |first: &'static str| {
+        [
+            first,
+            "CALLS",
+            "ERRORS",
+            "MEDIAN",
+            "P95",
+            "MAX",
+            "TRUNCATED",
+            "PAGED",
+            "ERROR OUTCOMES",
+        ]
+    };
+    let mut out = format!("{} requests from {first} to {last}\n\n", stats.total.calls);
+    render_table_for(
+        cli.output,
+        &mut out,
+        &headers("TOOL"),
+        &rows(&stats.tools),
+        palette,
+    );
+    out.push('\n');
+    render_table_for(
+        cli.output,
+        &mut out,
+        &headers("GRANT"),
+        &rows(&stats.grants),
+        palette,
+    );
+    print!("{out}");
+    Ok(())
 }
 
 fn print_forward_status(

@@ -7263,21 +7263,8 @@ pub enum McpCommand {
     Requests {
         #[command(subcommand)]
         command: Option<McpRequestsCommand>,
-        #[arg(long, help = "Only requests from this connection grant (id or name)")]
-        grant: Option<String>,
-        #[arg(long, help = "Only calls of this tool")]
-        tool: Option<String>,
-        #[arg(
-            long,
-            help = "Only this outcome (`ok`, an error code, `jsonrpc:<code>`)"
-        )]
-        outcome: Option<String>,
-        #[arg(
-            long,
-            value_name = "TIME",
-            help = "Only requests at or after this RFC 3339 time or date"
-        )]
-        since: Option<String>,
+        #[command(flatten)]
+        filters: McpRequestFilters,
         #[arg(long, default_value_t = 50, help = "Most requests to list")]
         limit: usize,
     },
@@ -7293,12 +7280,47 @@ pub enum McpCommand {
     },
 }
 
+/// Which logged MCP requests `mcp requests` lists and `mcp requests stats`
+/// counts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args)]
+pub struct McpRequestFilters {
+    #[arg(long, help = "Only requests from this connection grant (id or name)")]
+    pub grant: Option<String>,
+    #[arg(long, help = "Only calls of this tool")]
+    pub tool: Option<String>,
+    #[arg(
+        long,
+        help = "Only this outcome (`ok`, an error code, `jsonrpc:<code>`)"
+    )]
+    pub outcome: Option<String>,
+    #[arg(
+        long,
+        value_name = "TIME",
+        help = "Only requests at or after this RFC 3339 time or date"
+    )]
+    pub since: Option<String>,
+    #[arg(
+        long,
+        value_name = "TIME",
+        help = "Only requests before this RFC 3339 time or date (a date means its start)"
+    )]
+    pub until: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum McpRequestsCommand {
     #[command(about = "Show one logged MCP request")]
     Show {
         #[arg(help = "Request id")]
         id: String,
+    },
+    #[command(
+        about = "Count logged MCP requests per tool and per grant",
+        long_about = "Calls, errors by outcome code, truncated and paged results, and latency (median, 95th percentile and maximum, by nearest rank) of every logged MCP request matching the filters, overall, per tool (per method for requests that are not tool calls) and per connection grant (named by its newest name), most called first."
+    )]
+    Stats {
+        #[command(flatten)]
+        filters: McpRequestFilters,
     },
     #[command(about = "Show how forwarding the request log to a stream is going")]
     Status,

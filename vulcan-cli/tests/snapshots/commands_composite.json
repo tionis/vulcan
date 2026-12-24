@@ -25727,6 +25727,17 @@
                 ]
               },
               {
+                "help": "Only requests before this RFC 3339 time or date (a date means its start)",
+                "id": "until",
+                "long": "until",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "TIME"
+                ]
+              },
+              {
                 "help": "Most requests to list",
                 "id": "limit",
                 "long": "limit",
@@ -25752,6 +25763,68 @@
                     "short": null,
                     "value_names": [
                       "ID"
+                    ]
+                  }
+                ],
+                "subcommands": []
+              },
+              {
+                "about": "Count logged MCP requests per tool and per grant",
+                "name": "stats",
+                "options": [
+                  {
+                    "help": "Only requests from this connection grant (id or name)",
+                    "id": "grant",
+                    "long": "grant",
+                    "possible_values": [],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "GRANT"
+                    ]
+                  },
+                  {
+                    "help": "Only calls of this tool",
+                    "id": "tool",
+                    "long": "tool",
+                    "possible_values": [],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "TOOL"
+                    ]
+                  },
+                  {
+                    "help": "Only this outcome (`ok`, an error code, `jsonrpc:<code>`)",
+                    "id": "outcome",
+                    "long": "outcome",
+                    "possible_values": [],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "OUTCOME"
+                    ]
+                  },
+                  {
+                    "help": "Only requests at or after this RFC 3339 time or date",
+                    "id": "since",
+                    "long": "since",
+                    "possible_values": [],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "TIME"
+                    ]
+                  },
+                  {
+                    "help": "Only requests before this RFC 3339 time or date (a date means its start)",
+                    "id": "until",
+                    "long": "until",
+                    "possible_values": [],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "TIME"
                     ]
                   }
                 ],

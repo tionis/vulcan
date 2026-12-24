@@ -165,9 +165,132 @@ pub struct RequestQuery {
     pub grant: Option<String>,
     pub tool: Option<String>,
     pub outcome: Option<String>,
-    /// Records at or after this RFC 3339 time.
+    /// Records at or after this RFC 3339 time or date.
     pub since: Option<String>,
+    /// Records before this RFC 3339 time or date.
+    pub until: Option<String>,
     pub limit: usize,
+}
+
+/// Aggregates of the records a [`RequestQuery`] selects (its limit aside),
+/// from [`LocalRequestLog::stats`].
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RequestStats {
+    /// The oldest and newest matching record's time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<String>,
+    pub total: CallStats,
+    /// Per tool, or per method for requests that are not tool calls; most
+    /// called first.
+    pub tools: Vec<GroupStats>,
+    /// Per connection grant; most calls first.
+    pub grants: Vec<GroupStats>,
+}
+
+/// One tool's or grant's share of [`RequestStats`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GroupStats {
+    /// The tool or method, or the grant's newest name (its id without one,
+    /// `-` for requests without a grant).
+    pub name: String,
+    /// The grant id, for a grant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<String>,
+    #[serde(flatten)]
+    pub stats: CallStats,
+}
+
+/// Counts and latency over a set of requests.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CallStats {
+    pub calls: u64,
+    /// Calls whose outcome is not `ok`.
+    pub errors: u64,
+    /// The error calls by outcome code.
+    pub outcomes: std::collections::BTreeMap<String, u64>,
+    pub latency_ms: LatencyStats,
+    /// Calls whose result was truncated, or came with a next-page cursor.
+    pub truncated: u64,
+    pub paged: u64,
+}
+
+/// Latency in milliseconds; percentiles by nearest rank.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LatencyStats {
+    pub median: u64,
+    pub p95: u64,
+    pub max: u64,
+}
+
+/// Collects one group's records until [`Tally::finish`].
+#[derive(Default)]
+struct Tally {
+    stats: CallStats,
+    latencies: Vec<u64>,
+}
+
+impl Tally {
+    fn add(&mut self, record: &RequestRecord) {
+        self.stats.calls += 1;
+        if record.outcome != "ok" {
+            self.stats.errors += 1;
+            *self
+                .stats
+                .outcomes
+                .entry(record.outcome.clone())
+                .or_default() += 1;
+        }
+        self.stats.truncated += u64::from(record.truncated);
+        self.stats.paged += u64::from(record.paged);
+        self.latencies.push(record.latency_ms);
+    }
+
+    fn finish(mut self) -> CallStats {
+        self.latencies.sort_unstable();
+        let rank = |percent: usize| {
+            let count = self.latencies.len();
+            // Nearest rank: the smallest value with `percent`% at or below it.
+            let index = (count * percent).div_ceil(100).max(1) - 1;
+            self.latencies.get(index).copied().unwrap_or_default()
+        };
+        self.stats.latency_ms = LatencyStats {
+            median: rank(50),
+            p95: rank(95),
+            max: self.latencies.last().copied().unwrap_or_default(),
+        };
+        self.stats
+    }
+}
+
+fn ranked(groups: Vec<(String, Option<String>, Tally)>) -> Vec<GroupStats> {
+    let mut groups: Vec<GroupStats> = groups
+        .into_iter()
+        .map(|(name, grant, tally)| GroupStats {
+            name,
+            grant,
+            stats: tally.finish(),
+        })
+        .collect();
+    groups.sort_by(|left, right| {
+        right
+            .stats
+            .calls
+            .cmp(&left.stats.calls)
+            .then_with(|| left.name.cmp(&right.name))
+    });
+    groups
+}
+
+/// A time bound as the log writes times (UTC, milliseconds), so that it
+/// compares as a string; a date stays a date, which sorts before that day's
+/// times. Anything else is left for the comparison to make what it can of.
+fn normalized_bound(bound: &str) -> String {
+    if let Ok(time) = bound.parse::<jiff::Timestamp>() {
+        return crate::hub::format_time(time);
+    }
+    bound.to_string()
 }
 
 impl LocalRequestLog {
@@ -300,28 +423,95 @@ impl LocalRequestLog {
     pub fn query(&self, query: &RequestQuery) -> Result<Vec<RequestRecord>, String> {
         let limit = query.limit.max(1);
         let mut found = Vec::new();
+        self.scan(query, |record| {
+            found.push(record);
+            found.len() < limit
+        })?;
+        Ok(found)
+    }
+
+    /// Calls, errors and latency of the records matching `query` (all of
+    /// them: its limit does not apply), overall, per tool and per grant.
+    pub fn stats(&self, query: &RequestQuery) -> Result<RequestStats, String> {
+        let mut total = Tally::default();
+        let mut first = None;
+        let mut last = None;
+        let mut tools = std::collections::BTreeMap::<String, Tally>::new();
+        // By grant id (else name); newest first, so the first name seen is
+        // the grant's current one.
+        let mut grants =
+            std::collections::BTreeMap::<String, (String, Option<String>, Tally)>::new();
+        self.scan(query, |record| {
+            if last.is_none() {
+                last = Some(record.time.clone());
+            }
+            first = Some(record.time.clone());
+            total.add(&record);
+            tools
+                .entry(record.tool.clone().unwrap_or_else(|| record.method.clone()))
+                .or_default()
+                .add(&record);
+            let name = record
+                .grant_name
+                .clone()
+                .or_else(|| record.grant.clone())
+                .unwrap_or_else(|| "-".to_string());
+            let key = record.grant.clone().unwrap_or_else(|| name.clone());
+            grants
+                .entry(key)
+                .or_insert_with(|| (name, record.grant.clone(), Tally::default()))
+                .2
+                .add(&record);
+            true
+        })?;
+        Ok(RequestStats {
+            first,
+            last,
+            total: total.finish(),
+            tools: ranked(
+                tools
+                    .into_iter()
+                    .map(|(name, tally)| (name, None, tally))
+                    .collect(),
+            ),
+            grants: ranked(grants.into_values().collect()),
+        })
+    }
+
+    /// Hands the records matching `query` to `visit`, newest first, until it
+    /// returns false.
+    fn scan(
+        &self,
+        query: &RequestQuery,
+        mut visit: impl FnMut(RequestRecord) -> bool,
+    ) -> Result<(), String> {
+        let query = RequestQuery {
+            since: query.since.as_deref().map(normalized_bound),
+            until: query.until.as_deref().map(normalized_bound),
+            ..query.clone()
+        };
+        let since_day = query.since.as_deref().and_then(|since| since.get(..10));
+        let until_day = query.until.as_deref().and_then(|until| until.get(..10));
         for file in self.day_files().into_iter().rev() {
-            if let Some(since) = &query.since {
-                let day = file
-                    .file_stem()
-                    .and_then(|stem| stem.to_str())
-                    .unwrap_or_default();
-                if day < since.get(..10).unwrap_or_default() {
-                    break;
-                }
+            let day = file
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or_default();
+            if since_day.is_some_and(|since| day < since) {
+                break;
+            }
+            if until_day.is_some_and(|until| day > until) {
+                continue;
             }
             let mut records = read_records(&file)?;
             records.reverse();
             for record in records {
-                if query.matches(&record) {
-                    found.push(record);
-                    if found.len() == limit {
-                        return Ok(found);
-                    }
+                if query.matches(&record) && !visit(record) {
+                    return Ok(());
                 }
             }
         }
-        Ok(found)
+        Ok(())
     }
 
     /// The record with `id`, with its kept arguments in place of their
@@ -378,6 +568,10 @@ impl RequestQuery {
                 .since
                 .as_ref()
                 .is_none_or(|since| record.time.as_str() >= since.as_str())
+            && self
+                .until
+                .as_ref()
+                .is_none_or(|until| record.time.as_str() < until.as_str())
     }
 }
 
@@ -707,6 +901,131 @@ mod tests {
             .len(),
             3
         );
+    }
+
+    /// Ten `note_get` calls by `claude.ai`, two `search` calls by a renamed
+    /// grant, and one `tools/list` without a grant, over three days.
+    fn stats_fixture(log: &LocalRequestLog) {
+        let latencies = [5, 1, 9, 3, 7, 2, 8, 4, 10, 6];
+        for (index, latency) in latencies.into_iter().enumerate() {
+            let mut call = record(
+                &format!("g{index}"),
+                &format!("2026-12-05T10:00:{index:02}.000Z"),
+                "note_get",
+                if index % 4 == 0 { "not_found" } else { "ok" },
+            );
+            call.latency_ms = latency;
+            call.paged = index == 1;
+            log.record(&call).unwrap();
+        }
+        let mut search = record("s1", "2026-12-06T09:00:00.000Z", "search", "invalid");
+        search.grant = Some("01H".to_string());
+        search.grant_name = Some("old name".to_string());
+        search.latency_ms = 40;
+        search.truncated = true;
+        log.record(&search).unwrap();
+        let mut renamed = record("s2", "2026-12-06T10:00:00.000Z", "search", "ok");
+        renamed.grant = Some("01H".to_string());
+        renamed.grant_name = Some("citadel".to_string());
+        renamed.latency_ms = 20;
+        log.record(&renamed).unwrap();
+        let mut listing = record("l1", "2026-12-07T08:00:00.000Z", "", "ok");
+        listing.method = "tools/list".to_string();
+        listing.tool = None;
+        listing.grant = None;
+        listing.grant_name = None;
+        log.record(&listing).unwrap();
+    }
+
+    #[test]
+    fn stats_count_calls_errors_and_latency_per_tool_and_grant() {
+        let temporary = tempfile::tempdir().unwrap();
+        let log = LocalRequestLog::at(temporary.path().join("request-log"));
+        stats_fixture(&log);
+        let stats = log.stats(&RequestQuery::default()).unwrap();
+        assert_eq!(stats.first.as_deref(), Some("2026-12-05T10:00:00.000Z"));
+        assert_eq!(stats.last.as_deref(), Some("2026-12-07T08:00:00.000Z"));
+        assert_eq!(stats.total.calls, 13);
+        assert_eq!(stats.total.errors, 4);
+        assert_eq!(stats.total.truncated, 1);
+        assert_eq!(stats.total.paged, 1);
+        let tools: Vec<(&str, u64)> = stats
+            .tools
+            .iter()
+            .map(|group| (group.name.as_str(), group.stats.calls))
+            .collect();
+        assert_eq!(tools, [("note_get", 10), ("search", 2), ("tools/list", 1)]);
+        let note_get = &stats.tools[0].stats;
+        assert_eq!(note_get.errors, 3);
+        assert_eq!(note_get.outcomes.get("not_found"), Some(&3));
+        assert!(!note_get.outcomes.contains_key("ok"));
+        assert_eq!(
+            note_get.latency_ms,
+            LatencyStats {
+                median: 5,
+                p95: 10,
+                max: 10
+            }
+        );
+        // The grant is counted under its id, named by its newest name.
+        let grants: Vec<(&str, Option<&str>, u64)> = stats
+            .grants
+            .iter()
+            .map(|group| {
+                (
+                    group.name.as_str(),
+                    group.grant.as_deref(),
+                    group.stats.calls,
+                )
+            })
+            .collect();
+        assert_eq!(
+            grants,
+            [
+                ("claude.ai", Some("01G"), 10),
+                ("citadel", Some("01H"), 2),
+                ("-", None, 1)
+            ]
+        );
+        assert_eq!(stats.grants[1].stats.outcomes.get("invalid"), Some(&1));
+        assert_eq!(stats.grants[1].stats.latency_ms.median, 20);
+    }
+
+    #[test]
+    fn stats_and_queries_apply_filters_and_time_bounds() {
+        let temporary = tempfile::tempdir().unwrap();
+        let log = LocalRequestLog::at(temporary.path().join("request-log"));
+        stats_fixture(&log);
+        // The query's filters apply, its limit does not; `until` is
+        // exclusive and bounds compare as UTC whatever their offset.
+        let filtered = log
+            .stats(&RequestQuery {
+                tool: Some("note_get".to_string()),
+                since: Some("2026-12-05T11:00:05+01:00".to_string()),
+                until: Some("2026-12-05T10:00:08.000Z".to_string()),
+                limit: 1,
+                ..RequestQuery::default()
+            })
+            .unwrap();
+        assert_eq!(filtered.total.calls, 3);
+        assert_eq!(filtered.grants.len(), 1);
+        let by_day = log
+            .query(&RequestQuery {
+                since: Some("2026-12-06".to_string()),
+                until: Some("2026-12-07".to_string()),
+                limit: 10,
+                ..RequestQuery::default()
+            })
+            .unwrap();
+        let ids: Vec<&str> = by_day.iter().map(|record| record.id.as_str()).collect();
+        assert_eq!(ids, ["s2", "s1"]);
+        let empty = log
+            .stats(&RequestQuery {
+                outcome: Some("nothing".to_string()),
+                ..RequestQuery::default()
+            })
+            .unwrap();
+        assert_eq!(empty, RequestStats::default());
     }
 
     #[test]
