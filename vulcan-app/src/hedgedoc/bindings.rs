@@ -162,6 +162,7 @@ pub fn hedgedoc_binding_issues<'a>(
         message,
         byte_range: None,
         line: None,
+        ..Default::default()
     };
     let mut issues = Vec::new();
     let mut bound_by: BTreeMap<String, Vec<String>> = BTreeMap::new();

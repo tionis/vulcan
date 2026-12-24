@@ -16,6 +16,7 @@ fn issue(path: &str, message: String) -> DoctorDiagnosticIssue {
         message,
         byte_range: None,
         line: None,
+        ..Default::default()
     }
 }
 

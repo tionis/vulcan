@@ -392,6 +392,7 @@ fn issue(path: &str, line: Option<usize>, message: String) -> DoctorDiagnosticIs
         message,
         byte_range: None,
         line,
+        ..Default::default()
     }
 }
 

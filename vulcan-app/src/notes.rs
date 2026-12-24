@@ -20,6 +20,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use vulcan_core::html::HtmlRenderOptions;
+use vulcan_core::link_diagnostics::{diagnose_link, LinkOutcome, TargetAnchors};
 use vulcan_core::mdbase::is_mdbase_record_path;
 use vulcan_core::paths::{
     normalize_relative_input_path, secure_create_atomic, secure_read_to_string, secure_replace,
@@ -2362,6 +2363,7 @@ fn collect_parse_diagnostics(
                 end: range.end,
             }),
             line: None,
+            ..Default::default()
         })
         .collect::<Vec<_>>();
 
@@ -2374,6 +2376,7 @@ fn collect_parse_diagnostics(
                 message: diagnostic.message,
                 byte_range: None,
                 line: None,
+                ..Default::default()
             }
         }));
     }
@@ -2406,26 +2409,10 @@ fn dataview_parse_diagnostics(
                         end: block.byte_range.end,
                     }),
                     line: Some(block.line_number),
+                    ..Default::default()
                 })
         })
         .collect()
-}
-
-fn link_diagnostic(
-    relative_path: &str,
-    byte_offset: usize,
-    raw_text: &str,
-    message: String,
-) -> DoctorDiagnosticIssue {
-    DoctorDiagnosticIssue {
-        document_path: Some(relative_path.to_string()),
-        message,
-        byte_range: Some(DoctorByteRange {
-            start: byte_offset,
-            end: byte_offset + raw_text.len(),
-        }),
-        line: None,
-    }
 }
 
 fn link_resolution_diagnostics(
@@ -2435,7 +2422,7 @@ fn link_resolution_diagnostics(
     parsed: &ParsedDocument,
 ) -> Result<Vec<DoctorDiagnosticIssue>, AppError> {
     let resolver_documents = build_resolver_documents(paths, relative_path, parsed, config)?;
-    let mut target_documents = HashMap::new();
+    let mut target_anchors = HashMap::new();
     let mut diagnostics = Vec::new();
 
     for link in &parsed.links {
@@ -2449,77 +2436,52 @@ fn link_resolution_diagnostics(
             },
             config.link_resolution,
         );
-        match resolution.problem {
-            Some(
-                problem @ (LinkResolutionProblem::Unresolved | LinkResolutionProblem::OutsideVault),
-            ) => diagnostics.push(link_diagnostic(
-                relative_path,
-                link.byte_offset,
-                &link.raw_text,
-                if problem == LinkResolutionProblem::OutsideVault {
-                    format!("Link target `{}` leaves the vault root", link.raw_text)
-                } else {
-                    format!("Unresolved link target `{}`", link.raw_text)
-                },
-            )),
+        let diagnostic = match resolution.problem {
+            Some(LinkResolutionProblem::Unresolved) => {
+                diagnose_link(relative_path, link, &LinkOutcome::Unresolved)
+            }
+            Some(LinkResolutionProblem::OutsideVault) => {
+                diagnose_link(relative_path, link, &LinkOutcome::OutsideVault)
+            }
             Some(LinkResolutionProblem::Ambiguous(matches)) => {
-                diagnostics.push(link_diagnostic(
-                    relative_path,
-                    link.byte_offset,
-                    &link.raw_text,
-                    format!(
-                        "Ambiguous link target `{}` matched {}",
-                        link.raw_text,
-                        matches.join(", ")
-                    ),
-                ));
+                diagnose_link(relative_path, link, &LinkOutcome::Ambiguous(matches))
             }
             None => {
                 let Some(target_path) = resolution.resolved_target_id else {
                     continue;
                 };
-                if let Some(target_heading) = link.target_heading.as_deref() {
-                    let target = load_target_document(
-                        paths,
-                        relative_path,
-                        parsed,
-                        config,
-                        &target_path,
-                        &mut target_documents,
-                    )?;
-                    if !target
-                        .headings
-                        .iter()
-                        .any(|heading| heading.text == target_heading)
-                    {
-                        diagnostics.push(link_diagnostic(relative_path, link.byte_offset, &link.raw_text, format!(
-                                "Broken heading link `{}`: heading `{target_heading}` was not found in {target_path}",
-                                link.raw_text
-                            )));
-                    }
+                if link.target_heading.is_none() && link.target_block.is_none() {
+                    continue;
                 }
-                if let Some(target_block) = link.target_block.as_deref() {
-                    let target = load_target_document(
-                        paths,
-                        relative_path,
-                        parsed,
-                        config,
-                        &target_path,
-                        &mut target_documents,
-                    )?;
-                    if !target
-                        .block_refs
-                        .iter()
-                        .any(|block_ref| block_ref.block_id_text == target_block)
-                    {
-                        diagnostics.push(link_diagnostic(relative_path, link.byte_offset, &link.raw_text, format!(
-                                "Broken block link `{}`: block `^{target_block}` was not found in {target_path}",
-                                link.raw_text
-                            )));
-                    }
-                }
+                let anchors = load_target_anchors(
+                    paths,
+                    relative_path,
+                    parsed,
+                    config,
+                    &target_path,
+                    &mut target_anchors,
+                )?;
+                diagnose_link(
+                    relative_path,
+                    link,
+                    &LinkOutcome::Resolved {
+                        path: &target_path,
+                        anchors,
+                    },
+                )
             }
-        }
+        };
+        diagnostics.extend(diagnostic.map(|diagnostic| DoctorDiagnosticIssue {
+            document_path: Some(relative_path.to_string()),
+            message: diagnostic.message,
+            byte_range: Some(DoctorByteRange {
+                start: diagnostic.byte_range.start,
+                end: diagnostic.byte_range.end,
+            }),
+            line: None,
+            code: Some(diagnostic.code.as_str().to_string()),
+            suggestions: diagnostic.suggestions,
+        }));
     }
 
     Ok(diagnostics)
@@ -2587,27 +2549,32 @@ fn resolver_document_from_parsed(relative_path: &str, parsed: &ParsedDocument) -
     }
 }
 
-fn load_target_document<'a>(
+/// The headings and block ids of a resolved Markdown target, or `None`
+/// for other files, whose subpaths are not checked.
+fn load_target_anchors<'a>(
     paths: &VaultPaths,
     current_path: &str,
     current_parsed: &ParsedDocument,
     config: &VaultConfig,
     target_path: &str,
-    cache: &'a mut HashMap<String, ParsedDocument>,
-) -> Result<&'a ParsedDocument, AppError> {
-    if target_path == current_path {
-        cache
-            .entry(target_path.to_string())
-            .or_insert_with(|| current_parsed.clone());
-    } else if !cache.contains_key(target_path) {
-        let source = fs::read_to_string(paths.vault_root().join(target_path))
-            .map_err(AppError::operation)?;
-        cache.insert(target_path.to_string(), parse_document(&source, config));
+    cache: &'a mut HashMap<String, Option<TargetAnchors>>,
+) -> Result<Option<&'a TargetAnchors>, AppError> {
+    if !cache.contains_key(target_path) {
+        let anchors = if target_path == current_path {
+            Some(TargetAnchors::from_parsed(current_parsed))
+        } else if Path::new(target_path)
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
+        {
+            let source = fs::read_to_string(paths.vault_root().join(target_path))
+                .map_err(AppError::operation)?;
+            Some(TargetAnchors::from_parsed(&parse_document(&source, config)))
+        } else {
+            None
+        };
+        cache.insert(target_path.to_string(), anchors);
     }
-
-    cache
-        .get(target_path)
-        .ok_or_else(|| AppError::operation(format!("failed to load target note {target_path}")))
+    Ok(cache.get(target_path).and_then(Option::as_ref))
 }
 
 fn discover_markdown_note_paths(root: &Path) -> io::Result<Vec<String>> {
@@ -4539,6 +4506,61 @@ folder_templates = [{ folder = "Projects", template = "project" }]
         assert!(diagnostics.iter().any(|issue| issue
             .message
             .contains("Unresolved link target `[[Ghost Note]]`")));
+    }
+
+    #[test]
+    fn diagnose_note_contents_tells_subpath_problems_apart() {
+        let temp_dir = tempdir().expect("temp dir");
+        let root = temp_dir.path();
+        let paths = VaultPaths::new(root);
+        initialize_vulcan_dir(&paths).expect("init should succeed");
+        fs::write(root.join("Target.md"), "# Status: open\n\ntext ^anchor\n").expect("target");
+
+        let diagnostics = diagnose_note_contents(
+            &paths,
+            "Idea.md",
+            "# Idea\n[[Target#Status open]] [[Target#Statos open]] [[Target#^gone]] \
+             [[Target#^]] [[#Idea]] [[#Nope]] [[Ghost]] ![[Target#^ANCHOR]]\n",
+        )
+        .expect("diagnostics");
+
+        let mut diagnostics = diagnostics
+            .into_iter()
+            .map(|issue| {
+                (
+                    issue.byte_range.as_ref().map_or(0, |range| range.start),
+                    issue,
+                )
+            })
+            .collect::<Vec<_>>();
+        diagnostics.sort_by_key(|(start, _)| *start);
+        let codes = diagnostics
+            .iter()
+            .map(|(_, issue)| issue.code.as_deref().unwrap_or_default())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            codes,
+            [
+                "missing-heading",
+                "missing-block",
+                "malformed-subpath",
+                "missing-heading",
+                "unresolved-link"
+            ]
+        );
+        let renamed = &diagnostics[0].1;
+        assert_eq!(
+            renamed.byte_range,
+            Some(vulcan_core::DoctorByteRange { start: 30, end: 52 })
+        );
+        assert_eq!(
+            renamed.suggestions[0].replacement.as_deref(),
+            Some("[[Target#Status: open]]")
+        );
+        assert_eq!(
+            diagnostics[4].1.suggestions[0].path.as_deref(),
+            Some("Ghost.md")
+        );
     }
 
     #[test]

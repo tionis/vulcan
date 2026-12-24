@@ -1,4 +1,5 @@
 use crate::dql::parse_dql_with_diagnostics;
+use crate::link_diagnostics::LinkRepairSuggestion;
 use crate::maintenance::{repair_fts, RepairFtsQuery};
 use crate::scan::discover_relative_paths;
 use crate::{initialize_vault, VaultPaths};
@@ -213,7 +214,7 @@ pub struct DoctorLinkIssue {
     pub line: Option<usize>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct DoctorDiagnosticIssue {
     pub document_path: Option<String>,
     pub message: String,
@@ -221,9 +222,16 @@ pub struct DoctorDiagnosticIssue {
     /// The 1-based line where `byte_range` starts, when known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line: Option<usize>,
+    /// A stable code, for link problems (`missing-heading`, see
+    /// [`crate::link_diagnostics::LinkDiagnosticCode`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// Repairs Vulcan proposes but never applies.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub suggestions: Vec<LinkRepairSuggestion>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct DoctorByteRange {
     pub start: usize,
     pub end: usize,
@@ -581,6 +589,7 @@ impl DoctorReport {
                 message: diagnostic.message,
                 byte_range: None,
                 line: None,
+                ..Default::default()
             })
             .collect();
         self.summary.config = self.config.len();
@@ -599,6 +608,7 @@ impl DoctorReport {
                     message,
                     byte_range: None,
                     line: None,
+                    ..Default::default()
                 }),
         );
         self.summary.config = self.config.len();
@@ -925,12 +935,14 @@ fn classify_diagnostics(
                 message: diagnostic.message,
                 byte_range: detail_byte_range(detail.as_ref()),
                 line: None,
+                ..Default::default()
             }),
             "type_mismatch" => sections.type_mismatches.push(DoctorDiagnosticIssue {
                 document_path: diagnostic.document_path,
                 message: diagnostic.message,
                 byte_range: detail_byte_range(detail.as_ref()),
                 line: None,
+                ..Default::default()
             }),
             "unsupported_syntax" if diagnostic.message.contains("HTML link detected") => {
                 sections.html_links.push(DoctorDiagnosticIssue {
@@ -938,6 +950,7 @@ fn classify_diagnostics(
                     message: diagnostic.message,
                     byte_range: detail_byte_range(detail.as_ref()),
                     line: None,
+                    ..Default::default()
                 });
             }
             "unsupported_syntax" => sections.unsupported_syntax.push(DoctorDiagnosticIssue {
@@ -945,6 +958,7 @@ fn classify_diagnostics(
                 message: diagnostic.message,
                 byte_range: detail_byte_range(detail.as_ref()),
                 line: None,
+                ..Default::default()
             }),
             _ => {}
         }
@@ -1133,6 +1147,7 @@ fn load_dataview_parse_failures(
                 ),
                 byte_range: None,
                 line: usize::try_from(line_number).ok(),
+                ..Default::default()
             });
         }
     }
