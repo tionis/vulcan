@@ -22,6 +22,21 @@
 placement = "inside"       # inside | outside
 name = "{{folder_name}}"   # note stem; examples: index, README, readme, {{folder_name}}
 
+# [navigation]
+# waypoint_marker = "%% Waypoint %%"
+# landmark_marker = "%% Landmark %%"
+# stop_at = "waypoints"        # waypoints | folder_notes
+# include_folder_notes = false
+# include_attachments = false
+# folders_first = true
+# show_enclosing_note = false
+# link_style = "wikilink"      # wikilink | markdown
+# label = "file_name"          # file_name | title | alias
+# exclude = ["_attachments"]   # regular expressions matched against vault paths
+# indent = "tab"               # tab | spaces
+# indent_width = 2
+# on_change = "report"         # report | reconcile
+
 # [embedding]
 # provider = "openai-compatible"
 # base_url = "http://localhost:11434/v1"

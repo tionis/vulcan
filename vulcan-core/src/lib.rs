@@ -97,6 +97,7 @@ pub mod maintenance;
 pub mod mdbase;
 pub mod metabind;
 pub mod move_rewrite;
+pub mod navigation;
 pub mod note;
 pub mod note_lookup;
 pub mod note_session;
@@ -180,7 +181,7 @@ pub use config::{
     import_core_plugin_config, import_dataview_plugin_config, import_folder_notes_plugin_config,
     import_kanban_plugin_config, import_periodic_notes_plugin_config,
     import_tasknotes_plugin_config, import_tasks_plugin_config, import_templater_plugin_config,
-    load_device_permission_profiles, load_permission_profiles,
+    import_waypoint_plugin_config, load_device_permission_profiles, load_permission_profiles,
     load_permission_profiles_with_overrides, load_vault_config, load_vault_config_with_overrides,
     valid_hub_name, validate_vulcan_overrides_toml, AssistantConfig, AttachmentExtractionConfig,
     AutoScanMode, ChunkingConfig, ChunkingStrategy, ConfigDiagnostic, ConfigDiagnosticKind,
@@ -209,7 +210,8 @@ pub use config::{
     TaskNotesStatusConfig, TaskNotesTaskCreationDefaults, TaskNotesUserFieldConfig,
     TaskNotesUserFieldType, TasksImporter, TemplaterCommandPairConfig, TemplaterFileCreationMode,
     TemplaterFileTemplateConfig, TemplaterFolderTemplateConfig, TemplaterIgnoredFolderConfig,
-    TemplaterImporter, TemplatesConfig, VaultConfig, DEFAULT_GIT_BATCH_INTERVAL_SECONDS,
+    TemplaterImporter, TemplatesConfig, VaultConfig, WaypointImporter,
+    DEFAULT_GIT_BATCH_INTERVAL_SECONDS,
 };
 pub use content_transforms::apply_content_transforms;
 pub use dataview_js::{
@@ -299,6 +301,7 @@ pub use mdbase::{
     MDBASE_CONFIG_FILE_NAME, SUPPORTED_MDBASE_SPEC_MINOR,
 };
 pub use move_rewrite::{move_note, LinkChange, MoveError, MoveSummary, RewrittenFile};
+pub use navigation::NavigationConfig;
 pub use note::{
     byte_range_for_line_span, locate_note_range, outline_note, read_note, select_note_outline,
     NoteLineSpan, NoteLocatedRange, NoteOutline, NoteOutlineBlockRef, NoteOutlineOptions,

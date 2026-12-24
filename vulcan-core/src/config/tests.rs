@@ -4500,6 +4500,175 @@ fn folder_notes_import_reports_invalid_field_and_imports_valid_sibling() {
 }
 
 #[test]
+fn import_waypoint_plugin_config_maps_settings_and_reports_lossy_fields() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path();
+    fs::create_dir_all(vault_root.join(".obsidian/plugins/waypoint")).expect("plugin dir");
+    fs::create_dir_all(vault_root.join(".vulcan")).expect("vulcan dir");
+    fs::write(
+        vault_root.join(".obsidian/plugins/waypoint/data.json"),
+        r#"{
+            "waypointFlag": "%% TOC %%",
+            "landmarkFlag": "Landmark",
+            "stopScanAtFolderNotes": true,
+            "showFolderNotes": false,
+            "showNonMarkdownFiles": true,
+            "foldersOnTop": false,
+            "debugLogging": false,
+            "useWikiLinks": false,
+            "useFrontMatterTitle": true,
+            "showEnclosingNote": "yes",
+            "folderNoteType": "CUSTOM_FILENAME",
+            "folderNoteFilename": "README",
+            "ignorePaths": ["_attachments", "", "(?<=x)y", 3],
+            "useSpaces": true,
+            "numSpaces": 4,
+            "futureSetting": 1
+        }"#,
+    )
+    .expect("plugin config");
+    let paths = VaultPaths::new(vault_root);
+
+    let report = import_waypoint_plugin_config(&paths).expect("import should succeed");
+
+    assert_eq!(report.plugin, "waypoint");
+    let navigation = load_vault_config(&paths).config.navigation;
+    assert_eq!(navigation.waypoint_marker, "%% TOC %%");
+    assert_eq!(navigation.landmark_marker, "%% Landmark %%");
+    assert_eq!(
+        navigation.stop_at,
+        crate::navigation::NavigationStopAt::FolderNotes
+    );
+    assert!(!navigation.include_folder_notes);
+    assert!(navigation.include_attachments);
+    assert!(!navigation.folders_first);
+    assert!(!navigation.show_enclosing_note);
+    assert_eq!(
+        navigation.link_style,
+        crate::navigation::NavigationLinkStyle::Markdown
+    );
+    assert_eq!(navigation.label, crate::navigation::NavigationLabel::Title);
+    assert_eq!(navigation.exclude, vec!["_attachments".to_string()]);
+    assert_eq!(
+        navigation.indent,
+        crate::navigation::NavigationIndent::Spaces
+    );
+    assert_eq!(navigation.indent_width, 4);
+    assert_eq!(
+        load_vault_config(&paths).config.folder_notes,
+        FolderNotesConfig {
+            placement: FolderNotePlacement::Inside,
+            name: "README".to_string(),
+        }
+    );
+    let skipped = report
+        .skipped
+        .iter()
+        .map(|item| item.source.as_str())
+        .collect::<Vec<_>>();
+    for source in [
+        "landmarkFlag",
+        "showEnclosingNote",
+        "ignorePaths[2]",
+        "ignorePaths[3]",
+        "debugLogging",
+        "futureSetting",
+    ] {
+        assert!(skipped.contains(&source), "{source} in {skipped:?}");
+    }
+
+    let second = import_waypoint_plugin_config(&paths).expect("repeat import should succeed");
+    assert!(!second.updated);
+}
+
+#[test]
+fn import_waypoint_plugin_config_maps_folder_note_types_and_rejects_local_target() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path();
+    fs::create_dir_all(vault_root.join(".obsidian/plugins/waypoint")).expect("plugin dir");
+    fs::create_dir_all(vault_root.join(".vulcan")).expect("vulcan dir");
+    let paths = VaultPaths::new(vault_root);
+    for (kind, placement) in [
+        ("OUTSIDE_FOLDER", FolderNotePlacement::Outside),
+        ("INSIDE_FOLDER", FolderNotePlacement::Inside),
+    ] {
+        fs::write(
+            vault_root.join(".obsidian/plugins/waypoint/data.json"),
+            format!(r#"{{"folderNoteType":"{kind}","folderNoteFilename":"index"}}"#),
+        )
+        .expect("plugin config");
+        let report = import_waypoint_plugin_config(&paths).expect("import");
+        assert_eq!(
+            load_vault_config(&paths).config.folder_notes,
+            FolderNotesConfig {
+                placement,
+                name: crate::folder_notes::FOLDER_NAME_TOKEN.to_string(),
+            }
+        );
+        assert!(report
+            .skipped
+            .iter()
+            .any(|item| item.source == "folderNoteFilename"));
+    }
+
+    fs::write(
+        vault_root.join(".obsidian/plugins/waypoint/data.json"),
+        r#"{"waypointFlag":"%% Landmark %%"}"#,
+    )
+    .expect("plugin config");
+    assert!(import_waypoint_plugin_config(&paths)
+        .expect_err("equal markers")
+        .to_string()
+        .contains("must differ"));
+
+    let error = WaypointImporter
+        .import(&paths, ImportTarget::Local)
+        .expect_err("local import must fail");
+    assert!(error.to_string().contains("repository-level"));
+}
+
+#[test]
+fn navigation_config_loads_overrides_and_rejects_invalid_markers() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path();
+    fs::create_dir_all(vault_root.join(".vulcan")).expect("vulcan dir");
+    let paths = VaultPaths::new(vault_root);
+    assert_eq!(
+        load_vault_config(&paths).config.navigation,
+        crate::navigation::NavigationConfig::default()
+    );
+
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        "[navigation]\nwaypoint_marker = \"%% Index %%\"\nstop_at = \"folder_notes\"\nexclude = [\"^Archive/\"]\n",
+    )
+    .expect("shared config");
+    let navigation = load_vault_config(&paths).config.navigation;
+    assert_eq!(navigation.waypoint_marker, "%% Index %%");
+    assert_eq!(navigation.landmark_marker, "%% Landmark %%");
+    assert_eq!(
+        navigation.stop_at,
+        crate::navigation::NavigationStopAt::FolderNotes
+    );
+    assert_eq!(navigation.exclude, vec!["^Archive/".to_string()]);
+
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        "[navigation]\nwaypoint_marker = \"Index\"\n",
+    )
+    .expect("shared config");
+    let loaded = load_vault_config(&paths);
+    assert_eq!(
+        loaded.config.navigation,
+        crate::navigation::NavigationConfig::default()
+    );
+    assert!(loaded
+        .diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.message.contains("navigation.waypoint_marker")));
+}
+
+#[test]
 fn folder_note_convention_is_shared_and_local_override_is_ignored() {
     let temp_dir = TempDir::new().expect("temp dir should be created");
     let vault_root = temp_dir.path();
@@ -5296,7 +5465,8 @@ fn importer_registry_dispatches_existing_importers_in_priority_order() {
             "quickadd",
             "tasknotes",
             "tasks",
-            "templater"
+            "templater",
+            "waypoint"
         ]
     );
 }

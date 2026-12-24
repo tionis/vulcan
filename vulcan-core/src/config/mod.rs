@@ -4,6 +4,10 @@ pub use crate::content_transforms::{
 };
 pub use crate::folder_notes::FolderNotePlacement;
 use crate::folder_notes::FolderNotesConfig;
+use crate::navigation::{
+    NavigationConfig, NavigationIndent, NavigationLabel, NavigationLinkStyle, NavigationOnChange,
+    NavigationStopAt,
+};
 use crate::paths::{
     ensure_vulcan_dir, normalize_relative_input_path, RelativePathOptions, VaultPaths,
 };
@@ -48,11 +52,11 @@ pub use importers::{
     import_dataview_plugin_config, import_folder_notes_plugin_config, import_kanban_plugin_config,
     import_periodic_notes_plugin_config, import_quickadd_plugin_config,
     import_tasknotes_plugin_config, import_tasks_plugin_config, import_templater_plugin_config,
-    ConfigImportError, ConfigImportMapping, ConfigImportReport, CoreImporter, CustomJsImporter,
-    DataviewImporter, FolderNotesImporter, ImportConflict, ImportMigratedFile,
-    ImportMigratedFileAction, ImportSkippedSetting, ImportTarget, KanbanImporter, MetaBindImporter,
-    NumeralsImporter, PeriodicNotesImporter, PluginImporter, QuickAddImporter, TaskNotesImporter,
-    TasksImporter, TemplaterImporter,
+    import_waypoint_plugin_config, ConfigImportError, ConfigImportMapping, ConfigImportReport,
+    CoreImporter, CustomJsImporter, DataviewImporter, FolderNotesImporter, ImportConflict,
+    ImportMigratedFile, ImportMigratedFileAction, ImportSkippedSetting, ImportTarget,
+    KanbanImporter, MetaBindImporter, NumeralsImporter, PeriodicNotesImporter, PluginImporter,
+    QuickAddImporter, TaskNotesImporter, TasksImporter, TemplaterImporter, WaypointImporter,
 };
 mod obsidian;
 
@@ -3697,6 +3701,8 @@ pub struct VaultConfig {
     pub link_style: LinkStylePreference,
     pub attachment_folder: PathBuf,
     pub folder_notes: FolderNotesConfig,
+    #[serde(default)]
+    pub navigation: NavigationConfig,
     pub strict_line_breaks: bool,
     pub property_types: BTreeMap<String, String>,
     pub embedding: Option<EmbeddingProviderConfig>,
@@ -3939,6 +3945,7 @@ impl Default for VaultConfig {
             link_style: LinkStylePreference::Wikilink,
             attachment_folder: PathBuf::from("."),
             folder_notes: FolderNotesConfig::default(),
+            navigation: NavigationConfig::default(),
             strict_line_breaks: false,
             property_types: BTreeMap::new(),
             embedding: None,
@@ -4070,6 +4077,12 @@ fn validate_partial_vulcan_config(config: &PartialVulcanConfig) -> Result<(), Co
                 .clone()
                 .unwrap_or_else(|| crate::folder_notes::FOLDER_NAME_TOKEN.to_string()),
         };
+        candidate
+            .validate()
+            .map_err(ConfigImportError::InvalidConfig)?;
+    }
+    if let Some(navigation) = &config.navigation {
+        let candidate = navigation.candidate();
         candidate
             .validate()
             .map_err(ConfigImportError::InvalidConfig)?;
@@ -6306,6 +6319,10 @@ fn apply_vulcan_overrides(config: &mut VaultConfig, overrides: PartialVulcanConf
         if let Some(name) = folder_notes.name {
             config.folder_notes.name = name;
         }
+    }
+
+    if let Some(navigation) = overrides.navigation {
+        navigation.apply_to(&mut config.navigation);
     }
 
     if let Some(embedding) = overrides.embedding {

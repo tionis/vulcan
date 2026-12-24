@@ -2336,6 +2336,12 @@ fn category_descriptor(display_segments: &[String]) -> CategoryDescriptor {
             description:
                 "Explicit folder-note placement and filename convention used across Vulcan.",
         },
+        Some("navigation") => CategoryDescriptor {
+            key: "navigation",
+            title: "Generated Navigation",
+            description:
+                "Waypoint and landmark markers and how generated folder-note tables of contents are built.",
+        },
         Some("templates") => CategoryDescriptor {
             key: "templates",
             title: "Templates",
@@ -2551,6 +2557,19 @@ fn config_path_description(path: &str) -> String {
         "customjs.dql_functions" => "DQL function name to the `Class.method` that implements it, for example `fmt = \"Util.fmt\"`. Vulcan-only; calls run in a separate engine that sees only their arguments, and must return a value synchronously.".to_string(),
         "folder_notes.placement" => "Choose whether a folder note lives inside its folder or beside it in the parent folder.".to_string(),
         "folder_notes.name" => "Set the exact folder-note stem/template; `{{folder_name}}` expands to the folder's basename.".to_string(),
+        "navigation.waypoint_marker" => "Trigger comment that turns a folder note into a waypoint; generated trees stop at child waypoints. Must be `%%`-delimited text.".to_string(),
+        "navigation.landmark_marker" => "Trigger comment for a landmark: an index that parent waypoints pass through instead of stopping at.".to_string(),
+        "navigation.stop_at" => "Stop descending into a subfolder at its folder note only when that note is a waypoint (`waypoints`), or at any folder note (`folder_notes`).".to_string(),
+        "navigation.include_folder_notes" => "List folder notes alongside the other notes of their folder.".to_string(),
+        "navigation.include_attachments" => "List non-Markdown files besides notes and bases.".to_string(),
+        "navigation.folders_first" => "List subfolders before the notes of a folder.".to_string(),
+        "navigation.show_enclosing_note" => "Start the generated tree with the folder of the note that holds it.".to_string(),
+        "navigation.link_style" => "Generate `[[wikilinks]]` or relative Markdown links.".to_string(),
+        "navigation.label" => "Link text: the file name, the `title` property, or the first alias (falling back to the title, then the file name).".to_string(),
+        "navigation.exclude" => "Regular expressions; files and folders whose vault path matches one are left out of generated trees.".to_string(),
+        "navigation.indent" => "Indent nested entries with tabs or spaces.".to_string(),
+        "navigation.indent_width" => "Spaces per level when `indent = \"spaces\"`.".to_string(),
+        "navigation.on_change" => "When moves leave generated regions stale: `report` them, or `reconcile` them in the same operation (the daemon reconciles after file changes only with `reconcile`).".to_string(),
         _ if path.starts_with("periodic.") => {
             "Periodic note folder, filename format, template, cadence, and schedule heading.".to_string()
         }

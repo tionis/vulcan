@@ -82,6 +82,7 @@ Examples:
       periodic-notes   Import Obsidian Daily Notes and Periodic Notes settings
       tasknotes        Import Obsidian TaskNotes plugin settings
       tasks            Import Obsidian Tasks plugin settings
+      waypoint         Import Obsidian Waypoint plugin settings into generated navigation
 
 ## Generated Config Reference
 
@@ -1648,6 +1649,50 @@ Meta Bind-compatible INPUT, VIEW, and BUTTON fields bound to note metadata; `vul
 - `metabind.view_field_display_null_as_empty` — type: `boolean`; target: `shared|local|device`; default: `false`
   Show missing or null values in `text` views as nothing instead of `null`.
   Example: `vulcan config set metabind.view_field_display_null_as_empty <value>`
+
+### Generated Navigation
+
+Waypoint and landmark markers and how generated folder-note tables of contents are built.
+
+- `navigation.exclude` — type: `array`; target: `shared|local|device`; default: `[0 items]`
+  Regular expressions; files and folders whose vault path matches one are left out of generated trees.
+  Example: `vulcan config set navigation.exclude <value>`
+- `navigation.folders_first` — type: `boolean`; target: `shared|local|device`; default: `true`
+  List subfolders before the notes of a folder.
+  Example: `vulcan config set navigation.folders_first <value>`
+- `navigation.include_attachments` — type: `boolean`; target: `shared|local|device`; default: `false`
+  List non-Markdown files besides notes and bases.
+  Example: `vulcan config set navigation.include_attachments <value>`
+- `navigation.include_folder_notes` — type: `boolean`; target: `shared|local|device`; default: `false`
+  List folder notes alongside the other notes of their folder.
+  Example: `vulcan config set navigation.include_folder_notes <value>`
+- `navigation.indent` — type: `enum`; target: `shared|local|device`; default: `tab`; values: `tab`, `spaces`
+  Indent nested entries with tabs or spaces.
+  Example: `vulcan config set navigation.indent <value>`
+- `navigation.indent_width` — type: `integer`; target: `shared|local|device`; default: `2`
+  Spaces per level when `indent = "spaces"`.
+  Example: `vulcan config set navigation.indent_width <value>`
+- `navigation.label` — type: `enum`; target: `shared|local|device`; default: `file_name`; values: `file_name`, `title`, `alias`
+  Link text: the file name, the `title` property, or the first alias (falling back to the title, then the file name).
+  Example: `vulcan config set navigation.label <value>`
+- `navigation.landmark_marker` — type: `string`; target: `shared|local|device`; default: `%% Landmark %%`
+  Trigger comment for a landmark: an index that parent waypoints pass through instead of stopping at.
+  Example: `vulcan config set navigation.landmark_marker <value>`
+- `navigation.link_style` — type: `enum`; target: `shared|local|device`; default: `wikilink`; values: `wikilink`, `markdown`
+  Generate `[[wikilinks]]` or relative Markdown links.
+  Example: `vulcan config set navigation.link_style <value>`
+- `navigation.on_change` — type: `enum`; target: `shared|local|device`; default: `report`; values: `report`, `reconcile`
+  When moves leave generated regions stale: `report` them, or `reconcile` them in the same operation (the daemon reconciles after file changes only with `reconcile`).
+  Example: `vulcan config set navigation.on_change <value>`
+- `navigation.show_enclosing_note` — type: `boolean`; target: `shared|local|device`; default: `false`
+  Start the generated tree with the folder of the note that holds it.
+  Example: `vulcan config set navigation.show_enclosing_note <value>`
+- `navigation.stop_at` — type: `enum`; target: `shared|local|device`; default: `waypoints`; values: `waypoints`, `folder_notes`
+  Stop descending into a subfolder at its folder note only when that note is a waypoint (`waypoints`), or at any folder note (`folder_notes`).
+  Example: `vulcan config set navigation.stop_at <value>`
+- `navigation.waypoint_marker` — type: `string`; target: `shared|local|device`; default: `%% Waypoint %%`
+  Trigger comment that turns a folder note into a waypoint; generated trees stop at child waypoints. Must be `%%`-delimited text.
+  Example: `vulcan config set navigation.waypoint_marker <value>`
 
 ### Numerals
 

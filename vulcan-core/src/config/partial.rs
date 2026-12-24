@@ -8,6 +8,7 @@ pub(super) struct PartialVulcanConfig {
     pub(super) chunking: Option<PartialChunkingConfig>,
     pub(super) links: Option<PartialLinksConfig>,
     pub(super) folder_notes: Option<PartialFolderNotesConfig>,
+    pub(super) navigation: Option<PartialNavigationConfig>,
     pub(super) embedding: Option<PartialEmbeddingProviderConfig>,
     pub(super) extraction: Option<PartialAttachmentExtractionConfig>,
     pub(super) git: Option<PartialGitConfig>,
@@ -135,6 +136,72 @@ pub(super) struct PartialBotRemindersConfig {
 pub(super) struct PartialFolderNotesConfig {
     pub(super) placement: Option<FolderNotePlacement>,
     pub(super) name: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub(super) struct PartialNavigationConfig {
+    pub(super) waypoint_marker: Option<String>,
+    pub(super) landmark_marker: Option<String>,
+    pub(super) stop_at: Option<NavigationStopAt>,
+    pub(super) include_folder_notes: Option<bool>,
+    pub(super) include_attachments: Option<bool>,
+    pub(super) folders_first: Option<bool>,
+    pub(super) show_enclosing_note: Option<bool>,
+    pub(super) link_style: Option<NavigationLinkStyle>,
+    pub(super) label: Option<NavigationLabel>,
+    pub(super) exclude: Option<Vec<String>>,
+    pub(super) indent: Option<NavigationIndent>,
+    pub(super) indent_width: Option<usize>,
+    pub(super) on_change: Option<NavigationOnChange>,
+}
+
+impl PartialNavigationConfig {
+    /// The defaults with this layer applied, for validation.
+    pub(super) fn candidate(&self) -> NavigationConfig {
+        let mut config = NavigationConfig::default();
+        Self {
+            waypoint_marker: self.waypoint_marker.clone(),
+            landmark_marker: self.landmark_marker.clone(),
+            stop_at: self.stop_at,
+            include_folder_notes: self.include_folder_notes,
+            include_attachments: self.include_attachments,
+            folders_first: self.folders_first,
+            show_enclosing_note: self.show_enclosing_note,
+            link_style: self.link_style,
+            label: self.label,
+            exclude: self.exclude.clone(),
+            indent: self.indent,
+            indent_width: self.indent_width,
+            on_change: self.on_change,
+        }
+        .apply_to(&mut config);
+        config
+    }
+
+    pub(super) fn apply_to(self, config: &mut NavigationConfig) {
+        macro_rules! set {
+            ($($field:ident),*) => {$(
+                if let Some(value) = self.$field {
+                    config.$field = value;
+                }
+            )*};
+        }
+        set!(
+            waypoint_marker,
+            landmark_marker,
+            stop_at,
+            include_folder_notes,
+            include_attachments,
+            folders_first,
+            show_enclosing_note,
+            link_style,
+            label,
+            exclude,
+            indent,
+            indent_width,
+            on_change
+        );
+    }
 }
 
 #[derive(Debug, Deserialize, Default)]

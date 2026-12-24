@@ -230,6 +230,9 @@ pub struct TasksImporter;
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TemplaterImporter;
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WaypointImporter;
+
 #[must_use]
 pub fn all_importers() -> Vec<Box<dyn PluginImporter>> {
     vec![
@@ -245,7 +248,14 @@ pub fn all_importers() -> Vec<Box<dyn PluginImporter>> {
         Box::new(TaskNotesImporter),
         Box::new(TasksImporter),
         Box::new(TemplaterImporter),
+        Box::new(WaypointImporter),
     ]
+}
+
+pub fn import_waypoint_plugin_config(
+    paths: &VaultPaths,
+) -> Result<ConfigImportReport, ConfigImportError> {
+    WaypointImporter.import(paths, ImportTarget::Shared)
 }
 
 pub fn import_tasks_plugin_config(
@@ -3812,5 +3822,326 @@ fn load_config_value(path: &Path) -> Result<toml::Value, ConfigImportError> {
         Err(ConfigImportError::InvalidConfig(
             "expected .vulcan config file to contain a TOML table".to_string(),
         ))
+    }
+}
+
+/// Waypoint's `data.json` keys this importer maps; anything else is reported
+/// as skipped.
+const WAYPOINT_KNOWN_KEYS: [&str; 15] = [
+    "waypointFlag",
+    "landmarkFlag",
+    "stopScanAtFolderNotes",
+    "showFolderNotes",
+    "showNonMarkdownFiles",
+    "foldersOnTop",
+    "debugLogging",
+    "useWikiLinks",
+    "useFrontMatterTitle",
+    "showEnclosingNote",
+    "folderNoteType",
+    "folderNoteFilename",
+    "ignorePaths",
+    "useSpaces",
+    "numSpaces",
+];
+
+/// A Waypoint boolean, its Vulcan key, and how its value maps.
+type WaypointBoolSetting = (&'static str, &'static str, fn(bool) -> Value);
+
+impl PluginImporter for WaypointImporter {
+    fn name(&self) -> &'static str {
+        "waypoint"
+    }
+
+    fn display_name(&self) -> &'static str {
+        "Waypoint plugin"
+    }
+
+    fn source_paths(&self, paths: &VaultPaths) -> Vec<PathBuf> {
+        vec![importer_source_path(
+            paths,
+            ".obsidian/plugins/waypoint/data.json",
+        )]
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn import_with_mode(
+        &self,
+        paths: &VaultPaths,
+        target: ImportTarget,
+        dry_run: bool,
+    ) -> Result<ConfigImportReport, ConfigImportError> {
+        if target == ImportTarget::Local {
+            return Err(ConfigImportError::InvalidConfig(
+                "Waypoint markers and folder-note conventions are repository-level and must be imported into shared config"
+                    .to_string(),
+            ));
+        }
+        let source_path = self
+            .source_paths(paths)
+            .into_iter()
+            .next()
+            .expect("source path");
+        if !source_path.exists() {
+            return Err(ConfigImportError::MissingSource(source_path));
+        }
+        let raw = serde_json::from_str::<Value>(&fs::read_to_string(&source_path)?)?;
+        let Value::Object(raw) = raw else {
+            return Err(ConfigImportError::InvalidConfig(
+                "Waypoint settings must be a JSON object".to_string(),
+            ));
+        };
+        let mut skipped = Vec::new();
+        let mut mappings = Vec::new();
+        let mut skip = |source: &str, reason: String| {
+            skipped.push(ImportSkippedSetting {
+                source: source.to_string(),
+                reason,
+            });
+        };
+        let mut map = |source: &str, target: &str, value: Value| {
+            mappings.push(ConfigImportMapping {
+                source: source.to_string(),
+                target: target.to_string(),
+                value,
+            });
+        };
+
+        for (source, target) in [
+            ("waypointFlag", "navigation.waypoint_marker"),
+            ("landmarkFlag", "navigation.landmark_marker"),
+        ] {
+            match raw.get(source) {
+                Some(Value::String(marker)) => {
+                    match crate::navigation::validate_marker(target, marker) {
+                        Ok(()) => map(source, target, Value::String(marker.trim().to_string())),
+                        Err(reason) => skip(source, format!("unsupported value: {reason}")),
+                    }
+                }
+                Some(value) => skip(
+                    source,
+                    format!("unsupported value: expected a string, got {value}"),
+                ),
+                None => {}
+            }
+        }
+
+        let bool_settings: [WaypointBoolSetting; 7] = [
+            ("stopScanAtFolderNotes", "navigation.stop_at", |value| {
+                Value::String(if value { "folder_notes" } else { "waypoints" }.to_string())
+            }),
+            (
+                "showFolderNotes",
+                "navigation.include_folder_notes",
+                Value::Bool,
+            ),
+            (
+                "showNonMarkdownFiles",
+                "navigation.include_attachments",
+                Value::Bool,
+            ),
+            ("foldersOnTop", "navigation.folders_first", Value::Bool),
+            (
+                "showEnclosingNote",
+                "navigation.show_enclosing_note",
+                Value::Bool,
+            ),
+            ("useWikiLinks", "navigation.link_style", |value| {
+                Value::String(if value { "wikilink" } else { "markdown" }.to_string())
+            }),
+            ("useFrontMatterTitle", "navigation.label", |value| {
+                Value::String(if value { "title" } else { "file_name" }.to_string())
+            }),
+        ];
+        for (source, target, convert) in bool_settings {
+            match raw.get(source) {
+                Some(Value::Bool(value)) => map(source, target, convert(*value)),
+                Some(value) => skip(
+                    source,
+                    format!("unsupported value: expected true or false, got {value}"),
+                ),
+                None => {}
+            }
+        }
+
+        match raw.get("useSpaces") {
+            Some(Value::Bool(spaces)) => map(
+                "useSpaces",
+                "navigation.indent",
+                Value::String(if *spaces { "spaces" } else { "tab" }.to_string()),
+            ),
+            Some(value) => skip(
+                "useSpaces",
+                format!("unsupported value: expected true or false, got {value}"),
+            ),
+            None => {}
+        }
+        match raw.get("numSpaces") {
+            Some(Value::Number(width))
+                if width
+                    .as_u64()
+                    .is_some_and(|width| (1..=16).contains(&width)) =>
+            {
+                map(
+                    "numSpaces",
+                    "navigation.indent_width",
+                    Value::Number(width.clone()),
+                );
+            }
+            Some(value) => skip(
+                "numSpaces",
+                format!("unsupported value: expected a whole number from 1 to 16, got {value}"),
+            ),
+            None => {}
+        }
+
+        match raw.get("ignorePaths") {
+            Some(Value::Array(patterns)) => {
+                let mut kept = Vec::new();
+                for (index, pattern) in patterns.iter().enumerate() {
+                    let source = format!("ignorePaths[{index}]");
+                    match pattern {
+                        Value::String(pattern) if pattern.is_empty() => {}
+                        Value::String(pattern) => match regex::Regex::new(pattern) {
+                            Ok(_) => kept.push(Value::String(pattern.clone())),
+                            Err(error) => skip(
+                                &source,
+                                format!(
+                                    "unsupported JavaScript regex `{pattern}`: Vulcan's regex syntax rejects it ({error})"
+                                ),
+                            ),
+                        },
+                        value => skip(
+                            &source,
+                            format!("unsupported value: expected a string, got {value}"),
+                        ),
+                    }
+                }
+                map("ignorePaths", "navigation.exclude", Value::Array(kept));
+            }
+            Some(value) => skip(
+                "ignorePaths",
+                format!("unsupported value: expected a list of regexes, got {value}"),
+            ),
+            None => {}
+        }
+
+        let custom_name = match raw.get("folderNoteFilename") {
+            Some(Value::String(name)) if !name.trim().is_empty() => Some(name.trim().to_string()),
+            Some(value) => {
+                skip(
+                    "folderNoteFilename",
+                    format!("unsupported value: expected a file name, got {value}"),
+                );
+                None
+            }
+            None => None,
+        };
+        match raw.get("folderNoteType") {
+            Some(Value::String(kind)) => {
+                let convention = match kind.as_str() {
+                    "INSIDE_FOLDER" => {
+                        Some(("inside", crate::folder_notes::FOLDER_NAME_TOKEN.to_string()))
+                    }
+                    "OUTSIDE_FOLDER" => Some((
+                        "outside",
+                        crate::folder_notes::FOLDER_NAME_TOKEN.to_string(),
+                    )),
+                    // Waypoint's own default name for custom folder notes.
+                    "CUSTOM_FILENAME" => Some((
+                        "inside",
+                        custom_name.clone().unwrap_or_else(|| "index".to_string()),
+                    )),
+                    _ => None,
+                };
+                match convention {
+                    Some((placement, name)) => {
+                        let candidate = FolderNotesConfig {
+                            placement: if placement == "inside" {
+                                FolderNotePlacement::Inside
+                            } else {
+                                FolderNotePlacement::Outside
+                            },
+                            name: name.clone(),
+                        };
+                        match candidate.validate() {
+                            Ok(()) => {
+                                map("folderNoteType", "folder_notes.placement", Value::String(placement.to_string()));
+                                map("folderNoteType", "folder_notes.name", Value::String(name));
+                            }
+                            Err(reason) => skip("folderNoteType", format!("unsupported folder-note convention: {reason}")),
+                        }
+                    }
+                    None => skip(
+                        "folderNoteType",
+                        format!("unsupported value: expected INSIDE_FOLDER, OUTSIDE_FOLDER, or CUSTOM_FILENAME, got `{kind}`"),
+                    ),
+                }
+                if kind != "CUSTOM_FILENAME" && custom_name.is_some() {
+                    skip(
+                        "folderNoteFilename",
+                        "ignored: Waypoint uses it only with the CUSTOM_FILENAME folder-note type"
+                            .to_string(),
+                    );
+                }
+            }
+            Some(value) => skip(
+                "folderNoteType",
+                format!("unsupported value: expected a string, got {value}"),
+            ),
+            None => {
+                if custom_name.is_some() {
+                    skip(
+                        "folderNoteFilename",
+                        "ignored: Waypoint uses it only with the CUSTOM_FILENAME folder-note type"
+                            .to_string(),
+                    );
+                }
+            }
+        }
+
+        if raw.contains_key("debugLogging") {
+            skip(
+                "debugLogging",
+                "not imported: Waypoint's console logging has no Vulcan equivalent".to_string(),
+            );
+        }
+        for key in raw.keys() {
+            if !WAYPOINT_KNOWN_KEYS.contains(&key.as_str()) {
+                skip(key, "unknown Waypoint setting".to_string());
+            }
+        }
+
+        // The markers must still differ once both are applied.
+        let mut candidate = load_vault_config(paths).config.navigation;
+        for mapping in &mappings {
+            match (mapping.target.as_str(), &mapping.value) {
+                ("navigation.waypoint_marker", Value::String(marker)) => {
+                    candidate.waypoint_marker.clone_from(marker);
+                }
+                ("navigation.landmark_marker", Value::String(marker)) => {
+                    candidate.landmark_marker.clone_from(marker);
+                }
+                _ => {}
+            }
+        }
+        if candidate.waypoint_marker.trim() == candidate.landmark_marker.trim() {
+            return Err(ConfigImportError::InvalidConfig(
+                "Waypoint's waypoint and landmark flags must differ".to_string(),
+            ));
+        }
+
+        let settings = import_settings_from_mappings(mappings);
+        let mut report = apply_import_settings(
+            paths,
+            self.name(),
+            source_path.clone(),
+            vec![source_path],
+            &settings,
+            target,
+            dry_run,
+        )?;
+        report.skipped = skipped;
+        Ok(report)
     }
 }
