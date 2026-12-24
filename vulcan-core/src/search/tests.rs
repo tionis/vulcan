@@ -1653,3 +1653,50 @@ fn parse_errors_reach_callers_with_suggestions() {
         "missing closing `)` in search query (try: add a closing `)`)"
     );
 }
+
+#[test]
+fn type_filters_select_canvases_or_notes() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path().join("vault");
+    copy_fixture_vault("canvas", &vault_root);
+    fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
+    fs::write(
+        vault_root.join("Quokkas.md"),
+        "# Quokkas\n\nquokkas in a note\n",
+    )
+    .unwrap();
+    let paths = VaultPaths::new(&vault_root);
+    scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+    let hit_paths = |text: &str| {
+        let mut paths = search_vault(
+            &paths,
+            &SearchQuery {
+                text: text.to_string(),
+                ..SearchQuery::default()
+            },
+        )
+        .expect("search should succeed")
+        .hits
+        .into_iter()
+        .map(|hit| hit.document_path)
+        .collect::<Vec<_>>();
+        paths.sort();
+        paths.dedup();
+        paths
+    };
+    assert_eq!(hit_paths("quokkas"), ["Boards/Plan.canvas", "Quokkas.md"]);
+    assert_eq!(hit_paths("quokkas type:canvas"), ["Boards/Plan.canvas"]);
+    assert_eq!(hit_paths("quokkas type:Note"), ["Quokkas.md"]);
+    assert_eq!(hit_paths("quokkas -type:canvas"), ["Quokkas.md"]);
+    // Path filters see canvases too.
+    assert_eq!(hit_paths("quokkas path:Boards"), ["Boards/Plan.canvas"]);
+    let error = search_vault(
+        &paths,
+        &SearchQuery {
+            text: "type:image".to_string(),
+            ..SearchQuery::default()
+        },
+    )
+    .expect_err("unknown type");
+    assert!(error.to_string().contains("`note` or `canvas`"), "{error}");
+}

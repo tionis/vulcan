@@ -155,6 +155,10 @@ impl FilterContext<'_> {
             NoteFilter::PathRegex(regex) => {
                 self.documents_matching(|path, _| regex.regex.is_match(path))?
             }
+            NoteFilter::Type(value) => {
+                let extension = if value == "canvas" { ".canvas" } else { ".md" };
+                self.documents_matching(|path, _| path.to_ascii_lowercase().ends_with(extension))?
+            }
             NoteFilter::File(value) => {
                 let value = value.to_lowercase();
                 self.documents_matching(|_, name| name.to_lowercase().contains(&value))?
@@ -251,7 +255,7 @@ impl FilterContext<'_> {
             let mut sql = permission_sql.cte;
             sql.push_str(
                 "SELECT documents.path, documents.filename FROM documents
-                 WHERE documents.extension = 'md'",
+                 WHERE documents.extension IN ('md', 'canvas')",
             );
             sql.push_str(&permission_sql.clause);
             let params = permission_sql

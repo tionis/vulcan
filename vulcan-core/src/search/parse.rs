@@ -86,6 +86,8 @@ pub(crate) enum NoteFilter {
     PathRegex(SearchRegexTerm),
     /// A case-insensitive substring of the file name.
     File(String),
+    /// The document type: `note` or `canvas`.
+    Type(String),
     /// The tag or one nested under it, without `#`, case-insensitive.
     Tag(String),
     /// A property key the note has (`has:`, `property:`).
@@ -193,6 +195,14 @@ pub const SEARCH_OPERATORS: &[SearchOperator] = &[
         "File name contains the text",
         "filter",
         Some("file"),
+    ),
+    op(
+        "type",
+        "type:",
+        "type:canvas",
+        "Document type: `note` or `canvas`",
+        "filter",
+        None,
     ),
     op(
         "tag",
@@ -494,6 +504,7 @@ pub(crate) fn parse_query(text: &str) -> Result<ParsedQuery, SearchParseError> {
 enum Operator {
     Path,
     File,
+    Type,
     Tag,
     Has,
     Content,
@@ -507,6 +518,7 @@ impl Operator {
         Some(match prefix.to_ascii_lowercase().as_str() {
             "path" => Self::Path,
             "file" => Self::File,
+            "type" => Self::Type,
             "tag" => Self::Tag,
             "has" | "property" => Self::Has,
             "content" => Self::Content,
@@ -526,6 +538,7 @@ impl Operator {
         match self {
             Self::Path => "path",
             Self::File => "file",
+            Self::Type => "type",
             Self::Tag => "tag",
             Self::Has => "has",
             Self::Content => "content",
@@ -539,6 +552,7 @@ impl Operator {
         match self {
             Self::Path => "path:wiki/Architecture",
             Self::File => "file:roadmap",
+            Self::Type => "type:canvas",
             Self::Tag => "tag:#project",
             Self::Has => "has:status",
             Self::Content => "content:release",
@@ -554,6 +568,9 @@ impl Operator {
     }
 }
 
+/// What `type:` selects: Markdown notes or JSON Canvas files.
+const DOCUMENT_TYPES: &[&str] = &["note", "canvas"];
+
 /// Every prefix the grammar knows, for unknown-operator suggestions.
 const KNOWN_PREFIXES: &[&str] = &[
     "tag",
@@ -561,6 +578,7 @@ const KNOWN_PREFIXES: &[&str] = &[
     "has",
     "property",
     "file",
+    "type",
     "content",
     "match-case",
     "ignore-case",
@@ -951,7 +969,7 @@ impl Parser<'_> {
                     _ => term.case_override = Some(false),
                 }))
             }
-            Operator::Path | Operator::File | Operator::Tag | Operator::Has => {
+            Operator::Path | Operator::File | Operator::Type | Operator::Tag | Operator::Has => {
                 filter_operator(operator, value).map_err(located)
             }
         }
@@ -987,9 +1005,17 @@ fn filter_operator(operator: Operator, value: SearchExpr) -> Result<SearchExpr, 
                 );
             }
             let text = text.to_string();
+            if operator == Operator::Type && !DOCUMENT_TYPES.contains(&text.to_lowercase().as_str())
+            {
+                return Err(SearchParseError::new(format!(
+                    "`type:` is `note` or `canvas`, not `{text}`"
+                ))
+                .suggest(format!("for example `{}`", operator.example())));
+            }
             Ok(SearchExpr::Filter(match operator {
                 Operator::Path => NoteFilter::Path(text),
                 Operator::File => NoteFilter::File(text),
+                Operator::Type => NoteFilter::Type(text.to_lowercase()),
                 Operator::Tag => NoteFilter::Tag(text),
                 _ => NoteFilter::Has(text),
             }))
@@ -1207,6 +1233,7 @@ pub(crate) fn display_filter(filter: &NoteFilter) -> String {
         NoteFilter::Path(value) => format!("path:{}", quote_value(value)),
         NoteFilter::PathRegex(regex) => format!("path:/{}/", regex.pattern),
         NoteFilter::File(value) => format!("file:{}", quote_value(value)),
+        NoteFilter::Type(value) => format!("type:{value}"),
         NoteFilter::Tag(value) => format!("tag:{}", quote_value(value)),
         NoteFilter::Has(value) => format!("has:{}", quote_value(value)),
         NoteFilter::Property { raw, .. } => format!("[{raw}]"),
@@ -1230,6 +1257,7 @@ fn filter_parts(filter: &NoteFilter) -> (&'static str, String) {
         NoteFilter::Path(value) => ("path", value.clone()),
         NoteFilter::PathRegex(regex) => ("path-regex", regex.pattern.clone()),
         NoteFilter::File(value) => ("file", value.clone()),
+        NoteFilter::Type(value) => ("type", value.clone()),
         NoteFilter::Tag(value) => ("tag", value.clone()),
         NoteFilter::Has(value) => ("has", value.clone()),
         NoteFilter::Property { raw, .. } => ("property", raw.trim().to_string()),
@@ -1353,6 +1381,7 @@ fn collect_operators(expression: &SearchExpr, out: &mut std::collections::BTreeS
             out.insert(match filter {
                 NoteFilter::Path(_) | NoteFilter::PathRegex(_) => "path",
                 NoteFilter::File(_) => "file",
+                NoteFilter::Type(_) => "type",
                 NoteFilter::Tag(_) => "tag",
                 NoteFilter::Has(_) => "has",
                 NoteFilter::Property { raw, .. } if raw.contains(':') => "property-value",
