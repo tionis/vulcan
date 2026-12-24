@@ -216,3 +216,44 @@ fn config_import_waypoint_seeds_navigation_and_folder_notes() {
         "%% Begin Waypoint %%\n- [[a]]\n\n%% End Waypoint %%\n"
     );
 }
+
+#[test]
+fn doctor_reports_stale_and_invalid_generated_navigation() {
+    let temp = fixture();
+    let vault = temp.path();
+    vulcan(vault)
+        .args(["navigation", "reconcile", "--no-commit"])
+        .assert()
+        .success();
+    write(vault, "Projects/Plan 3.md", "# Plan 3\n");
+    write(vault, "Loose/note.md", "%% Waypoint %%\n");
+    scan(vault);
+
+    let report = json(
+        &vulcan(vault)
+            .args(["--output", "json", "doctor"])
+            .assert()
+            .success(),
+    );
+    assert_eq!(report["summary"]["navigation"], 2, "{report}");
+    let messages = report["navigation"]
+        .as_array()
+        .expect("navigation issues")
+        .iter()
+        .map(|issue| {
+            format!(
+                "{} {}",
+                issue["document_path"].as_str().unwrap_or_default(),
+                issue["message"].as_str().unwrap_or_default()
+            )
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        messages[0].starts_with("Loose/note.md not_a_folder_note"),
+        "{messages:?}"
+    );
+    assert!(
+        messages[1].starts_with("Projects/Projects.md stale_region"),
+        "{messages:?}"
+    );
+}

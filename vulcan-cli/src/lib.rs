@@ -4592,6 +4592,7 @@ fn doctor_summary_has_issues(summary: &vulcan_core::DoctorSummary) -> bool {
         || summary.config > 0
         || summary.audience > 0
         || summary.bindings > 0
+        || summary.navigation > 0
 }
 
 fn cli_search_mode(mode: SearchMode) -> vulcan_core::search::SearchMode {
@@ -5495,6 +5496,10 @@ fn dispatch(cli: &Cli) -> Result<(), CliError> {
                             selected_read_permission_filter(cli, &paths)?.as_ref(),
                         )
                         .map_err(CliError::operation)?,
+                    )
+                    .with_navigation_issues(
+                        vulcan_app::navigation::navigation_doctor_issues(&paths)
+                            .map_err(CliError::operation)?,
                     );
                 print_doctor_report(cli.output, &paths, &report)?;
                 if fail_on_issues && doctor_summary_has_issues(&report.summary) {
@@ -9091,6 +9096,9 @@ fn print_doctor_report(
             if report.summary.bindings > 0 {
                 println!("- binding issues: {}", report.summary.bindings);
             }
+            if report.summary.navigation > 0 {
+                println!("- generated navigation: {}", report.summary.navigation);
+            }
 
             print_task_identity(&report.task_identity);
             if report.summary == zero_summary() {
@@ -9115,6 +9123,7 @@ fn print_doctor_report(
             );
             print_diagnostic_section("Plugin settings", &report.plugin_settings);
             print_diagnostic_section("Integration bindings", &report.bindings);
+            print_diagnostic_section("Generated navigation", &report.navigation);
             print_diagnostic_section("Config", &report.config);
             if !report.audience.is_empty() {
                 println!();
@@ -11336,6 +11345,7 @@ fn zero_summary() -> vulcan_core::DoctorSummary {
         config: 0,
         audience: 0,
         bindings: 0,
+        navigation: 0,
     }
 }
 

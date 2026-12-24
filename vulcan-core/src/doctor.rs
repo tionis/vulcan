@@ -100,6 +100,11 @@ pub struct DoctorReport {
     /// Filled by the application layer, which owns the connectors.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub bindings: Vec<DoctorDiagnosticIssue>,
+    /// Generated navigation regions that are stale, malformed, or outside
+    /// valid folder notes. Filled by the application layer, which owns the
+    /// navigation planner's vault snapshot.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub navigation: Vec<DoctorDiagnosticIssue>,
     /// Information, never an issue: task notes known only by their
     /// filename stem, and slugs more than one task note shares
     /// (`docs/specs/hub-attention.md` §6.1). Doctor never writes the slug.
@@ -170,6 +175,8 @@ pub struct DoctorSummary {
     pub audience: usize,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub bindings: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub navigation: usize,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -482,6 +489,14 @@ pub fn is_sync_conflict_copy(path: &str) -> bool {
 }
 
 impl DoctorReport {
+    /// Attach generated-navigation issues found by the planner.
+    #[must_use]
+    pub fn with_navigation_issues(mut self, issues: Vec<DoctorDiagnosticIssue>) -> Self {
+        self.summary.navigation = issues.len();
+        self.navigation = issues;
+        self
+    }
+
     /// Attach integration binding issues found by the connectors.
     #[must_use]
     pub fn with_binding_issues(mut self, issues: Vec<DoctorDiagnosticIssue>) -> Self {
@@ -622,6 +637,7 @@ impl DoctorReport {
                 config: 0,
                 audience: 0,
                 bindings: 0,
+                navigation: 0,
             },
             unresolved_links,
             ambiguous_links,
@@ -640,6 +656,7 @@ impl DoctorReport {
             audience: Vec::new(),
             bindings: Vec::new(),
             task_identity: DoctorTaskIdentity::default(),
+            navigation: Vec::new(),
         }
     }
 }
@@ -1211,6 +1228,7 @@ mod tests {
                 config: 0,
                 audience: 0,
                 bindings: 0,
+                navigation: 0,
             }
         );
     }
@@ -1245,6 +1263,7 @@ mod tests {
                     config: 0,
                     audience: 0,
                     bindings: 0,
+                    navigation: 0,
                 },
                 "fixture {fixture} should be doctor-clean"
             );
