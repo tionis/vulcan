@@ -6,10 +6,16 @@
 //! are the persisted format it reads and writes.
 
 mod markers;
+mod planner;
 
 pub use markers::{
     parse_navigation_markers, MarkerForm, MarkerIssue, MarkerIssueKind, NavigationKind,
     NavigationMarker, NavigationMarkers,
+};
+pub use planner::{
+    natural_cmp, navigation_folder, plan_navigation_tree, plan_note_navigation, NavigationNoteMeta,
+    NavigationPlanError, NavigationProblem, NavigationSnapshot, NavigationStatus,
+    NoteNavigationPlan,
 };
 
 use regex::Regex;
