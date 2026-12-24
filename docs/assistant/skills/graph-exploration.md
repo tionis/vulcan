@@ -1,7 +1,7 @@
 ---
 name: graph-exploration
 description: Explore backlinks, hubs, paths, and connectivity in the vault graph.
-version: 3
+version: 4
 tools:
   - backlinks
   - links
@@ -32,6 +32,7 @@ Use this skill when note relationships matter more than raw content matching.
 - For repeated `graph stats`, `graph hubs`, or `graph path` runs against a large vault that a running daemon hosts, set `VULCAN_ROUTE=auto` (or `--route auto`): the daemon answers from a graph it keeps until the cache changes, after confirming every earlier change is indexed, and prints exactly what a direct run prints.
 - Use `graph communities` when the task is about topic clusters, orphan placement, or bridge notes at vault scale.
 - Use `suggest links` when a note feels isolated and you need a ranked review queue before creating inferred links.
+- Canvases (`.canvas`) are graph nodes: each file node is a `canvas_file_ref` link, so a note's backlinks include the canvases that show it (context names the canvas and its edge labels). Inspect a canvas with `vulcan canvas <canvas>`, `canvas nodes`, `canvas edges`, and `canvas refs`.
 - Combine graph inspection with `query` when topology alone is not enough.
 <!-- /vulcan:cli -->
 <!-- vulcan:mcp -->

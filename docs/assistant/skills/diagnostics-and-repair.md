@@ -1,7 +1,7 @@
 ---
 name: diagnostics-and-repair
 description: Diagnose vault health, broken links, parser diagnostics, suspicious state, synchronization pauses or conflicts, and repairable problems. Use when the user asks why something is broken, wants a health check, sees diagnostics, or needs safe repair steps before editing notes.
-version: 38
+version: 39
 tools:
   - doctor
   - cache_verify
@@ -56,6 +56,7 @@ diagnostics, orphaned assets, search mismatches, and unexpected graph/query resu
 - A full, incremental, or watcher scan recovers an ordinary-write batch before indexing. If scan reports externally changed ordinary-write bytes, the cache has not indexed that partial transaction; inspect and reconcile the journal before rerunning scan. A watcher event for only one path may rescan the whole vault after recovery so the other journal paths are reflected too.
 - Editor diagnostics from `vulcan lsp` cover open buffers including unsaved text, with the same codes as `doctor` (`unresolved-link`, `ambiguous-link`, `outside-vault-link`, `missing-heading`, `missing-block`, `malformed-subpath`, `malformed-frontmatter`). `doctor` reads saved files only; its link and parse issues carry a 1-based `line`. A link that resolves in the editor but not in `doctor` usually points at a note that exists only as an unsaved buffer; save it rather than "fixing" the link.
 - `doctor`'s `broken_subpaths` lists links that reach their note but not the heading or block they name (`missing-heading`, `missing-block`) or whose subpath cannot name anything (`malformed-subpath`). Headings match as in Obsidian: case-insensitive, punctuation read as a space (`[[Note#Part one]]` finds `# Part: one`), nested `#Parent#Child` within the parent's section; Markdown links may also use GitHub-style slugs. Each link issue carries `byte_range`, `raw_text`, and `suggestions` (`create-note`, `choose-target`, `rewrite-subpath` to the closest existing heading, `remove-subpath`). Suggestions are proposals, never applied: confirm a `rewrite-subpath` guess with the user or the target's outline, then apply it with `note patch` on the exact `raw_text`, or rename the heading back with `refactor rename-heading` when the target heading was renamed by mistake.
+- `doctor`'s `broken_canvas_refs` lists JSON Canvas file nodes and group backgrounds naming a vault file that does not exist (code `broken-canvas-ref`; they are not repeated under `unresolved_links` and not checked for headings); an invalid canvas shows under `parse_failures` as `Invalid canvas: …`. Inspect one with `vulcan canvas refs <canvas>` or `vulcan canvas validate <canvas>`. Moving or renaming the target with `vulcan refactor move` rewrites canvas references; hand-editing canvas JSON is rarely needed.
 - Do not "fix" diagnostics by deleting content unless the user explicitly wants deletion.
 - Parser unsupported-syntax diagnostics are not always data loss; preserve source where possible.
 - Cache/index repair should not edit notes.
