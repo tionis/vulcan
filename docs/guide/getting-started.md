@@ -18,7 +18,7 @@ Core workflows:
 - `vulcan site build` for static site output from configured site profiles.
 - `vulcan sync ...` for finite Git-backed device synchronization, with `vulcan daemon ...` as the optional multi-wiki background supervisor.
 - `vulcan self-update ...` for verified updates of manually installed portable binaries, including an optional unattended schedule.
-- `vulcan doctor` to surface unresolved links and parser diagnostics.
+- `vulcan doctor` to surface unresolved and ambiguous links, links to missing headings and block ids, and parser diagnostics, with suggested repairs it never applies.
 - `vulcan mcp ...`, `vulcan agent install`, `vulcan describe`, and `vulcan skill ...` for external assistant runtimes, MCP clients, and workflow skills.
 
 Automation conventions:

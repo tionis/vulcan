@@ -19878,6 +19878,14 @@ fn init_agent_files_writes_agents_template_and_default_skills() {
             .expect("diagnostics skill should be readable");
     assert!(diagnostics_skill.contains("`possibly_lost_hidden_ref_namespaces`"));
     assert!(diagnostics_skill.contains("Editor diagnostics from `vulcan lsp`"));
+    assert!(diagnostics_skill.contains("`broken_subpaths`"));
+    assert!(diagnostics_skill.contains("`missing-heading`"));
+    assert!(diagnostics_skill.contains("refactor rename-heading"));
+    Command::cargo_bin("vulcan")
+        .expect("binary")
+        .args(["refactor", "rename-heading", "--help"])
+        .assert()
+        .success();
     assert!(diagnostics_skill.contains("vulcan --output json repair mdbase-write status"));
     Command::cargo_bin("vulcan")
         .expect("binary")

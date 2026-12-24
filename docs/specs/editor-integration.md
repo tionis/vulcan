@@ -302,8 +302,9 @@ with template mutations disabled and follows the existing template trust rules.
 - `textDocument/hover`: first lines or the targeted section of a link target, plus a properties
   summary (reusing `build_note_info_report`).
 - `textDocument/publishDiagnostics` for **open buffers only**: parse diagnostics and link problems
-  (`Unresolved`, `Ambiguous` with candidates, `OutsideVault`), using the same categories as
-  `DoctorReport`. Debounced; incomplete `[[` tokens are skipped while typing. Workspace-wide issues
+  (`Unresolved`, `Ambiguous` with candidates, `OutsideVault`, and, for links that resolve, a
+  missing heading or block or a malformed subpath checked against the target's current text, its
+  open buffer included), using the same codes as `DoctorReport` (`vulcan-core::link_diagnostics`). Debounced; incomplete `[[` tokens are skipped while typing. Workspace-wide issues
   stay in `vulcan doctor --output json`, which `vulcan.nvim` loads into the quickfix list.
 - `textDocument/documentSymbol` (outline sections, with the section id in `detail`) and
   `workspace/symbol` (note paths and aliases).

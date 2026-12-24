@@ -1,7 +1,7 @@
 ---
 name: editor-integration
 description: Set up and troubleshoot Vulcan's language server for Neovim, Vim, Helix, Emacs, Zed, or another LSP client. Use when the user wants link navigation, backlinks, completion, or diagnostics in a terminal editor, or asks why their editor reports an unresolved or ambiguous link.
-version: 11
+version: 12
 tools:
   - describe
   - help
@@ -66,7 +66,8 @@ and wants vault-aware features, or when editor diagnostics need explaining.
    (`vulcan.capture`), and rescan (`vulcan.scan`); `vulcan/render` returns query results for
    display beside their blocks.
 4. For a whole-vault view of broken links, run `vulcan doctor`. Editor diagnostics use the same
-   categories (`unresolved-link`, `ambiguous-link`, `outside-vault-link`, `malformed-frontmatter`);
+   codes (`unresolved-link`, `ambiguous-link`, `outside-vault-link`, `missing-heading`,
+   `missing-block`, `malformed-subpath`, `malformed-frontmatter`);
    they are pushed for open buffers, and clients that pull `workspace/diagnostic` also see closed
    notes the index reports problems in.
 5. Point to `vulcan lsp --help` and `docs/specs/editor-integration.md` for supported methods and

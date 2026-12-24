@@ -8933,7 +8933,7 @@ No skill changes required. Confidence tagging is internal metadata that enriches
 
 **Boundary:** `vulcan lsp` is a synchronous, client-owned stdio language server in a new `vulcan-lsp` crate over `vulcan-core` and a new transport-neutral `vulcan-app::editor` module. It never writes unsaved buffer text into the cache, never writes an open file behind the client's back, works without a daemon, and does not depend on 10.7. `vulcan.nvim` is a thin UI layer with no vault semantics of its own. Graph views stay in Phase 13.3; canvas and Excalidraw stay in Phase 18.
 
-**Depends on:** 9.29 (done), QRY.6 `NoteStoreSession` (done). Optional later: OBS.2 (subpath diagnostics), MDB items (schema-enum completion), 10.5 (daemon-backed store).
+**Depends on:** 9.29 (done), QRY.6 `NoteStoreSession` (done). Optional later: MDB items (schema-enum completion), 10.5 (daemon-backed store).
 
 ### 9.40.1 Editor services in core and app
 
@@ -8987,7 +8987,7 @@ No skill changes required. Confidence tagging is internal metadata that enriches
 
 ### 9.40.5 Later capabilities
 
-- [ ] **Blocked on OBS.2:** heading and block subpath diagnostics, once OBS.2 reports them in core; the LSP only maps what the parser and resolver report
+- [x] Heading and block subpath diagnostics (2026-12-24): `missing-heading`, `missing-block`, and `malformed-subpath` from `vulcan-core::link_diagnostics`, checked against the target's current text, an open buffer included
 - [ ] **Blocked on the MDB items:** mdbase schema-enum value completion
 - [x] Inlay hints and code lens: a backlink-count lens per note (refreshed after index changes) and due-date hints on open tasks
 - [x] Extract-section code action (`vulcan.section.extract`), planned in the editor layer so unsaved buffers are covered; inbound heading, subheading, and block links follow the content
@@ -9674,12 +9674,12 @@ Dashboards must keep working on a lifetime of daily notes (50 years, about 18,25
 
 #### OBS.2 Broken link and subpath diagnostics
 
-- [ ] Extend link resolution diagnostics beyond missing documents to distinguish a missing document, missing heading, missing block reference, malformed subpath, ambiguous document, and unsupported target form while retaining raw and resolved link representations.
-- [ ] Validate heading anchors using Obsidian-compatible slug/duplicate-heading behavior and validate block IDs against indexed block references for wikilinks, Markdown links, and embeds.
-- [ ] Report source path, byte range, raw target, resolved document, missing subpath, and stable diagnostic code through `doctor`, `note ... --check`, JSON output, and daemon-compatible report types.
-- [ ] Add `doctor` grouping and filtering useful for Broken Links-style folder/file/target views without putting presentation-only tree state in the cache.
-- [ ] Add safe repair suggestions for creating a missing note, selecting an unambiguous target, removing only the missing subpath, or rewriting to an existing heading/block. Do not auto-apply guesses; route accepted changes through existing note/refactor workflows.
-- [ ] Test duplicate headings, renamed headings and blocks, self-links, percent encoding, aliases, Unicode anchors, excluded paths, embeds, stale caches, and dry-run repair plans.
+- [x] Extend link resolution diagnostics beyond missing documents to distinguish a missing document, missing heading, missing block reference, malformed subpath, ambiguous document, and unsupported target form while retaining raw and resolved link representations. (2026-12-24: `vulcan-core/src/link_diagnostics.rs` classifies each link with a stable code: `unresolved-link`, `outside-vault-link`, `ambiguous-link`, `missing-heading`, `missing-block`, `malformed-subpath` (empty, invalid block id, a block marker after a heading, broken percent-encoding). Subpaths into files other than notes, such as `doc.pdf#page=3`, are not checked rather than reported as unsupported.)
+- [x] Validate heading anchors using Obsidian-compatible slug/duplicate-heading behavior and validate block IDs against indexed block references for wikilinks, Markdown links, and embeds. (2026-12-24: headings match case-insensitively with punctuation read as spaces, nested `#Parent#Child` within the parent's section, the first of duplicate headings; Markdown links percent-decode and also accept GitHub-style slugs with `-1` suffixes for duplicates; block ids match case-insensitively. Doctor checks against the indexed `headings` and `block_refs` when it runs, so renaming a heading breaks links from unchanged notes without rescanning them.)
+- [x] Report source path, byte range, raw target, resolved document, missing subpath, and stable diagnostic code through `doctor`, `note ... --check`, JSON output, and daemon-compatible report types. (2026-12-24: doctor's new `broken_subpaths` section and `code`, `byte_range`, `raw_text`, `resolved_path`, `subpath`, `suggestions` on every link issue; `DoctorDiagnosticIssue` from `note ... --check` gains `code` and `suggestions`; the REST doctor serves the same `DoctorReport`; `vulcan lsp` reports the subpath codes too.)
+- [ ] Add `doctor` grouping and filtering useful for Broken Links-style folder/file/target views without putting presentation-only tree state in the cache. (Open: the JSON link issues carry the path, target, and code to group by; no CLI grouping or filter flags yet.)
+- [x] Add safe repair suggestions for creating a missing note, selecting an unambiguous target, removing only the missing subpath, or rewriting to an existing heading/block. Do not auto-apply guesses; route accepted changes through existing note/refactor workflows. (2026-12-24: `create-note` with the path, `choose-target` per match, `rewrite-subpath` to the closest heading by edit distance, `remove-subpath`, each with the replacement link text; doctor and note checks only report them. Rewriting to a near block id is not suggested: block ids are arbitrary.)
+- [x] Test duplicate headings, renamed headings and blocks, self-links, percent encoding, aliases, Unicode anchors, excluded paths, embeds, stale caches, and dry-run repair plans. (2026-12-24: unit tests in `link_diagnostics.rs`, `doctor_tells_link_and_subpath_problems_apart` in `doctor.rs`, note-check, editor, and CLI tests.)
 
 #### OBS.3 Generated navigation and MOCs with Waypoint/Landmark adapters
 
