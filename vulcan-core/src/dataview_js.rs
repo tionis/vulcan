@@ -533,8 +533,9 @@ mod runtime {
         }
 
         /// The path of the note a link `target` written in `origin` names,
-        /// as Obsidian resolves it, or SilverBullet for an origin in a space
-        /// folder; an ambiguous target takes its first match.
+        /// by the link index's rule, or SilverBullet's for an origin in a
+        /// space folder; an ambiguous Obsidian target, which the index leaves
+        /// unresolved, names none.
         fn resolve_link_path(
             &mut self,
             target: &str,
@@ -582,12 +583,7 @@ mod runtime {
                 },
                 mode,
             );
-            result.resolved_target_id.or_else(|| match result.problem {
-                Some(crate::resolver::LinkResolutionProblem::Ambiguous(candidates)) => {
-                    candidates.into_iter().next()
-                }
-                _ => None,
-            })
+            result.resolved_target_id
         }
 
         fn hydrate(&mut self, state: &JsEvalState, need: IndexNeed) -> Result<(), DataviewJsError> {
