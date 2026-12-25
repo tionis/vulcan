@@ -3888,6 +3888,24 @@ pub struct VaultConfig {
     pub mcp: McpConfig,
     #[serde(default)]
     pub hub: HubConfig,
+    #[serde(default)]
+    pub silverbullet: SilverBulletConfig,
+}
+
+/// `[silverbullet]`: vault folders read as SilverBullet 3.0 spaces. Links
+/// in their notes resolve as SilverBullet resolves them, and their `$anchor`
+/// targets are indexed (see [`crate::silverbullet`]). Off by default; notes
+/// outside these folders keep Obsidian semantics.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SilverBulletConfig {
+    /// Vault folders that are SilverBullet space roots; `""` makes the whole
+    /// vault one space.
+    #[serde(default)]
+    pub spaces: Vec<String>,
+    /// Also read the `local_root` of every SilverBullet route as the space
+    /// folder its profile's `remote_root` names.
+    #[serde(default)]
+    pub routes: bool,
 }
 
 /// How Vulcan's MCP server treats this vault's connections (`[mcp]`), whatever
@@ -4113,6 +4131,7 @@ impl Default for VaultConfig {
             bot: BotConfig::default(),
             mcp_remote: VaultMcpRemoteConfig::default(),
             mcp: McpConfig::default(),
+            silverbullet: SilverBulletConfig::default(),
             hub: HubConfig::default(),
         }
     }
@@ -7332,6 +7351,14 @@ fn apply_vulcan_overrides(config: &mut VaultConfig, overrides: PartialVulcanConf
     }
     if let Some(hub) = overrides.hub {
         apply_partial_hub_config(&mut config.hub, hub);
+    }
+    if let Some(silverbullet) = overrides.silverbullet {
+        if let Some(spaces) = silverbullet.spaces {
+            config.silverbullet.spaces = spaces;
+        }
+        if let Some(routes) = silverbullet.routes {
+            config.silverbullet.routes = routes;
+        }
     }
     if let Some(bot) = overrides.bot {
         if let Some(default_capture) = bot.default_capture {

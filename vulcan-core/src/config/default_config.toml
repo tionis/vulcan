@@ -415,6 +415,10 @@ name = "{{folder_name}}"   # note stem; examples: index, README, readme, {{folde
 # query = 'from notes where file.path matches "^People/"'
 # exclude_callouts = ["internal"]
 
+# [silverbullet]
+# spaces = ["Spaces/Notes"]   # vault folders read as SilverBullet 3.0 spaces; "" is the whole vault
+# routes = false             # also read each SilverBullet route's local_root as its space folder
+
 # [mcp]
 # confirm_destructive = false  # ask before MCP overwrites and deletes; refuses clients that cannot ask
 

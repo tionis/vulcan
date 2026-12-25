@@ -7165,3 +7165,31 @@ fn remote_id_keys_follow_each_connectors_identity_rules() {
     // Only ASCII case folds, so non-ASCII text in an ID is never mangled.
     assert_eq!(C::Outline.remote_id_key("\u{c4}"), "\u{c4}");
 }
+
+#[test]
+fn silverbullet_spaces_default_off_and_local_overrides_shared() {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let paths = VaultPaths::new(temp_dir.path());
+    fs::create_dir_all(temp_dir.path().join(".vulcan")).expect("vulcan dir");
+    assert_eq!(
+        load_vault_config(&paths).config.silverbullet,
+        SilverBulletConfig::default()
+    );
+    fs::write(
+        paths.config_file(),
+        "[silverbullet]\nspaces = [\"Spaces/Notes\"]\nroutes = true\n",
+    )
+    .expect("shared");
+    let loaded = load_vault_config(&paths);
+    assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+    assert_eq!(loaded.config.silverbullet.spaces, ["Spaces/Notes"]);
+    assert!(loaded.config.silverbullet.routes);
+    fs::write(
+        paths.local_config_file(),
+        "[silverbullet]\nroutes = false\n",
+    )
+    .expect("local");
+    let loaded = load_vault_config(&paths).config.silverbullet;
+    assert_eq!(loaded.spaces, ["Spaces/Notes"]);
+    assert!(!loaded.routes);
+}

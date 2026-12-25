@@ -1861,6 +1861,17 @@ One-way remote publication profiles and reconciliation settings.
   Preferred command: `vulcan config set`
   Example: `vulcan config set publish.outline.profiles.wiki.base_url '"https://outline.example.com"'`
 
+### SilverBullet
+
+Vault folders read as SilverBullet 3.0 spaces, with SilverBullet's link resolution and anchors.
+
+- `silverbullet.routes` — type: `boolean`; target: `shared|local|device`; default: `false`
+  Also read the `local_root` of every SilverBullet route as a space folder, mapped onto the space path its profile's `remote_root` names.
+  Example: `vulcan config set silverbullet.routes <value>`
+- `silverbullet.spaces` — type: `array`; target: `shared|local|device`; default: `[0 items]`
+  Vault folders read as SilverBullet 3.0 spaces: links in their notes resolve as SilverBullet resolves them (an exact path from the space root, then a case-insensitive name or path-suffix lookup ranked by proximity), `$anchor`, `@offset`, and `@L<line>C<col>` targets are indexed and checked, and disagreements with Obsidian resolution are reported. `""` makes the whole vault one space. Notes outside these folders keep Obsidian semantics.
+  Example: `vulcan config set silverbullet.spaces <value>`
+
 ### Static Site
 
 Static-site publication profiles, filters, route policies, and theme assets.

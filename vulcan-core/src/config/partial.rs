@@ -40,6 +40,13 @@ pub(super) struct PartialVulcanConfig {
     pub(super) mcp_remote: Option<PartialMcpRemoteConfig>,
     pub(super) mcp: Option<PartialMcpConfig>,
     pub(super) hub: Option<PartialHubConfig>,
+    pub(super) silverbullet: Option<PartialSilverBulletConfig>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub(super) struct PartialSilverBulletConfig {
+    pub(super) spaces: Option<Vec<String>>,
+    pub(super) routes: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Default)]

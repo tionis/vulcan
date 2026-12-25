@@ -2440,6 +2440,11 @@ fn category_descriptor(display_segments: &[String]) -> CategoryDescriptor {
         },
         Some("integrations") => integration_routes_category_descriptor(),
         Some(key @ ("editor" | "bot" | "mcp_remote")) => small_category_descriptor(key),
+        Some("silverbullet") => CategoryDescriptor {
+            key: "silverbullet",
+            title: "SilverBullet",
+            description: "Vault folders read as SilverBullet 3.0 spaces, with SilverBullet's link resolution and anchors.",
+        },
         Some("mcp") => CategoryDescriptor {
             key: "mcp",
             title: "MCP",
@@ -2625,6 +2630,8 @@ fn config_path_description(path: &str) -> String {
         "hub.remote.token_env" => "Environment variable holding the bearer token for `hub.remote.url`.".to_string(),
         "hub.remote.vault" => "The vault on a named `hub.remote.url`.".to_string(),
         "hub.store.token_env" => "Environment variable holding the PicoMQ bearer token (create, append and read on the stream).".to_string(),
+        "silverbullet.spaces" => "Vault folders read as SilverBullet 3.0 spaces: links in their notes resolve as SilverBullet resolves them (an exact path from the space root, then a case-insensitive name or path-suffix lookup ranked by proximity), `$anchor`, `@offset`, and `@L<line>C<col>` targets are indexed and checked, and disagreements with Obsidian resolution are reported. `\"\"` makes the whole vault one space. Notes outside these folders keep Obsidian semantics.".to_string(),
+        "silverbullet.routes" => "Also read the `local_root` of every SilverBullet route as a space folder, mapped onto the space path its profile's `remote_root` names.".to_string(),
         "mcp.confirm_destructive" => "Ask the person to confirm each destructive MCP tool call (overwrite or delete) through the client's form. Clients that cannot show one (2025 clients, clients without form elicitation) are refused those calls; dry runs are never asked. Off by default, since client approval prompts usually cover them.".to_string(),
         "mcp_remote.public_url" => "Public HTTPS URL of this vault's MCP remote. Devices that opt in serve it; a change applies at their next `vulcan daemon apply`.".to_string(),
         "mcp_remote.identity" => "IndieAuth identity URL allowed to approve connections. Each device records the identity it accepted; a changed one waits for `vulcan daemon apply --accept-remote <vault>` there.".to_string(),

@@ -11,7 +11,11 @@
 //! - [`resolve`]: link resolution (an exact path from the space root, then
 //!   a case-insensitive path-suffix lookup ranked by proximity);
 //! - [`anchors`]: the `$anchor` names, ATX headers, and positions a page
-//!   offers references.
+//!   offers references;
+//! - [`scope`]: which vault folders are spaces, and how vault paths map
+//!   onto space paths;
+//! - [`links`]: resolving the links of notes in those folders, and how the
+//!   answer differs from Obsidian resolution.
 //!
 //! Each is a port of upstream TypeScript, reviewed against SilverBullet
 //! [`REVIEWED_VERSION`] at [`REVIEWED_COMMIT`] (MIT); the upstream source
@@ -20,17 +24,24 @@
 //! job (`scripts/silverbullet-conformance.sh`) pins the same release.
 
 pub mod anchors;
+pub mod links;
 pub mod refs;
 pub mod resolve;
+pub mod scope;
 
 pub use anchors::{
     is_valid_anchor_name, page_targets, position_in_page, AnchorDefinition, AnchorHost, PageTargets,
+};
+pub use links::{
+    compare_with_obsidian, is_wiki_syntax, DisagreementKind, LinkDisagreement, SpaceDocument,
+    SpaceLinkInput, SpaceLinkResolution, SpaceLinks, SpaceTarget,
 };
 pub use refs::{
     decode_uri, encode_ref, is_local_url, normalize_path, parse_ref, resolve_markdown_link,
     RefDetail, SilverBulletRef,
 };
 pub use resolve::{rank_candidates, resolve_space_path, SpaceIndex, SpaceResolution};
+pub use scope::{SpaceScope, SpaceScopes};
 
 /// The SilverBullet release these semantics were checked against.
 pub const REVIEWED_VERSION: &str = "3.0.1";
