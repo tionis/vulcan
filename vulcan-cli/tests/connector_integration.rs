@@ -11,7 +11,9 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::sync::{Arc, Mutex};
-use support::outline::{spawn_outline, OutlineWorkspace, SharedOutline, OUTLINE_TOKEN};
+use support::outline::{
+    spawn_outline, OutlineDocument, OutlineWorkspace, SharedOutline, OUTLINE_TOKEN,
+};
 use support::silverbullet::{spawn_silverbullet_space, SpaceFiles};
 use tempfile::TempDir;
 
@@ -586,4 +588,109 @@ missing_archive = "Archive/Team"
         "# Beside the subtree\n"
     );
     assert_eq!(vault.read("Wiki/Private.md").unwrap(), "# Private\n");
+}
+
+/// An Outline pull route recovers from its durable state alone: with
+/// `cache.db` deleted, repeats are unchanged, a conflict stays a conflict
+/// without writing, and its bindings read the same; a full reindex twice
+/// leaves the same bindings and status.
+#[test]
+fn outline_pulls_keep_mappings_and_conflicts_without_the_cache() {
+    let outline: SharedOutline = Arc::new(Mutex::new(OutlineWorkspace::default()));
+    for (id, title, text) in [
+        (
+            "11111111-1111-4111-8111-111111111111",
+            "Rules",
+            "Roll dice.\n",
+        ),
+        (
+            "22222222-2222-4222-8222-222222222222",
+            "Lore",
+            "Old stories.\n",
+        ),
+    ] {
+        outline.lock().unwrap().documents.insert(
+            id.to_string(),
+            OutlineDocument {
+                title: title.to_string(),
+                text: text.to_string(),
+                collection_id: "collection".to_string(),
+                parent_document_id: None,
+                archived: false,
+                revision: 1,
+            },
+        );
+    }
+    let outline_url = spawn_outline(Arc::clone(&outline));
+    let vault = Vault::new();
+    vault.config(&format!(
+        r#"
+[publish.outline.profiles.wiki]
+base_url = "{outline_url}"
+collection_id = "collection"
+token_env = "{OUTLINE_TOKEN_ENV}"
+max_retries = 0
+
+[integrations.routes.wiki]
+profile = "wiki"
+direction = "pull"
+authority = "review"
+local_root = "Imported"
+"#
+    ));
+    let pull = |vault: &Vault| {
+        let report = vault.json(&["integration", "run", "wiki"]);
+        report["pull"].clone()
+    };
+    let first = pull(&vault);
+    assert_eq!(first["created"], 2, "{first}");
+    let rules = vault.read("Imported/Rules.md").unwrap();
+    assert!(rules.contains("Roll dice."), "{rules}");
+    let bindings = vault.json(&["integration", "bindings", "wiki"]);
+
+    vault.drop_cache();
+    let again = pull(&vault);
+    assert_eq!(
+        (again["unchanged"].clone(), again["created"].clone()),
+        (2.into(), 0.into()),
+        "{again}"
+    );
+    assert_eq!(vault.json(&["integration", "bindings", "wiki"]), bindings);
+
+    // Both sides edit the same line: the review route stops and writes
+    // nothing, before and after the cache is deleted.
+    vault.write(
+        "Imported/Rules.md",
+        &rules.replace("Roll dice.", "Roll two dice."),
+    );
+    outline.lock().unwrap().edit("Rules", "Roll three dice.\n");
+    let local = vault.read("Imported/Rules.md").unwrap();
+    let failed = vault.vulcan(&["integration", "run", "wiki"]);
+    assert!(!failed.status.success(), "{failed:?}");
+    let report: Value = serde_json::from_slice(&failed.stdout).unwrap();
+    assert_eq!(report["pull"]["conflicts"], 1, "{report}");
+    vault.drop_cache();
+    let failed = vault.vulcan(&["integration", "run", "wiki"]);
+    assert!(!failed.status.success(), "{failed:?}");
+    let report: Value = serde_json::from_slice(&failed.stdout).unwrap();
+    assert_eq!(report["pull"]["conflicts"], 1, "{report}");
+    assert_eq!(vault.read("Imported/Rules.md").unwrap(), local);
+
+    // Reindexing twice from scratch leaves the same derived state.
+    let snapshot = |vault: &Vault| {
+        vault.json(&["scan", "--full"]);
+        let mut status = vault.json(&["integration", "status", "wiki"]);
+        status["runtime"] = Value::Null;
+        (
+            vault.json(&["integration", "bindings", "wiki"]),
+            status,
+            vault.json_lines(&["query", "from notes order by file.path"]),
+        )
+    };
+    vault.drop_cache();
+    let once = snapshot(&vault);
+    let twice = snapshot(&vault);
+    assert_eq!(once, twice);
+    assert_eq!(once.0, bindings);
+    assert_eq!(once.2.len(), 2, "{:?}", once.2);
 }

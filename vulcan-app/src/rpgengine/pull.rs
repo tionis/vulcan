@@ -1633,6 +1633,38 @@ mod tests {
             .exists());
     }
 
+    /// Mappings, the feed cursor, and a pending conflict live in route
+    /// state: deleting `cache.db` between runs changes nothing.
+    #[test]
+    fn runs_without_the_cache_keep_mappings_cursor_and_conflicts() {
+        let (_dir, paths) = vault();
+        let engine = engine();
+        pull(&paths, &engine);
+        let reads = engine.page_reads();
+        let _ = std::fs::remove_file(paths.cache_db());
+        let report = pull(&paths, &engine);
+        assert_eq!((report.unchanged, report.changes()), (3, 0), "{report:#?}");
+        assert_eq!(engine.page_reads(), reads);
+
+        let path = "Review/GMs only/Secret.md";
+        let note = read(&paths, path);
+        std::fs::write(
+            paths.vault_root().join(path),
+            note.replace("Hidden.", "Hidden, locally."),
+        )
+        .expect("edit");
+        update(
+            &engine,
+            page("p3", "s-gm", "Secret", "restricted", "Hidden, remotely.\n"),
+        );
+        assert_eq!(pull(&paths, &engine).conflicts, 1);
+        let before = read(&paths, path);
+        let _ = std::fs::remove_file(paths.cache_db());
+        let report = pull(&paths, &engine);
+        assert_eq!(report.conflicts, 1, "{report:#?}");
+        assert_eq!(read(&paths, path), before);
+    }
+
     #[test]
     fn local_edits_merge_and_overlapping_ones_stop_a_review_route() {
         let (_dir, paths) = vault();

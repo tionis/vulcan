@@ -162,6 +162,40 @@ fn a_dry_run_writes_nothing_and_a_second_run_changes_nothing() {
     assert!(again.echoes > 0, "its own creates come back as echoes");
 }
 
+/// Mappings and a waiting conflict live in route state, not in the
+/// rebuildable cache: deleting `cache.db` between runs changes nothing.
+#[test]
+fn runs_without_the_cache_keep_mappings_and_conflicts() {
+    let (_dir, paths) = vault();
+    lore(&paths);
+    let engine = engine();
+    push(&paths, &engine);
+    let zeta = id_of(&paths, "Lore/Zeta.md");
+    let writes = engine.writes();
+    std::fs::remove_file(paths.cache_db()).expect("cache to delete");
+    let again = push(&paths, &engine);
+    assert_eq!((again.unchanged, again.changes()), (4, 0), "{again:#?}");
+    assert_eq!(engine.writes(), writes);
+    assert_eq!(id_of(&paths, "Lore/Zeta.md"), zeta);
+
+    engine.edit_from_app(&zeta, "A GM rewrote Zeta.\n");
+    write(
+        &paths,
+        "Lore/Zeta.md",
+        &note("audience/players", "The vault rewrote Zeta.\n"),
+    );
+    assert_eq!(push(&paths, &engine).conflicts, 1);
+    let writes = engine.writes();
+    std::fs::remove_file(paths.cache_db()).expect("cache to delete");
+    let waiting = push(&paths, &engine);
+    assert_eq!(waiting.conflicts, 1, "{waiting:#?}");
+    assert_eq!(engine.writes(), writes);
+    assert_eq!(
+        engine.page_now(&zeta).expect("zeta").markdown,
+        "A GM rewrote Zeta.\n"
+    );
+}
+
 #[test]
 fn an_edited_note_updates_its_page_against_the_agreed_revision() {
     let (_dir, paths) = vault();
