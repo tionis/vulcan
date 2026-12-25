@@ -1651,9 +1651,10 @@ pub(crate) fn write_ordinary_note_if_unchanged_with_profile(
         let current = secure_read_to_string(paths.vault_root(), Path::new(path))
             .map_err(AppError::operation)?;
         if current != before {
-            return Err(AppError::operation(format!(
-                "note changed during note {operation}; reread it before retrying"
-            )));
+            return Err(AppError::operation_with_code(
+                "stale_content",
+                format!("note changed during note {operation}; reread it before retrying"),
+            ));
         }
         secure_replace(paths.vault_root(), Path::new(path), after).map_err(AppError::operation)
     } else {
@@ -4103,6 +4104,7 @@ folder_templates = [{ folder = "Projects", template = "project" }]
         )
         .expect_err("stale replacement should fail");
         assert!(error.to_string().contains("note changed during note set"));
+        assert_eq!(error.code(), Some("stale_content"));
         assert_eq!(fs::read_to_string(note).expect("current note"), "newer\n");
     }
 
