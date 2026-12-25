@@ -2,11 +2,13 @@
 
 ## Unreleased
 
-Notes for 0.6.1. Canvases join the vault: JSON Canvas files are indexed, searched, linked and
-drawn in the web app. Generated navigation reads and writes Waypoint regions, link diagnostics
-name broken headings and blocks, the agent hub gains a bounded `wait` and a view of what waits on
-a reply, and the MCP server is easier on agents. Vulcan is still pre-alpha: keep independent
-backups and review mutations with `--dry-run`.
+Notes for 0.6.1. Canvases and Excalidraw drawings join the vault: they are indexed, searched,
+linked and drawn in the web app. Notes render from one document tree, every multi-file refactor is
+all-or-nothing, and the web app can create, move, delete and restore notes and show their history.
+Generated navigation reads and writes Waypoint regions, link diagnostics name broken headings and
+blocks, automatic Git work can be pinned to a branch and snapshotted, calendar changes reach the
+hub and plugins, the agent hub gains a bounded `wait`, and the MCP server is easier on agents.
+Vulcan is still pre-alpha: keep independent backups and review mutations with `--dry-run`.
 
 ### Changed
 
@@ -31,20 +33,71 @@ backups and review mutations with `--dry-run`.
   `type:canvas` and `type:note`, doctor reports missing targets in `broken_canvas_refs`, and moves
   rewrite canvas file nodes. The web app draws canvases read-only at `/app/<vault>/c/<path>`
   (pan, zoom, groups, labelled edges, rendered text and note previews), and they appear in the
-  explorer.
+  explorer and the browse TUI. Links written in text nodes are indexed, file-node subpaths are
+  checked by doctor, and `note links`, `note backlinks` and `graph path` accept a canvas by path
+  or file name.
+- **Excalidraw drawings.** Plain `.excalidraw` scenes and the Obsidian plugin's `.excalidraw.md`
+  notes (plain or LZ-String compressed) are read: text elements and frame names are searched,
+  element links and embedded images are links, and drawings are graph nodes like canvases.
+  `vulcan canvas` lists and summarizes drawings beside canvases, and search hits name their
+  `document_type` (`note`, `canvas`, `excalidraw`). The web app draws drawings read-only at
+  `/app/<vault>/d/<path>` as plain SVG on the canvas view's pan and zoom surface (clean strokes
+  rather than hand-drawn, hachure and cross-hatch fills as line patterns), with element links
+  and images resolved for the reader.
+- **Canvases and drawings elsewhere.** The daemon REST API serves them (`GET /{id}/canvas`,
+  `GET /{id}/canvas/{path}?view=`), and ZIP and JSON exports carry the canvases and drawings the
+  exported notes link, listed under `canvases` in the manifest.
+- **All-or-nothing refactors.** The move journal becomes a rewrite journal. Property, tag, alias,
+  heading and block-ref renames, bulk property sets, bulk replace, link mentions, `refactor
+  folder-notes`, `refactor move --stdin`, `split-note`, task line-to-note conversion and TaskNotes
+  archive moves each apply as one change: a file edited since planning refuses the whole change
+  (`rewrite_stale`), a failed write restores what was written (`rewrite_rolled_back`), and a
+  crash is rolled back by the next scan, move or refactor. Vault-wide refactors are no longer
+  capped at 32 files, and MCP errors carry the codes.
+- **Note management in the web app.** People whose profile allows writes can create notes (from
+  a template), capture to the inbox, and move or delete notes, with previews of the links a move
+  rewrites or a delete leaves broken.
+- **History and diffs in the web app.** A note's history page (`/app/<vault>/h/<path>`) shows the
+  uncommitted change as a side-by-side diff, the commit timeline followed across renames, each
+  commit's changes, a compare form for any two versions, and restore, previewed first, where the
+  reader may write. `/app/<vault>/changes` lists the readable files with uncommitted changes.
+- **Git branch and snapshots.** `[git] branch` pins auto-commits and Git sync to one branch;
+  while another is checked out they skip or pause with the reason, and Vulcan never switches
+  branches itself. `vulcan git snapshot <name>` and `POST /{id}/git/snapshot` tag (or branch)
+  the current commit, and `vulcan checkpoint create <name> --git` tags it alongside the cache
+  checkpoint. Snapshots stay local. `[git] message` takes `{profile}` and `{grant}`, so
+  auto-commits name the MCP connection that wrote them, and batched commits never mix writers.
+- **Git mirrors.** `sync.mirror_device_backup` pushes the device backup ref to mirrors, and
+  `sync.mirror_tags` copies the primary's tags to mirrors, never moving or deleting one.
+- **Calendar changes fan out.** A changed calendar or contact source writes a `source.changed`
+  hub record (counts only, never item content) for subscriptions to `source:<name>` or
+  `source:*`, and runs the new `on_source_change` plugin hook, on the device that owns the route.
+- **Calendar reminders.** `[integrations.routes.<name>.reminders]` sets a calendar or contact
+  route's reminders: `alarms` mirrors its events' VALARMs, `rules` reminds a duration before an
+  item starts or at a local time on its day (timed and all-day events, contact birthdays), and
+  `recipients` names who gets them. The Telegram bot sends them on the device that owns the route
+  through the task reminders' ledger, so each is sent once, and edits it to "Moved to …" or "No
+  longer in the calendar" when the event moves or goes away.
+- **Editor.** In mdbase records, frontmatter values complete from the type schemas' allowed
+  values, and `initializationOptions.semanticTokenLegend = "standard"` maps Vulcan's semantic
+  tokens to standard LSP types for clients like yegappan/lsp. Workspace diagnostics include
+  closed notes whose only problem is a broken subpath.
 - **Generated navigation.** A `[navigation]` section and `vulcan navigation plan|reconcile`
   generate folder-note navigation trees in Waypoint and Landmark regions, rewriting only the
   lines between a region's markers. `vulcan config import waypoint` maps Waypoint's settings.
   Doctor gains a `navigation` section; moves and renames report the navigation they change, or
   regenerate it with `[navigation] on_change = "reconcile"` (the daemon then reconciles after
   each scan); `[navigation] export` decides whether exports publish regions as stored, refuse
-  stale ones, or regenerate them.
+  stale ones, regenerate them, or publish and warn (`warn`). `note_move` over MCP reports the
+  navigation a move changes, and markers are found through the index rather than by reading
+  every note.
 - **Link diagnostics.** Links are classified in core with stable codes (missing note, outside
   the vault, ambiguous, missing heading, missing block, malformed subpath) and repair suggestions
   that are reported, never applied. Doctor gains `broken_subpaths`, checked against the current
   headings and block ids so a renamed heading breaks links from unchanged notes, and `vulcan lsp`
   reports missing headings and blocks, an open buffer included. Headings match as Obsidian
-  matches them.
+  matches them. `vulcan doctor --group-by folder|file|target` groups link issues as Obsidian's
+  Broken Links plugin does, and `--path`, `--code` and `--target` filter them (also over REST).
 - **Hub wake-ups.** The hub's `wait` tool blocks until the caller's feed has something that
   wakes it or a timeout passes (`[hub.limits] wait_seconds`, default 60), for clients without a
   push. `inbox` with `expects_reply`, `vulcan hub inbox --expects-reply` and `GET inbox/awaiting`
@@ -64,15 +117,31 @@ backups and review mutations with `--dry-run`.
 - **Worldbuilding.** `vulcan wb check` passes the conformance set at type pack 1.2.1: geometry
   (shapes, outlines and positions in a frame, per branch and conversion reading), GM-only
   branches in computation, prepared subjects' plans, order chains through notes, and the pack's
-  `excluded_paths`. `wb explain --op shape --frame` explains outlines.
+  `excluded_paths`. `wb explain --op shape --frame` explains outlines. `vulcan wb refresh` writes
+  stale and missing `sort_derived` values, `wb check --since` checks agent writes and frozen
+  codes in the history (profiles mark agents with `agent = true`), the history.playerBase lint
+  flags player bases that read GM notes, and the REST `bases/eval` route answers with the
+  worldbuilding model.
 
 ### Upgrade notes
 
 - **Admin tools are opt-in.** Connections whose profile does not set `admin_tools = true` stop
   listing the maintenance tools above, and calls to them fail naming the pack. Set it on the
   profiles of agents that maintain the vault; `maintainer` and `unrestricted` already have it.
-- **Cache schema v43.** Canvases previously indexed as attachments are re-read on the next scan;
-  nothing needs doing.
+- **Cache schema v45, parser version 23.** Canvases and Excalidraw drawings previously indexed
+  as attachments are re-read and existing notes are re-parsed on the next scan; nothing needs
+  doing.
+- **Hub index schema 19.** The hub index is rebuilt from the stream on first start.
+- **HTML markup.** Integrations that parse Vulcan's rendered HTML should read the Changed section
+  above: heading ids, link classes and callout markup differ.
+- **`integration plan|run --output json` prints one report per route.** Each route's output is
+  now one `RouteRunReport` (one per line in a batch), the same document the daemon's
+  `/integrations/routes/{name}/plan` answers, with each step's report under `folder_pull`,
+  `folder_push`, `hedgedoc` and the like. It used to print each step's report as its own line,
+  so a mirror route printed two documents. Scripts that parsed the per-step lines need
+  updating; exit codes are unchanged.
+- **Git tags stay local.** Vulcan's Git commands override a user's `push.followTags`, so sync no
+  longer carries local tags (snapshots included) to the primary and mirrors.
 - **SSH keys.** ssh-key 0.7 replaces 0.6 for device identities and signed schedules. Keys and
   signatures are unchanged.
 
@@ -82,6 +151,23 @@ backups and review mutations with `--dry-run`.
 - The web app keeps the shown note, and an opened callout, when the site's note list arrives
   after the note, and no longer fetches the note twice.
 - MCP request-log time bounds with an offset or whole seconds no longer misplace records.
+- Renaming a heading percent-encodes it in Markdown link fragments (or keeps it inside angle
+  brackets) instead of writing a space that breaks the link.
+- Refactor commands keep their error codes on the CLI.
+- Two processes opening a new hub index at once no longer drop each other's tables.
+- A vault's first daemon scan waits until its file watchers exist, so early changes are not
+  missed; `daemon stop` waits for the process lock instead of polling a file Windows may refuse
+  to open, and a runtime record that cannot be read is named in the error.
+- `git status` and auto-commits keep non-ASCII file names instead of octal escapes.
+- IndieAuth accepts plain HTTP for an identity on loopback.
+- Trusted scheduled runs of integration routes bind the route table, connection profile,
+  permission profiles and scripts they use, and refuse inputs the digest cannot bind.
+- Outline publication scans first, as the other connectors' pushes already did, so it works
+  with `cache.db` deleted and sees what a preceding pull route wrote in a `depends_on` chain.
+  The daemon's route status and plan endpoints now serve reference sources too.
+- Outline's committable shared-binding files are synced to disk before and after the rename.
+- Connectors compare remote IDs their own way (UUIDs case-folded, paths in NFC, HedgeDoc and
+  iCalendar IDs exactly), and rpg-engine pulls fetch the files pages name into `_files/`.
 - Security updates: ammonia 4.2.7 (RUSTSEC-2026-0716) and rsa 0.10 (GHSA-c38w-74pg-36hr), the
   latter through ssh-key 0.7 and a refreshed fuzz lockfile.
 
