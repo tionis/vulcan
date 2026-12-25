@@ -20,11 +20,11 @@ use super::state::{
     RouteState,
 };
 use super::transform::{
-    headings_by_slug, links_to_wikilinks, path_segment, render_note, LinkTarget,
+    embeds_to_paths, headings_by_slug, links_to_wikilinks, path_segment, render_note, LinkTarget,
 };
 use super::{
-    check_capabilities, FeedEvent, FeedResult, PageResult, RpgDiagnostic, RpgEngineApi, RpgError,
-    Shelf,
+    check_capabilities, file_hash, FeedEvent, FeedResult, PageFile, PageResult, RpgDiagnostic,
+    RpgEngineApi, RpgError, Shelf,
 };
 use crate::AppError;
 use serde::Serialize;
@@ -36,6 +36,9 @@ use vulcan_core::VaultPaths;
 
 /// The most listing or feed requests one run makes before it gives up.
 const MAX_PAGES_OF_RESULTS: usize = 10_000;
+
+/// The folder under a route's local root that pulled files land in.
+const FILES_FOLDER: &str = "_files";
 
 /// Who wins when rpg-engine and the vault both changed a note.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -102,6 +105,8 @@ pub enum RpgPullActionKind {
     /// The page was detached from the route's integration; the note stays
     /// and the page is never pulled again.
     Detach,
+    /// A file a page names is written into the route's `_files` folder.
+    File,
 }
 
 /// One planned or applied change.
@@ -152,6 +157,9 @@ pub struct RpgPullReport {
     pub retained: usize,
     pub archived: usize,
     pub detached: usize,
+    /// Files written into the vault.
+    #[serde(default)]
+    pub files: usize,
     pub actions: Vec<RpgPullAction>,
     pub diagnostics: Vec<RpgDiagnostic>,
 }
@@ -166,7 +174,8 @@ impl RpgPullReport {
                 RpgPullActionKind::Create
                 | RpgPullActionKind::Update
                 | RpgPullActionKind::Merge
-                | RpgPullActionKind::Overwrite => {
+                | RpgPullActionKind::Overwrite
+                | RpgPullActionKind::File => {
                     changed.insert(action.local_path.clone());
                 }
                 RpgPullActionKind::Move | RpgPullActionKind::Archive => {
@@ -182,10 +191,16 @@ impl RpgPullReport {
         changed.into_iter().collect()
     }
 
-    /// How many notes the run writes, moves, or archives.
+    /// How many notes and files the run writes, moves, or archives.
     #[must_use]
     pub fn changes(&self) -> usize {
-        self.created + self.updated + self.merged + self.moved + self.overwritten + self.archived
+        self.created
+            + self.updated
+            + self.merged
+            + self.moved
+            + self.overwritten
+            + self.archived
+            + self.files
     }
 }
 
@@ -386,6 +401,13 @@ enum Planned {
         rev: String,
         hash: String,
     },
+    /// A file a page names: written when `bytes` holds them, else already
+    /// in place and only recorded.
+    File {
+        hash: String,
+        path: String,
+        bytes: Option<Vec<u8>>,
+    },
 }
 
 struct Plan {
@@ -455,6 +477,34 @@ fn is_excluded(id: &str, remote: &BTreeMap<String, RemotePage>, excluded: &BTree
         }
     }
     false
+}
+
+/// The vault file name for a pulled file: its name with the characters
+/// file systems or wikilinks reject replaced, or its hash when it has none.
+fn file_name(file: &PageFile) -> String {
+    let name = path_segment(&file.name);
+    if name.trim_matches(['_', '.']).is_empty() {
+        let hex = file.hash.strip_prefix("blake3:").unwrap_or(&file.hash);
+        hex.chars().take(16).collect()
+    } else {
+        name
+    }
+}
+
+/// `<stem>-<8 hex of the hash>.<extension>`, stable for the file.
+fn suffixed_file_path(path: &str, hash: &str) -> String {
+    let hex = hash.strip_prefix("blake3:").unwrap_or(hash);
+    let suffix = hex.get(..8).unwrap_or(hex);
+    let (directory, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let named = match name.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() => format!("{stem}-{suffix}.{extension}"),
+        _ => format!("{name}-{suffix}"),
+    };
+    if directory.is_empty() {
+        named
+    } else {
+        format!("{directory}/{named}")
+    }
 }
 
 fn stem_of(path: &str) -> &str {
@@ -531,6 +581,7 @@ fn plan_pull(
         retained: 0,
         archived: 0,
         detached: 0,
+        files: 0,
         actions: Vec::new(),
         diagnostics: Vec::new(),
     };
@@ -621,8 +672,11 @@ fn plan_pull(
     let mut fetched_bytes = 0_u64;
     for id in &selected {
         let remote = &synced.remote[id];
+        // State from before file pulls lacks a page's file list; such a
+        // page is fetched once to learn it.
+        let lacks_files = remote.files > 0 && remote.file_refs.is_empty();
         let stored = match state.pages.get(id) {
-            Some(mapping) if mapping.hash == remote.hash => {
+            Some(mapping) if mapping.hash == remote.hash && !lacks_files => {
                 load_text(paths, request.route, &mapping.body)?
             }
             _ => None,
@@ -674,6 +728,17 @@ fn plan_pull(
         .collect::<BTreeMap<_, _>>();
 
     let mut changes = Vec::new();
+    let page_files = plan_files(
+        paths,
+        api,
+        request,
+        &state,
+        &selected,
+        &bodies,
+        &synced,
+        &mut report,
+        &mut changes,
+    )?;
     for id in &selected {
         let Some(body) = bodies.get(id) else {
             continue;
@@ -681,6 +746,10 @@ fn plan_pull(
         let remote = &synced.remote[id];
         let target_path = local_paths[id].clone();
         let (linked, kept) = links_to_wikilinks(body, &targets);
+        let linked = match page_files.get(id) {
+            Some(files) => embeds_to_paths(&linked, files),
+            None => linked,
+        };
         if !kept.is_empty() {
             report.diagnostics.push(RpgDiagnostic {
                 page: id.clone(),
@@ -688,16 +757,6 @@ fn plan_pull(
                 message: format!(
                     "{} link(s) to pages this route does not pull stay as `rpg:page:` links",
                     kept.len()
-                ),
-            });
-        }
-        if remote.files > 0 {
-            report.diagnostics.push(RpgDiagnostic {
-                page: id.clone(),
-                kind: "files-not-pulled".to_string(),
-                message: format!(
-                    "the page names {} file(s); files are not pulled yet",
-                    remote.files
                 ),
             });
         }
@@ -964,6 +1023,178 @@ fn plan_pull(
     })
 }
 
+/// Plans the files the selected pages name, each written once by hash into
+/// `<local_root>/_files/`, and returns per page the file names its embeds
+/// use with the vault paths they point at. A file in place with the right
+/// bytes is only recorded; one changed locally, or an unmanaged file in the
+/// way of both its name and its suffixed name, is left alone. Bytes are
+/// fetched only by live runs; files rpg-engine has no bytes for yet are
+/// fetched by a later run.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn plan_files(
+    paths: &VaultPaths,
+    api: &dyn RpgEngineApi,
+    request: &RpgPullRequest<'_>,
+    state: &RouteState,
+    selected: &[String],
+    bodies: &BTreeMap<String, String>,
+    synced: &Synced,
+    report: &mut RpgPullReport,
+    changes: &mut Vec<Planned>,
+) -> Result<BTreeMap<String, BTreeMap<String, String>>, AppError> {
+    let root = request.local_root.trim_matches('/');
+    let folder = if root.is_empty() {
+        FILES_FOLDER.to_string()
+    } else {
+        format!("{root}/{FILES_FOLDER}")
+    };
+    // Who holds each file name, case-insensitively and after NFC.
+    let mut claims = state
+        .files
+        .iter()
+        .map(|(hash, path)| (collision_key(path), hash.clone()))
+        .collect::<BTreeMap<_, _>>();
+    let mut placed: BTreeMap<String, String> = BTreeMap::new();
+    let mut per_page = BTreeMap::new();
+    for id in selected {
+        if !bodies.contains_key(id) {
+            continue;
+        }
+        let mut names = BTreeMap::new();
+        for file in &synced.remote[id].file_refs {
+            let mut diagnostic = |kind: &str, message: String| {
+                report.diagnostics.push(RpgDiagnostic {
+                    page: id.clone(),
+                    kind: kind.to_string(),
+                    message,
+                });
+            };
+            if !super::is_file_hash(&file.hash) {
+                diagnostic(
+                    "file-invalid",
+                    format!("`{}` names no BLAKE3 hash; not pulled", file.name),
+                );
+                continue;
+            }
+            if let Some(path) = placed.get(&file.hash) {
+                names.insert(file.name.clone(), path.clone());
+                continue;
+            }
+            let recorded = state.files.get(&file.hash).cloned();
+            let path = if let Some(path) = recorded.clone() {
+                path
+            } else {
+                let free = |candidate: &str| -> Result<bool, AppError> {
+                    if claims
+                        .get(&collision_key(candidate))
+                        .is_some_and(|holder| holder != &file.hash)
+                    {
+                        return Ok(false);
+                    }
+                    Ok(read_local(paths, candidate)?
+                        .is_none_or(|bytes| file_hash(&bytes) == file.hash))
+                };
+                let plain = format!("{folder}/{}", file_name(file));
+                if free(&plain)? {
+                    plain
+                } else {
+                    let suffixed = suffixed_file_path(&plain, &file.hash);
+                    if !free(&suffixed)? {
+                        diagnostic(
+                            "file-conflict",
+                            format!(
+                                "`{plain}` and `{suffixed}` hold other files; `{}` is not pulled",
+                                file.name
+                            ),
+                        );
+                        continue;
+                    }
+                    suffixed
+                }
+            };
+            claims.insert(collision_key(&path), file.hash.clone());
+            placed.insert(file.hash.clone(), path.clone());
+            names.insert(file.name.clone(), path.clone());
+            match read_local(paths, &path)? {
+                Some(bytes) if file_hash(&bytes) == file.hash => {
+                    if recorded.is_none() {
+                        changes.push(Planned::File {
+                            hash: file.hash.clone(),
+                            path,
+                            bytes: None,
+                        });
+                    }
+                }
+                Some(_) => diagnostic(
+                    "file-edited",
+                    format!("`{path}` was changed in the vault; left as it is"),
+                ),
+                None if file.size > request.max_content_bytes => diagnostic(
+                    "file-too-large",
+                    format!(
+                        "`{}` is {} bytes, more than the route's {}; not pulled",
+                        file.name, file.size, request.max_content_bytes
+                    ),
+                ),
+                None => {
+                    let bytes = if request.dry_run {
+                        None
+                    } else if let Some(bytes) = api.get_file(request.wiki, id, &file.hash)? {
+                        Some(bytes)
+                    } else {
+                        diagnostic(
+                            "file-missing",
+                            format!(
+                                "rpg-engine has no bytes for `{}` yet; pulled by a later run",
+                                file.name
+                            ),
+                        );
+                        continue;
+                    };
+                    if let Some(bytes) = &bytes {
+                        if file_hash(bytes) != file.hash {
+                            return Err(RpgError::Protocol(format!(
+                                "rpg-engine answered `{}` with other bytes",
+                                file.hash
+                            ))
+                            .into());
+                        }
+                        if bytes.len() as u64 > request.max_content_bytes {
+                            diagnostic(
+                                "file-too-large",
+                                format!(
+                                    "`{}` is {} bytes, more than the route's {}; not pulled",
+                                    file.name,
+                                    bytes.len(),
+                                    request.max_content_bytes
+                                ),
+                            );
+                            continue;
+                        }
+                    }
+                    report.files += 1;
+                    report.actions.push(RpgPullAction {
+                        kind: RpgPullActionKind::File,
+                        page: id.clone(),
+                        local_path: path.clone(),
+                        from_local_path: None,
+                        reason: None,
+                    });
+                    if bytes.is_some() {
+                        changes.push(Planned::File {
+                            hash: file.hash.clone(),
+                            path,
+                            bytes,
+                        });
+                    }
+                }
+            }
+        }
+        per_page.insert(id.clone(), names);
+    }
+    Ok(per_page)
+}
+
 fn ensure_local(paths: &VaultPaths, path: &str, expected: Option<&str>) -> Result<(), AppError> {
     let current = read_local(paths, path)?.map(|bytes| local_hash(&bytes));
     if current.as_deref() == expected {
@@ -1045,7 +1276,15 @@ pub fn pull_rpgengine(
                 expected_local,
                 ..
             } => ensure_local(paths, from, Some(expected_local))?,
-            Planned::Write { .. } | Planned::Forget { .. } | Planned::Refresh { .. } => {}
+            Planned::File {
+                path,
+                bytes: Some(_),
+                ..
+            } => ensure_local(paths, path, None)?,
+            Planned::Write { .. }
+            | Planned::Forget { .. }
+            | Planned::Refresh { .. }
+            | Planned::File { .. } => {}
         }
     }
     if changes
@@ -1113,6 +1352,15 @@ pub fn pull_rpgengine(
                     mapping.rev = rev;
                     mapping.hash = hash;
                 }
+            }
+            Planned::File { hash, path, bytes } => {
+                if let Some(bytes) = bytes {
+                    secure_write(paths.vault_root(), Path::new(&path), &bytes).map_err(
+                        |error| AppError::operation(format!("failed to write `{path}`: {error}")),
+                    )?;
+                    written = true;
+                }
+                state.files.insert(hash, path);
             }
         }
     }
@@ -1648,8 +1896,17 @@ mod tests {
         assert!(!report.applied);
     }
 
+    fn named_file(name: &str, bytes: &[u8]) -> PageFile {
+        PageFile {
+            hash: file_hash(bytes),
+            name: name.to_string(),
+            content_type: "image/jpeg".to_string(),
+            size: bytes.len() as u64,
+        }
+    }
+
     #[test]
-    fn files_and_links_to_unpulled_pages_are_reported() {
+    fn files_are_pulled_once_by_hash_and_links_to_unpulled_pages_reported() {
         let (_dir, paths) = vault();
         let engine = engine();
         let mut with_files = page(
@@ -1657,15 +1914,28 @@ mod tests {
             "s-people",
             "Map",
             "all",
-            "![[map.jpg|300]] and [elsewhere](rpg:page:zz9).\n",
+            "![[map.jpg|300]], ![[plan.png]] and [elsewhere](rpg:page:zz9).\n",
         );
-        with_files.entry.files = vec![PageFile {
-            hash: "blake3:aa".to_string(),
-            name: "map.jpg".to_string(),
-            content_type: "image/jpeg".to_string(),
-            size: 3,
-        }];
+        with_files.entry.files = vec![
+            named_file("map.jpg", b"map"),
+            named_file("plan.png", b"plan"),
+        ];
         engine.put(with_files);
+        // Another page names a different file under the same name.
+        let mut other = page("p6", "s-people", "Other map", "all", "![[map.jpg]]\n");
+        other.entry.files = vec![named_file("map.jpg", b"other map")];
+        engine.put(other);
+        engine
+            .put_file(WIKI, "p4", &file_hash(b"map"), b"map")
+            .expect("upload");
+        engine
+            .put_file(WIKI, "p6", &file_hash(b"other map"), b"other map")
+            .expect("upload");
+
+        let planned = pull_rpgengine(&paths, &engine, &request(true), &|_| Ok(())).expect("plan");
+        assert_eq!(planned.files, 3, "{planned:#?}");
+        assert!(!paths.vault_root().join("Review/_files").exists());
+
         let report = pull(&paths, &engine);
         let kinds = report
             .diagnostics
@@ -1673,8 +1943,63 @@ mod tests {
             .filter(|diagnostic| diagnostic.page == "p4")
             .map(|diagnostic| diagnostic.kind.as_str())
             .collect::<Vec<_>>();
-        assert_eq!(kinds, vec!["link-kept", "files-not-pulled"]);
-        assert!(read(&paths, "Review/People & places/Map.md").contains("(rpg:page:zz9)"));
+        assert_eq!(kinds, vec!["file-missing", "link-kept"]);
+        assert_eq!(report.files, 2);
+        let map = read(&paths, "Review/People & places/Map.md");
+        assert!(map.contains("(rpg:page:zz9)"));
+        assert!(
+            map.contains("![[Review/_files/map.jpg|300]], ![[Review/_files/plan.png]]"),
+            "{map}"
+        );
+        assert_eq!(read(&paths, "Review/_files/map.jpg"), "map");
+        let suffixed = format!("Review/_files/map-{}.jpg", &file_hash(b"other map")[7..15]);
+        assert_eq!(read(&paths, &suffixed), "other map");
+        assert!(read(&paths, "Review/People & places/Other map.md")
+            .contains(&format!("![[{suffixed}]]")));
+        assert!(report
+            .changed_paths()
+            .contains(&"Review/_files/map.jpg".to_string()));
+
+        // Nothing is fetched again; the missing file arrives once uploaded.
+        let again = pull(&paths, &engine);
+        assert_eq!((again.files, again.changes()), (0, 0), "{again:#?}");
+        engine
+            .put_file(WIKI, "p4", &file_hash(b"plan"), b"plan")
+            .expect("upload");
+        let later = pull(&paths, &engine);
+        assert_eq!(later.files, 1);
+        assert_eq!(read(&paths, "Review/_files/plan.png"), "plan");
+        assert_eq!(later.created + later.updated, 0);
+
+        // A pulled file changed in the vault is left alone.
+        std::fs::write(paths.vault_root().join("Review/_files/map.jpg"), "mine").expect("edit");
+        let edited = pull(&paths, &engine);
+        assert_eq!(edited.files, 0);
+        assert_eq!(read(&paths, "Review/_files/map.jpg"), "mine");
+    }
+
+    #[test]
+    fn state_from_before_file_pulls_fetches_the_page_once_for_its_files() {
+        let (_dir, paths) = vault();
+        let engine = engine();
+        let mut with_files = page("p4", "s-people", "Map", "all", "![[map.jpg]]\n");
+        with_files.entry.files = vec![named_file("map.jpg", b"map")];
+        engine.put(with_files);
+        engine
+            .put_file(WIKI, "p4", &file_hash(b"map"), b"map")
+            .expect("upload");
+        pull(&paths, &engine);
+        // Forget the file list and the file, as older state would.
+        let mut state = load_state(&paths, "wiki").expect("state").expect("saved");
+        state.remote.get_mut("p4").expect("p4").file_refs.clear();
+        state.files.clear();
+        save_state(&paths, "wiki", &state).expect("save");
+        std::fs::remove_file(paths.vault_root().join("Review/_files/map.jpg")).expect("remove");
+        let reads = engine.page_reads();
+        let report = pull(&paths, &engine);
+        assert_eq!(engine.page_reads(), reads + 1);
+        assert_eq!(report.files, 1);
+        assert_eq!(read(&paths, "Review/_files/map.jpg"), "map");
     }
 
     #[test]

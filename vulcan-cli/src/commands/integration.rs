@@ -601,6 +601,7 @@ pub(crate) fn render_rpgengine_pull(
             Kind::Retain => ("retain", "retained"),
             Kind::Archive => ("archive", "archived"),
             Kind::Detach => ("detach", "detached"),
+            Kind::File => ("pull file", "pulled file"),
         };
         let label = if action.kind == Kind::Conflict {
             palette.red(verb)
@@ -629,7 +630,7 @@ pub(crate) fn render_rpgengine_pull(
     }
     let _ = writeln!(
         out,
-        "rpg-engine wiki {} at {}: {} page(s), {} unchanged, {} created, {} updated, {} merged, {} moved, {} conflict(s), {} overwritten, {} retained, {} archived, {} detached; {} event(s) ({} echo(es)), {} fetched{}{}",
+        "rpg-engine wiki {} at {}: {} page(s), {} unchanged, {} created, {} updated, {} merged, {} moved, {} conflict(s), {} overwritten, {} retained, {} archived, {} detached, {} file(s); {} event(s) ({} echo(es)), {} fetched{}{}",
         report.wiki,
         report.base_url,
         report.remote_pages,
@@ -643,6 +644,7 @@ pub(crate) fn render_rpgengine_pull(
         report.retained,
         report.archived,
         report.detached,
+        report.files,
         report.events,
         report.echoes,
         report.fetched,
@@ -1167,8 +1169,10 @@ mod tests {
             retained: 0,
             archived: 0,
             detached: 0,
+            files: 1,
             actions: vec![
                 action(RpgPullActionKind::Create, "In/People/A.md", None, None),
+                action(RpgPullActionKind::File, "In/_files/map.jpg", None, None),
                 action(
                     RpgPullActionKind::Conflict,
                     "In/People/B.md",
@@ -1178,16 +1182,17 @@ mod tests {
             ],
             diagnostics: vec![RpgDiagnostic {
                 page: "p1".into(),
-                kind: "files-not-pulled".into(),
-                message: "the page names 1 file(s)".into(),
+                kind: "file-missing".into(),
+                message: "rpg-engine has no bytes for `plan.png` yet; pulled by a later run".into(),
             }],
         };
         assert_eq!(
             render_rpgengine_pull(&report, plain()),
             "would create\tIn/People/A.md\n\
+             would pull file\tIn/_files/map.jpg\n\
              conflict\tIn/People/B.md\tlocal and remote edits overlap\n\
-             files-not-pulled\tp1\tthe page names 1 file(s)\n\
-             rpg-engine wiki w1 at https://rpg.example: 2 page(s), 0 unchanged, 1 created, 0 updated, 0 merged, 0 moved, 1 conflict(s), 0 overwritten, 0 retained, 0 archived, 0 detached; 0 event(s) (0 echo(es)), 2 fetched, listed (dry run)\n"
+             file-missing\tp1\trpg-engine has no bytes for `plan.png` yet; pulled by a later run\n\
+             rpg-engine wiki w1 at https://rpg.example: 2 page(s), 0 unchanged, 1 created, 0 updated, 0 merged, 0 moved, 1 conflict(s), 0 overwritten, 0 retained, 0 archived, 0 detached, 1 file(s); 0 event(s) (0 echo(es)), 2 fetched, listed (dry run)\n"
         );
         report.applied = true;
         report.dry_run = false;

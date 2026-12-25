@@ -46,6 +46,10 @@ pub(super) struct RouteState {
     /// again, so the app keeps the page and no duplicate is made.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(super) push_detached: BTreeSet<String>,
+    /// Files pulled pages name, by hash (`blake3:<hex>`): the vault path
+    /// each was written to.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) files: BTreeMap<String, String>,
 }
 
 impl RouteState {
@@ -61,6 +65,7 @@ impl RouteState {
             detached: BTreeSet::new(),
             pushed: BTreeMap::new(),
             push_detached: BTreeSet::new(),
+            files: BTreeMap::new(),
         }
     }
 }
@@ -147,6 +152,10 @@ pub(super) struct RemotePage {
     /// How many files the page names.
     #[serde(default)]
     pub(super) files: usize,
+    /// The files themselves; empty in state written before pulls fetched
+    /// files, which refetches such a page once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) file_refs: Vec<super::PageFile>,
 }
 
 impl From<&super::PageEntry> for RemotePage {
@@ -161,6 +170,7 @@ impl From<&super::PageEntry> for RemotePage {
             rev: entry.rev.clone(),
             hash: entry.hash.clone(),
             files: entry.files.len(),
+            file_refs: entry.files.clone(),
         }
     }
 }

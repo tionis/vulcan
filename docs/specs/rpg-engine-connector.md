@@ -126,7 +126,17 @@ The note is frontmatter plus the page's canonical Markdown:
   dropped when it equals the note name); text or headings that cannot sit in a wikilink become
   `[text](<path.md#slug>)`. Links to pages the route does not pull stay as `rpg:page:` links,
   reported as `link-kept`. Code is left alone.
-- Pages that name files get `files-not-pulled`: pulls do not fetch files yet.
+- **Files** a page names are pulled into `<local_root>/_files/<name>`, each once by its BLAKE3
+  hash (`GET …/pages/{id}/files/{hash}`, checked against the hash), and the page's embeds
+  `![[<name>|<size>]]` point at that vault path. A name another file holds (case-insensitively,
+  after NFC), or an unmanaged file with other bytes, gets `-<8 hex of the hash>` before the
+  extension; when that is taken too the file is not pulled (`file-conflict`). A file already in
+  place with the right bytes is only recorded. Live runs fetch bytes, dry runs list them as
+  `file` actions. A file rpg-engine has no bytes for yet (`file-missing`) is fetched by a later
+  run, one larger than `max_content_bytes` is skipped (`file-too-large`), and a pulled file
+  changed in the vault is left alone (`file-edited`). Files are never rewritten or deleted:
+  they are content-addressed, so a page that drops one leaves it in place. State from before
+  file pulls fetches a page with files once to learn their list.
 
 **No rpg-engine id is written into a note.** Identity lives in the route state.
 
@@ -263,7 +273,8 @@ incremental scan and an opt-in auto-commit (`pull-rpgengine`). Route budgets
 ## State
 
 `integrations/rpgengine/<route>.json` in the device-local state directory, with texts in
-`<route>.bases/`, bound to base URL and wiki. Push routes keep, per note, the page id (and the
+`<route>.bases/`, bound to base URL and wiki. Pull routes keep each page's entry (with the files
+it names), the mapping to its note, and the vault path of every file pulled, by hash. Push routes keep, per note, the page id (and the
 id a pending replace retires), the revision and hash last agreed, what was sent (BLAKE3 of the
 body), title, type, parent, audience, readers, file hashes, and the conflict, declined, and
 App-leads marks; a route pointed at another wiki is refused until its

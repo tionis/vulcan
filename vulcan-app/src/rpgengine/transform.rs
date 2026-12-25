@@ -253,6 +253,82 @@ fn link_at(
     Some((end, replacement, None))
 }
 
+/// Rewrites file embeds `![[<name>|<size>]]` naming one of `files` (file
+/// name to vault path) to embed the vault path, outside code, so a pulled
+/// file is found even when its name had to change.
+pub(super) fn embeds_to_paths(markdown: &str, files: &BTreeMap<String, String>) -> String {
+    if files.is_empty() {
+        return markdown.to_string();
+    }
+    let mut out = String::with_capacity(markdown.len());
+    let mut fence: Option<String> = None;
+    for line in markdown.split_inclusive('\n') {
+        if let Some(marker) = fence_marker(line) {
+            match &fence {
+                Some(open) if marker.starts_with(open.as_str()) => fence = None,
+                Some(_) => {}
+                None => fence = Some(marker),
+            }
+            out.push_str(line);
+            continue;
+        }
+        if fence.is_some() {
+            out.push_str(line);
+            continue;
+        }
+        let bytes = line.as_bytes();
+        let mut index = 0;
+        let mut plain_start = 0;
+        while index < bytes.len() {
+            match bytes[index] {
+                b'\\' => index += 2,
+                b'`' => {
+                    let run = bytes[index..]
+                        .iter()
+                        .take_while(|byte| **byte == b'`')
+                        .count();
+                    let ticks = "`".repeat(run);
+                    match line[index + run..].find(&ticks) {
+                        Some(close) => index = index + run + close + run,
+                        None => index += run,
+                    }
+                }
+                b'!' if line[index..].starts_with("![[") => {
+                    let inner_start = index + 3;
+                    let Some(close) = line[inner_start..].find("]]") else {
+                        index += 1;
+                        continue;
+                    };
+                    let inner = &line[inner_start..inner_start + close];
+                    let (name, suffix) = match inner.split_once('|') {
+                        Some((name, suffix)) => (name, Some(suffix)),
+                        None => (inner, None),
+                    };
+                    let end = inner_start + close + 2;
+                    match files.get(name) {
+                        Some(path) if path != name => {
+                            out.push_str(&line[plain_start..index]);
+                            out.push_str("![[");
+                            out.push_str(path);
+                            if let Some(suffix) = suffix {
+                                out.push('|');
+                                out.push_str(suffix);
+                            }
+                            out.push_str("]]");
+                            plain_start = end;
+                        }
+                        _ => {}
+                    }
+                    index = end;
+                }
+                _ => index += 1,
+            }
+        }
+        out.push_str(&line[plain_start.min(line.len())..]);
+    }
+    out
+}
+
 /// Link text without Markdown's backslash escapes.
 fn unescape_markdown(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -320,6 +396,17 @@ pub(super) fn render_note(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_embeds_point_at_the_pulled_files_outside_code() {
+        let files = BTreeMap::from([("map.jpg".to_string(), "Review/_files/map.jpg".to_string())]);
+        let markdown = "![[map.jpg|300]] and ![[other.png]]\n`![[map.jpg]]`\n```\n![[map.jpg]]\n```\n![[map.jpg]]\n";
+        assert_eq!(
+            embeds_to_paths(markdown, &files),
+            "![[Review/_files/map.jpg|300]] and ![[other.png]]\n`![[map.jpg]]`\n```\n![[map.jpg]]\n```\n![[Review/_files/map.jpg]]\n"
+        );
+        assert_eq!(embeds_to_paths(markdown, &BTreeMap::new()), markdown);
+    }
 
     fn targets() -> BTreeMap<String, LinkTarget> {
         let mut targets = BTreeMap::new();

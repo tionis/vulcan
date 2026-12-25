@@ -20426,6 +20426,7 @@ fn skill_list_and_get_surface_bundled_skills() {
     let publishing = fs::read_to_string(installed_skills.join("publishing-and-export/SKILL.md"))
         .expect("publishing skill should be installed");
     assert!(publishing.contains("connector = \"rpgengine\""));
+    assert!(publishing.contains("a page's files land in `<local_root>/_files/`"));
     assert!(publishing.contains("never retag a pulled `audience/gm` note"));
     assert!(publishing.contains("vulcan integration adopt <push-route> <note> --from <pull-route>"));
     assert!(publishing.contains("refuses the whole push before anything is sent"));

@@ -677,6 +677,17 @@ pub fn file_hash(bytes: &[u8]) -> String {
     format!("blake3:{}", blake3::hash(bytes).to_hex())
 }
 
+/// Whether `hash` has the form the API names files by: `blake3:` and 64
+/// lowercase hex digits.
+pub(super) fn is_file_hash(hash: &str) -> bool {
+    hash.strip_prefix("blake3:").is_some_and(|hex| {
+        hex.len() == 64
+            && hex
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
 /// The canonical hash of `markdown`: `sha256:` over its UTF-8 bytes.
 #[must_use]
 pub fn canonical_hash(markdown: &str) -> String {
@@ -806,8 +817,9 @@ impl From<RpgError> for crate::AppError {
 pub struct RpgDiagnostic {
     /// The page's id.
     pub page: String,
-    /// `files-not-pulled`, `path-collision`, `parent-unknown`,
-    /// `link-kept`, or `restricted-readers`.
+    /// `path-collision`, `parent-unknown`, `link-kept`,
+    /// `restricted-readers`, or for files `file-missing`, `file-edited`,
+    /// `file-conflict`, `file-too-large`, or `file-invalid`.
     pub kind: String,
     pub message: String,
 }
