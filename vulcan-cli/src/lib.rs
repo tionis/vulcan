@@ -455,8 +455,8 @@ pub use cli::{
     TasksViewCommand, TemplateEngineArg, TemplateRenderArgs, TemplateSubcommand, TermuxNetworkArg,
     TextBundleCommand, ToolCommand, ToolInitTemplateArg, TransportPolicyArg, TrustCommand,
     UpdateChannelArg, UpdateChannelArgs, UpdateCommand, UpdateNetworkArg, UpdatePolicyArgs,
-    UpdateScheduleCommand, VaultCommand, VectorQueueCommand, VectorsCommand, WbCommand, WebCommand,
-    WebFetchMode, WikiPackageCommand, WikiSourceLocatorsArg,
+    UpdateScheduleCommand, VaultCommand, VectorQueueCommand, VectorsCommand, WbCommand,
+    WebCollabCommand, WebCommand, WebFetchMode, WikiPackageCommand, WikiSourceLocatorsArg,
 };
 use vulcan_core::Verbosity;
 
@@ -4689,6 +4689,7 @@ fn doctor_summary_has_issues(summary: &vulcan_core::DoctorSummary) -> bool {
         || summary.bindings > 0
         || summary.navigation > 0
         || summary.sources > 0
+        || summary.collab > 0
 }
 
 fn cli_search_mode(mode: SearchMode) -> vulcan_core::search::SearchMode {
@@ -5624,6 +5625,10 @@ fn dispatch(cli: &Cli) -> Result<(), CliError> {
                             &selected_permission_guard(cli, &paths)?,
                         )
                         .map_err(CliError::operation)?,
+                    )
+                    .with_collab_issues(
+                        vulcan_app::collab::doctor::collab_doctor_issues(&paths)
+                            .map_err(CliError::operation)?,
                     );
                 let report = apply_doctor_filter_args(report, filter)?;
                 print_doctor_report(cli.output, &paths, &report)?;
@@ -9230,6 +9235,7 @@ fn print_optional_summary_counts(summary: &vulcan_core::DoctorSummary) {
         ("binding issues", summary.bindings),
         ("generated navigation", summary.navigation),
         ("calendar and contact sources", summary.sources),
+        ("web co-editing", summary.collab),
     ] {
         if count > 0 {
             println!("- {label}: {count}");
@@ -9316,6 +9322,7 @@ fn print_doctor_report(
             print_diagnostic_section("Integration bindings", &report.bindings);
             print_diagnostic_section("Generated navigation", &report.navigation);
             print_diagnostic_section("Calendar and contact sources", &report.sources);
+            print_diagnostic_section("Web co-editing", &report.collab);
             print_diagnostic_section("Config", &report.config);
             if !report.audience.is_empty() {
                 println!();
@@ -11736,6 +11743,7 @@ fn zero_summary() -> vulcan_core::DoctorSummary {
         bindings: 0,
         navigation: 0,
         sources: 0,
+        collab: 0,
     }
 }
 

@@ -1,7 +1,7 @@
 use crate::output::print_json;
 use crate::{
     js_repl, selected_permission_guard, tools, trust, Cli, CliError, GitChangesetCommand,
-    GitCommand, OutputFormat, PermissionGuard, TrustCommand, WebCommand,
+    GitCommand, OutputFormat, PermissionGuard, TrustCommand, WebCollabCommand, WebCommand,
 };
 #[cfg(feature = "web")]
 use crate::{SearchBackendArg, WebFetchMode};
@@ -452,6 +452,9 @@ pub(crate) fn handle_web_command(
     stdout_is_tty: bool,
     use_stdout_color: bool,
 ) -> Result<(), CliError> {
+    if let WebCommand::Collab { command } = command {
+        return handle_web_collab_command(cli, paths, command);
+    }
     #[cfg(not(feature = "web"))]
     {
         let _ = (cli, paths, command, stdout_is_tty, use_stdout_color);
@@ -476,8 +479,92 @@ pub(crate) fn handle_web_command(
                 let report = run_web_fetch_command(paths, url, *mode, save.as_ref(), Some(&guard))?;
                 print_web_fetch_report(cli.output, &report, stdout_is_tty, use_stdout_color)
             }
+            WebCommand::Collab { .. } => unreachable!("handled above"),
         }
     }
+}
+
+/// `vulcan web collab recoveries`: lists the recovery records the profile
+/// may read, or restores or discards one it may write.
+fn handle_web_collab_command(
+    cli: &Cli,
+    paths: &VaultPaths,
+    command: &WebCollabCommand,
+) -> Result<(), CliError> {
+    use vulcan_app::collab::log::CollabStore;
+    use vulcan_app::collab::recovery::{
+        discard_recovery, list_recoveries, load_recovery, restore_recovery, RecoverySummary,
+    };
+    let WebCollabCommand::Recoveries {
+        restore,
+        discard,
+        dry_run,
+    } = command;
+    let guard = selected_permission_guard(cli, paths)?;
+    let store = CollabStore::open(paths).map_err(CliError::operation)?;
+    let writable = |id: &str| -> Result<(), CliError> {
+        let record = load_recovery(&store, id).map_err(CliError::operation)?;
+        guard
+            .check_write_path(&record.path)
+            .map_err(CliError::operation)
+    };
+    if let Some(id) = restore.as_deref() {
+        writable(id)?;
+        let report = restore_recovery(paths, &store, id, cli.permissions.as_deref(), *dry_run)
+            .map_err(CliError::operation)?;
+        if cli.output == OutputFormat::Json {
+            return print_json(&report);
+        }
+        let verb = if report.dry_run {
+            "Would restore"
+        } else {
+            "Restored"
+        };
+        println!("{verb} recovery record {} to {}", report.id, report.path);
+        return Ok(());
+    }
+    if let Some(id) = discard.as_deref() {
+        writable(id)?;
+        let summary = discard_recovery(&store, id, *dry_run).map_err(CliError::operation)?;
+        if cli.output == OutputFormat::Json {
+            return print_json(&serde_json::json!({
+                "discarded": summary,
+                "dry_run": dry_run,
+            }));
+        }
+        let verb = if *dry_run {
+            "Would discard"
+        } else {
+            "Discarded"
+        };
+        println!("{verb} recovery record {} of {}", summary.id, summary.path);
+        return Ok(());
+    }
+    let records: Vec<RecoverySummary> = list_recoveries(&store)
+        .map_err(CliError::operation)?
+        .iter()
+        .filter(|record| guard.check_read_path(&record.path).is_ok())
+        .map(RecoverySummary::from)
+        .collect();
+    if cli.output == OutputFormat::Json {
+        return print_json(&records);
+    }
+    if records.is_empty() {
+        println!("No recovery records.");
+        return Ok(());
+    }
+    for record in &records {
+        let who = if record.contributors.is_empty() {
+            String::new()
+        } else {
+            format!(", by {}", record.contributors.join(", "))
+        };
+        println!(
+            "{}  {}  ({}, {} bytes{who})",
+            record.id, record.path, record.reason, record.bytes
+        );
+    }
+    Ok(())
 }
 
 #[cfg(feature = "web")]

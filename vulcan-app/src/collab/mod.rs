@@ -19,6 +19,7 @@
 pub mod awareness;
 pub mod diff;
 pub mod doc;
+pub mod doctor;
 pub mod host;
 mod lib0;
 pub mod log;

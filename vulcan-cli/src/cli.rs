@@ -680,6 +680,21 @@ Examples:
   vulcan daemon stop
   vulcan daemon uninstall --dry-run";
 
+const WEB_COLLAB_RECOVERIES_AFTER_HELP: &str = "\
+Notes:
+  A recovery record holds a co-edited note's text that could not be saved to the note: the note
+  was deleted or moved outside Vulcan while open, its saves were refused for 24 hours, or a crash
+  left it unclear whether a save happened. Records stay on this device until restored or discarded,
+  count against the co-editing quota, and are listed by `vulcan doctor` (`collab-recovery`).
+  Records are listed for notes the permission profile may read; restoring and discarding need
+  write access to the record's path.
+
+Examples:
+  vulcan web collab recoveries
+  vulcan web collab recoveries --restore 01JF3Q8Z5W7N4X2B6C9D0E1F2G --dry-run
+  vulcan web collab recoveries --discard 01JF3Q8Z5W7N4X2B6C9D0E1F2G
+";
+
 const WEB_COMMAND_AFTER_HELP: &str = "\
 Notes:
   `web search` reads backend settings from `[web.search]` in `.vulcan/config.toml`.
@@ -7258,6 +7273,36 @@ pub enum WebCommand {
         #[arg(long, help = "Write fetched output to this path")]
         save: Option<PathBuf>,
     },
+    #[command(about = "Inspect the web app's co-editing state on this device")]
+    Collab {
+        #[command(subcommand)]
+        command: WebCollabCommand,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum WebCollabCommand {
+    #[command(
+        about = "List co-edited text kept because it could not reach its note, and restore or discard it",
+        after_help = WEB_COLLAB_RECOVERIES_AFTER_HELP
+    )]
+    Recoveries {
+        #[arg(
+            long,
+            value_name = "ID",
+            conflicts_with = "discard",
+            help = "Write the record's text as a note, at its path when no note is there, else beside it as `<name> (recovered <date>).md`, then delete the record"
+        )]
+        restore: Option<String>,
+        #[arg(
+            long,
+            value_name = "ID",
+            help = "Delete the record without restoring it"
+        )]
+        discard: Option<String>,
+        #[arg(long, help = "Report what would happen without writing or deleting")]
+        dry_run: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -10504,7 +10549,7 @@ pub enum Command {
         command: SiteCommand,
     },
     #[command(
-        about = "Fetch and search external web content",
+        about = "Fetch and search external web content, and inspect web co-editing",
         after_help = WEB_COMMAND_AFTER_HELP
     )]
     Web {

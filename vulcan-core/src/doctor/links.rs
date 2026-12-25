@@ -193,6 +193,7 @@ impl DoctorReport {
                 &mut self.bindings,
                 &mut self.navigation,
                 &mut self.sources,
+                &mut self.collab,
             ] {
                 section.retain(|issue| filter.keeps_path(issue.document_path.as_deref()));
             }
@@ -270,6 +271,7 @@ impl DoctorReport {
         self.bindings.clear();
         self.navigation.clear();
         self.sources.clear();
+        self.collab.clear();
         self.stale_index_rows.clear();
         self.missing_index_rows.clear();
         self.orphan_notes.clear();
@@ -301,6 +303,7 @@ impl DoctorReport {
         summary.bindings = self.bindings.len();
         summary.navigation = self.navigation.len();
         summary.sources = self.sources.len();
+        summary.collab = self.collab.len();
     }
 }
 

@@ -1011,9 +1011,12 @@ async fn doctor(
         }
         let sources = vulcan_app::pim::doctor::vault_source_doctor_issues(&vault.paths, guard)
             .map_err(|error| RestError::from_message(error.to_string()))?;
+        let collab = vulcan_app::collab::doctor::collab_doctor_issues(&vault.paths)
+            .map_err(|error| RestError::from_message(error.to_string()))?;
         let report = vulcan_app::browse::doctor_vault(&vault.paths)
             .map_err(|error| RestError::from_message(error.to_string()))?
             .with_source_issues(sources)
+            .with_collab_issues(collab)
             .filtered(&filter);
         Ok(match group_by {
             Some(group_by) => report.with_link_groups(group_by),

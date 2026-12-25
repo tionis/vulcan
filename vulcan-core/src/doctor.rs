@@ -134,6 +134,13 @@ pub struct DoctorReport {
     /// sources the profile may read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<DoctorDiagnosticIssue>,
+    /// Web co-editing on this device: documents that cannot save, text kept
+    /// as recovery records, logs that could not be replayed, and a full log
+    /// quota (codes `collab-unflushed`, `collab-recovery`,
+    /// `collab-recovery-failed`, `collab-quota`). Filled by the application
+    /// layer, which owns the co-editing store.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub collab: Vec<DoctorDiagnosticIssue>,
     /// Information, never an issue: task notes known only by their
     /// filename stem, and slugs more than one task note shares
     /// (`docs/specs/hub-attention.md` §6.1). Doctor never writes the slug.
@@ -221,6 +228,8 @@ pub struct DoctorSummary {
     pub navigation: usize,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub sources: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub collab: usize,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -592,6 +601,14 @@ impl DoctorReport {
     pub fn with_navigation_issues(mut self, issues: Vec<DoctorDiagnosticIssue>) -> Self {
         self.summary.navigation = issues.len();
         self.navigation = issues;
+        self
+    }
+
+    /// Attach web co-editing issues found in the co-editing store.
+    #[must_use]
+    pub fn with_collab_issues(mut self, issues: Vec<DoctorDiagnosticIssue>) -> Self {
+        self.summary.collab = issues.len();
+        self.collab = issues;
         self
     }
 
@@ -1005,6 +1022,7 @@ impl DoctorReport {
                 bindings: 0,
                 navigation: 0,
                 sources: 0,
+                collab: 0,
             },
             unresolved_links,
             ambiguous_links,
@@ -1028,6 +1046,7 @@ impl DoctorReport {
             navigation: Vec::new(),
             silverbullet_links: Vec::new(),
             sources: Vec::new(),
+            collab: Vec::new(),
             link_groups: None,
         }
     }
@@ -1849,6 +1868,7 @@ mod tests {
                 bindings: 0,
                 navigation: 0,
                 sources: 0,
+                collab: 0,
             }
         );
     }
@@ -1887,6 +1907,7 @@ mod tests {
                     bindings: 0,
                     navigation: 0,
                     sources: 0,
+                    collab: 0,
                 },
                 "fixture {fixture} should be doctor-clean"
             );
