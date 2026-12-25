@@ -15,7 +15,9 @@ pub struct ResolverDocument {
 struct IndexedDoc {
     id: String,
     path: String,
-    directory: String,
+    normalized_path: String,
+    filename: String,
+    aliases: Vec<String>,
 }
 
 /// Pre-built index for O(1) link resolution instead of O(N) document scans.
@@ -27,8 +29,8 @@ pub struct ResolverIndex {
     by_filename: HashMap<String, Vec<usize>>,
     /// Lowercase alias → list of doc indices.
     by_alias: HashMap<String, Vec<usize>>,
-    /// Normalized path suffix (everything after last `/`) → list of doc indices.
-    /// Used for suffix matching in shortest mode.
+    /// Lowercase path without `.md` and each of its suffixes after a `/`
+    /// → list of doc indices. Used for suffix matching in shortest mode.
     by_path_suffix: HashMap<String, Vec<usize>>,
 }
 
@@ -44,7 +46,6 @@ impl ResolverIndex {
         for (index, document) in documents.iter().enumerate() {
             let normalized_path = normalize_path(&document.path);
             let normalized_path_no_ext = strip_markdown_extension(&normalized_path);
-            let directory = source_directory_from_normalized(&normalized_path);
             let filename_lower = document.filename.to_ascii_lowercase();
             let aliases_lower = document
                 .aliases
@@ -66,24 +67,26 @@ impl ResolverIndex {
                 by_alias.entry(alias.clone()).or_default().push(index);
             }
 
-            // Build suffix entries for each path segment boundary.
-            // e.g. "a/b/c.md" → suffixes "a/b/c.md", "b/c.md", "c.md"
-            // and without extension: "a/b/c", "b/c", "c"
-            for path_variant in [&normalized_path, &normalized_path_no_ext] {
-                let mut remaining = path_variant.as_str();
-                while let Some(slash_pos) = remaining.find('/') {
-                    remaining = &remaining[slash_pos + 1..];
-                    by_path_suffix
-                        .entry(remaining.to_string())
-                        .or_default()
-                        .push(index);
-                }
+            // The whole path and each suffix at a segment boundary, lowercase
+            // and without `.md`: "a/b/c.md" → "a/b/c", "b/c", "c".
+            let mut remaining = path_match_key(&normalized_path);
+            loop {
+                by_path_suffix
+                    .entry(remaining.clone())
+                    .or_default()
+                    .push(index);
+                let Some((_, rest)) = remaining.split_once('/') else {
+                    break;
+                };
+                remaining = rest.to_string();
             }
 
             docs.push(IndexedDoc {
                 id: document.id.clone(),
                 path: document.path.clone(),
-                directory,
+                normalized_path,
+                filename: document.filename.clone(),
+                aliases: document.aliases.clone(),
             });
         }
 
@@ -175,99 +178,138 @@ impl ResolverIndex {
         if is_explicit_relative(target) {
             return self.resolve_relative_indexed(source_path, target);
         }
-        let target_normalized = normalize_path(target);
-        let target_name = file_name_without_extension(&target_normalized);
-        let target_name_lower = target_name.to_ascii_lowercase();
-        let target_lower = target.to_ascii_lowercase();
-        let source_dir = source_directory(source_path);
-        let mut scored: Vec<(usize, &IndexedDoc)> = Vec::new();
-
-        // 1. Exact path match → score 0 (instant HashMap lookup).
-        if let Some(&idx) = self.by_path.get(&target_normalized) {
+        // An exact path wins outright.
+        if let Some(&idx) = self.by_path.get(&normalize_path(target)) {
             return LinkResolutionResult {
                 resolved_target_id: Some(self.docs[idx].id.clone()),
                 problem: None,
             };
         }
 
-        // 2. Path suffix match → score 2 + distance.
-        if let Some(indices) = self.by_path_suffix.get(&target_normalized) {
-            for &idx in indices {
+        // Only documents the target can name: by path suffix, by file name
+        // (for a target without a folder), and by alias.
+        let name_target = NameTarget::new(source_path, target);
+        let mut candidates = Vec::new();
+        candidates.extend(self.by_path_suffix.get(&name_target.suffix));
+        if !name_target.path_qualified {
+            candidates.extend(self.by_filename.get(&name_target.name));
+        }
+        candidates.extend(self.by_alias.get(&name_target.alias));
+        let scored = candidates
+            .into_iter()
+            .flatten()
+            .filter_map(|&idx| {
                 let doc = &self.docs[idx];
-                let distance = folder_distance_precomputed(&source_dir, &doc.directory);
-                scored.push((2 + distance, doc));
-            }
-        }
-        // Also check suffix without extension.
-        let target_normalized_no_ext = strip_markdown_extension(&target_normalized);
-        if target_normalized_no_ext != target_normalized {
-            if let Some(indices) = self.by_path_suffix.get(&target_normalized_no_ext) {
-                for &idx in indices {
-                    let doc = &self.docs[idx];
-                    let distance = folder_distance_precomputed(&source_dir, &doc.directory);
-                    scored.push((2 + distance, doc));
-                }
-            }
-        }
+                name_target
+                    .score(&doc.normalized_path, &doc.filename, &doc.aliases)
+                    .map(|score| (score, doc.path.as_str(), doc.id.as_str()))
+            })
+            .collect();
+        finalize_scored(scored)
+    }
+}
 
-        // 3. Filename match (case-insensitive) → score 4 or 10 + distance.
-        if let Some(indices) = self.by_filename.get(&target_name_lower) {
-            for &idx in indices {
-                let doc = &self.docs[idx];
-                let score = if doc.directory == source_dir {
-                    4
-                } else {
-                    10 + folder_distance_precomputed(&source_dir, &doc.directory)
-                };
-                scored.push((score, doc));
-            }
-        }
+/// A link target that no exact path names, as Obsidian matches it by name:
+/// a target with a folder (`Projects/Alpha/Notes`) names the documents whose
+/// path ends with it, and only those; a bare target (`Notes`) also names the
+/// documents with that file name. Either can name a document by alias. Paths,
+/// names, and aliases compare case-insensitively; the nearest match by folder
+/// wins, and equally near matches are ambiguous.
+///
+/// Every Obsidian-rules resolver ranks candidates with this one rule: the
+/// link index ([`ResolverIndex`], [`resolve_link`]) and the expression
+/// lookup ([`crate::note_lookup`]).
+pub struct NameTarget {
+    /// The normalized target, lowercase and without `.md`.
+    suffix: String,
+    /// The target's file name without extension, lowercase.
+    name: String,
+    /// The target as written, lowercase, as aliases are compared.
+    alias: String,
+    /// Whether the target names a folder, so file names alone do not match.
+    path_qualified: bool,
+    source_dir: String,
+}
 
-        // 4. Alias match (case-insensitive) → score 20 + distance.
-        if let Some(indices) = self.by_alias.get(&target_lower) {
-            for &idx in indices {
-                let doc = &self.docs[idx];
-                let distance = folder_distance_precomputed(&source_dir, &doc.directory);
-                scored.push((20 + distance, doc));
-            }
-        }
-
-        // Deduplicate by document id (a doc could match via multiple paths).
-        // Ties are listed by path, which unlike ids is the same in every
-        // cache.
-        scored.sort_by(|a, b| {
-            a.0.cmp(&b.0)
-                .then_with(|| a.1.path.cmp(&b.1.path))
-                .then_with(|| a.1.id.cmp(&b.1.id))
-        });
-        scored.dedup_by(|a, b| a.1.id == b.1.id);
-
-        match scored.first() {
-            None => LinkResolutionResult {
-                resolved_target_id: None,
-                problem: Some(LinkResolutionProblem::Unresolved),
-            },
-            Some(&(best_score, best)) => {
-                let tied: Vec<String> = scored
-                    .iter()
-                    .filter(|(score, _)| *score == best_score)
-                    .map(|(_, doc)| doc.id.clone())
-                    .collect();
-
-                if tied.len() == 1 {
-                    LinkResolutionResult {
-                        resolved_target_id: Some(best.id.clone()),
-                        problem: None,
-                    }
-                } else {
-                    LinkResolutionResult {
-                        resolved_target_id: None,
-                        problem: Some(LinkResolutionProblem::Ambiguous(tied)),
-                    }
-                }
-            }
+impl NameTarget {
+    #[must_use]
+    pub fn new(source_path: &str, target: &str) -> Self {
+        let normalized = normalize_path(target);
+        let suffix = path_match_key(&normalized);
+        Self {
+            path_qualified: suffix.contains('/'),
+            name: file_name_without_extension(&normalized).to_ascii_lowercase(),
+            alias: target.to_ascii_lowercase(),
+            suffix,
+            source_dir: source_directory(source_path),
         }
     }
+
+    /// How well the document at `path` (with its `filename` and `aliases`)
+    /// matches, lower being better; `None` when it does not.
+    #[must_use]
+    pub fn score(&self, path: &str, filename: &str, aliases: &[String]) -> Option<usize> {
+        let normalized = normalize_path(path);
+        let directory = source_directory_from_normalized(&normalized);
+        let distance = folder_distance_precomputed(&self.source_dir, &directory);
+        let key = path_match_key(&normalized);
+        if key == self.suffix
+            || key
+                .strip_suffix(self.suffix.as_str())
+                .is_some_and(|prefix| prefix.ends_with('/'))
+        {
+            Some(2 + distance)
+        } else if !self.path_qualified && filename.to_ascii_lowercase() == self.name {
+            Some(if directory == self.source_dir {
+                4
+            } else {
+                10 + distance
+            })
+        } else if aliases
+            .iter()
+            .any(|alias| alias.to_ascii_lowercase() == self.alias)
+        {
+            Some(20 + distance)
+        } else {
+            None
+        }
+    }
+}
+
+/// The resolution among scored `(score, path, id)` candidates: the single
+/// best, else the tied best listed by path, which unlike ids is the same in
+/// every cache. A document scored more than once counts once.
+fn finalize_scored(mut scored: Vec<(usize, &str, &str)>) -> LinkResolutionResult {
+    scored.sort_unstable();
+    let mut seen = std::collections::HashSet::new();
+    scored.retain(|(_, _, id)| seen.insert(*id));
+    let Some(&(best_score, _, best_id)) = scored.first() else {
+        return LinkResolutionResult {
+            resolved_target_id: None,
+            problem: Some(LinkResolutionProblem::Unresolved),
+        };
+    };
+    let tied = scored
+        .iter()
+        .filter(|(score, _, _)| *score == best_score)
+        .map(|(_, _, id)| (*id).to_string())
+        .collect::<Vec<_>>();
+    if tied.len() == 1 {
+        LinkResolutionResult {
+            resolved_target_id: Some(best_id.to_string()),
+            problem: None,
+        }
+    } else {
+        LinkResolutionResult {
+            resolved_target_id: None,
+            problem: Some(LinkResolutionProblem::Ambiguous(tied)),
+        }
+    }
+}
+
+/// A normalized path as name matching compares it: lowercase, without `.md`.
+fn path_match_key(normalized: &str) -> String {
+    strip_markdown_extension(&normalized.to_ascii_lowercase())
 }
 
 /// What a set of links can match: a superset of every document any
@@ -492,75 +534,25 @@ fn resolve_shortest(
         return resolve_relative(documents, source_path, target);
     }
     let target_normalized = normalize_path(target);
-    let target_name = file_name_without_extension(&target_normalized);
-    let source_dir = source_directory(source_path);
-    let mut scored = Vec::new();
-
-    for document in documents {
-        let document_path = normalize_path(&document.path);
-        let document_path_no_ext = strip_markdown_extension(&document_path);
-        let document_dir = source_directory(&document.path);
-        let distance = folder_distance(&source_dir, &document_dir);
-
-        let score =
-            if document_path == target_normalized || document_path_no_ext == target_normalized {
-                0
-            } else if document_path.ends_with(&format!("/{target_normalized}"))
-                || document_path_no_ext.ends_with(&format!("/{target_normalized}"))
-            {
-                2 + distance
-            } else if document.filename.eq_ignore_ascii_case(&target_name) {
-                if document_dir == source_dir {
-                    4
-                } else {
-                    10 + distance
-                }
-            } else if document
-                .aliases
-                .iter()
-                .any(|alias| alias.eq_ignore_ascii_case(target))
-            {
-                20 + distance
-            } else {
-                continue;
-            };
-
-        scored.push((score, document.path.as_str(), document.id.clone()));
+    if let Some(document) = documents
+        .iter()
+        .find(|document| matches_exact_path(document, &target_normalized))
+    {
+        return LinkResolutionResult {
+            resolved_target_id: Some(document.id.clone()),
+            problem: None,
+        };
     }
-
-    // Ties are listed by path, which unlike ids is the same in every cache.
-    scored.sort_by(|left, right| {
-        left.0
-            .cmp(&right.0)
-            .then_with(|| left.1.cmp(right.1))
-            .then_with(|| left.2.cmp(&right.2))
-    });
-
-    match scored.first() {
-        None => LinkResolutionResult {
-            resolved_target_id: None,
-            problem: Some(LinkResolutionProblem::Unresolved),
-        },
-        Some((best_score, _, best_id)) => {
-            let tied = scored
-                .iter()
-                .filter(|(score, _, _)| score == best_score)
-                .map(|(_, _, id)| id.clone())
-                .collect::<Vec<_>>();
-
-            if tied.len() == 1 {
-                LinkResolutionResult {
-                    resolved_target_id: Some(best_id.clone()),
-                    problem: None,
-                }
-            } else {
-                LinkResolutionResult {
-                    resolved_target_id: None,
-                    problem: Some(LinkResolutionProblem::Ambiguous(tied)),
-                }
-            }
-        }
-    }
+    let name_target = NameTarget::new(source_path, target);
+    let scored = documents
+        .iter()
+        .filter_map(|document| {
+            name_target
+                .score(&document.path, &document.filename, &document.aliases)
+                .map(|score| (score, document.path.as_str(), document.id.as_str()))
+        })
+        .collect();
+    finalize_scored(scored)
 }
 
 fn is_explicit_relative(target: &str) -> bool {
@@ -700,26 +692,6 @@ fn file_name_without_extension(path: &str) -> String {
         .file_stem()
         .or_else(|| Path::new(path).file_name())
         .map_or_else(String::new, |value| value.to_string_lossy().into_owned())
-}
-
-fn folder_distance(left: &str, right: &str) -> usize {
-    let left_normalized = normalize_path(left);
-    let right_normalized = normalize_path(right);
-    let left_parts = left_normalized
-        .split('/')
-        .filter(|segment| !segment.is_empty())
-        .collect::<Vec<_>>();
-    let right_parts = right_normalized
-        .split('/')
-        .filter(|segment| !segment.is_empty())
-        .collect::<Vec<_>>();
-    let shared_prefix = left_parts
-        .iter()
-        .zip(right_parts.iter())
-        .take_while(|(left, right)| left == right)
-        .count();
-
-    (left_parts.len() - shared_prefix) + (right_parts.len() - shared_prefix)
 }
 
 #[cfg(test)]
@@ -987,6 +959,67 @@ mod tests {
     }
 
     #[test]
+    fn path_qualified_targets_match_only_their_path_suffix() {
+        // `Notes` occurs twice, and the namesake shares the source's folder:
+        // the path names one file, so it resolves, in every mode.
+        let documents = ["space/Projects/Alpha/Notes.md", "space/Notes.md"]
+            .into_iter()
+            .map(|path| ResolverDocument {
+                id: path.to_string(),
+                path: path.to_string(),
+                filename: "Notes".to_string(),
+                aliases: Vec::new(),
+            })
+            .collect::<Vec<_>>();
+        let index = ResolverIndex::build(&documents);
+        for target in [
+            "Projects/Alpha/Notes",
+            "Alpha/Notes",
+            "projects/alpha/notes.md",
+            "SPACE/Projects/Alpha/Notes",
+        ] {
+            let link = ResolverLink {
+                source_document_id: "source".to_string(),
+                source_path: "space/Index.md".to_string(),
+                target_path_candidate: Some(target.to_string()),
+                link_kind: LinkKind::Wikilink,
+            };
+            for mode in [
+                LinkResolutionMode::Shortest,
+                LinkResolutionMode::Absolute,
+                LinkResolutionMode::Relative,
+            ] {
+                let expected = LinkResolutionResult {
+                    resolved_target_id: Some("space/Projects/Alpha/Notes.md".to_string()),
+                    problem: None,
+                };
+                assert_eq!(index.resolve(&link, mode), expected, "{target} ({mode:?})");
+                assert_eq!(resolve_link(&documents, &link, mode), expected, "{target}");
+            }
+        }
+
+        // A path no file ends with names nothing, not the file name's owners.
+        let link = ResolverLink {
+            source_document_id: "source".to_string(),
+            source_path: "space/Index.md".to_string(),
+            target_path_candidate: Some("Beta/Notes".to_string()),
+            link_kind: LinkKind::Wikilink,
+        };
+        let unresolved = LinkResolutionResult {
+            resolved_target_id: None,
+            problem: Some(LinkResolutionProblem::Unresolved),
+        };
+        assert_eq!(
+            index.resolve(&link, LinkResolutionMode::Shortest),
+            unresolved
+        );
+        assert_eq!(
+            resolve_link(&documents, &link, LinkResolutionMode::Shortest),
+            unresolved
+        );
+    }
+
+    #[test]
     fn missing_targets_remain_unresolved() {
         let documents = fixture_documents();
         let link = ResolverLink {
@@ -1032,7 +1065,9 @@ mod tests {
                 "topic",
                 "Topic.md",
                 "sub/topic",
+                "SUB/Topic.md",
                 "A/Topic",
+                "b/sub/Topic",
                 "../A/Topic.md",
                 "./Leaf",
                 "Deep/Leaf",
