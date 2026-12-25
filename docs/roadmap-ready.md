@@ -77,6 +77,8 @@ not change non-SilverBullet vaults; check resolution against upstream source
 
 ### R7. Canvases and drawings in the REST API, search and export (S–M)
 
+**Done 2026-12-25:** see 18.7 in `docs/ROADMAP.md`.
+
 `/{id}/canvas` and `/{id}/canvas/{*path}` in the per-vault REST API under API-token profile guards,
 matching `vulcan canvas --output json` and reusing the `vulcan-app` canvas service; a
 `document_type` (`note`, `canvas`, `excalidraw`) on `SearchHit` and in the OpenAPI output; ZIP and
