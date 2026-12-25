@@ -3,7 +3,7 @@ use crate::link_diagnostics::{
     diagnose_link, LinkDiagnosticCode, LinkOutcome, LinkRepairSuggestion, TargetAnchors,
 };
 use crate::maintenance::{repair_fts, RepairFtsQuery};
-use crate::parser::{OriginContext, RawLink};
+use crate::parser::{LinkKind, OriginContext, RawLink};
 use crate::scan::discover_relative_paths;
 use crate::scan::parse_link_kind;
 use crate::{initialize_vault, VaultPaths};
@@ -353,7 +353,7 @@ pub fn doctor_vault(paths: &VaultPaths) -> Result<DoctorReport, DoctorError> {
     .with_site_diagnostics(paths)
     .with_broken_canvas_refs(&connection)?
     .with_task_identity(paths, &connection)?
-    .with_link_checks(&connection)?;
+    .with_link_checks(paths, &connection)?;
     fill_issue_lines(paths, &mut report);
     Ok(report)
 }
@@ -581,7 +581,13 @@ impl DoctorReport {
     /// Codes, byte ranges, and repair suggestions for the stored unresolved
     /// and ambiguous links, and the subpath problems of resolved links,
     /// checked against the indexed headings and block ids of their targets.
-    fn with_link_checks(mut self, connection: &Connection) -> Result<Self, DoctorError> {
+    /// A canvas file node's subpath is checked too, its range the node's
+    /// `subpath` string in the JSON.
+    fn with_link_checks(
+        mut self,
+        paths: &VaultPaths,
+        connection: &Connection,
+    ) -> Result<Self, DoctorError> {
         let links = load_checked_links(connection)?;
         let anchors = load_target_anchors(
             connection,
@@ -621,6 +627,7 @@ impl DoctorReport {
                 issue.suggestions = diagnostic.suggestions;
             }
         }
+        let mut canvas_sources = HashMap::<&str, Option<String>>::new();
         for checked in &links {
             let (Some(resolved_path), true) = (
                 checked.resolved_path.as_deref(),
@@ -636,10 +643,30 @@ impl DoctorReport {
                     .filter(|_| checked.target_is_note)
                     .map(|id| anchors.get(id).unwrap_or(&EMPTY_ANCHORS)),
             };
-            let Some(diagnostic) = diagnose_link(&checked.source_path, &checked.link, &outcome)
+            let Some(mut diagnostic) = diagnose_link(&checked.source_path, &checked.link, &outcome)
             else {
                 continue;
             };
+            if checked.link.link_kind == LinkKind::CanvasFileRef {
+                let source = canvas_sources
+                    .entry(checked.source_path.as_str())
+                    .or_insert_with(|| {
+                        crate::paths::secure_read_to_string(
+                            paths.vault_root(),
+                            std::path::Path::new(&checked.source_path),
+                        )
+                        .ok()
+                    });
+                if let Some(literal) = source.as_deref().and_then(|source| {
+                    crate::canvas::node_string_literal_at(
+                        source,
+                        checked.link.byte_offset,
+                        "subpath",
+                    )
+                }) {
+                    diagnostic.byte_range = literal.start + 1..literal.end - 1;
+                }
+            }
             self.broken_subpaths.push(DoctorLinkIssue {
                 document_path: Some(checked.source_path.clone()),
                 message: diagnostic.message,
@@ -1328,8 +1355,8 @@ struct CheckedLink {
     target_is_note: bool,
 }
 
-// Canvas references are vault paths, not link syntax: they are checked as
-// `broken_canvas_refs`.
+// Canvas references are vault paths, not link syntax: missing files are
+// checked as `broken_canvas_refs`, only the subpaths of found ones here.
 fn load_checked_links(connection: &Connection) -> Result<Vec<CheckedLink>, DoctorError> {
     let mut statement = connection.prepare(
         "
@@ -1339,7 +1366,8 @@ fn load_checked_links(connection: &Connection) -> Result<Vec<CheckedLink>, Docto
         FROM links
         JOIN documents AS source ON source.id = links.source_document_id
         LEFT JOIN documents AS target ON target.id = links.resolved_target_id
-        WHERE links.link_kind NOT IN ('external', 'canvas_file_ref')
+        WHERE links.link_kind != 'external'
+          AND (links.link_kind != 'canvas_file_ref' OR links.resolved_target_id IS NOT NULL)
           AND (links.resolved_target_id IS NULL
                OR links.target_heading IS NOT NULL
                OR links.target_block IS NOT NULL)
@@ -1720,6 +1748,46 @@ mod tests {
         assert!(serde_json::to_value(&report).unwrap()["summary"]
             .get("broken_canvas_refs")
             .is_none());
+    }
+
+    #[test]
+    fn doctor_checks_the_subpaths_of_canvas_file_nodes() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let vault_root = temp_dir.path().join("vault");
+        copy_fixture_vault("canvas", &vault_root);
+        let plan = vault_root.join("Boards/Plan.canvas");
+        let source = fs::read_to_string(&plan)
+            .unwrap()
+            .replace("\"subpath\":\"#Goals\"", "\"subpath\":\"#Goal\"")
+            .replace(
+                "\"file\":\"Projects/Beta.md\",",
+                "\"file\":\"Projects/Beta.md\",\"subpath\":\"#^gone\",",
+            );
+        fs::write(&plan, &source).unwrap();
+        let paths = VaultPaths::new(&vault_root);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+        let report = doctor_vault(&paths).expect("doctor should succeed");
+
+        assert_eq!(report.summary.broken_subpaths, 2);
+        assert_eq!(report.summary.broken_canvas_refs, 1);
+        let heading = &report.broken_subpaths[0];
+        assert_eq!(heading.document_path.as_deref(), Some("Boards/Plan.canvas"));
+        assert_eq!(heading.code.as_deref(), Some("missing-heading"));
+        assert_eq!(heading.raw_text.as_deref(), Some("Projects/Alpha.md#Goal"));
+        assert_eq!(heading.resolved_path.as_deref(), Some("Projects/Alpha.md"));
+        assert_eq!(heading.line, Some(5));
+        let range = heading.byte_range.as_ref().expect("byte range");
+        assert_eq!(&source[range.start..range.end], "#Goal");
+        let replacements = heading
+            .suggestions
+            .iter()
+            .map(|suggestion| suggestion.replacement.as_deref())
+            .collect::<Vec<_>>();
+        assert_eq!(replacements, [Some("#Goals"), Some("")]);
+        let block = &report.broken_subpaths[1];
+        assert_eq!(block.code.as_deref(), Some("missing-block"));
+        let range = block.byte_range.as_ref().expect("byte range");
+        assert_eq!(&source[range.start..range.end], "#^gone");
     }
 
     #[test]

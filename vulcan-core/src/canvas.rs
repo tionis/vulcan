@@ -512,44 +512,78 @@ pub fn text_links(
 /// top-level `nodes` array; a malformed file yields what was found.
 #[must_use]
 pub fn text_literal_spans(source: &str) -> HashMap<String, Range<usize>> {
+    written_nodes(source)
+        .into_iter()
+        .filter(|node| node.string(source, "type").as_deref() == Some("text"))
+        .filter_map(|node| Some((node.string(source, "id")?, node.string_literal("text")?)))
+        .collect()
+}
+
+/// Where the string `key` of the node written around byte `offset` of
+/// `source` is: its JSON string literal, quotes included.
+#[must_use]
+pub fn node_string_literal_at(source: &str, offset: usize, key: &str) -> Option<Range<usize>> {
+    written_nodes(source)
+        .into_iter()
+        .find(|node| node.range.contains(&offset))?
+        .string_literal(key)
+}
+
+/// A node object as written: its range and its members' value ranges.
+struct WrittenNode {
+    range: Range<usize>,
+    /// `(key, value)` per member whose value is a string, the key decoded.
+    strings: Vec<(String, Range<usize>)>,
+}
+
+impl WrittenNode {
+    fn string_literal(&self, key: &str) -> Option<Range<usize>> {
+        self.strings
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.clone())
+    }
+
+    fn string(&self, source: &str, key: &str) -> Option<String> {
+        serde_json::from_str(&source[self.string_literal(key)?]).ok()
+    }
+}
+
+/// The objects of the top-level `nodes` array, as written.
+fn written_nodes(source: &str) -> Vec<WrittenNode> {
     let bytes = source.as_bytes();
-    let mut spans = HashMap::new();
+    let mut nodes = Vec::new();
     let mut index = skip_whitespace(bytes, 0);
     if bytes.get(index) != Some(&b'{') {
-        return spans;
+        return nodes;
     }
     index += 1;
     while let Some((key, value)) = next_member(bytes, &mut index) {
-        if key_is(source, &key, "nodes") && bytes.get(value.start) == Some(&b'[') {
-            let mut element = value.start + 1;
-            while let Some(node) = next_element(bytes, &mut element) {
-                if bytes.get(node.start) != Some(&b'{') {
+        if !key_is(source, &key, "nodes") || bytes.get(value.start) != Some(&b'[') {
+            continue;
+        }
+        let mut element = value.start + 1;
+        while let Some(node) = next_element(bytes, &mut element) {
+            if bytes.get(node.start) != Some(&b'{') {
+                continue;
+            }
+            let mut written = WrittenNode {
+                range: node.clone(),
+                strings: Vec::new(),
+            };
+            let mut field = node.start + 1;
+            while let Some((key, value)) = next_member(bytes, &mut field) {
+                if bytes.get(value.start) != Some(&b'"') {
                     continue;
                 }
-                let (mut id, mut kind, mut text) = (None, None, None);
-                let mut field = node.start + 1;
-                while let Some((key, value)) = next_member(bytes, &mut field) {
-                    let string = || {
-                        (bytes.get(value.start) == Some(&b'"'))
-                            .then(|| serde_json::from_str::<String>(&source[value.clone()]).ok())
-                            .flatten()
-                    };
-                    if key_is(source, &key, "id") {
-                        id = string();
-                    } else if key_is(source, &key, "type") {
-                        kind = string();
-                    } else if key_is(source, &key, "text") && bytes.get(value.start) == Some(&b'"')
-                    {
-                        text = Some(value);
-                    }
-                }
-                if let (Some(id), Some("text"), Some(text)) = (id, kind.as_deref(), text) {
-                    spans.insert(id, text);
+                if let Ok(key) = serde_json::from_str::<String>(&source[key]) {
+                    written.strings.push((key, value));
                 }
             }
+            nodes.push(written);
         }
     }
-    spans
+    nodes
 }
 
 /// The byte of `source` where byte `offset` of the decoded JSON string

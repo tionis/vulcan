@@ -515,8 +515,11 @@ pub(crate) fn encode_fragment(text: &str) -> String {
     text.replace('%', "%25").replace(' ', "%20")
 }
 
+/// Wikilinks, and canvas file nodes, whose subpath is plain text as well.
 fn is_wikilink_syntax(link: &RawLink) -> bool {
-    link.raw_text.starts_with("[[") || link.raw_text.starts_with("![[")
+    link.link_kind == LinkKind::CanvasFileRef
+        || link.raw_text.starts_with("[[")
+        || link.raw_text.starts_with("![[")
 }
 
 /// How the link would name `path`: wikilinks drop the `.md` extension,
@@ -532,6 +535,14 @@ fn link_path(link: &RawLink, path: &str) -> String {
 /// The link with its note part and subpath replaced: `None` keeps the
 /// written value, and `subpath` includes its leading `#` (empty removes it).
 fn rewrite_link(link: &RawLink, path: Option<&str>, subpath: Option<&str>) -> String {
+    // A canvas file node keeps its file in its own field: the replacement
+    // is the node's new `subpath`.
+    if link.link_kind == LinkKind::CanvasFileRef {
+        return subpath.map_or_else(
+            || written_subpath(link).map_or_default(|subpath| format!("#{subpath}")),
+            ToOwned::to_owned,
+        );
+    }
     let path = path.map_or_else(
         || link.target_path_candidate.clone().unwrap_or_default(),
         ToOwned::to_owned,
