@@ -298,7 +298,12 @@ with template mutations disabled and follows the existing template trust rules.
 - `textDocument/completion`: after `[[` (notes and aliases, with `#`/`^` sub-completion from the
   target's outline); `#tags`; frontmatter property keys; inline-field keys inside `[` or `(`
   (inserting `key:: `; bare keys at a line start are not completed, which would fire on every
-  word). Uses `textEdit` with `filterText`.
+  word). In an mdbase collection record, a frontmatter value (`key: ` or a `- ` item of a block
+  list under `key:`) completes from the `const`, `enum`, `oneOf`, `anyOf`, and `allOf` values that
+  the schemas of the note's matched types allow for that key, following local `$ref`s and array
+  `items`; types are matched against the buffer's own frontmatter, so unsaved edits count, and
+  strings YAML would read as something else are inserted quoted. The `detail` names the type.
+  Uses `textEdit` with `filterText`.
 - `textDocument/hover`: first lines or the targeted section of a link target, plus a properties
   summary (reusing `build_note_info_report`).
 - `textDocument/publishDiagnostics` for **open buffers only**: parse diagnostics and link problems
@@ -369,9 +374,8 @@ with template mutations disabled and follows the existing template trust rules.
 
 ### Later
 
-mdbase schema-enum value completion (after the MDB items land); heading and block subpath
-diagnostics (owned by OBS.2 in `vulcan-core`; the LSP only maps what the parser and resolver
-report); daemon-backed store.
+Daemon-backed store. (mdbase schema-enum value completion and heading and block subpath
+diagnostics have landed.)
 
 ### Explicitly not exposed over LSP
 

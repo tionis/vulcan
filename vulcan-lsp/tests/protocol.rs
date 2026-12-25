@@ -1401,6 +1401,25 @@ fn code_lenses_count_backlinks_and_inlay_hints_show_due_dates() {
 }
 
 #[test]
+fn completes_frontmatter_values_from_mdbase_type_schemas() {
+    let task_type = "---\nkind: mdbase.type\nname: task\nmatch:\n  where:\n    type: task\nschema:\n  dialect: json-schema-2020-12\n  value:\n    type: object\n    properties:\n      status: {enum: [open, done]}\n---\n";
+    let dir = vault(&[
+        ("mdbase.yaml", "spec_version: '0.3.0'\n"),
+        ("_types/task.md", task_type),
+    ]);
+    let (mut client, _) = Client::start(dir.path(), &json!({}));
+    // An unsaved note whose frontmatter selects the type.
+    client.open("Draft.md", "---\ntype: task\nstatus: d\n---\n");
+    let completion = client.request("textDocument/completion", client.at("Draft.md", 2, 9));
+    let items = completion["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0]["label"], "done");
+    assert_eq!(items[0]["kind"], 20, "an enum member");
+    assert_eq!(items[0]["detail"], "task");
+    assert_eq!(items[0]["textEdit"]["newText"], "done");
+}
+
+#[test]
 fn editor_config_turns_features_off() {
     let dir = vault(&[("Home.md", "# Home\n")]);
     std::fs::write(

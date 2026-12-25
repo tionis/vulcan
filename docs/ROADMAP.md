@@ -9119,7 +9119,7 @@ No skill changes required. Confidence tagging is internal metadata that enriches
 **Triage 2026-12-25:** both blockers are gone (MDB.1–MDB.6 and 10.5 are done): enum completion is ready (R12 in `docs/roadmap-ready.md`); the daemon-backed note store is ready but low value.
 
 - [x] Heading and block subpath diagnostics (2026-12-24): `missing-heading`, `missing-block`, and `malformed-subpath` from `vulcan-core::link_diagnostics`, checked against the target's current text, an open buffer included
-- [ ] **Blocked on the MDB items:** mdbase schema-enum value completion
+- [x] mdbase schema-enum value completion (2026-12-25): frontmatter values, scalar or a block-list item, complete from the `const`, `enum`, `oneOf`, `anyOf`, and `allOf` values of the schemas of the note's matched types (local `$ref`s and array `items` followed), matched against the buffer's own frontmatter; YAML-ambiguous strings are inserted quoted
 - [x] Inlay hints and code lens: a backlink-count lens per note (refreshed after index changes) and due-date hints on open tasks
 - [x] Extract-section code action (`vulcan.section.extract`), planned in the editor layer so unsaved buffers are covered; inbound heading, subheading, and block links follow the content
 - [x] Minimal-diff `TextEdit`s (one edit per changed line)

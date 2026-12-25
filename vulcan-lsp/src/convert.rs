@@ -103,6 +103,7 @@ pub(crate) fn completion_kind(kind: EditorCompletionKind) -> lsp::CompletionItem
         EditorCompletionKind::Heading => lsp::CompletionItemKind::MODULE,
         EditorCompletionKind::Tag => lsp::CompletionItemKind::KEYWORD,
         EditorCompletionKind::Property => lsp::CompletionItemKind::PROPERTY,
+        EditorCompletionKind::Value => lsp::CompletionItemKind::ENUM_MEMBER,
     }
 }
 

@@ -2,7 +2,8 @@
 
 Vulcan ships a language server, `vulcan lsp`, so any editor with an LSP client
 gets vault-aware editing: go to definition on links, backlinks, hover
-previews, completion of links, headings, block ids, tags, and frontmatter keys,
+previews, completion of links, headings, block ids, tags, frontmatter keys, and the
+frontmatter values an mdbase type's schema allows (`enum`, `const`, `oneOf`),
 diagnostics for broken links, link-safe renames, and code actions. Start it
 from the editor; it speaks JSON-RPC on stdin/stdout.
 

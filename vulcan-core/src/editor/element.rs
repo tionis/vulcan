@@ -204,7 +204,8 @@ pub fn completion_context(source: &str, offset: usize) -> Option<CompletionConte
 
     if let Some(frontmatter_end) = frontmatter_body_end(source) {
         if line_start > 0 && offset <= frontmatter_end {
-            return property_context(before, line_start);
+            return property_context(before, line_start)
+                .or_else(|| property_item_context(source, before, line_start));
         }
     }
 
@@ -317,6 +318,43 @@ fn property_context(before: &str, line_start: usize) -> Option<CompletionContext
     Some(CompletionContext::PropertyKey {
         query: before.to_string(),
         range: line_start..line_start + before.len(),
+    })
+}
+
+/// `- value` under a `key:` line with no value of its own: an item of a
+/// block-style list property, completed as a value of `key`.
+fn property_item_context(
+    source: &str,
+    before: &str,
+    line_start: usize,
+) -> Option<CompletionContext> {
+    let indent = before.len() - before.trim_start().len();
+    let item = before[indent..].strip_prefix('-')?;
+    let value_start = indent + 1 + (item.len() - item.trim_start().len());
+    if value_start == indent + 1 {
+        return None;
+    }
+    let query = &before[value_start..];
+    if query.starts_with(['[', '{', '"', '\'', '-']) {
+        return None;
+    }
+    // The nearest line above that is not another item names the list.
+    let key_line = source[..line_start.saturating_sub(1)]
+        .lines()
+        .rev()
+        .find(|line| !line.trim_start().starts_with('-') && !line.trim().is_empty())?;
+    if key_line.starts_with([' ', '\t']) || key_line == "---" {
+        return None;
+    }
+    let (key, value) = key_line.split_once(':')?;
+    let key = key.trim();
+    if key.is_empty() || !value.trim().is_empty() {
+        return None;
+    }
+    Some(CompletionContext::PropertyValue {
+        key: key.to_string(),
+        query: query.to_string(),
+        range: line_start + value_start..line_start + before.len(),
     })
 }
 
@@ -520,6 +558,22 @@ mod tests {
         );
         // The opening delimiter line is not a key.
         assert_eq!(completion_context(source, 3), None);
+        // An item of a block list completes as a value of its key.
+        let list = "---\ntags:\n  - a\n  - wo\nother: x\n  - y\n---\n";
+        let item = list.find("wo").unwrap() + 2;
+        assert_eq!(
+            completion_context(list, item),
+            Some(CompletionContext::PropertyValue {
+                key: "tags".into(),
+                query: "wo".into(),
+                range: item - 2..item
+            })
+        );
+        // Under a key with a scalar value, a dash line is not an item.
+        assert_eq!(
+            completion_context(list, list.find("y\n").unwrap() + 1),
+            None
+        );
         let body = source.find("#t").unwrap() + 2;
         assert!(matches!(
             completion_context(source, body),

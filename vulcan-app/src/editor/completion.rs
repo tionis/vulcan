@@ -18,6 +18,8 @@ pub enum EditorCompletionKind {
     Block,
     Tag,
     Property,
+    /// A frontmatter value a matched mdbase type's schema allows.
+    Value,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,17 +79,14 @@ impl EditorSession {
                 })
                 .collect(),
             CompletionContext::PropertyValue { key, query, .. } => {
+                let mut items = self.schema_value_items(path, &document.parsed, key, query);
                 if key == "tags" {
-                    self.tag_items(path, query)
-                        .into_iter()
-                        .map(|mut item| {
-                            item.insert_text = item.label.trim_start_matches('#').to_string();
-                            item
-                        })
-                        .collect()
-                } else {
-                    Vec::new()
+                    items.extend(self.tag_items(path, query).into_iter().map(|mut item| {
+                        item.insert_text = item.label.trim_start_matches('#').to_string();
+                        item
+                    }));
                 }
+                items
             }
         };
         let incomplete = items.len() > MAX_ITEMS;
@@ -261,6 +260,78 @@ impl EditorSession {
             .collect()
     }
 
+    /// The values the schemas of the note's matched mdbase types allow for
+    /// `key`, matched against the buffer's own frontmatter. Notes outside
+    /// an mdbase collection, and collections whose types cannot be read,
+    /// offer none.
+    fn schema_value_items(
+        &self,
+        path: &str,
+        parsed: &vulcan_core::ParsedDocument,
+        key: &str,
+        query: &str,
+    ) -> Vec<EditorCompletionItem> {
+        use vulcan_core::mdbase;
+        let filter = self.read_filter();
+        if filter
+            .as_ref()
+            .is_some_and(|filter| !filter.is_allowed("mdbase.yaml"))
+        {
+            return Vec::new();
+        }
+        let Ok(Some(collection)) = mdbase::load_mdbase_collection(self.paths().vault_root()) else {
+            return Vec::new();
+        };
+        if !mdbase::is_mdbase_record_path(&collection, path).unwrap_or(false) {
+            return Vec::new();
+        }
+        let Ok(registry) =
+            mdbase::load_mdbase_type_registry_authorized(&collection, filter.as_ref())
+        else {
+            return Vec::new();
+        };
+        let frontmatter = parsed
+            .frontmatter
+            .as_ref()
+            .and_then(|frontmatter| serde_json::to_value(frontmatter).ok())
+            .filter(serde_json::Value::is_object)
+            .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()));
+        let matched = mdbase::match_mdbase_record_types(&collection, &registry, path, &frontmatter);
+        let mut items = Vec::<EditorCompletionItem>::new();
+        for type_name in &matched.types {
+            let Some(definition) = registry.get(type_name) else {
+                continue;
+            };
+            for allowed in mdbase::mdbase_schema_property_values(&definition.schema, key) {
+                let Some(label) = scalar_text(&allowed.value) else {
+                    continue;
+                };
+                if !matches_query(query, &label) {
+                    continue;
+                }
+                if let Some(item) = items.iter_mut().find(|item| item.label == label) {
+                    // Another matched type allows the same value.
+                    if let Some(detail) = &mut item.detail {
+                        detail.push_str(", ");
+                        detail.push_str(&definition.name);
+                    }
+                    continue;
+                }
+                items.push(EditorCompletionItem {
+                    insert_text: yaml_scalar(&allowed.value, &label),
+                    filter_text: None,
+                    detail: Some(match allowed.description {
+                        Some(description) => format!("{description} ({})", definition.name),
+                        None => definition.name.clone(),
+                    }),
+                    label,
+                    kind: EditorCompletionKind::Value,
+                });
+            }
+        }
+        items
+    }
+
     fn property_items(&self, query: &str) -> Vec<EditorCompletionItem> {
         let filter = self.read_filter();
         vulcan_core::list_properties_with_filter(self.paths(), filter.as_ref())
@@ -299,6 +370,33 @@ fn link_path(path: &str) -> String {
         path[..path.len() - 3].to_string()
     } else {
         path.to_string()
+    }
+}
+
+/// A scalar schema value as the text shown for it; arrays and objects are
+/// not offered.
+fn scalar_text(value: &serde_json::Value) -> Option<String> {
+    match value {
+        serde_json::Value::String(text) => Some(text.clone()),
+        serde_json::Value::Number(number) => Some(number.to_string()),
+        serde_json::Value::Bool(flag) => Some(flag.to_string()),
+        serde_json::Value::Null => Some("null".to_string()),
+        serde_json::Value::Array(_) | serde_json::Value::Object(_) => None,
+    }
+}
+
+/// `text` as a YAML scalar that reads back as `value`: a string YAML would
+/// read as something else (`true`, `1`, `a: b`, an empty string) is quoted.
+fn yaml_scalar(value: &serde_json::Value, text: &str) -> String {
+    let serde_json::Value::String(string) = value else {
+        return text.to_string();
+    };
+    let reads_back = yaml_serde::from_str::<yaml_serde::Value>(string)
+        .is_ok_and(|parsed| parsed.as_str() == Some(string.as_str()));
+    if reads_back {
+        string.clone()
+    } else {
+        serde_json::Value::String(string.clone()).to_string()
     }
 }
 
@@ -413,5 +511,36 @@ mod tests {
         let completion = complete(&mut session, "- [ ] Task [sta|");
         assert_eq!(labels(&completion), vec!["status"]);
         assert_eq!(completion.items[0].insert_text, "status:: ");
+    }
+
+    #[test]
+    fn completes_values_from_matched_mdbase_type_schemas() {
+        let task_type = "---\nkind: mdbase.type\nname: task\nmatch:\n  where:\n    type: task\nschema:\n  dialect: json-schema-2020-12\n  value:\n    type: object\n    properties:\n      status:\n        enum: [open, done, 'true']\n      priority:\n        oneOf:\n          - {const: 1, title: High}\n          - {const: 2, title: Low}\n      labels:\n        type: array\n        items: {enum: [red, blue]}\n---\n";
+        let (_dir, mut session) = vault(&[
+            ("mdbase.yaml", "spec_version: '0.3.0'\n"),
+            ("_types/task.md", task_type),
+            ("Other.md", "# x\n"),
+        ]);
+        // The unsaved buffer's own frontmatter selects the type.
+        let completion = complete(&mut session, "---\ntype: task\nstatus: |\n---\n");
+        assert_eq!(labels(&completion), vec!["open", "done", "true"]);
+        assert_eq!(completion.items[0].kind, EditorCompletionKind::Value);
+        assert_eq!(completion.items[0].detail.as_deref(), Some("task"));
+        // A string YAML would read as a boolean is quoted.
+        assert_eq!(completion.items[2].insert_text, "\"true\"");
+
+        let completion = complete(&mut session, "---\ntype: task\nstatus: do|\n---\n");
+        assert_eq!(labels(&completion), vec!["done"]);
+
+        let completion = complete(&mut session, "---\ntype: task\npriority: |\n---\n");
+        assert_eq!(labels(&completion), vec!["1", "2"]);
+        assert_eq!(completion.items[0].detail.as_deref(), Some("High (task)"));
+
+        let completion = complete(&mut session, "---\ntype: task\nlabels:\n  - r|\n---\n");
+        assert_eq!(labels(&completion), vec!["red"]);
+
+        // Without the matching frontmatter no type applies.
+        let completion = complete(&mut session, "---\ntype: note\nstatus: |\n---\n");
+        assert!(completion.items.is_empty());
     }
 }

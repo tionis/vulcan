@@ -53,7 +53,8 @@ and wants vault-aware features, or when editor diagnostics need explaining.
    folder is not inside the vault; otherwise the server discovers it like any other command.
 3. Explain what the server offers: go-to-definition on links, embeds, `#heading`, and `#^block`
    subpaths; references (backlinks); hover previews; completion after `[[`, `#`, and in
-   frontmatter keys; document and workspace symbols; diagnostics for open buffers; and renames
+   frontmatter keys, plus frontmatter values an mdbase type's schema enumerates (`enum`, `const`,
+   `oneOf`) in collection records; document and workspace symbols; diagnostics for open buffers; and renames
    that rewrite every link (rename a link's note target to move the note, or a heading or block
    id). The `vulcan.note.move` command moves any note, with `dryRun` to preview. Code actions
    create a missing note from an unresolved link, pick the target of an ambiguous link, convert

@@ -50,6 +50,8 @@ mod write_preview;
 pub use write_preview::*;
 mod write_transaction;
 pub use write_transaction::*;
+mod schema_values;
+pub use schema_values::*;
 mod tasknotes_migration;
 pub use tasknotes_migration::*;
 #[cfg(test)]
