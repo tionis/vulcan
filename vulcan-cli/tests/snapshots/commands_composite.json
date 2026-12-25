@@ -24785,6 +24785,20 @@
                 "value_names": [
                   "OFFLINE"
                 ]
+              },
+              {
+                "help": "Print one `email<TAB>name` line per address for a mail client: `mutt` (query_command, after a status line) or `aerc` (address-book-cmd)",
+                "id": "format",
+                "long": "format",
+                "possible_values": [
+                  "mutt",
+                  "aerc"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "FORMAT"
+                ]
               }
             ],
             "subcommands": []

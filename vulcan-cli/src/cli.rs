@@ -8825,6 +8825,16 @@ Contacts come from the vault's contact sources (`[integrations.routes]` with a
 refresh` first. Nothing is written to the vault. `search` matches names,
 nicknames, organizations, and email addresses, and phone numbers by digits.";
 
+/// Address lookup output for mail clients.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ContactLookupFormat {
+    /// mutt/neomutt `query_command`: a status line, then
+    /// `email<TAB>name<TAB>organization` lines.
+    Mutt,
+    /// aerc `address-book-cmd`: `email<TAB>name` lines.
+    Aerc,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum ContactCommand {
     #[command(about = "Find contacts by name, organization, email, or phone")]
@@ -8840,6 +8850,12 @@ pub enum ContactCommand {
             help = "Answer from the replica without refreshing sources older than their `max_age_seconds`"
         )]
         offline: bool,
+        #[arg(
+            long,
+            value_enum,
+            help = "Print one `email<TAB>name` line per address for a mail client: `mutt` (query_command, after a status line) or `aerc` (address-book-cmd)"
+        )]
+        format: Option<ContactLookupFormat>,
     },
     #[command(about = "Show one contact by UID")]
     Show {

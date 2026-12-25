@@ -513,6 +513,36 @@ fn contacts_are_searched_and_shown_from_contact_sources() {
     );
     assert_eq!(found[0]["uid"], "kim");
     assert_eq!(found[0]["source"], "people");
+    let mutt = vulcan()
+        .args([
+            "--root", root, "contact", "search", "kim@", "--format", "mutt",
+        ])
+        .assert()
+        .success();
+    assert_eq!(
+        String::from_utf8_lossy(&mutt.get_output().stdout),
+        "vulcan: 1 addresses\nkim@example.invalid\tKim Lee\t\n"
+    );
+    let aerc = vulcan()
+        .args([
+            "--root", root, "contact", "search", "Lee", "--format", "aerc",
+        ])
+        .assert()
+        .success();
+    assert_eq!(
+        String::from_utf8_lossy(&aerc.get_output().stdout),
+        "kim@example.invalid\tKim Lee\n"
+    );
+    let none = vulcan()
+        .args([
+            "--root", root, "contact", "search", "zz", "--format", "mutt",
+        ])
+        .assert()
+        .success();
+    assert_eq!(
+        String::from_utf8_lossy(&none.get_output().stdout),
+        "vulcan: 0 addresses\n"
+    );
     vulcan()
         .args(["--root", root, "contact", "show", "kim"])
         .assert()

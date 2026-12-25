@@ -23,7 +23,7 @@ use vulcan_core::config::IntegrationConnectorConfig;
 use vulcan_core::{load_vault_config, PermissionGuard, VaultConfig, VaultPaths};
 
 use crate::output::print_json;
-use crate::{CalendarCommand, Cli, CliError, ContactCommand, OutputFormat};
+use crate::{CalendarCommand, Cli, CliError, ContactCommand, ContactLookupFormat, OutputFormat};
 
 /// Calendar files larger than this are refused.
 const MAX_CALENDAR_BYTES: u64 = 32 * 1024 * 1024;
@@ -631,6 +631,7 @@ fn find_contacts(
             source,
             limit,
             offline,
+            ..
         } => {
             refresh_for_read(
                 paths,
@@ -673,6 +674,35 @@ fn find_contacts(
             found
         }
     })
+}
+
+/// `contacts` as a mail client's address lookup reads them: one line per
+/// email address, most preferred first, contacts without one left out.
+fn mail_lookup(contacts: &[vulcan_app::pim::SourceContact], format: ContactLookupFormat) -> String {
+    let field = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut lines = Vec::new();
+    for row in contacts {
+        let contact = &row.contact;
+        let name = field(&contact.display_name().unwrap_or_default());
+        let organization = field(&contact.organization.join(", "));
+        let mut emails: Vec<_> = contact.emails.iter().collect();
+        emails.sort_by_key(|email| email.preference.unwrap_or(u8::MAX));
+        for email in emails {
+            let address = field(&email.value);
+            if address.is_empty() {
+                continue;
+            }
+            lines.push(match format {
+                ContactLookupFormat::Mutt => format!("{address}\t{name}\t{organization}"),
+                ContactLookupFormat::Aerc => format!("{address}\t{name}"),
+            });
+        }
+    }
+    if format == ContactLookupFormat::Mutt {
+        // mutt shows the first line as a status message.
+        lines.insert(0, format!("vulcan: {} addresses", lines.len()));
+    }
+    lines.into_iter().map(|line| line + "\n").collect()
 }
 
 fn show_event(
@@ -735,6 +765,14 @@ pub(crate) fn handle_contact_command(
     let guard = crate::selected_permission_guard(cli, paths)?;
     let config = load_config(paths)?;
     let contacts = find_contacts(paths, &config, &guard, command)?;
+    if let ContactCommand::Search {
+        format: Some(format),
+        ..
+    } = command
+    {
+        print!("{}", mail_lookup(&contacts, *format));
+        return Ok(());
+    }
     if cli.output == OutputFormat::Json {
         return print_json(&contacts);
     }

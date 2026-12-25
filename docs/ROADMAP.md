@@ -7504,7 +7504,7 @@ Decided 2026-12-08: as close to realtime as possible; the device that runs the b
 - [ ] JS API: `vault.calendar` (`sources`, `agenda`, `events`, `event`, `free`, `tasks`) and `vault.contacts` (`search`, `get`, `forNote`) in the `strict` tier behind `sources.read`, with `reproducible: false`; `dv.calendar()` and `dv.contacts()` for DataviewJS. Closes the open DQL item in 15.11.2 without extending `FROM`. Document in `docs/reference/js-api/`.
 - [ ] `calendar free`: open slots of a given length in a window, over the merged agenda, on the CLI, MCP and JS.
   - CLI and MCP done (2026-12-25): `vulcan calendar free` and `calendar_free` (`vulcan_app::pim::free`), with day hours and `--all-day-busy`; cancelled, transparent and all-day events do not take up time. JS comes with `vault.calendar.free()`.
-- [ ] Contact lookup output for mail clients (mutt/aerc `query-command` format) from `contact search`.
+- [x] Contact lookup output for mail clients (mutt/aerc `query-command` format) from `contact search`. Done (2026-12-25): `contact search --format mutt|aerc` prints one `email<TAB>name` line per address, most preferred first; mutt's output starts with a status line and adds the organization.
 
 ---
 
