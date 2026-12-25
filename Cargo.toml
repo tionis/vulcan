@@ -25,6 +25,7 @@ jiff = { version = "0.2.38", features = ["tzdb-bundle-always"] }
 cel = { version = "=0.15.0", default-features = false, features = ["chrono", "json", "regex"] }
 clap = { version = "4.5.49", features = ["derive", "string", "env"] }
 clap_complete = "4.5.61"
+crc32fast = "1.5.0"
 csv = "1.4.0"
 ed25519-dalek = "2.2.0"
 flate2 = "1.1.5"

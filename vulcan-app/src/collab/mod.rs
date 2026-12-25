@@ -18,6 +18,7 @@ pub mod diff;
 pub mod doc;
 pub mod host;
 mod lib0;
+pub mod log;
 pub mod protocol;
 pub mod validate;
 pub mod vault;

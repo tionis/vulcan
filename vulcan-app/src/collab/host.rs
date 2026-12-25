@@ -31,7 +31,7 @@ use yrs::Update;
 pub type ConnId = u64;
 
 /// Who a connection (or a contribution) acts for.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Principal {
     /// Stable identity: `human:<name>` for a person, `grant:<name>` for a
     /// bearer grant.
