@@ -66,7 +66,8 @@ impl EditorSession {
         .map(Some)
     }
 
-    /// Diagnostics for closed notes the index reports problems in, read
+    /// Diagnostics for closed notes the index reports problems in, or
+    /// whose heading and block links may point at a missing subpath, read
     /// from disk. Open documents are left to [`Self::diagnostics`], and
     /// notes the permission profile cannot read are skipped.
     pub fn workspace_diagnostics(&self) -> Result<Vec<(String, Vec<EditorDiagnostic>)>, AppError> {
@@ -74,8 +75,8 @@ impl EditorSession {
             return Ok(Vec::new());
         }
         let mut reports = Vec::new();
-        for path in
-            vulcan_core::documents_with_diagnostics(self.paths()).map_err(AppError::operation)?
+        for path in vulcan_core::diagnostic_candidate_documents(self.paths())
+            .map_err(AppError::operation)?
         {
             if self.document(&path).is_some() {
                 continue;
@@ -308,6 +309,20 @@ mod tests {
             diagnostics[0].range.start,
             TextPosition { line: 1, column: 0 }
         );
+    }
+
+    #[test]
+    fn reports_closed_notes_whose_only_problem_is_a_subpath() {
+        let (_dir, session) = vault(&[
+            ("Target.md", "# Kept\n\ntext ^block\n"),
+            ("Fine.md", "[[Target#Kept]] [[Target#^block]]\n"),
+            ("Stale.md", "[[Target#Gone]]\n"),
+        ]);
+        let reports = session.workspace_diagnostics().unwrap();
+        assert_eq!(reports.len(), 1, "{reports:?}");
+        let (path, diagnostics) = &reports[0];
+        assert_eq!(path, "Stale.md");
+        assert_eq!(diagnostics[0].code, "missing-heading");
     }
 
     #[test]

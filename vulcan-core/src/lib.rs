@@ -231,7 +231,7 @@ pub use decomposition::{
     DecompositionSubpathTarget, SourceByteSpan,
 };
 pub use doctor::{
-    doctor_fix, doctor_vault, documents_with_diagnostics, DoctorAudienceIssue, DoctorByteRange,
+    diagnostic_candidate_documents, doctor_fix, doctor_vault, DoctorAudienceIssue, DoctorByteRange,
     DoctorDiagnosticIssue, DoctorError, DoctorFixAction, DoctorFixReport, DoctorLinkIssue,
     DoctorReport, DoctorSummary, DoctorTaskIdentity,
 };

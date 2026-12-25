@@ -334,7 +334,8 @@ with template mutations disabled and follows the existing template trust rules.
   After an index change, clients that support it are asked to refresh. vulcan.nvim links each type
   to a treesitter group by default and dims unresolved links (`DiagnosticUnnecessary`).
 - `workspace/diagnostic`: the same checks as for open documents, run on closed notes the index
-  reports problems in (read from disk, skipping notes the permission profile hides). Open documents
+  reports problems in or whose heading and block links may name a missing subpath (read from disk,
+  skipping notes the permission profile hides). Open documents
   stay push-only; `textDocument/diagnostic` returns an empty report so clients do not show them
   twice. A note reported before and now clean or open gets an empty report. Because Neovim re-pulls
   the whole vault on `workspace/diagnostic/refresh`, the server sends that refresh only after the

@@ -834,18 +834,25 @@ impl DoctorReport {
     }
 }
 
-/// Paths of indexed documents with stored diagnostics (parse problems and
-/// unresolved or ambiguous links), sorted, without the full doctor walk.
-pub fn documents_with_diagnostics(paths: &VaultPaths) -> Result<Vec<String>, DoctorError> {
+/// Paths of indexed documents that may have diagnostics, sorted, without
+/// the full doctor walk: those with stored diagnostics (parse problems and
+/// unresolved or ambiguous links) and those with heading or block links,
+/// whose subpaths are only checked against their targets on demand.
+pub fn diagnostic_candidate_documents(paths: &VaultPaths) -> Result<Vec<String>, DoctorError> {
     let Some(connection) = open_existing_cache(paths)? else {
         return Ok(Vec::new());
     };
     let mut statement = connection.prepare(
         "
-        SELECT DISTINCT documents.path
+        SELECT documents.path
         FROM diagnostics
         JOIN documents ON documents.id = diagnostics.document_id
-        ORDER BY documents.path
+        UNION
+        SELECT documents.path
+        FROM links
+        JOIN documents ON documents.id = links.source_document_id
+        WHERE links.target_heading IS NOT NULL OR links.target_block IS NOT NULL
+        ORDER BY 1
         ",
     )?;
     let rows = statement.query_map([], |row| row.get(0))?;
@@ -1569,20 +1576,25 @@ mod tests {
     }
 
     #[test]
-    fn lists_documents_with_stored_diagnostics() {
+    fn lists_documents_with_stored_diagnostics_or_subpath_links() {
         let temp_dir = TempDir::new().expect("temp dir should be created");
         let paths = VaultPaths::new(temp_dir.path());
-        assert!(documents_with_diagnostics(&paths).unwrap().is_empty());
+        assert!(diagnostic_candidate_documents(&paths).unwrap().is_empty());
         fs::create_dir_all(temp_dir.path().join(".vulcan")).unwrap();
         fs::write(temp_dir.path().join("Clean.md"), "[[Linked]]\n").unwrap();
         fs::write(temp_dir.path().join("Linked.md"), "x\n").unwrap();
         fs::write(temp_dir.path().join("Broken.md"), "[[Gone]] [[Gone]]\n").unwrap();
         fs::write(temp_dir.path().join("Bad.md"), "---\na: [\n---\n").unwrap();
+        fs::write(temp_dir.path().join("Subpath.md"), "[[Linked#Gone]]\n").unwrap();
         scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
 
         assert_eq!(
-            documents_with_diagnostics(&paths).unwrap(),
-            vec!["Bad.md".to_string(), "Broken.md".to_string()]
+            diagnostic_candidate_documents(&paths).unwrap(),
+            vec![
+                "Bad.md".to_string(),
+                "Broken.md".to_string(),
+                "Subpath.md".to_string()
+            ]
         );
     }
 

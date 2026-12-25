@@ -69,7 +69,7 @@ and wants vault-aware features, or when editor diagnostics need explaining.
    codes (`unresolved-link`, `ambiguous-link`, `outside-vault-link`, `missing-heading`,
    `missing-block`, `malformed-subpath`, `malformed-frontmatter`);
    they are pushed for open buffers, and clients that pull `workspace/diagnostic` also see closed
-   notes the index reports problems in.
+   notes with problems, broken headings and blocks included.
 5. Point to `vulcan lsp --help` and `docs/specs/editor-integration.md` for supported methods and
    the custom `vulcan/` protocol (`vulcan/status`, versioned by `protocolVersion`).
 
