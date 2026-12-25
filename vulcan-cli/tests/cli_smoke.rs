@@ -22813,6 +22813,69 @@ fn graph_moc_and_trends_json_output_report_candidates_and_history() {
 }
 
 #[test]
+fn git_snapshots_and_git_checkpoints_tag_the_current_commit() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path().join("vault");
+    copy_fixture_vault("basic", &vault_root);
+    init_git_repo(&vault_root);
+    commit_all(&vault_root, "Initial");
+    run_scan(&vault_root);
+    let head = run_git_stdout(&vault_root, &["rev-parse", "HEAD"]);
+    let vulcan_json = |args: &[&str]| {
+        parse_stdout_json(
+            &vulcan_in(&vault_root)
+                .args(["--output", "json"])
+                .args(args)
+                .assert()
+                .success(),
+        )
+    };
+
+    let preview = vulcan_json(&["git", "snapshot", "before-refactor", "--dry-run"]);
+    assert_eq!(preview["created"], false);
+    assert_eq!(preview["dry_run"], true);
+    assert_eq!(run_git_stdout(&vault_root, &["tag", "--list"]), "");
+
+    let snapshot = vulcan_json(&["git", "snapshot", "before-refactor"]);
+    assert_eq!(snapshot["reference"], "refs/tags/before-refactor");
+    assert_eq!(snapshot["commit"], head.as_str());
+    assert_eq!(snapshot["created"], true);
+    vulcan_in(&vault_root)
+        .args(["git", "snapshot", "drafts/one", "--branch"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Created refs/heads/drafts/one"));
+
+    fs::write(vault_root.join("Later.md"), "later\n").expect("note");
+    commit_all(&vault_root, "Later");
+    vulcan_in(&vault_root)
+        .args(["git", "snapshot", "before-refactor"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("already exists"));
+
+    let checkpoint = vulcan_json(&["checkpoint", "create", "weekly", "--git"]);
+    assert_eq!(checkpoint["name"], "weekly");
+    assert_eq!(
+        checkpoint["git"]["reference"],
+        "refs/tags/checkpoint/weekly"
+    );
+    let later = run_git_stdout(&vault_root, &["rev-parse", "HEAD"]);
+    assert_eq!(checkpoint["git"]["commit"], later.as_str());
+    // A checkpoint is created or replaced, and so is its tag.
+    fs::write(vault_root.join("Latest.md"), "latest\n").expect("note");
+    commit_all(&vault_root, "Latest");
+    let replaced = vulcan_json(&["checkpoint", "create", "weekly", "--git"]);
+    assert_eq!(replaced["git"]["replaced"], later.as_str());
+    assert_eq!(
+        run_git_stdout(&vault_root, &["rev-parse", "checkpoint/weekly^{commit}"]),
+        run_git_stdout(&vault_root, &["rev-parse", "HEAD"])
+    );
+    let plain = vulcan_json(&["checkpoint", "create", "plain"]);
+    assert!(plain.get("git").is_none());
+}
+
+#[test]
 fn checkpoint_and_changes_json_output_track_named_baselines() {
     let temp_dir = TempDir::new().expect("temp dir should be created");
     let vault_root = temp_dir.path().join("vault");

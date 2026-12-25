@@ -2645,10 +2645,18 @@ pub enum SavedCommand {
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum CheckpointCommand {
-    #[command(about = "Create or replace a named checkpoint from the current cache state")]
+    #[command(
+        about = "Create or replace a named checkpoint from the current cache state",
+        long_about = "Create or replace a named checkpoint from the current cache state. With --git, also tag the current commit as `checkpoint/<name>` (as `vulcan git snapshot` does, moving an older tag of that name), so one command records both the cache-level and the Git-level state. The tag is taken first, and nothing is recorded when it fails; it stays in this repository."
+    )]
     Create {
         #[arg(help = "Checkpoint name")]
         name: String,
+        #[arg(
+            long,
+            help = "Also tag the current commit as `checkpoint/<name>` (needs the Git permission)"
+        )]
+        git: bool,
     },
     #[command(about = "List saved scan and manual checkpoints")]
     List {
@@ -4629,6 +4637,29 @@ pub enum GitCommand {
     Commit {
         #[arg(short = 'm', long, help = "Commit message to use")]
         message: String,
+    },
+    #[command(
+        about = "Tag or branch the current commit as a named snapshot",
+        long_about = "Tag (or with --branch, branch) the current commit as a named, point-in-time snapshot: the `[git] branch` tip when one is configured, otherwise HEAD. Tags are annotated, so they record who took the snapshot and when. Uncommitted changes are not part of a snapshot; the report counts them. Snapshots stay in this repository: sync does not push them. A name that already names another commit is refused unless --replace moves it. `vulcan checkpoint create <name> --git` takes one together with a cache checkpoint."
+    )]
+    Snapshot {
+        #[arg(help = "Tag or branch name, such as `before-refactor` or `snapshots/2026-12`")]
+        name: String,
+        #[arg(long, help = "Create a branch instead of an annotated tag")]
+        branch: bool,
+        #[arg(
+            short = 'm',
+            long,
+            help = "Tag message (default: `Vulcan snapshot <name>`)"
+        )]
+        message: Option<String>,
+        #[arg(
+            long,
+            help = "Move an existing snapshot of this name to the current commit"
+        )]
+        replace: bool,
+        #[arg(long, help = "Report the snapshot without creating it")]
+        dry_run: bool,
     },
     #[command(about = "Show per-line blame for one tracked file")]
     Blame {

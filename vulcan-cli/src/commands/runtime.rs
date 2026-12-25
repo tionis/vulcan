@@ -121,6 +121,31 @@ pub(crate) fn handle_git_command(
             let report = git_ops::blame_report(paths, path).map_err(CliError::operation)?;
             print_git_blame_report(cli.output, &report)
         }
+        GitCommand::Snapshot {
+            name,
+            branch,
+            message,
+            replace,
+            dry_run,
+        } => {
+            let report = git_ops::snapshot(
+                paths,
+                &vulcan_core::GitSnapshotRequest {
+                    name,
+                    kind: if *branch {
+                        vulcan_core::GitSnapshotKind::Branch
+                    } else {
+                        vulcan_core::GitSnapshotKind::Tag
+                    },
+                    message: message.as_deref(),
+                    branch: None,
+                    replace: *replace,
+                    dry_run: *dry_run,
+                },
+            )
+            .map_err(CliError::operation)?;
+            print_git_snapshot_report(cli.output, &report)
+        }
         GitCommand::BatchCommit { dry_run } => {
             let registry = vulcan_daemon::registry::WikiRegistry::user_default()
                 .map_err(CliError::operation)?;
@@ -828,6 +853,38 @@ fn print_git_commit_report(output: OutputFormat, report: &GitCommitReport) -> Re
         }
         OutputFormat::Json => print_json(report),
     }
+}
+
+pub(crate) fn print_git_snapshot_report(
+    output: OutputFormat,
+    report: &vulcan_core::GitSnapshotReport,
+) -> Result<(), CliError> {
+    match output {
+        OutputFormat::Human | OutputFormat::Markdown => {
+            println!("{}", git_snapshot_summary(report));
+            Ok(())
+        }
+        OutputFormat::Json => print_json(report),
+    }
+}
+
+pub(crate) fn git_snapshot_summary(report: &vulcan_core::GitSnapshotReport) -> String {
+    let commit = report.commit.chars().take(8).collect::<String>();
+    let action = match (report.dry_run, report.created, report.replaced.is_some()) {
+        (true, _, true) => "Would move",
+        (true, _, false) => "Would create",
+        (false, true, true) => "Moved",
+        (false, true, false) => "Created",
+        (false, false, _) => "Kept",
+    };
+    let line = format!("{action} {} at {commit}", report.reference);
+    if report.uncommitted == 0 {
+        return line;
+    }
+    format!(
+        "{line} ({} uncommitted path(s) not included)",
+        report.uncommitted
+    )
 }
 
 fn print_git_blame_report(output: OutputFormat, report: &GitBlameReport) -> Result<(), CliError> {

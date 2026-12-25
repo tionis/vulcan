@@ -1,7 +1,7 @@
 # Daemon REST API
 
 Status: accepted design for Roadmap 10.2 (tokens) and 10.3 (REST API), plus the 11.2 history
-endpoints that build on it.
+endpoints and the 11.3 Git snapshot that build on it.
 Scope: per-vault API tokens, request principals, and the HTTP routes the daemon serves for
 knowledge reads, history, and writes.
 Non-goals: Phase 17 identities and delegable grants, non-loopback listeners and TLS, and a second
@@ -205,6 +205,19 @@ its outcome for a later replay.
   JavaScript actions need a trusted vault and `metabind.enable_js` as on the CLI; edits written
   before a failing action stay written and are refreshed and committed. They give a web client
   everything Meta Bind's in-note editing needs; Vulcan has no web UI of its own yet.
+
+- `POST /{id}/git/snapshot` (11.3): tag or branch the current commit as a named snapshot through
+  `vulcan_app::git_ops::snapshot`, as `vulcan git snapshot` does. Body: `name` (required),
+  `kind` (`tag`, the default, an annotated tag recording who took it and when, or `branch`),
+  `message` (the tag message), `replace`, and `dry_run`. It needs the profile's Git permission
+  (403 otherwise) but no note access, since it writes no file. The commit is the `[git] branch`
+  tip when one is configured, otherwise `HEAD`; the response is the snapshot report (`name`,
+  `kind`, `reference`, `commit`, `created`, `replaced`, `uncommitted`, `dry_run`), where
+  `uncommitted` counts the changed paths a snapshot of commits does not hold. A name that already
+  names the same commit answers `created: false`; one naming another commit answers 409 unless
+  `replace` moves it, and an invalid name, a configured branch that does not exist, or a
+  repository without a commit answers 400. Snapshots stay local: sync pushes the branch it syncs,
+  never snapshot tags or branches (an open question for Eric is whether to offer pushing them).
 
 Every body accepts `no_commit`. Route-given fields (`note`, `confirm`) are refused in the body.
 

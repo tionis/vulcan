@@ -5502,6 +5502,20 @@
                 "value_names": [
                   "NAME"
                 ]
+              },
+              {
+                "help": "Also tag the current commit as `checkpoint/<name>` (needs the Git permission)",
+                "id": "git",
+                "long": "git",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "GIT"
+                ]
               }
             ],
             "subcommands": []
@@ -11305,6 +11319,77 @@
                 "short": "m",
                 "value_names": [
                   "MESSAGE"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
+            "about": "Tag or branch the current commit as a named snapshot",
+            "name": "snapshot",
+            "options": [
+              {
+                "help": "Tag or branch name, such as `before-refactor` or `snapshots/2026-12`",
+                "id": "name",
+                "long": null,
+                "possible_values": [],
+                "required": true,
+                "short": null,
+                "value_names": [
+                  "NAME"
+                ]
+              },
+              {
+                "help": "Create a branch instead of an annotated tag",
+                "id": "branch",
+                "long": "branch",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "BRANCH"
+                ]
+              },
+              {
+                "help": "Tag message (default: `Vulcan snapshot <name>`)",
+                "id": "message",
+                "long": "message",
+                "possible_values": [],
+                "required": false,
+                "short": "m",
+                "value_names": [
+                  "MESSAGE"
+                ]
+              },
+              {
+                "help": "Move an existing snapshot of this name to the current commit",
+                "id": "replace",
+                "long": "replace",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "REPLACE"
+                ]
+              },
+              {
+                "help": "Report the snapshot without creating it",
+                "id": "dry_run",
+                "long": "dry-run",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "DRY_RUN"
                 ]
               }
             ],

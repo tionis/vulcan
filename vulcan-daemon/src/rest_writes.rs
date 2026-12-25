@@ -219,6 +219,72 @@ pub(crate) fn report(value: impl serde::Serialize) -> Result<Value, RestError> {
         .map_err(|error| RestError::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SnapshotArgs {
+    name: String,
+    #[serde(default)]
+    kind: vulcan_core::GitSnapshotKind,
+    message: Option<String>,
+    #[serde(default)]
+    replace: bool,
+    #[serde(default)]
+    dry_run: bool,
+}
+
+/// `POST /{id}/git/snapshot`: tag or branch the current commit
+/// (`vulcan git snapshot`), under the profile's Git permission.
+pub(crate) async fn git_snapshot(
+    State(state): State<CompanionHttpState>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    write_vault(
+        &state,
+        &principal,
+        &id,
+        &method,
+        &uri,
+        &headers,
+        &body,
+        Box::new(|request| {
+            let args: SnapshotArgs = arguments(request.body, &[])?;
+            request
+                .guard
+                .check_git()
+                .map_err(|error| RestError::new(StatusCode::FORBIDDEN, error.to_string()))?;
+            let snapshot = vulcan_app::git_ops::snapshot(
+                request.paths,
+                &vulcan_core::GitSnapshotRequest {
+                    name: &args.name,
+                    kind: args.kind,
+                    message: args.message.as_deref(),
+                    branch: None,
+                    replace: args.replace,
+                    dry_run: args.dry_run,
+                },
+            )
+            .map_err(|error| match error {
+                vulcan_core::GitSnapshotError::Exists { .. } => {
+                    RestError::new(StatusCode::CONFLICT, error.to_string())
+                }
+                vulcan_core::GitSnapshotError::Invalid(_) => {
+                    RestError::new(StatusCode::BAD_REQUEST, error.to_string())
+                }
+                vulcan_core::GitSnapshotError::Git(_) => {
+                    RestError::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+                }
+            })?;
+            report(snapshot)
+        }),
+    )
+    .await
+}
+
 /// `POST /{id}/notes`: create a note (`vulcan note create`).
 pub(crate) async fn create_note(
     State(state): State<CompanionHttpState>,

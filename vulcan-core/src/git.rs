@@ -841,6 +841,216 @@ pub fn git_status(vault_root: &Path) -> Result<GitStatusReport, GitError> {
     })
 }
 
+/// Whether a Git snapshot is a tag or a branch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GitSnapshotKind {
+    /// An annotated tag, recording who took the snapshot and when.
+    #[default]
+    Tag,
+    Branch,
+}
+
+/// A named, point-in-time Git snapshot of the vault's history.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitSnapshotRequest<'a> {
+    pub name: &'a str,
+    pub kind: GitSnapshotKind,
+    /// The tag message; a default names the snapshot.
+    pub message: Option<&'a str>,
+    /// `[git] branch`: snapshot that branch's tip instead of `HEAD`.
+    pub branch: Option<&'a str>,
+    /// Move an existing snapshot of this name instead of refusing.
+    pub replace: bool,
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GitSnapshotReport {
+    pub name: String,
+    pub kind: GitSnapshotKind,
+    /// The full ref, such as `refs/tags/<name>`.
+    pub reference: String,
+    pub commit: String,
+    /// Whether the ref was created or moved; `false` when it already named
+    /// this commit, or for a dry run.
+    pub created: bool,
+    /// The commit an existing ref named before `replace` moved it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replaced: Option<String>,
+    /// Changed and untracked paths the snapshot does not hold, since it
+    /// records commits only.
+    pub uncommitted: usize,
+    pub dry_run: bool,
+}
+
+#[derive(Debug)]
+pub enum GitSnapshotError {
+    /// The name, the configured branch, or the repository state is not
+    /// usable: an invalid ref name, a missing branch, or no commit yet.
+    Invalid(String),
+    /// A ref of that name already names another commit.
+    Exists {
+        reference: String,
+        commit: String,
+    },
+    Git(GitError),
+}
+
+impl Display for GitSnapshotError {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Invalid(message) => formatter.write_str(message),
+            Self::Exists { reference, commit } => write!(
+                formatter,
+                "`{reference}` already exists at {commit}; choose another name or replace it"
+            ),
+            Self::Git(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
+impl Error for GitSnapshotError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Git(error) => Some(error),
+            Self::Invalid(_) | Self::Exists { .. } => None,
+        }
+    }
+}
+
+impl From<GitError> for GitSnapshotError {
+    fn from(error: GitError) -> Self {
+        Self::Git(error)
+    }
+}
+
+/// Creates a named tag or branch at the current commit: the configured
+/// branch's tip when `[git] branch` is set, otherwise `HEAD`. Snapshots stay
+/// in the local repository; sync does not push them. An existing ref of the
+/// same name is left alone when it already names the commit and refused
+/// otherwise, unless `replace` moves it.
+pub fn git_snapshot(
+    vault_root: &Path,
+    request: &GitSnapshotRequest<'_>,
+) -> Result<GitSnapshotReport, GitSnapshotError> {
+    ensure_git_repo(vault_root)?;
+    let name = request.name.trim();
+    let (namespace, format_args): (&str, &[&str]) = match request.kind {
+        GitSnapshotKind::Tag => ("refs/tags/", &[]),
+        GitSnapshotKind::Branch => ("refs/heads/", &["--branch"]),
+    };
+    let reference = format!("{namespace}{name}");
+    let valid = !name.is_empty()
+        && !name.starts_with('-')
+        && run_git_output(vault_root, |command| {
+            command.arg("check-ref-format");
+            if format_args.is_empty() {
+                command.arg(&reference);
+            } else {
+                command.args(format_args).arg(name);
+            }
+        })?
+        .status
+        .success();
+    if !valid {
+        return Err(GitSnapshotError::Invalid(format!(
+            "`{name}` is not a valid Git {} name",
+            match request.kind {
+                GitSnapshotKind::Tag => "tag",
+                GitSnapshotKind::Branch => "branch",
+            }
+        )));
+    }
+    let _repository_lock = acquire_repository_mutation_lock(vault_root)?;
+    let source = request.branch.map_or_else(
+        || "HEAD".to_string(),
+        |branch| format!("refs/heads/{branch}"),
+    );
+    let commit = resolve_commit(vault_root, &source)?.ok_or_else(|| {
+        GitSnapshotError::Invalid(match request.branch {
+            Some(branch) => format!("the configured branch `{branch}` has no commit to snapshot"),
+            None => "the repository has no commit to snapshot yet".to_string(),
+        })
+    })?;
+    let existing = resolve_commit(vault_root, &reference)?;
+    let status = git_status(vault_root)?;
+    let uncommitted = status
+        .staged
+        .iter()
+        .chain(&status.unstaged)
+        .chain(&status.untracked)
+        .filter(|path| *path != ".vulcan" && !path.starts_with(".vulcan/"))
+        .collect::<BTreeSet<_>>()
+        .len();
+    let mut report = GitSnapshotReport {
+        name: name.to_string(),
+        kind: request.kind,
+        reference: reference.clone(),
+        commit: commit.clone(),
+        created: false,
+        replaced: None,
+        uncommitted,
+        dry_run: request.dry_run,
+    };
+    match existing {
+        Some(existing) if existing == commit => return Ok(report),
+        Some(existing) if !request.replace => {
+            return Err(GitSnapshotError::Exists {
+                reference,
+                commit: existing,
+            })
+        }
+        Some(existing) => report.replaced = Some(existing),
+        None => {}
+    }
+    if request.dry_run {
+        return Ok(report);
+    }
+    match request.kind {
+        GitSnapshotKind::Tag => {
+            let message = request
+                .message
+                .map(str::trim)
+                .filter(|message| !message.is_empty())
+                .map_or_else(|| format!("Vulcan snapshot {name}"), str::to_string);
+            run_git(vault_root, "create the snapshot tag", |command| {
+                command.args(["tag", "--annotate", "--no-sign", "--message", &message]);
+                if report.replaced.is_some() {
+                    command.arg("--force");
+                }
+                command.arg("--").arg(name).arg(&commit);
+            })?;
+        }
+        GitSnapshotKind::Branch => {
+            run_git(vault_root, "create the snapshot branch", |command| {
+                command.args(["branch", "--no-track"]);
+                if report.replaced.is_some() {
+                    command.arg("--force");
+                }
+                command.arg("--").arg(name).arg(&commit);
+            })?;
+        }
+    }
+    report.created = true;
+    Ok(report)
+}
+
+/// The commit `revision` names, or `None` when it names none.
+fn resolve_commit(vault_root: &Path, revision: &str) -> Result<Option<String>, GitError> {
+    let output = run_git_output(vault_root, |command| {
+        command
+            .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
+            .arg(format!("{revision}^{{commit}}"));
+    })?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8(output.stdout).map(|sha| sha.trim().to_string()))
+        .transpose()
+        .map_err(GitError::from)
+}
+
 pub fn git_diff(vault_root: &Path, path: Option<&str>) -> Result<String, GitError> {
     ensure_git_repo(vault_root)?;
     let status = git_status(vault_root)?;
@@ -1695,6 +1905,109 @@ mod tests {
             None
         );
         assert_eq!(configured_branch_mismatch(root, None).expect("check"), None);
+    }
+
+    #[test]
+    fn snapshots_tag_or_branch_the_current_commit_without_moving_others() {
+        let temp_dir = batch_fixture();
+        let root = temp_dir.path();
+        let first = git_stdout(root, &["rev-parse", "HEAD"]).trim().to_string();
+        let request = |name| GitSnapshotRequest {
+            name,
+            kind: GitSnapshotKind::Tag,
+            message: None,
+            branch: None,
+            replace: false,
+            dry_run: false,
+        };
+
+        let preview = git_snapshot(
+            root,
+            &GitSnapshotRequest {
+                dry_run: true,
+                ..request("weekly")
+            },
+        )
+        .expect("preview");
+        assert!(!preview.created);
+        assert_eq!(git_stdout(root, &["tag", "--list"]), "");
+
+        let tag = git_snapshot(root, &request("weekly")).expect("tag");
+        assert!(tag.created);
+        assert_eq!(tag.reference, "refs/tags/weekly");
+        assert_eq!(tag.commit, first);
+        assert_eq!(tag.uncommitted, 5, "{tag:?}");
+        assert_eq!(
+            git_stdout(root, &["cat-file", "-t", "refs/tags/weekly"]),
+            "tag\n",
+            "an annotated tag records who took the snapshot and when"
+        );
+        let again = git_snapshot(root, &request("weekly")).expect("same commit");
+        assert!(!again.created);
+
+        commit_all(root, "second");
+        let second = git_stdout(root, &["rev-parse", "HEAD"]).trim().to_string();
+        match git_snapshot(root, &request("weekly")) {
+            Err(GitSnapshotError::Exists { reference, commit }) => {
+                assert_eq!(reference, "refs/tags/weekly");
+                assert_eq!(commit, first);
+            }
+            other => panic!("expected a conflict, got {other:?}"),
+        }
+        let moved = git_snapshot(
+            root,
+            &GitSnapshotRequest {
+                replace: true,
+                ..request("weekly")
+            },
+        )
+        .expect("replace");
+        assert_eq!(moved.replaced.as_deref(), Some(first.as_str()));
+        assert_eq!(moved.commit, second);
+
+        let branch = git_snapshot(
+            root,
+            &GitSnapshotRequest {
+                kind: GitSnapshotKind::Branch,
+                ..request("snapshots/one")
+            },
+        )
+        .expect("branch");
+        assert_eq!(branch.reference, "refs/heads/snapshots/one");
+        assert_eq!(
+            git_stdout(root, &["rev-parse", "snapshots/one"]).trim(),
+            second
+        );
+        assert_eq!(
+            git_stdout(root, &["symbolic-ref", "--short", "HEAD"]),
+            "main\n"
+        );
+
+        // With `[git] branch`, the snapshot takes that branch's tip.
+        run_git_ok(root, &["checkout", "-q", "-b", "drafts"]);
+        fs::write(root.join("Draft.md"), "draft\n").expect("draft");
+        commit_all(root, "draft");
+        let pinned = git_snapshot(
+            root,
+            &GitSnapshotRequest {
+                branch: Some("main"),
+                ..request("pinned")
+            },
+        )
+        .expect("configured branch");
+        assert_eq!(pinned.commit, second);
+
+        for (name, branch) in [("bad..name", None), ("-n", None), ("ok", Some("missing"))] {
+            let error = git_snapshot(
+                root,
+                &GitSnapshotRequest {
+                    branch,
+                    ..request(name)
+                },
+            )
+            .expect_err("refused");
+            assert!(matches!(error, GitSnapshotError::Invalid(_)), "{error}");
+        }
     }
 
     #[cfg(unix)]

@@ -6157,9 +6157,31 @@ fn dispatch(cli: &Cli) -> Result<(), CliError> {
             }
         },
         Command::Checkpoint { ref command } => match command {
-            CheckpointCommand::Create { name } => {
+            CheckpointCommand::Create { name, git } => {
+                let snapshot = if *git {
+                    selected_permission_guard(cli, &paths)?
+                        .check_git()
+                        .map_err(CliError::operation)?;
+                    let tag = format!("checkpoint/{name}");
+                    Some(
+                        vulcan_app::git_ops::snapshot(
+                            &paths,
+                            &vulcan_core::GitSnapshotRequest {
+                                name: &tag,
+                                kind: vulcan_core::GitSnapshotKind::Tag,
+                                message: Some(&format!("Vulcan checkpoint {name}")),
+                                branch: None,
+                                replace: true,
+                                dry_run: false,
+                            },
+                        )
+                        .map_err(CliError::operation)?,
+                    )
+                } else {
+                    None
+                };
                 let record = create_checkpoint(&paths, name).map_err(CliError::operation)?;
-                print_checkpoint_record(cli.output, &record)
+                print_checkpoint_record(cli.output, &record, snapshot.as_ref())
             }
             CheckpointCommand::List { export } => {
                 let records = list_checkpoints(&paths).map_err(CliError::operation)?;
@@ -9213,6 +9235,7 @@ fn print_doctor_fix_report(
 fn print_checkpoint_record(
     output: OutputFormat,
     record: &CheckpointRecord,
+    snapshot: Option<&vulcan_core::GitSnapshotReport>,
 ) -> Result<(), CliError> {
     match output {
         OutputFormat::Human | OutputFormat::Markdown => {
@@ -9225,9 +9248,19 @@ fn print_checkpoint_record(
                 record.stale_notes,
                 record.resolved_links
             );
+            if let Some(snapshot) = snapshot {
+                println!("{}", commands::runtime::git_snapshot_summary(snapshot));
+            }
             Ok(())
         }
-        OutputFormat::Json => print_json(record),
+        OutputFormat::Json => match snapshot {
+            Some(snapshot) => {
+                let mut value = serde_json::to_value(record).map_err(CliError::operation)?;
+                value["git"] = serde_json::to_value(snapshot).map_err(CliError::operation)?;
+                print_json(&value)
+            }
+            None => print_json(record),
+        },
     }
 }
 

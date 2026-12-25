@@ -1,7 +1,7 @@
 ---
 name: git-workflow
 description: Inspect vault changes, review history, create intentional commits, or synchronize a Git-backed vault's committed history with `vulcan sync`.
-version: 72
+version: 73
 tools:
   - git_status
   - git_diff
@@ -58,6 +58,10 @@ A vault can be one directory of a larger Git repository, such as the `docs/` dir
 - Start with `git status` to see whether the change is isolated or mixed with unrelated edits.
 - Review `git diff` or `changes` before writing a commit message.
 - Use `git log` or `git blame` when provenance matters.
+- Before a risky restructure, `vulcan git snapshot <name>` (or `checkpoint create <name> --git`
+  for the cache too) tags the current commit so it can be found again; commit first, since a
+  snapshot holds commits only. Snapshots stay local and are not pushed. An existing name is
+  refused: pick another rather than passing `--replace` unless the user asked to move it.
 - Commit only after the note or refactor workflow is understood.
 - Run `vulcan sync status` before a sync when an in-progress Git operation may be present.
   Sync never stages, resets, or rewrites the normal index; a staged or uncommitted change in a

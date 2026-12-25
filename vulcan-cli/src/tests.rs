@@ -6034,6 +6034,7 @@ fn parses_links_and_backlinks_commands() {
         Command::Checkpoint {
             command: CheckpointCommand::Create {
                 name: "weekly".to_string(),
+                git: false,
             },
         }
     );

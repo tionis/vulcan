@@ -83,6 +83,7 @@ pub const REST_VAULT_SEGMENTS: &[&str] = &[
     "mdbase",
     "history",
     "diff",
+    "git",
     "append",
     "update",
     "move",
@@ -227,6 +228,10 @@ pub(crate) fn routes() -> Router<CompanionHttpState> {
         .route("/{id}/history/{*path}", get(file_history))
         .route("/{id}/diff", get(diff))
         .route("/{id}/diff/{*path}", get(file_diff))
+        .route(
+            "/{id}/git/snapshot",
+            axum::routing::post(crate::rest_writes::git_snapshot),
+        )
 }
 
 /// A REST failure, in the companion error shape.
@@ -1478,6 +1483,12 @@ fn add_write_documents(paths: &mut serde_json::Map<String, Value>, id_parameter:
         ),
         ("/{id}/scan", "post", "Rescan the vault: `full`", false),
         (
+            "/{id}/git/snapshot",
+            "post",
+            "Tag or branch the current commit as a named snapshot (`vulcan git snapshot`), with the profile's Git permission: `name`, `kind` (`tag` or `branch`), `message`, `replace`, `dry_run`. Takes the `git.branch` tip when set, otherwise HEAD; snapshots stay local. 409 when the name already names another commit",
+            false,
+        ),
+        (
             "/{id}/metabind/set/{path}",
             "post",
             "Write a value to a Meta Bind target, validated by the inputs bound to it (`vulcan metabind set`): `target`, `value`, `dry_run`",
@@ -2194,6 +2205,127 @@ mod tests {
                 "{uri}: {status} {invalid}"
             );
         }
+    }
+
+    async fn post_snapshot(
+        served: &Served,
+        bearer: &str,
+        key: Option<&str>,
+        body: Value,
+    ) -> (StatusCode, Value) {
+        send(
+            served,
+            bearer,
+            Method::POST,
+            "/notes/git/snapshot",
+            key,
+            body,
+        )
+        .await
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn git_snapshots_tag_the_current_commit_under_the_git_permission() {
+        let served = served();
+        let device = device(&served);
+        let root = served.temporary.path().join("notes");
+        let head = commit_vault(&root);
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(args)
+                .output()
+                .unwrap();
+            String::from_utf8(output.stdout).unwrap().trim().to_string()
+        };
+
+        let (status, missing_key) =
+            post_snapshot(&served, &device, None, json!({ "name": "weekly" })).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{missing_key}");
+
+        let (status, snapshot) = post_snapshot(
+            &served,
+            &device,
+            Some("snapshot-1"),
+            json!({ "name": "weekly", "message": "Before the refactor" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{snapshot}");
+        assert_eq!(snapshot["reference"], "refs/tags/weekly");
+        assert_eq!(snapshot["commit"], head.as_str());
+        assert_eq!(snapshot["created"], true);
+        assert_eq!(git(&["rev-parse", "weekly^{commit}"]), head);
+        assert_eq!(
+            git(&["tag", "--list", "--format=%(contents:subject)", "weekly"]),
+            "Before the refactor"
+        );
+
+        std::fs::write(root.join("Later.md"), "later\n").unwrap();
+        git(&["add", "Later.md"]);
+        git(&[
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-qm",
+            "later",
+        ]);
+        let (status, conflict) = post_snapshot(
+            &served,
+            &device,
+            Some("snapshot-2"),
+            json!({ "name": "weekly" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{conflict}");
+        let (status, branch) = post_snapshot(
+            &served,
+            &device,
+            Some("snapshot-3"),
+            json!({ "name": "snapshots/later", "kind": "branch" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{branch}");
+        assert_eq!(branch["reference"], "refs/heads/snapshots/later");
+        let (status, invalid) = post_snapshot(
+            &served,
+            &device,
+            Some("snapshot-4"),
+            json!({ "name": "bad..name" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{invalid}");
+
+        served
+            .state
+            .registry
+            .update(
+                &WikiId::parse("notes").unwrap(),
+                &crate::registry::UpdateWikiRequest {
+                    sync_backend: None,
+                    profile: None,
+                    groups_to_add: vec![],
+                    groups_to_remove: vec![],
+                    permissions_profile: Some(Some("no_git".to_string())),
+                    sync_paused: None,
+                    execution_trust: None,
+                    mcp_remote: None,
+                },
+                false,
+            )
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        let (status, denied) = post_snapshot(
+            &served,
+            &device,
+            Some("snapshot-5"),
+            json!({ "name": "denied" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+        assert_eq!(git(&["tag", "--list", "denied"]), "");
     }
 
     async fn send(

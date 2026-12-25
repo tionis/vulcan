@@ -6,7 +6,8 @@
 use serde::Serialize;
 use vulcan_core::{
     git_blame, git_diff, git_recent_log, git_status, GitBlameLine, GitCommitReport, GitLogEntry,
-    GitStatusReport, PluginEvent, VaultPaths, Verbosity,
+    GitSnapshotError, GitSnapshotReport, GitSnapshotRequest, GitStatusReport, PluginEvent,
+    VaultPaths, Verbosity,
 };
 
 use crate::AppError;
@@ -50,6 +51,24 @@ pub fn status_report(paths: &VaultPaths) -> Result<GitStatusReport, AppError> {
     report.clean =
         report.staged.is_empty() && report.unstaged.is_empty() && report.untracked.is_empty();
     Ok(report)
+}
+
+/// Tags or branches the current commit as a named snapshot
+/// (`vulcan git snapshot`, `POST /{id}/git/snapshot`). The commit is the
+/// `[git] branch` tip when one is configured, otherwise `HEAD`; the request's
+/// own `branch` is replaced by that setting.
+pub fn snapshot(
+    paths: &VaultPaths,
+    request: &GitSnapshotRequest<'_>,
+) -> Result<GitSnapshotReport, GitSnapshotError> {
+    let config = vulcan_core::load_vault_config(paths).config;
+    vulcan_core::git_snapshot(
+        paths.vault_root(),
+        &GitSnapshotRequest {
+            branch: config.git.branch.as_deref(),
+            ..request.clone()
+        },
+    )
 }
 
 pub fn log_report(paths: &VaultPaths, limit: usize) -> Result<GitLogReport, AppError> {
