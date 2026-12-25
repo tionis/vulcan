@@ -442,7 +442,8 @@ fn next_frame(bytes: &[u8]) -> Frame<'_> {
 /// An open, locked log being appended to.
 #[derive(Debug)]
 pub struct CollabLog {
-    file: File,
+    /// `None` only when reopening the log after a compaction failed.
+    file: Option<File>,
     path: PathBuf,
     header: LogHeader,
     lock: StateLock,
@@ -503,12 +504,9 @@ impl CollabLog {
         len: u64,
         records: usize,
     ) -> Result<Self, AppError> {
-        let file = OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .map_err(AppError::operation)?;
+        let file = open_append(&path)?;
         Ok(Self {
-            file,
+            file: Some(file),
             path,
             header,
             lock,
@@ -565,7 +563,7 @@ impl CollabLog {
     /// I/O errors.
     pub fn append(&mut self, record: &Record) -> io::Result<()> {
         let bytes = record.encode();
-        self.file.write_all(&bytes)?;
+        self.file()?.write_all(&bytes)?;
         self.len += bytes.len() as u64;
         self.records += 1;
         self.unsynced = true;
@@ -579,7 +577,7 @@ impl CollabLog {
     /// I/O errors.
     pub fn sync(&mut self) -> io::Result<()> {
         if self.unsynced {
-            self.file.sync_data()?;
+            self.file()?.sync_data()?;
             self.unsynced = false;
             self.synced_len = self.len;
         }
@@ -594,16 +592,25 @@ impl CollabLog {
     /// I/O errors; the old log stays as it was.
     pub fn compact(&mut self, records: &[Record]) -> Result<(), AppError> {
         let bytes = log_bytes(&self.header, records);
-        durable_file::replace(&self.path, &bytes)?;
-        self.file = OpenOptions::new()
-            .append(true)
-            .open(&self.path)
-            .map_err(AppError::operation)?;
+        // Windows refuses to replace a file that is open, so the log is
+        // closed around the replacement and reopened after it, replaced or
+        // not. Records written before stay in the OS's cache of the file and
+        // the next sync makes them durable through the new handle.
+        self.file = None;
+        let replaced = durable_file::replace(&self.path, &bytes);
+        self.file = Some(open_append(&self.path)?);
+        replaced?;
         self.len = bytes.len() as u64;
         self.synced_len = self.len;
         self.records = records.len();
         self.unsynced = false;
         Ok(())
+    }
+
+    fn file(&mut self) -> io::Result<&mut File> {
+        self.file
+            .as_mut()
+            .ok_or_else(|| io::Error::other("the log could not be reopened after a compaction"))
     }
 
     /// Syncs and gives up the log, keeping the file; the lock is released
@@ -613,6 +620,13 @@ impl CollabLog {
         let _ = self.sync();
         self.lock
     }
+}
+
+fn open_append(path: &Path) -> Result<File, AppError> {
+    OpenOptions::new()
+        .append(true)
+        .open(path)
+        .map_err(AppError::operation)
 }
 
 fn log_bytes(header: &LogHeader, records: &[Record]) -> Vec<u8> {
