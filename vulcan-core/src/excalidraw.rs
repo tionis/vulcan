@@ -133,6 +133,13 @@ static DRAWING_BLOCK: LazyLock<Regex> = LazyLock::new(|| {
 ///
 /// When there is no such block or it holds no Excalidraw scene.
 pub fn parse_excalidraw_markdown(source: &str) -> Result<Drawing, ExcalidrawError> {
+    let (scene, format) = markdown_scene(source)?;
+    parse_scene(&scene, format)
+}
+
+/// The scene a `.excalidraw.md` note's `## Drawing` block holds, as JSON
+/// text, decompressed when it was compressed.
+fn markdown_scene(source: &str) -> Result<(String, DrawingFormat), ExcalidrawError> {
     let normalized;
     let source = if source.contains('\r') {
         normalized = source.replace("\r\n", "\n");
@@ -145,12 +152,65 @@ pub fn parse_excalidraw_markdown(source: &str) -> Result<Drawing, ExcalidrawErro
         .ok_or(ExcalidrawError::NoDrawing)?;
     let body = &captures[2];
     if &captures[1] == "json" {
-        parse_scene(body, DrawingFormat::Json)
+        Ok((body.to_string(), DrawingFormat::Json))
     } else {
         let scene =
             crate::lz_string::decompress_from_base64(body).ok_or(ExcalidrawError::Decompress)?;
-        parse_scene(&scene, DrawingFormat::CompressedJson)
+        Ok((scene, DrawingFormat::CompressedJson))
     }
+}
+
+/// A drawing with what drawing it again takes: the live elements as
+/// written (styles, points, wrapped text, …), the image data the scene
+/// carries, and its background colour.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Scene {
+    pub drawing: Drawing,
+    /// The live elements as written, in the order of `drawing.elements`.
+    pub elements: Vec<serde_json::Map<String, Value>>,
+    /// The scene's `files`: image data by file id, as written.
+    pub files: serde_json::Map<String, Value>,
+    /// `appState.viewBackgroundColor`.
+    pub background: Option<String>,
+}
+
+/// Reads the drawing at `path` (a `.md` note or a `.excalidraw` file) for
+/// drawing it, not only indexing it.
+///
+/// # Errors
+///
+/// As [`parse_excalidraw`] and [`parse_excalidraw_markdown`].
+pub fn read_scene(path: &str, source: &str) -> Result<Scene, ExcalidrawError> {
+    let (content, format) = if path.to_ascii_lowercase().ends_with(".md") {
+        markdown_scene(source)?
+    } else {
+        (source.to_string(), DrawingFormat::Excalidraw)
+    };
+    let scene = scene_object(&content)?;
+    let drawing = drawing_of(&scene, format)?;
+    let elements = match scene.get("elements") {
+        Some(Value::Array(elements)) => elements
+            .iter()
+            .filter(|element| live(element))
+            .filter_map(|element| element.as_object().cloned())
+            .collect(),
+        _ => Vec::new(),
+    };
+    let files = match scene.get("files") {
+        Some(Value::Object(files)) => files.clone(),
+        _ => serde_json::Map::new(),
+    };
+    let background = scene
+        .get("appState")
+        .and_then(|state| state.get("viewBackgroundColor"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    Ok(Scene {
+        drawing,
+        elements,
+        files,
+        background,
+    })
 }
 
 /// An image's vault file, as the `## Embedded Files` section names it.
@@ -328,6 +388,10 @@ pub(crate) fn drawing_chunks(
 }
 
 fn parse_scene(content: &str, format: DrawingFormat) -> Result<Drawing, ExcalidrawError> {
+    drawing_of(&scene_object(content)?, format)
+}
+
+fn scene_object(content: &str) -> Result<serde_json::Map<String, Value>, ExcalidrawError> {
     // The plugin cuts what follows the scene's last brace, left behind
     // when sync merged two versions of a file.
     let content = content.rfind('}').map_or(content, |end| &content[..=end]);
@@ -336,6 +400,18 @@ fn parse_scene(content: &str, format: DrawingFormat) -> Result<Drawing, Excalidr
     let Value::Object(scene) = value else {
         return Err(invalid("scene", "not a JSON object"));
     };
+    Ok(scene)
+}
+
+/// Whether an element is live: the plugin keeps deleted ones for undo.
+fn live(element: &Value) -> bool {
+    element.get("isDeleted") != Some(&Value::Bool(true))
+}
+
+fn drawing_of(
+    scene: &serde_json::Map<String, Value>,
+    format: DrawingFormat,
+) -> Result<Drawing, ExcalidrawError> {
     if let Some(kind) = scene.get("type") {
         if kind.as_str() != Some("excalidraw") {
             return Err(invalid("type", "not \"excalidraw\""));
@@ -346,7 +422,7 @@ fn parse_scene(content: &str, format: DrawingFormat) -> Result<Drawing, Excalidr
         Some(Value::Array(elements)) => elements
             .iter()
             .enumerate()
-            .filter(|(_, element)| element.get("isDeleted") != Some(&Value::Bool(true)))
+            .filter(|(_, element)| live(element))
             .map(|(index, element)| parse_element(index, element))
             .collect::<Result<_, _>>()?,
         Some(_) => return Err(invalid("elements", "not an array")),
@@ -461,6 +537,26 @@ mod tests {
         );
         assert_eq!(arrow.x, 0.0);
         assert_eq!(frame.text.as_deref(), Some("Overview"));
+    }
+
+    #[test]
+    fn scenes_keep_live_elements_as_written_with_files_and_background() {
+        let scene = read_scene("Map.excalidraw", SCENE).unwrap();
+        assert_eq!(scene.drawing.elements.len(), 5);
+        assert_eq!(scene.elements.len(), 5);
+        assert_eq!(scene.elements[1]["text"], "Quokka\nhabitats");
+        assert!(scene.elements.iter().all(|element| element["id"] != "gone"));
+        assert_eq!(scene.background.as_deref(), Some("#ffffff"));
+        assert!(scene.files.is_empty());
+
+        let note = note(&format!("```json\n{SCENE}\n```"));
+        let scene = read_scene("Map.excalidraw.md", &note).unwrap();
+        assert_eq!(scene.drawing.format, DrawingFormat::Json);
+        assert_eq!(scene.elements[0]["id"], "box");
+        assert_eq!(
+            read_scene("Map.excalidraw.md", "# Not a drawing\n"),
+            Err(ExcalidrawError::NoDrawing)
+        );
     }
 
     #[test]
