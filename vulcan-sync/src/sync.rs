@@ -4344,6 +4344,33 @@ mod tests {
         );
     }
 
+    #[test]
+    fn pushes_never_follow_local_tags() {
+        let (temporary, remote, writer) = setup_tracked_branch();
+        let mirror = add_mirror(&temporary, &writer);
+        let engine = GitCliEngine::default();
+        run_git(&writer, &["config", "push.followTags", "true"]);
+        fs::write(writer.join("Local.md"), "local\n").expect("local note");
+        commit_all(&writer, "local");
+        run_git(
+            &writer,
+            &["tag", "--annotate", "--message", "snapshot", "weekly"],
+        );
+
+        let report = sync_git_once(&engine, &writer, &mirror_options(&["backup"])).expect("sync");
+        assert!(report.branch.as_ref().expect("lane").pushed);
+        for target in [&remote, &mirror] {
+            assert_eq!(
+                git_stdout(
+                    &writer,
+                    &["ls-remote", "--tags", target.to_str().expect("path")]
+                ),
+                "",
+                "a snapshot tag left the device"
+            );
+        }
+    }
+
     /// A bare mirror registered as remote `backup`, seeded with `main`.
     fn add_mirror(temporary: &TempDir, writer: &Path) -> PathBuf {
         let mirror = temporary.path().join("mirror.git");

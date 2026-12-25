@@ -2338,10 +2338,12 @@ impl GitCliEngine {
         }
         // Submodules are the user's to update: never fetch or check them out
         // implicitly, whatever submodule.recurse or fetch.recurseSubmodules
-        // the user configured.
+        // the user configured. Pushes send exactly the refs named, so
+        // push.followTags cannot carry local tags (snapshots) off the device.
         command
             .args(["-c", "submodule.recurse=false"])
             .args(["-c", "fetch.recurseSubmodules=false"])
+            .args(["-c", "push.followTags=false"])
             .arg("--git-dir")
             .arg(git_cli_path(&repository.git_dir));
         if let Some(work_tree) = &repository.work_tree {
