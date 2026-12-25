@@ -289,7 +289,10 @@ pub(crate) async fn status(
         require_whole_vault_reads(&paths, &profile(&wiki))?;
         let config = load_config(&paths)?;
         configured_route(&config, &name)?;
-        let report = vulcan_app::integrations::route_status(&paths, &config, &name)
+        let guard = vulcan_core::resolve_selected_permission_profile(&paths, Some(&profile(&wiki)))
+            .map(|selection| vulcan_core::ProfilePermissionGuard::new(&paths, selection))
+            .map_err(|error| RestError::from_message(error.to_string()))?;
+        let report = vulcan_app::integrations::route_status_view(&paths, &config, &name, &guard)
             .map_err(|error| RestError::from_message(error.message().to_string()))?;
         serde_json::to_value(report).map_err(|error| RestError::from_message(error.to_string()))
     })
@@ -318,6 +321,12 @@ fn plan_route(wiki: &WikiRegistration, name: &str) -> Result<Value, RestError> {
     require_whole_vault_reads(&paths, &profile)?;
     let config = load_config(&paths)?;
     let route = configured_route(&config, name)?;
+    if route.connector.is_reference_source() {
+        let plan = vulcan_app::integrations::reference_route_plan(&config, name)
+            .map_err(|error| RestError::new(StatusCode::CONFLICT, error.message()))?;
+        return serde_json::to_value(plan)
+            .map_err(|error| RestError::from_message(error.to_string()));
+    }
     let secrets = route_secrets(&config, route);
     let report = run_outline_route(
         &paths,

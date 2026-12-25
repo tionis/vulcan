@@ -477,6 +477,100 @@ pub fn route_status(
     })
 }
 
+/// What `integration status` reports for a read-only reference source
+/// (`webcal`, `caldav`, `carddav`): its policy, run history, and replica.
+#[derive(Debug, Clone, Serialize)]
+pub struct ReferenceRouteStatusReport {
+    pub route: String,
+    pub connector: IntegrationConnectorConfig,
+    pub enabled: bool,
+    pub direction: IntegrationRouteDirectionConfig,
+    pub authority: IntegrationRouteAuthorityConfig,
+    pub schedule: Option<String>,
+    pub runtime: Option<RouteRuntimeState>,
+    /// The replica, unless the caller's permissions hide the source.
+    pub source: Option<crate::pim::SourceStatus>,
+}
+
+/// The status of any configured route, as `vulcan integration status
+/// --output json` prints it and the daemon's REST API answers it.
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+pub enum RouteStatusView {
+    Route(RouteStatusReport),
+    ReferenceSource(ReferenceRouteStatusReport),
+}
+
+/// The status of route `name`, of any connector, read as `guard` may.
+pub fn route_status_view(
+    paths: &VaultPaths,
+    config: &VaultConfig,
+    name: &str,
+    guard: &impl vulcan_core::PermissionGuard,
+) -> Result<RouteStatusView, AppError> {
+    let route = config
+        .integrations
+        .routes
+        .get(name)
+        .ok_or_else(|| AppError::operation(format!("unknown integration route `{name}`")))?;
+    if !route.connector.is_reference_source() {
+        return route_status(paths, config, name).map(RouteStatusView::Route);
+    }
+    let source = crate::pim::list_sources(paths, config, guard)?
+        .into_iter()
+        .find(|source| source.name == name);
+    Ok(RouteStatusView::ReferenceSource(
+        ReferenceRouteStatusReport {
+            route: name.to_string(),
+            connector: route.connector,
+            enabled: route.enabled,
+            direction: route.direction,
+            authority: route.authority,
+            schedule: route.schedule.clone(),
+            runtime: load_route_runtime_state(paths, name)?,
+            source,
+        },
+    ))
+}
+
+/// The plan of a reference source's run: a refresh of its device-local
+/// replica, which changes nothing in the vault.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReferenceRoutePlan {
+    pub route: String,
+    pub connector: IntegrationConnectorConfig,
+    pub dry_run: bool,
+    pub action: &'static str,
+}
+
+/// The plan `vulcan integration plan` prints for reference source `name`.
+///
+/// # Errors
+///
+/// When the route is unknown, not a reference source, or disabled.
+pub fn reference_route_plan(
+    config: &VaultConfig,
+    name: &str,
+) -> Result<ReferenceRoutePlan, AppError> {
+    let route = config
+        .integrations
+        .routes
+        .get(name)
+        .filter(|route| route.connector.is_reference_source())
+        .ok_or_else(|| AppError::operation(format!("`{name}` is not a reference source route")))?;
+    if !route.enabled {
+        return Err(AppError::operation(format!(
+            "integration route `{name}` is disabled"
+        )));
+    }
+    Ok(ReferenceRoutePlan {
+        route: name.to_string(),
+        connector: route.connector,
+        dry_run: true,
+        action: "refresh",
+    })
+}
+
 /// Integration routes refuse to run on configuration that failed to parse,
 /// or whose diagnostics concern the sections routes read (`integrations`,
 /// `publish`, `permissions`, `folder_notes`), since a dropped section could

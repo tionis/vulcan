@@ -2474,38 +2474,28 @@ fn run_integration_command(
                 .get(name)
                 .is_some_and(|route| route.connector.is_reference_source()) =>
         {
-            let route = &loaded.config.integrations.routes[name];
-            let runtime = load_route_runtime_state(paths, name).map_err(CliError::operation)?;
             let guard = selected_permission_guard(cli, paths)?;
-            let source = vulcan_app::pim::list_sources(paths, &loaded.config, &guard)
-                .map_err(CliError::operation)?
-                .into_iter()
-                .find(|source| source.name == *name);
-            let report = json!({
-                "route": name,
-                "connector": route.connector,
-                "enabled": route.enabled,
-                "direction": route.direction,
-                "authority": route.authority,
-                "schedule": route.schedule.as_deref(),
-                "runtime": &runtime,
-                "source": &source,
-            });
+            let report =
+                vulcan_app::integrations::route_status_view(paths, &loaded.config, name, &guard)
+                    .map_err(CliError::operation)?;
+            let vulcan_app::integrations::RouteStatusView::ReferenceSource(report) = report else {
+                unreachable!("a reference source route reports a reference source status");
+            };
             match cli.output {
                 OutputFormat::Json => print_json(&report),
                 OutputFormat::Human | OutputFormat::Markdown => {
                     println!(
                         "Route: {name} ({} reference source)",
-                        route.connector.as_str()
+                        report.connector.as_str()
                     );
-                    println!("Enabled: {}", route.enabled);
-                    if let Some(source) = source {
+                    println!("Enabled: {}", report.enabled);
+                    if let Some(source) = report.source {
                         println!("Events: {}", source.events);
                         if let Some(error) = source.last_error {
                             println!("Last error: {error}");
                         }
                     }
-                    match runtime.and_then(|runtime| runtime.last_run) {
+                    match report.runtime.and_then(|runtime| runtime.last_run) {
                         Some(run) => println!("Last run: {} ({})", run.operation_id, run.outcome),
                         None => println!("Last run: never"),
                     }
@@ -3054,6 +3044,15 @@ fn run_configured_integration_route(
         &mut hooks,
         &|| false,
     )?;
+    if cli.output == OutputFormat::Json {
+        // One document per route, the one the daemon's REST API answers.
+        print_json(&report)?;
+        return if route_report_failed(&report) {
+            Err(CliError::reported_failure())
+        } else {
+            Ok(())
+        };
+    }
     if let Some(hedgedoc) = report.hedgedoc.as_ref() {
         return print_hedgedoc_route_report(cli, hedgedoc);
     }
@@ -3084,6 +3083,33 @@ fn run_configured_integration_route(
         }
     }
     Ok(())
+}
+
+/// Whether a route run's report means the run failed: conflicts nobody
+/// decided, or HedgeDoc notes that could not be read.
+#[cfg(feature = "web")]
+fn route_report_failed(report: &vulcan_app::integrations::run::RouteRunReport) -> bool {
+    report.pull.as_ref().is_some_and(|pull| pull.conflicts > 0)
+        || report
+            .publish
+            .as_ref()
+            .is_some_and(|publish| publish.conflicts > 0)
+        || report
+            .folder_pull
+            .as_ref()
+            .is_some_and(|pull| pull.conflicts > 0)
+        || report
+            .folder_push
+            .as_ref()
+            .is_some_and(|push| push.conflicts > 0)
+        || report
+            .hedgedoc
+            .as_ref()
+            .is_some_and(|hedgedoc| hedgedoc.conflicts > 0 || hedgedoc.unavailable > 0)
+        || report
+            .rpgengine
+            .as_ref()
+            .is_some_and(|pull| pull.conflicts > 0 && !pull.applied && !pull.dry_run)
 }
 
 #[cfg(not(feature = "web"))]

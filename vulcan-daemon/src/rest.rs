@@ -3522,6 +3522,74 @@ webhook_secret_env = "{secret_variable}"
         assert!(!served.state.route_triggers.is_running("notes", "team"));
     }
 
+    /// Route status and plans answer what the shared services return, which
+    /// `vulcan integration status|plan --output json` prints (tested in
+    /// `vulcan-cli/tests/connector_integration.rs`), reference sources
+    /// included.
+    #[cfg(feature = "web")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn integration_route_status_and_plans_match_the_cli_documents() {
+        let served = served();
+        let device = device(&served);
+        let vault = served.temporary.path().join("notes");
+        std::fs::write(
+            vault.join(".vulcan/config.toml"),
+            r#"
+[publish.outline.profiles.wiki]
+base_url = "https://outline.invalid"
+collection_id = "collection"
+token_env = "VULCAN_TEST_UNSET_REST_ROUTE_TOKEN"
+query = 'from notes where file.path starts_with "Projects/"'
+
+[integrations.routes.wiki]
+profile = "wiki"
+direction = "push"
+authority = "local"
+
+[integrations.profiles.team]
+connector = "webcal"
+url_env = "VULCAN_TEST_UNSET_REST_FEED_URL"
+
+[integrations.routes.team]
+connector = "webcal"
+profile = "team"
+direction = "pull"
+authority = "remote"
+"#,
+        )
+        .unwrap();
+        let paths = vulcan_core::VaultPaths::new(&vault);
+        let config = vulcan_core::load_vault_config(&paths).config;
+        let guard = vulcan_core::ProfilePermissionGuard::new(
+            &paths,
+            vulcan_core::resolve_selected_permission_profile(&paths, None).unwrap(),
+        );
+        for name in ["wiki", "team"] {
+            let (status, report) = get(
+                &served,
+                &device,
+                &format!("/notes/integrations/routes/{name}"),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{report}");
+            let expected =
+                vulcan_app::integrations::route_status_view(&paths, &config, name, &guard).unwrap();
+            assert_eq!(report, serde_json::to_value(expected).unwrap());
+        }
+        let (status, plan) = send(
+            &served,
+            &device,
+            Method::POST,
+            "/notes/integrations/routes/team/plan",
+            None,
+            json!({}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{plan}");
+        let expected = vulcan_app::integrations::reference_route_plan(&config, "team").unwrap();
+        assert_eq!(plan, serde_json::to_value(expected).unwrap());
+    }
+
     #[cfg(feature = "web")]
     #[tokio::test(flavor = "multi_thread")]
     #[allow(clippy::too_many_lines)]

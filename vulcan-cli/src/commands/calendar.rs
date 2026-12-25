@@ -478,18 +478,9 @@ pub(crate) fn run_reference_route(
     dry_run: bool,
 ) -> Result<(), CliError> {
     let route = &config.integrations.routes[name];
-    if !route.enabled {
-        return Err(CliError::operation(format!(
-            "integration route `{name}` is disabled"
-        )));
-    }
     if dry_run {
-        let report = json!({
-            "route": name,
-            "connector": route.connector,
-            "dry_run": true,
-            "action": "refresh",
-        });
+        let report = vulcan_app::integrations::reference_route_plan(config, name)
+            .map_err(CliError::operation)?;
         if cli.output == OutputFormat::Json {
             return print_json(&report);
         }
@@ -498,6 +489,11 @@ pub(crate) fn run_reference_route(
             route.connector.as_str()
         );
         return Ok(());
+    }
+    if !route.enabled {
+        return Err(CliError::operation(format!(
+            "integration route `{name}` is disabled"
+        )));
     }
     crate::selected_permission_guard(cli, paths)?
         .check_source_read(name)
