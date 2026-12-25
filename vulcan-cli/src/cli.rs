@@ -3179,7 +3179,7 @@ pub enum PullCommand {
             conflicts_with_all = ["overwrite_conflicts", "conflict_markers", "interactive"],
             help = "Manage durable conflict markers: status, continue, or abort"
         )]
-        conflict_operation: Option<OutlinePullConflictOperationArg>,
+        conflict_operation: Option<ConflictOperationArg>,
         #[arg(
             long,
             conflicts_with_all = ["conflict_markers", "interactive"],
@@ -3358,6 +3358,12 @@ pub enum IntegrationCommand {
             help = "Review conflicts in the terminal when route authority is `review`"
         )]
         interactive: bool,
+        #[arg(
+            long,
+            conflicts_with = "interactive",
+            help = "Under `review` authority, write diff3 markers for overlapping edits instead of stopping; resolve them with `integration conflicts`"
+        )]
+        conflict_markers: bool,
         #[arg(long, help = "Suppress auto-commit for pulled local changes")]
         no_commit: bool,
     },
@@ -3365,6 +3371,27 @@ pub enum IntegrationCommand {
     Status {
         #[arg(help = "Configured route name")]
         name: String,
+    },
+    #[command(
+        about = "Show, continue, or abort the conflicts a pull or mirror route marked for review",
+        after_help = "A run with `--conflict-markers` writes diff3 markers for overlapping edits and the route refuses to run until they are reviewed. `continue` accepts the resolved files (it refuses while markers remain); `abort` restores the local side of the markers, so the next run meets the conflict again. Neither contacts the remote."
+    )]
+    Conflicts {
+        #[arg(help = "Configured route name")]
+        name: String,
+        #[arg(
+            value_enum,
+            default_value = "status",
+            help = "status, continue, or abort"
+        )]
+        operation: ConflictOperationArg,
+        #[arg(
+            long,
+            help = "Report what would change without changing files or route state"
+        )]
+        dry_run: bool,
+        #[arg(long, help = "Suppress auto-commit for files an abort restores")]
+        no_commit: bool,
     },
     #[command(about = "List durable local-note to Outline-document identities for a route")]
     Bindings {
@@ -3447,7 +3474,7 @@ pub enum IntegrationCommand {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum OutlinePullConflictOperationArg {
+pub enum ConflictOperationArg {
     Status,
     Continue,
     Abort,

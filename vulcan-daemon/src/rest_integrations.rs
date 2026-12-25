@@ -299,6 +299,128 @@ pub(crate) async fn status(
     .await
 }
 
+/// `GET /{id}/integrations/routes/{name}/conflicts`: the conflicts a pull
+/// or mirror route marked for review, as `vulcan integration conflicts
+/// <name> --output json` reports them.
+pub(crate) async fn conflicts(
+    State(state): State<CompanionHttpState>,
+    Extension(principal): Extension<Principal>,
+    Path((id, name)): Path<(String, String)>,
+) -> Result<Json<Value>, RestError> {
+    let wiki = registration(&state, Some(&principal), &id)?;
+    blocking(move || {
+        route_conflicts(
+            &wiki,
+            &name,
+            vulcan_app::silverbullet::SpaceConflictOperation::Status,
+            false,
+            None,
+        )
+    })
+    .await
+}
+
+/// Whether a conflict operation only reports what it would change.
+#[derive(Debug, Default, serde::Deserialize)]
+pub(crate) struct ConflictQuery {
+    #[serde(default)]
+    dry_run: bool,
+}
+
+/// `POST /{id}/integrations/routes/{name}/conflicts/{operation}`: continue
+/// or abort the route's conflicts (`?dry_run=true` to preview), under the
+/// registration's profile and the vault's mutation permit, as `vulcan
+/// integration conflicts <name> <operation>` does without auto-commit.
+pub(crate) async fn resolve_conflicts(
+    State(state): State<CompanionHttpState>,
+    Extension(principal): Extension<Principal>,
+    Path((id, name, operation)): Path<(String, String, String)>,
+    query: Result<axum::extract::Query<ConflictQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<Value>, RestError> {
+    use vulcan_app::silverbullet::SpaceConflictOperation as Operation;
+    let wiki = registration(&state, Some(&principal), &id)?;
+    let operation = match operation.as_str() {
+        "continue" => Operation::Continue,
+        "abort" => Operation::Abort,
+        _ => {
+            return Err(RestError::new(
+                StatusCode::NOT_FOUND,
+                "conflict operations are `continue` and `abort`",
+            ))
+        }
+    };
+    let axum::extract::Query(query) =
+        query.map_err(|error| RestError::new(StatusCode::BAD_REQUEST, error.body_text()))?;
+    let gate = state.write_gate.clone();
+    blocking(move || {
+        let vault_gate = gate.as_deref().map(|gate| gate.for_file_writes(&wiki));
+        route_conflicts(
+            &wiki,
+            &name,
+            operation,
+            query.dry_run,
+            Some(match vault_gate.as_ref() {
+                Some(gate) => gate,
+                None => &vulcan_app::execution::Ungated,
+            }),
+        )
+    })
+    .await
+}
+
+fn route_conflicts(
+    wiki: &WikiRegistration,
+    name: &str,
+    operation: vulcan_app::silverbullet::SpaceConflictOperation,
+    dry_run: bool,
+    gate: Option<&dyn vulcan_app::execution::MutationGate>,
+) -> Result<Value, RestError> {
+    use vulcan_core::PermissionGuard as _;
+    let paths = VaultPaths::new(&wiki.path);
+    let profile = profile(wiki);
+    require_whole_vault_reads(&paths, &profile)?;
+    let config = load_config(&paths)?;
+    configured_route(&config, name)?;
+    let selection = vulcan_core::resolve_device_permission_profile(&paths, Some(&profile))
+        .map_err(|error| RestError::from_message(error.to_string()))?;
+    let guard = vulcan_core::ProfilePermissionGuard::new(&paths, selection);
+    let run = || {
+        vulcan_app::integrations::route_conflicts(
+            &paths,
+            &config,
+            name,
+            operation,
+            dry_run,
+            &|path| {
+                guard
+                    .check_write_path(path)
+                    .map_err(vulcan_app::AppError::operation)
+            },
+        )
+    };
+    let report = match gate {
+        Some(gate) => gate.enter().and_then(|_permit| run()),
+        None => run(),
+    }
+    .map_err(|error| conflict_error(&error))?;
+    serde_json::to_value(report).map_err(|error| RestError::from_message(error.to_string()))
+}
+
+/// Unresolved or malformed markers are the caller's to fix (409); denials
+/// are 403; anything else is a bad request.
+fn conflict_error(error: &vulcan_app::AppError) -> RestError {
+    match error.code() {
+        Some("conflicts_unresolved" | "conflict_markers_malformed") => {
+            RestError::new(StatusCode::CONFLICT, error.message().to_string())
+        }
+        Some("unsupported_operation") => RestError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            error.message().to_string(),
+        ),
+        _ => RestError::from_message(error.message().to_string()),
+    }
+}
+
 /// `POST /{id}/integrations/routes/{name}/plan`: a dry run of the route,
 /// as `vulcan integration plan` makes it. It reads the remote side, so it
 /// waits for the remote within the request deadline.

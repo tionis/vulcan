@@ -403,6 +403,9 @@ pub struct RouteStatusReport {
     pub runtime: Option<RouteRuntimeState>,
     pub binding_count: usize,
     pub conflicts: Option<crate::pull::outline::OutlinePullConflictStatusReport>,
+    /// A SilverBullet or Git wiki route's conflicts waiting for review.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_conflicts: Option<crate::silverbullet::SpaceConflictReport>,
 }
 
 /// The status of route `name`, which must be configured with an Outline
@@ -428,6 +431,18 @@ pub fn route_status(
         None => None,
     };
     if let Some(binding_count) = folder_count {
+        let pending_conflicts = space_kind(route.connector)
+            .map(|kind| {
+                crate::silverbullet::space_conflicts(
+                    paths,
+                    kind,
+                    name,
+                    crate::silverbullet::SpaceConflictOperation::Status,
+                    false,
+                    &|_| Ok(()),
+                )
+            })
+            .transpose()?;
         return Ok(RouteStatusReport {
             route: name.to_string(),
             enabled: route.enabled,
@@ -437,6 +452,7 @@ pub fn route_status(
             runtime: load_route_runtime_state(paths, name)?,
             binding_count,
             conflicts: None,
+            pending_conflicts,
         });
     }
     let collection_id = config
@@ -474,6 +490,7 @@ pub fn route_status(
         runtime,
         binding_count,
         conflicts,
+        pending_conflicts: None,
     })
 }
 
@@ -569,6 +586,121 @@ pub fn reference_route_plan(
         dry_run: true,
         action: "refresh",
     })
+}
+
+/// What `integration conflicts` found or did for one route.
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+pub enum RouteConflictReport {
+    /// A SilverBullet or Git wiki route's pending conflicts.
+    Folder(crate::silverbullet::SpaceConflictReport),
+    /// An Outline route's marker files.
+    Outline(crate::pull::outline::OutlinePullConflictStatusReport),
+}
+
+impl RouteConflictReport {
+    /// The vault paths a live abort rewrote, for auto-commit.
+    #[must_use]
+    pub fn changed_paths(&self) -> Vec<String> {
+        match self {
+            Self::Folder(report) => report.changed_paths(),
+            Self::Outline(report) if report.applied => report
+                .files
+                .iter()
+                .map(|file| file.local_path.clone())
+                .collect(),
+            Self::Outline(_) => Vec::new(),
+        }
+    }
+}
+
+/// Shows, continues, or aborts the conflicts a pull or mirror route marked
+/// for review, without contacting the remote. `authorize_write` sees every
+/// vault path an abort rewrites first. An Outline route keeps no pending
+/// state, so its `continue` only checks that no markers remain: its next run
+/// adopts the resolutions.
+///
+/// # Errors
+///
+/// For unknown routes, routes of other connectors, malformed state or
+/// markers, a `continue` while markers remain, or a refused write.
+pub fn route_conflicts(
+    paths: &VaultPaths,
+    config: &VaultConfig,
+    name: &str,
+    operation: crate::silverbullet::SpaceConflictOperation,
+    dry_run: bool,
+    authorize_write: &dyn Fn(&str) -> Result<(), AppError>,
+) -> Result<RouteConflictReport, AppError> {
+    use crate::silverbullet::SpaceConflictOperation as Operation;
+    let route = config
+        .integrations
+        .routes
+        .get(name)
+        .ok_or_else(|| AppError::operation(format!("unknown integration route `{name}`")))?;
+    if let Some(kind) = space_kind(route.connector) {
+        return crate::silverbullet::space_conflicts(
+            paths,
+            kind,
+            name,
+            operation,
+            dry_run,
+            authorize_write,
+        )
+        .map(RouteConflictReport::Folder);
+    }
+    if route.connector != IntegrationConnectorConfig::Outline {
+        return Err(AppError::operation_with_code(
+            "unsupported_operation",
+            format!(
+                "route `{name}` uses the `{}` connector, which keeps no conflict markers; conflicts work on Outline, SilverBullet, and Git wiki routes",
+                route.connector.as_str()
+            ),
+        ));
+    }
+    let collection_id = config
+        .publish
+        .outline
+        .profiles
+        .get(&route.profile)
+        .ok_or_else(|| AppError::operation(format!("unknown Outline profile `{}`", route.profile)))?
+        .collection_id
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| AppError::operation("Outline route profile requires `collection_id`"))?;
+    let destination = route
+        .local_root
+        .as_deref()
+        .and_then(Path::to_str)
+        .ok_or_else(|| AppError::operation("an Outline pull route requires `local_root`"))?;
+    let report = match operation {
+        Operation::Status | Operation::Continue => {
+            crate::pull::outline::outline_pull_conflict_status(
+                paths,
+                name,
+                collection_id,
+                destination,
+            )?
+        }
+        Operation::Abort => crate::pull::outline::abort_outline_pull_conflicts(
+            paths,
+            name,
+            collection_id,
+            destination,
+            dry_run,
+            authorize_write,
+        )?,
+    };
+    if operation == Operation::Continue && report.found_conflict_files > 0 {
+        return Err(AppError::operation_with_code(
+            "conflicts_unresolved",
+            format!(
+                "cannot continue while {} file(s) still hold conflict markers",
+                report.found_conflict_files
+            ),
+        ));
+    }
+    Ok(RouteConflictReport::Outline(report))
 }
 
 /// Integration routes refuse to run on configuration that failed to parse,

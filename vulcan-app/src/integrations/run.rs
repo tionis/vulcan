@@ -781,11 +781,15 @@ pub fn route_pull_options(
 }
 
 /// One integration route run.
+#[allow(clippy::struct_excessive_bools)] // one flag per run option
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RouteRunRequest<'a> {
     pub dry_run: bool,
     /// Ask the hooks to decide conflicts, for `authority = "review"` routes.
     pub review: bool,
+    /// Under `authority = "review"`, write diff3 markers for overlapping
+    /// edits instead of stopping; `integration conflicts` resolves them.
+    pub conflict_markers: bool,
     pub no_commit: bool,
     /// The permission profile the caller selected.
     pub permissions: Option<&'a str>,
@@ -1190,10 +1194,18 @@ fn run_route_step_list(
             (RouteStep::Pull, Some(remote)) => {
                 let pull = run_folder_pull(paths, remote, name, route, request, hooks)?;
                 let conflicts = pull.conflicts;
+                let marked = pull.conflict_markers;
                 report.folder_pull = Some(pull);
                 if conflicts > 0 {
                     report.stopped = Some(format!(
                         "{label} pull stopped with {conflicts} local/remote conflict(s)"
+                    ));
+                    return Ok(());
+                }
+                if marked > 0 {
+                    // Never push a page that still holds conflict markers.
+                    report.stopped = Some(format!(
+                        "{label} pull marked {marked} conflict(s) for review; resolve them, then run `vulcan integration conflicts {name} continue`"
                     ));
                     return Ok(());
                 }
@@ -1210,7 +1222,12 @@ fn run_route_step_list(
                 }
             }
             (RouteStep::Pull, None) => {
-                let (conflict_policy, options) = route_pull_options(route)?;
+                let (mut conflict_policy, options) = route_pull_options(route)?;
+                if request.conflict_markers
+                    && route.authority == IntegrationRouteAuthorityConfig::Review
+                {
+                    conflict_policy = OutlinePullConflictPolicy::markers_all();
+                }
                 let pull = run_outline_pull(
                     paths,
                     config,
@@ -1232,10 +1249,17 @@ fn run_route_step_list(
                     is_cancelled,
                 )?;
                 let conflicts = pull.conflicts;
+                let marked = pull.conflict_markers_written;
                 report.pull = Some(pull);
                 if conflicts > 0 {
                     report.stopped = Some(format!(
                         "Outline pull stopped with {conflicts} local/remote conflict(s)"
+                    ));
+                    return Ok(());
+                }
+                if marked > 0 {
+                    report.stopped = Some(format!(
+                        "Outline pull marked {marked} conflict(s) for review; resolve them, then run `vulcan integration conflicts {name} continue`"
                     ));
                     return Ok(());
                 }
@@ -1895,6 +1919,7 @@ fn run_folder_pull(
         },
         missing,
         apply_remote_moves: route.apply_remote_moves,
+        conflict_markers: request.conflict_markers,
         max_files: route.max_documents.unwrap_or(10_000),
         max_content_bytes: route.max_content_bytes.unwrap_or(268_435_456) as u64,
         dry_run: true,

@@ -14,7 +14,8 @@
 //! published through the same mapping and a mirror route has one base.
 
 use super::state::{
-    load_state, local_hash, save_state, store_base, Mapping, RouteState, STATE_VERSION,
+    load_state, local_hash, refuse_pending_conflicts, save_state, store_base, Mapping, RouteState,
+    STATE_VERSION,
 };
 use super::transform::transform_outbound;
 use super::{
@@ -568,6 +569,8 @@ pub fn push_space(
             ),
         ));
     }
+    // A page whose local file still holds conflict markers is never pushed.
+    refuse_pending_conflicts(&state, request.route)?;
     let CollectedSources {
         sources,
         mut diagnostics,
@@ -705,6 +708,7 @@ pub fn push_space(
                         content_type: content_type_for(source.page, &source.local_path).to_string(),
                         local_hash: source.disk_hash.clone(),
                         base: None,
+                        pending: None,
                     },
                     base_text: base_text.clone(),
                 });
@@ -894,6 +898,7 @@ pub fn push_space(
                             content_type: content_type.to_string(),
                             local_hash: disk_hash,
                             base,
+                            pending: None,
                         },
                     );
                     Ok(())
@@ -1322,6 +1327,7 @@ mod tests {
                 authority: crate::silverbullet::SpacePullAuthority::Review,
                 missing: crate::silverbullet::SpaceMissingPolicy::Retain,
                 apply_remote_moves: false,
+                conflict_markers: false,
                 max_files: 100,
                 max_content_bytes: 1_000_000,
                 dry_run: false,
@@ -1342,8 +1348,17 @@ mod tests {
         paths: &VaultPaths,
         space: &MemorySpace,
     ) -> (crate::silverbullet::SpacePullReport, SpacePushReport) {
+        let pulled = mirror_pull(paths, space, false).expect("pull phase");
+        (pulled, mirror_push(paths, space).expect("push phase"))
+    }
+
+    fn mirror_pull(
+        paths: &VaultPaths,
+        space: &MemorySpace,
+        conflict_markers: bool,
+    ) -> Result<crate::silverbullet::SpacePullReport, AppError> {
         let excluded = vec!["Garden/_archive".to_string()];
-        let pulled = crate::silverbullet::pull_space(
+        crate::silverbullet::pull_space(
             paths,
             space,
             &crate::silverbullet::SpacePullRequest {
@@ -1355,13 +1370,16 @@ mod tests {
                 authority: crate::silverbullet::SpacePullAuthority::Review,
                 missing: crate::silverbullet::SpaceMissingPolicy::Archive("Archive/Garden".into()),
                 apply_remote_moves: true,
+                conflict_markers,
                 max_files: 100,
                 max_content_bytes: 1_000_000,
                 dry_run: false,
             },
             &|_| Ok(()),
         )
-        .expect("pull phase");
+    }
+
+    fn mirror_push(paths: &VaultPaths, space: &MemorySpace) -> Result<SpacePushReport, AppError> {
         vulcan_core::scan_vault(paths, vulcan_core::ScanMode::Incremental).expect("scan");
         let collected = collect_push_sources(
             paths,
@@ -1378,7 +1396,7 @@ mod tests {
             },
         )
         .expect("sources");
-        let pushed = push_space(
+        push_space(
             paths,
             space,
             &SpacePushRequest {
@@ -1387,8 +1405,50 @@ mod tests {
             },
             collected,
         )
-        .expect("push phase");
-        (pulled, pushed)
+    }
+
+    #[test]
+    fn mirror_conflicts_wait_for_review_and_continue_pushes_the_resolution() {
+        use crate::silverbullet::{space_conflicts, SpaceConflictOperation};
+        let (_dir, paths) = vault();
+        let space = MemorySpace::default();
+        space.put("Garden/A.md", "one\ntwo\nthree\n");
+        mirror(&paths, &space);
+        space.put("Garden/A.md", "one\ntwo\nremote\n");
+        write_local(&paths, "Publish/Garden/A.md", "one\ntwo\nlocal\n");
+
+        let marked = mirror_pull(&paths, &space, true).expect("marking pull");
+        assert_eq!((marked.conflict_markers, marked.conflicts), (1, 0));
+        assert!(read_local(&paths, "Publish/Garden/A.md")
+            .unwrap()
+            .contains(">>>>>>> SILVERBULLET Garden/A.md"));
+        // Neither phase runs while the markers wait for review.
+        let refused = mirror_push(&paths, &space).unwrap_err();
+        assert_eq!(refused.code(), Some("conflicts_unresolved"));
+        let refused = mirror_pull(&paths, &space, true).unwrap_err();
+        assert_eq!(refused.code(), Some("conflicts_unresolved"));
+        assert_eq!(remote(&space, "Garden/A.md").unwrap(), "one\ntwo\nremote\n");
+
+        write_local(&paths, "Publish/Garden/A.md", "one\ntwo\nboth\n");
+        let continued = space_conflicts(
+            &paths,
+            SpaceKind::SilverBullet,
+            "garden",
+            SpaceConflictOperation::Continue,
+            false,
+            &|_| Ok(()),
+        )
+        .expect("continue");
+        assert_eq!((continued.continued, continued.applied), (1, true));
+
+        // The resolution is a local edit against the remote version, so the
+        // next run pushes it under that version's precondition.
+        let (pulled, pushed) = mirror(&paths, &space);
+        assert_eq!((pulled.changes(), pulled.conflicts), (0, 0));
+        assert_eq!((pushed.updated, pushed.conflicts), (1, 0));
+        assert_eq!(remote(&space, "Garden/A.md").unwrap(), "one\ntwo\nboth\n");
+        let (pulled, pushed) = mirror(&paths, &space);
+        assert_eq!((pulled.changes(), pushed.changes()), (0, 0));
     }
 
     fn write_local(paths: &VaultPaths, path: &str, text: &str) {
@@ -1579,6 +1639,7 @@ mod tests {
                 authority: crate::silverbullet::SpacePullAuthority::Review,
                 missing: crate::silverbullet::SpaceMissingPolicy::Archive("Archive/Garden".into()),
                 apply_remote_moves: true,
+                conflict_markers: false,
                 max_files: 100,
                 max_content_bytes: 1_000_000,
                 dry_run: false,

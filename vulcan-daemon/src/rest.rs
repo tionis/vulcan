@@ -132,6 +132,40 @@ pub(crate) fn capabilities() -> crate::companion::RestCapabilities {
     }
 }
 
+/// The integration route endpoints of [`crate::rest_integrations`].
+fn integration_routes() -> Router<CompanionHttpState> {
+    Router::new()
+        .route(
+            "/{id}/integrations/routes",
+            get(crate::rest_integrations::list),
+        )
+        .route(
+            "/{id}/integrations/routes/{name}",
+            get(crate::rest_integrations::status),
+        )
+        .route(
+            "/{id}/integrations/routes/{name}/plan",
+            axum::routing::post(crate::rest_integrations::plan),
+        )
+        .route(
+            "/{id}/integrations/routes/{name}/conflicts",
+            get(crate::rest_integrations::conflicts),
+        )
+        .route(
+            "/{id}/integrations/routes/{name}/conflicts/{operation}",
+            axum::routing::post(crate::rest_integrations::resolve_conflicts),
+        )
+        .route(
+            "/{id}/integrations/routes/{name}/run",
+            axum::routing::post(crate::rest_integrations::run)
+                .delete(crate::rest_integrations::cancel),
+        )
+        .route(
+            "/{id}/integrations/routes/{name}/webhook",
+            axum::routing::post(crate::rest_integrations::webhook),
+        )
+}
+
 /// The REST read routes, merged into the companion router so they share its
 /// transport policy and principal middleware.
 pub(crate) fn routes() -> Router<CompanionHttpState> {
@@ -196,27 +230,7 @@ pub(crate) fn routes() -> Router<CompanionHttpState> {
             "/{id}/metabind/press/{*path}",
             axum::routing::post(crate::rest_metabind::press),
         )
-        .route(
-            "/{id}/integrations/routes",
-            get(crate::rest_integrations::list),
-        )
-        .route(
-            "/{id}/integrations/routes/{name}",
-            get(crate::rest_integrations::status),
-        )
-        .route(
-            "/{id}/integrations/routes/{name}/plan",
-            axum::routing::post(crate::rest_integrations::plan),
-        )
-        .route(
-            "/{id}/integrations/routes/{name}/run",
-            axum::routing::post(crate::rest_integrations::run)
-                .delete(crate::rest_integrations::cancel),
-        )
-        .route(
-            "/{id}/integrations/routes/{name}/webhook",
-            axum::routing::post(crate::rest_integrations::webhook),
-        )
+        .merge(integration_routes())
         .route("/{id}/info/{*path}", get(note_info))
         .route("/{id}/links/{*path}", get(links))
         .route("/{id}/backlinks/{*path}", get(backlinks))
@@ -1671,6 +1685,34 @@ fn add_integration_documents(paths: &mut serde_json::Map<String, Value>, id_para
             "summary": "One route's status, run history (outcomes and counts, sanitized), bindings, and pull conflicts, as `vulcan integration status --output json` reports them",
             "parameters": both,
             "responses": { "200": { "description": "The CLI's JSON report" } }
+        }}),
+    );
+    paths.insert(
+        "/{id}/integrations/routes/{name}/conflicts".to_string(),
+        json!({ "get": {
+            "summary": "The conflicts a pull or mirror route marked for review, as `vulcan integration conflicts <name> --output json` reports them",
+            "parameters": both,
+            "responses": { "200": { "description": "The CLI's JSON report" } }
+        }}),
+    );
+    let operation_parameter = json!({
+        "name": "operation", "in": "path", "required": true,
+        "schema": { "type": "string", "enum": ["continue", "abort"] },
+        "description": "`continue` accepts resolved files; `abort` restores their local side"
+    });
+    let dry_run_parameter = json!({
+        "name": "dry_run", "in": "query", "required": false,
+        "schema": { "type": "boolean" }, "description": "Report without changing files or route state"
+    });
+    paths.insert(
+        "/{id}/integrations/routes/{name}/conflicts/{operation}".to_string(),
+        json!({ "post": {
+            "summary": "Continue or abort the route's conflicts under the registration's profile and the vault's mutation permit, without contacting the remote or auto-committing",
+            "parameters": [id_parameter, name_parameter, operation_parameter, dry_run_parameter],
+            "responses": {
+                "200": { "description": "The CLI's JSON report" },
+                "409": { "description": "Markers remain (`continue`) or are malformed" }
+            }
         }}),
     );
     paths.insert(
@@ -3588,6 +3630,117 @@ authority = "remote"
         assert_eq!(status, StatusCode::OK, "{plan}");
         let expected = vulcan_app::integrations::reference_route_plan(&config, "team").unwrap();
         assert_eq!(plan, serde_json::to_value(expected).unwrap());
+    }
+
+    /// The conflicts a SilverBullet pull marked for review: reported as
+    /// `vulcan integration conflicts` reports them, continued or aborted
+    /// under the vault's mutation permit, refused while markers remain.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn route_conflicts_are_reported_and_resolved_over_rest() {
+        use vulcan_app::silverbullet::{
+            pull_space, MemorySpace, SpaceConflictOperation, SpaceMissingPolicy,
+            SpacePullAuthority, SpacePullRequest,
+        };
+        let served = served();
+        let device = device(&served);
+        let vault = served.temporary.path().join("notes");
+        std::fs::write(
+            vault.join(".vulcan/config.toml"),
+            r#"
+[integrations.silverbullet.profiles.garden]
+space_url = "https://sb.invalid/notes"
+token_env = "VULCAN_TEST_UNSET_REST_SB_TOKEN"
+remote_root = "Garden"
+
+[integrations.routes.garden]
+connector = "silverbullet"
+profile = "garden"
+direction = "pull"
+authority = "review"
+local_root = "Garden"
+"#,
+        )
+        .unwrap();
+        let paths = vulcan_core::VaultPaths::new(&vault);
+        let space = MemorySpace::default();
+        space.put("Garden/A.md", "one\ntwo\nthree\n");
+        let pull = |conflict_markers: bool| {
+            pull_space(
+                &paths,
+                &space,
+                &SpacePullRequest {
+                    route: "garden",
+                    space_url: "https://sb.invalid/notes/",
+                    remote_root: Some("Garden"),
+                    local_root: "Garden",
+                    excluded: &[],
+                    authority: SpacePullAuthority::Review,
+                    missing: SpaceMissingPolicy::Retain,
+                    apply_remote_moves: false,
+                    conflict_markers,
+                    max_files: 10,
+                    max_content_bytes: 10_000,
+                    dry_run: false,
+                },
+                &|_| Ok(()),
+            )
+            .unwrap()
+        };
+        pull(false);
+        space.put("Garden/A.md", "one\ntwo\nremote\n");
+        std::fs::write(vault.join("Garden/A.md"), "one\ntwo\nlocal\n").unwrap();
+        assert_eq!(pull(true).conflict_markers, 1);
+
+        let (status, report) = get(
+            &served,
+            &device,
+            "/notes/integrations/routes/garden/conflicts",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{report}");
+        let config = vulcan_core::load_vault_config(&paths).config;
+        let expected = vulcan_app::integrations::route_conflicts(
+            &paths,
+            &config,
+            "garden",
+            SpaceConflictOperation::Status,
+            false,
+            &|_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(report, serde_json::to_value(expected).unwrap());
+        assert_eq!(report["pending"], 1);
+
+        let post = |uri: &'static str| send(&served, &device, Method::POST, uri, None, json!({}));
+        let (status, refused) = post("/notes/integrations/routes/garden/conflicts/continue").await;
+        assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+        let (status, _) = post("/notes/integrations/routes/garden/conflicts/merge").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, preview) =
+            post("/notes/integrations/routes/garden/conflicts/abort?dry_run=true").await;
+        assert_eq!(status, StatusCode::OK, "{preview}");
+        assert_eq!(
+            (preview["restored"].as_u64(), preview["applied"].as_bool()),
+            (Some(1), Some(false))
+        );
+        assert!(std::fs::read_to_string(vault.join("Garden/A.md"))
+            .unwrap()
+            .contains("<<<<<<< LOCAL"));
+        let (status, aborted) = post("/notes/integrations/routes/garden/conflicts/abort").await;
+        assert_eq!(status, StatusCode::OK, "{aborted}");
+        assert_eq!(aborted["applied"], true);
+        assert_eq!(
+            std::fs::read_to_string(vault.join("Garden/A.md")).unwrap(),
+            "one\ntwo\nlocal\n"
+        );
+        // A registration that reads only part of the vault gets nothing.
+        let (status, _) = get(
+            &served,
+            &served.token,
+            "/projects/integrations/routes/garden/conflicts",
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
     }
 
     #[cfg(feature = "web")]

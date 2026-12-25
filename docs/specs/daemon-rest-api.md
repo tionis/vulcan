@@ -241,6 +241,14 @@ route maps). Responses match `vulcan integration ... --output json`.
 - `GET /{id}/integrations/routes`: the configured routes.
 - `GET /{id}/integrations/routes/{name}`: status, run history (outcomes, counts, sanitized
   messages), binding count, and pull conflicts.
+- `GET /{id}/integrations/routes/{name}/conflicts`: the conflicts a pull or mirror route marked for
+  review, as `vulcan integration conflicts <name> --output json` reports them.
+- `POST /{id}/integrations/routes/{name}/conflicts/continue|abort` (`?dry_run=true` to preview):
+  accepts the resolved files or restores their local side, under the registration's profile (every
+  file an abort rewrites is checked first) and the vault's mutation permit, without contacting the
+  remote or auto-committing. Remaining markers (`continue`) or malformed ones answer `409`; a route
+  of a connector without conflict markers answers `422`. No idempotency key: a repeated request
+  finds nothing left to do.
 - `POST /{id}/integrations/routes/{name}/plan`: a dry run, answered with the route run report. It
   reads the remote side within the 30-second request deadline.
 - `POST /{id}/integrations/routes/{name}/run`: checks that the route exists, is enabled, and applies

@@ -8739,6 +8739,20 @@
                 ]
               },
               {
+                "help": "Under `review` authority, write diff3 markers for overlapping edits instead of stopping; resolve them with `integration conflicts`",
+                "id": "conflict_markers",
+                "long": "conflict-markers",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "CONFLICT_MARKERS"
+                ]
+              },
+              {
                 "help": "Suppress auto-commit for pulled local changes",
                 "id": "no_commit",
                 "long": "no-commit",
@@ -8768,6 +8782,68 @@
                 "short": null,
                 "value_names": [
                   "NAME"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
+            "about": "Show, continue, or abort the conflicts a pull or mirror route marked for review",
+            "after_help": "A run with `--conflict-markers` writes diff3 markers for overlapping edits and the route refuses to run until they are reviewed. `continue` accepts the resolved files (it refuses while markers remain); `abort` restores the local side of the markers, so the next run meets the conflict again. Neither contacts the remote.",
+            "name": "conflicts",
+            "options": [
+              {
+                "help": "Configured route name",
+                "id": "name",
+                "long": null,
+                "possible_values": [],
+                "required": true,
+                "short": null,
+                "value_names": [
+                  "NAME"
+                ]
+              },
+              {
+                "help": "status, continue, or abort",
+                "id": "operation",
+                "long": null,
+                "possible_values": [
+                  "status",
+                  "continue",
+                  "abort"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "OPERATION"
+                ]
+              },
+              {
+                "help": "Report what would change without changing files or route state",
+                "id": "dry_run",
+                "long": "dry-run",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "DRY_RUN"
+                ]
+              },
+              {
+                "help": "Suppress auto-commit for files an abort restores",
+                "id": "no_commit",
+                "long": "no-commit",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NO_COMMIT"
                 ]
               }
             ],

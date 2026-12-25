@@ -2749,49 +2749,7 @@ fn extract_local_from_diff3(content: &str) -> String {
 }
 
 fn parse_local_diff3(content: &str) -> Result<Option<(String, usize)>, ()> {
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum Section {
-        Normal,
-        Local,
-        Base,
-        Remote,
-    }
-    let mut section = Section::Normal;
-    let mut extracted = String::with_capacity(content.len());
-    let mut complete_markers = 0usize;
-    let mut saw_marker = false;
-    for line in content.split_inclusive('\n') {
-        let marker = line.trim_end_matches(['\r', '\n']);
-        match section {
-            Section::Normal if marker == "<<<<<<< LOCAL" => {
-                saw_marker = true;
-                section = Section::Local;
-            }
-            Section::Local if marker == "||||||| BASE" => section = Section::Base,
-            Section::Base if marker == "=======" => section = Section::Remote,
-            Section::Remote if marker.starts_with(">>>>>>> OUTLINE ") => {
-                section = Section::Normal;
-                complete_markers += 1;
-            }
-            Section::Normal | Section::Local => {
-                if saw_marker
-                    && (matches!(marker, "||||||| BASE" | "=======")
-                        || marker.starts_with(">>>>>>> OUTLINE "))
-                {
-                    return Err(());
-                }
-                extracted.push_str(line);
-            }
-            Section::Base | Section::Remote => {}
-        }
-    }
-    if section != Section::Normal {
-        Err(())
-    } else if complete_markers > 0 {
-        Ok(Some((extracted, complete_markers)))
-    } else {
-        Ok(None)
-    }
+    crate::text_merge::local_side(content, "OUTLINE ")
 }
 
 #[allow(clippy::too_many_arguments)]

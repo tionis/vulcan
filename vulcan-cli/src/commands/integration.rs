@@ -416,6 +416,102 @@ pub(crate) fn render_route_status(status: &RouteStatus<'_>, palette: AnsiPalette
     out
 }
 
+/// `integration conflicts`: one line per file waiting for review, then what
+/// the operation did and what to do next.
+pub(crate) fn render_route_conflicts(
+    report: &vulcan_app::integrations::RouteConflictReport,
+    palette: AnsiPalette,
+) -> String {
+    use vulcan_app::integrations::RouteConflictReport;
+    use vulcan_app::silverbullet::SpaceConflictOperation as Operation;
+    let mut out = String::new();
+    let plural = |count: usize| if count == 1 { "" } else { "s" };
+    match report {
+        RouteConflictReport::Folder(report) => {
+            for file in &report.files {
+                let (state, detail) = if file.malformed {
+                    (
+                        palette.red("malformed"),
+                        "broken markers; repair by hand".to_string(),
+                    )
+                } else if file.missing {
+                    ("missing".to_string(), "deleted locally".to_string())
+                } else if file.marker_blocks > 0 {
+                    (
+                        palette.yellow("markers"),
+                        format!("{} block{}", file.marker_blocks, plural(file.marker_blocks)),
+                    )
+                } else {
+                    (palette.green("resolved"), "no markers left".to_string())
+                };
+                let _ = writeln!(
+                    out,
+                    "{state}\t{}\t{} ({detail})",
+                    file.local_path, file.remote_path
+                );
+            }
+            let suffix = if report.dry_run { " (dry run)" } else { "" };
+            let label = report.system.label();
+            let summary = match report.operation {
+                Operation::Status if report.pending == 0 => {
+                    format!("Route `{}` has no {label} conflicts waiting for review.", report.route)
+                }
+                Operation::Status => format!(
+                    "Route `{}`: {} {label} conflict{} waiting for review, {} still with markers. Resolve them, then run `vulcan integration conflicts {} continue`, or `abort` to restore the local versions.",
+                    report.route,
+                    report.pending,
+                    plural(report.pending),
+                    report.unresolved,
+                    report.route
+                ),
+                Operation::Continue => format!(
+                    "Continued {} file{}{suffix}: the {label} versions are agreed and the resolutions are local edits the next run keeps.",
+                    report.continued,
+                    plural(report.continued)
+                ),
+                Operation::Abort => format!(
+                    "Aborted {} conflict{}{suffix}: restored the local side of {} file{}; the next run meets the conflicts again.",
+                    report.pending,
+                    plural(report.pending),
+                    report.restored,
+                    plural(report.restored)
+                ),
+            };
+            let _ = writeln!(out, "{summary}");
+        }
+        RouteConflictReport::Outline(report) => {
+            for file in &report.files {
+                let _ = writeln!(
+                    out,
+                    "{}\t{}\t{} ({} block{})",
+                    if file.malformed {
+                        palette.red("malformed")
+                    } else {
+                        palette.yellow("markers")
+                    },
+                    file.local_path,
+                    file.remote_document_id,
+                    file.marker_blocks,
+                    plural(file.marker_blocks)
+                );
+            }
+            let _ = writeln!(
+                out,
+                "{} Outline file{} with conflict markers{}{}",
+                report.found_conflict_files,
+                plural(report.found_conflict_files),
+                if report.restored_local_files > 0 {
+                    format!("; restored {}", report.restored_local_files)
+                } else {
+                    String::new()
+                },
+                if report.dry_run { " (dry run)" } else { "" }
+            );
+        }
+    }
+    out
+}
+
 /// A SilverBullet push: one line per change, then a summary and what the
 /// outbound transforms converted or kept.
 #[cfg(feature = "web")]
@@ -750,12 +846,19 @@ pub(crate) fn render_silverbullet_pull(
             Kind::Adopt => ("adopt", "adopted"),
             Kind::Move => ("move", "moved"),
             Kind::Conflict => ("conflict", "conflict"),
+            Kind::ConflictMarkers => ("mark", "marked"),
             Kind::Overwrite => ("overwrite", "overwrote"),
             Kind::Retain => ("retain", "retained"),
             Kind::Archive => ("archive", "archived"),
         };
         let label = if action.kind == Kind::Conflict {
             palette.red(verb)
+        } else if action.kind == Kind::ConflictMarkers {
+            palette.yellow(&if planned {
+                format!("would {verb}")
+            } else {
+                done.to_string()
+            })
         } else if planned {
             format!("would {verb}")
         } else {
@@ -773,7 +876,7 @@ pub(crate) fn render_silverbullet_pull(
     }
     let _ = writeln!(
         out,
-        "{} {} at {}: {} file(s), {} unchanged, {} created, {} updated, {} merged, {} moved, {} archived, {} retained, {} conflict(s){}",
+        "{} {} at {}: {} file(s), {} unchanged, {} created, {} updated, {} merged, {} moved, {} archived, {} retained, {} conflict(s){}{}",
         report.system.label(),
         report.server_version,
         report.space_url,
@@ -786,6 +889,11 @@ pub(crate) fn render_silverbullet_pull(
         report.archived,
         report.retained,
         report.conflicts,
+        if report.conflict_markers > 0 {
+            format!(", {} marked for review", report.conflict_markers)
+        } else {
+            String::new()
+        },
         if report.dry_run { " (dry run)" } else { "" },
     );
     for diagnostic in &report.diagnostics {
@@ -1075,6 +1183,61 @@ mod tests {
         );
     }
 
+    #[test]
+    fn route_conflicts_list_files_and_say_what_comes_next() {
+        use vulcan_app::integrations::RouteConflictReport;
+        use vulcan_app::silverbullet::{
+            SpaceConflictFile, SpaceConflictOperation, SpaceConflictReport, SpaceKind,
+        };
+        let file = |local: &str, blocks, malformed, missing| SpaceConflictFile {
+            remote_path: format!("Garden/{local}"),
+            local_path: format!("Imported/{local}"),
+            marker_blocks: blocks,
+            malformed,
+            missing,
+        };
+        let mut report = SpaceConflictReport {
+            route: "garden".into(),
+            system: SpaceKind::SilverBullet,
+            operation: SpaceConflictOperation::Status,
+            dry_run: false,
+            applied: false,
+            pending: 3,
+            unresolved: 1,
+            malformed: 1,
+            continued: 0,
+            restored: 0,
+            files: vec![
+                file("A.md", 2, false, false),
+                file("B.md", 0, true, false),
+                file("C.md", 0, false, false),
+            ],
+        };
+        assert_eq!(
+            render_route_conflicts(&RouteConflictReport::Folder(report.clone()), plain()),
+            "markers\tImported/A.md\tGarden/A.md (2 blocks)\n\
+             malformed\tImported/B.md\tGarden/B.md (broken markers; repair by hand)\n\
+             resolved\tImported/C.md\tGarden/C.md (no markers left)\n\
+             Route `garden`: 3 SilverBullet conflicts waiting for review, 1 still with markers. Resolve them, then run `vulcan integration conflicts garden continue`, or `abort` to restore the local versions.\n"
+        );
+        report.operation = SpaceConflictOperation::Continue;
+        report.files = vec![file("C.md", 0, false, true)];
+        report.continued = 1;
+        report.dry_run = true;
+        assert_eq!(
+            render_route_conflicts(&RouteConflictReport::Folder(report.clone()), plain()),
+            "missing\tImported/C.md\tGarden/C.md (deleted locally)\n\
+             Continued 1 file (dry run): the SilverBullet versions are agreed and the resolutions are local edits the next run keeps.\n"
+        );
+        report.operation = SpaceConflictOperation::Status;
+        report.files.clear();
+        report.pending = 0;
+        assert_eq!(
+            render_route_conflicts(&RouteConflictReport::Folder(report), plain()),
+            "Route `garden` has no SilverBullet conflicts waiting for review.\n"
+        );
+    }
+
     #[cfg(feature = "web")]
     #[test]
     fn silverbullet_pulls_list_changes_then_a_summary_and_diagnostics() {
@@ -1103,6 +1266,7 @@ mod tests {
             adopted: 0,
             moved: 1,
             conflicts: 0,
+            conflict_markers: 0,
             overwritten: 0,
             retained: 0,
             archived: 0,

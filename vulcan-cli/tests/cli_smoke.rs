@@ -20447,6 +20447,8 @@ fn skill_list_and_get_surface_bundled_skills() {
     assert!(publishing.contains("Reference-style"));
     assert!(publishing.contains("conflict_markers_available"));
     assert!(publishing.contains("--conflict-operation status|continue|abort"));
+    assert!(publishing.contains("vulcan integration conflicts <route>"));
+    assert!(publishing.contains("conflicts_unresolved"));
     assert!(publishing.contains("--max-content-bytes"));
     assert!(publishing.contains("--max-total-attachment-bytes"));
     assert!(publishing.contains("content-addressed"));

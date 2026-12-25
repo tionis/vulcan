@@ -431,33 +431,32 @@ pub use cli::{
     CheckpointCommand, Cli, ClonePlatformArg, ColorMode, Command, ConfigAliasCommand,
     ConfigCommand, ConfigImportArgs, ConfigImportCommand, ConfigImportSelection,
     ConfigLocalCommand, ConfigPermissionsCommand, ConfigPermissionsProfileCommand, ConfigTargetArg,
-    ContactCommand, ContactLookupFormat, CustomJsCommand, DaemonAgentKindArg, DaemonCommand,
-    DaemonCompanionCommand, DaemonConfigCommand, DaemonWebhookFormatArg, DailyCommand,
-    DataviewCommand, DataviewJsArg, DescribeFormatArg, DeviceConfigCommand, DoctorFilterArgs,
-    DoctorGroupBy, EpubTocStyle, ExchangeCommand, ExportArgs, ExportCommand, ExportEvaluateArgs,
-    ExportFormat, ExportProfileCommand, ExportProfileFormatArg, ExportProfileRuleCommand,
-    ExportQueryArgs, ExportTransformArgs, FolderNotePlacementArg, GitChangesetCommand, GitCommand,
-    GraphCommand, GraphExportFormat, HedgedocCommand, IndexCommand, InitArgs,
-    IntegrationBindingCommand, IntegrationCommand, KanbanCommand, LoginModeArg, McpCommand,
-    McpConnectionsCommand, McpRemoteCommand, McpRequestFilters, McpRequestsCommand,
-    McpTransportArg, MdbaseCommand, MdbaseWriteRepairCommand, MetabindCommand, NavigationCommand,
-    NavigationFormatArg, NoteAppendPeriodicArg, NoteCheckboxState, NoteCommand, NoteGetMode,
-    NumeralsCommand, OrdinaryWriteRepairCommand, OutlineBlockReferencePolicyArg,
+    ConflictOperationArg, ContactCommand, ContactLookupFormat, CustomJsCommand, DaemonAgentKindArg,
+    DaemonCommand, DaemonCompanionCommand, DaemonConfigCommand, DaemonWebhookFormatArg,
+    DailyCommand, DataviewCommand, DataviewJsArg, DescribeFormatArg, DeviceConfigCommand,
+    DoctorFilterArgs, DoctorGroupBy, EpubTocStyle, ExchangeCommand, ExportArgs, ExportCommand,
+    ExportEvaluateArgs, ExportFormat, ExportProfileCommand, ExportProfileFormatArg,
+    ExportProfileRuleCommand, ExportQueryArgs, ExportTransformArgs, FolderNotePlacementArg,
+    GitChangesetCommand, GitCommand, GraphCommand, GraphExportFormat, HedgedocCommand,
+    IndexCommand, InitArgs, IntegrationBindingCommand, IntegrationCommand, KanbanCommand,
+    LoginModeArg, McpCommand, McpConnectionsCommand, McpRemoteCommand, McpRequestFilters,
+    McpRequestsCommand, McpTransportArg, MdbaseCommand, MdbaseWriteRepairCommand, MetabindCommand,
+    NavigationCommand, NavigationFormatArg, NoteAppendPeriodicArg, NoteCheckboxState, NoteCommand,
+    NoteGetMode, NumeralsCommand, OrdinaryWriteRepairCommand, OutlineBlockReferencePolicyArg,
     OutlineCollectionPermissionArg, OutlineCollectionsCommand, OutlineCommand,
-    OutlineExcludedTargetPolicyArg, OutlinePullConflictOperationArg, OutputFormat,
-    PeriodicOpenArgs, PeriodicSubcommand, PinTargetArg, PluginCommand, PluginEventArg,
-    PluginSandboxArg, PropertySortArg, PublishCommand, PullCommand, QueryEngineArg, QueryFormatArg,
-    RefactorCommand, RefreshMode, RenderArgs, RenderMode, RepairCommand, SavedCommand,
-    SavedCreateCommand, ScheduleCommand, SearchBackendArg, SearchMode, SearchSortArg, SiteCommand,
-    SkillCommand, SuggestCommand, SuggestLinkStatusArg, SyncCommand, SyncDeviceCommand,
-    SyncForgeCommand, SyncScheduleCommand, SyncSelectionArgs, SyncTargetArgs, SyncTransportCommand,
-    TagSortArg, TasksCommand, TasksListSourceArg, TasksPomodoroCommand, TasksReminderCommand,
-    TasksTrackCommand, TasksTrackSummaryPeriodArg, TasksViewCommand, TemplateEngineArg,
-    TemplateRenderArgs, TemplateSubcommand, TermuxNetworkArg, TextBundleCommand, ToolCommand,
-    ToolInitTemplateArg, TransportPolicyArg, TrustCommand, UpdateChannelArg, UpdateChannelArgs,
-    UpdateCommand, UpdateNetworkArg, UpdatePolicyArgs, UpdateScheduleCommand, VaultCommand,
-    VectorQueueCommand, VectorsCommand, WbCommand, WebCommand, WebFetchMode, WikiPackageCommand,
-    WikiSourceLocatorsArg,
+    OutlineExcludedTargetPolicyArg, OutputFormat, PeriodicOpenArgs, PeriodicSubcommand,
+    PinTargetArg, PluginCommand, PluginEventArg, PluginSandboxArg, PropertySortArg, PublishCommand,
+    PullCommand, QueryEngineArg, QueryFormatArg, RefactorCommand, RefreshMode, RenderArgs,
+    RenderMode, RepairCommand, SavedCommand, SavedCreateCommand, ScheduleCommand, SearchBackendArg,
+    SearchMode, SearchSortArg, SiteCommand, SkillCommand, SuggestCommand, SuggestLinkStatusArg,
+    SyncCommand, SyncDeviceCommand, SyncForgeCommand, SyncScheduleCommand, SyncSelectionArgs,
+    SyncTargetArgs, SyncTransportCommand, TagSortArg, TasksCommand, TasksListSourceArg,
+    TasksPomodoroCommand, TasksReminderCommand, TasksTrackCommand, TasksTrackSummaryPeriodArg,
+    TasksViewCommand, TemplateEngineArg, TemplateRenderArgs, TemplateSubcommand, TermuxNetworkArg,
+    TextBundleCommand, ToolCommand, ToolInitTemplateArg, TransportPolicyArg, TrustCommand,
+    UpdateChannelArg, UpdateChannelArgs, UpdateCommand, UpdateNetworkArg, UpdatePolicyArgs,
+    UpdateScheduleCommand, VaultCommand, VectorQueueCommand, VectorsCommand, WbCommand, WebCommand,
+    WebFetchMode, WikiPackageCommand, WikiSourceLocatorsArg,
 };
 use vulcan_core::Verbosity;
 
@@ -721,6 +720,8 @@ const PASSTHROUGH_ERROR_CODES: &[&str] = &[
     "local_changed",
     "gitwiki_diverged",
     "gitwiki_git_failed",
+    "conflicts_unresolved",
+    "conflict_markers_malformed",
     // Trust-gated execution.
     "untrusted_vault",
     // The rewrite journal: a note changed after planning, a failed change rolled back.
@@ -2354,9 +2355,11 @@ fn run_integration_command(
             paths,
             &loaded.config,
             name,
-            true,
-            false,
-            true,
+            RouteRunFlags {
+                dry_run: true,
+                no_commit: true,
+                ..RouteRunFlags::default()
+            },
             "cli",
         ),
         IntegrationCommand::Run {
@@ -2365,6 +2368,7 @@ fn run_integration_command(
             scheduled,
             dry_run,
             interactive,
+            conflict_markers,
             no_commit,
         } => {
             let names = if *all {
@@ -2444,28 +2448,23 @@ fn run_integration_command(
                 return Err(CliError::operation("no enabled integration routes to run"));
             }
             let origin = if *scheduled { "timer" } else { "cli" };
+            let flags = RouteRunFlags {
+                dry_run: *dry_run,
+                interactive: *interactive,
+                conflict_markers: *conflict_markers,
+                no_commit: *no_commit,
+            };
             if names.len() == 1 {
                 return run_configured_integration_route(
                     cli,
                     paths,
                     &loaded.config,
                     &names[0],
-                    *dry_run,
-                    *interactive,
-                    *no_commit,
+                    flags,
                     origin,
                 );
             }
-            run_integration_route_batch(
-                cli,
-                paths,
-                &loaded.config,
-                names,
-                *dry_run,
-                *interactive,
-                *no_commit,
-                origin,
-            )
+            run_integration_route_batch(cli, paths, &loaded.config, names, flags, origin)
         }
         IntegrationCommand::Status { name }
             if loaded
@@ -2527,13 +2526,77 @@ fn run_integration_command(
                                 conflict_files: report
                                     .conflicts
                                     .as_ref()
-                                    .map(|conflicts| conflicts.found_conflict_files),
+                                    .map(|conflicts| conflicts.found_conflict_files)
+                                    .or_else(|| {
+                                        report
+                                            .pending_conflicts
+                                            .as_ref()
+                                            .map(|conflicts| conflicts.pending)
+                                    }),
                                 incomplete_operation: report.conflicts.as_ref().and_then(
                                     |conflicts| { conflicts.incomplete_operation_id.as_deref() }
                                 ),
                             },
                             palette,
                         )
+                    );
+                    Ok(())
+                }
+            }
+        }
+        IntegrationCommand::Conflicts {
+            name,
+            operation,
+            dry_run,
+            no_commit,
+        } => {
+            use vulcan_app::silverbullet::SpaceConflictOperation as Operation;
+            if !loaded
+                .config
+                .integrations
+                .routes
+                .contains_key(name.as_str())
+            {
+                return Err(unknown_integration_route(&loaded.config, name));
+            }
+            let operation = match operation {
+                ConflictOperationArg::Status => Operation::Status,
+                ConflictOperationArg::Continue => Operation::Continue,
+                ConflictOperationArg::Abort => Operation::Abort,
+            };
+            let guard = selected_permission_guard(cli, paths)?;
+            let report = vulcan_app::integrations::route_conflicts(
+                paths,
+                &loaded.config,
+                name,
+                operation,
+                *dry_run,
+                &|path| {
+                    guard
+                        .check_write_path(path)
+                        .map_err(vulcan_app::AppError::operation)
+                },
+            )?;
+            let changed = report.changed_paths();
+            if !changed.is_empty() {
+                let auto_commit = AutoCommitPolicy::for_mutation(paths, *no_commit);
+                warn_auto_commit_if_needed(&auto_commit, cli.verbosity());
+                auto_commit
+                    .commit(
+                        paths,
+                        "integration-abort-conflicts",
+                        &changed,
+                        cli.permissions.as_deref(),
+                        cli.verbosity(),
+                    )
+                    .map_err(CliError::operation)?;
+            }
+            match cli.output {
+                OutputFormat::Json => print_json(&report),
+                OutputFormat::Human | OutputFormat::Markdown => {
+                    print!(
+                        "{}",
+                        commands::integration::render_route_conflicts(&report, palette)
                     );
                     Ok(())
                 }
@@ -2920,6 +2983,17 @@ fn run_configured_outline_bind(
     ))
 }
 
+/// How `integration run` and `plan` run a route.
+#[allow(clippy::struct_excessive_bools)] // one flag per command-line option
+#[cfg_attr(not(feature = "web"), allow(dead_code))] // only dry runs work without `web`
+#[derive(Debug, Clone, Copy, Default)]
+struct RouteRunFlags {
+    dry_run: bool,
+    interactive: bool,
+    conflict_markers: bool,
+    no_commit: bool,
+}
+
 /// Runs several routes in dependency order. A failure does not stop the
 /// batch: routes that depend on a failed one (and block on it) are skipped,
 /// the others still run, and the batch fails at the end naming both, so a
@@ -2930,9 +3004,7 @@ fn run_integration_route_batch(
     paths: &VaultPaths,
     config: &vulcan_core::VaultConfig,
     names: Vec<String>,
-    dry_run: bool,
-    interactive: bool,
-    no_commit: bool,
+    flags: RouteRunFlags,
     origin: &str,
 ) -> Result<(), CliError> {
     let routes = &config.integrations.routes;
@@ -2958,16 +3030,9 @@ fn run_integration_route_batch(
             blocked.push(name);
             continue;
         }
-        if let Err(error) = run_configured_integration_route(
-            cli,
-            paths,
-            config,
-            &name,
-            dry_run,
-            interactive,
-            no_commit,
-            origin,
-        ) {
+        if let Err(error) =
+            run_configured_integration_route(cli, paths, config, &name, flags, origin)
+        {
             if !error.message.is_empty() {
                 eprintln!("Route `{name}`: {}", error.message);
             }
@@ -2996,9 +3061,7 @@ fn run_configured_integration_route(
     paths: &VaultPaths,
     config: &vulcan_core::VaultConfig,
     name: &str,
-    dry_run: bool,
-    interactive: bool,
-    no_commit: bool,
+    flags: RouteRunFlags,
     origin: &str,
 ) -> Result<(), CliError> {
     use vulcan_app::integrations::run::{run_outline_route, RouteRunRequest, RouteStep};
@@ -3016,14 +3079,14 @@ fn run_configured_integration_route(
         .get(name)
         .is_some_and(|route| route.connector.is_reference_source())
     {
-        return commands::calendar::run_reference_route(cli, paths, config, name, dry_run);
+        return commands::calendar::run_reference_route(cli, paths, config, name, flags.dry_run);
     }
     let route = config
         .integrations
         .routes
         .get(name)
         .ok_or_else(|| unknown_integration_route(config, name))?;
-    let review = interactive
+    let review = flags.interactive
         && route.authority == Authority::Review
         && route.connector == vulcan_core::config::IntegrationConnectorConfig::Outline;
     if review {
@@ -3035,9 +3098,10 @@ fn run_configured_integration_route(
         config,
         name,
         RouteRunRequest {
-            dry_run,
+            dry_run: flags.dry_run,
             review,
-            no_commit,
+            conflict_markers: flags.conflict_markers,
+            no_commit: flags.no_commit,
             permissions: cli.permissions.as_deref(),
             verbosity: cli.verbosity(),
             origin: Some(origin),
@@ -3120,9 +3184,7 @@ fn run_configured_integration_route(
     paths: &VaultPaths,
     config: &vulcan_core::VaultConfig,
     name: &str,
-    dry_run: bool,
-    _interactive: bool,
-    _no_commit: bool,
+    flags: RouteRunFlags,
     _origin: &str,
 ) -> Result<(), CliError> {
     if config
@@ -3132,7 +3194,7 @@ fn run_configured_integration_route(
         .is_some_and(|route| route.connector.is_reference_source())
     {
         // Dry runs work; a live refresh reports that it needs the `web` feature.
-        return commands::calendar::run_reference_route(cli, paths, config, name, dry_run);
+        return commands::calendar::run_reference_route(cli, paths, config, name, flags.dry_run);
     }
     Err(CliError::operation(
         "integration routes require the `web` feature",
@@ -3338,10 +3400,10 @@ fn run_pull_command(
         let status = outline_pull_conflict_status(paths, state_profile, &collection_id, into)
             .map_err(CliError::operation)?;
         match operation {
-            OutlinePullConflictOperationArg::Status => {
+            ConflictOperationArg::Status => {
                 return print_outline_pull_conflict_status(cli.output, &status);
             }
-            OutlinePullConflictOperationArg::Continue => {
+            ConflictOperationArg::Continue => {
                 if status.found_conflict_files > 0 {
                     return Err(CliError::operation(format!(
                         "cannot continue Outline pull while {} managed file(s) still contain conflict markers",
@@ -3349,7 +3411,7 @@ fn run_pull_command(
                     )));
                 }
             }
-            OutlinePullConflictOperationArg::Abort => {
+            ConflictOperationArg::Abort => {
                 let guard = selected_permission_guard(cli, paths)?;
                 let authorize_write = |path: &str| {
                     guard

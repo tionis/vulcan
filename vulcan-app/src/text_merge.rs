@@ -71,6 +71,60 @@ pub(crate) fn three_way_merge(
     })
 }
 
+/// The LOCAL side of a file holding the diff3 markers [`three_way_merge`]
+/// writes, whose remote side is labelled `remote_label_prefix` followed by
+/// the remote's name, with the number of complete marker blocks; `None` when
+/// it holds none. A file with incomplete or stray markers is an error.
+pub(crate) fn local_side(
+    content: &str,
+    remote_label_prefix: &str,
+) -> Result<Option<(String, usize)>, ()> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Section {
+        Normal,
+        Local,
+        Base,
+        Remote,
+    }
+    let remote_marker = format!(">>>>>>> {remote_label_prefix}");
+    let mut section = Section::Normal;
+    let mut extracted = String::with_capacity(content.len());
+    let mut complete_markers = 0usize;
+    let mut saw_marker = false;
+    for line in content.split_inclusive('\n') {
+        let marker = line.trim_end_matches(['\r', '\n']);
+        match section {
+            Section::Normal if marker == "<<<<<<< LOCAL" => {
+                saw_marker = true;
+                section = Section::Local;
+            }
+            Section::Local if marker == "||||||| BASE" => section = Section::Base,
+            Section::Base if marker == "=======" => section = Section::Remote,
+            Section::Remote if marker.starts_with(&remote_marker) => {
+                section = Section::Normal;
+                complete_markers += 1;
+            }
+            Section::Normal | Section::Local => {
+                if saw_marker
+                    && (matches!(marker, "||||||| BASE" | "=======")
+                        || marker.starts_with(&remote_marker))
+                {
+                    return Err(());
+                }
+                extracted.push_str(line);
+            }
+            Section::Base | Section::Remote => {}
+        }
+    }
+    if section != Section::Normal {
+        Err(())
+    } else if complete_markers > 0 {
+        Ok(Some((extracted, complete_markers)))
+    } else {
+        Ok(None)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -93,5 +147,27 @@ mod tests {
         assert!(conflicted.has_conflicts);
         assert!(conflicted.content.contains("<<<<<<< LOCAL\nmine\n"));
         assert!(conflicted.content.contains(">>>>>>> SB a.md\n"));
+    }
+
+    #[test]
+    fn local_side_restores_marked_files_and_rejects_broken_markers() {
+        let merged = three_way_merge(
+            "one\nmine\nthree\n",
+            "one\ntwo\nthree\n",
+            "one\ntheirs\nthree\n",
+            "SILVERBULLET a.md",
+        )
+        .expect("merge");
+        assert_eq!(
+            local_side(&merged.content, "SILVERBULLET "),
+            Ok(Some(("one\nmine\nthree\n".to_string(), 1)))
+        );
+        assert_eq!(local_side("plain\n", "SILVERBULLET "), Ok(None));
+        assert_eq!(
+            local_side("<<<<<<< LOCAL\nmine\n", "SILVERBULLET "),
+            Err(())
+        );
+        // Markers labelled for another remote are not ours to strip.
+        assert_eq!(local_side(&merged.content, "OUTLINE "), Err(()));
     }
 }

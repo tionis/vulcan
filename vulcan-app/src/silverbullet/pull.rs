@@ -13,8 +13,8 @@
 //! beside it): remote identity is the space URL plus the page path.
 
 use super::state::{
-    is_page, load_base, load_state, local_hash, read_local, save_state, store_base, Mapping,
-    RouteState, STATE_VERSION,
+    is_page, load_base, load_state, local_hash, read_local, refuse_pending_conflicts, save_state,
+    store_base, Mapping, PendingConflict, RouteState, STATE_VERSION,
 };
 use super::transform::transform_inbound;
 use super::{SpaceApi, SpaceDiagnostic, SpaceError, SpaceFileMeta, SpaceKind};
@@ -62,6 +62,9 @@ pub struct SpacePullRequest<'a> {
     pub missing: SpaceMissingPolicy,
     /// Follow a remote rename with a link-rewriting local move.
     pub apply_remote_moves: bool,
+    /// Under review authority, write diff3 markers for overlapping edits
+    /// instead of stopping, leaving them for `integration conflicts`.
+    pub conflict_markers: bool,
     pub max_files: usize,
     /// The most body bytes one run fetches.
     pub max_content_bytes: u64,
@@ -84,6 +87,9 @@ pub enum SpacePullActionKind {
     /// Both sides changed and the edits overlap, or a local file is in the
     /// way; nothing is written for it.
     Conflict,
+    /// Overlapping edits are written with diff3 conflict markers, to be
+    /// resolved and continued or aborted.
+    ConflictMarkers,
     /// Under remote authority, a conflicting local file is replaced.
     Overwrite,
     /// The remote file is gone; the local file stays.
@@ -124,6 +130,8 @@ pub struct SpacePullReport {
     pub adopted: usize,
     pub moved: usize,
     pub conflicts: usize,
+    /// Files written with conflict markers, now waiting for review.
+    pub conflict_markers: usize,
     pub overwritten: usize,
     pub retained: usize,
     pub archived: usize,
@@ -141,6 +149,7 @@ impl SpacePullReport {
                 SpacePullActionKind::Create
                 | SpacePullActionKind::Update
                 | SpacePullActionKind::Merge
+                | SpacePullActionKind::ConflictMarkers
                 | SpacePullActionKind::Overwrite => {
                     changed.insert(action.local_path.clone());
                 }
@@ -159,7 +168,13 @@ impl SpacePullReport {
     /// How many vault files the run writes, moves, or archives.
     #[must_use]
     pub fn changes(&self) -> usize {
-        self.created + self.updated + self.merged + self.moved + self.overwritten + self.archived
+        self.created
+            + self.updated
+            + self.merged
+            + self.conflict_markers
+            + self.moved
+            + self.overwritten
+            + self.archived
     }
 }
 
@@ -251,6 +266,16 @@ enum Planned {
         to: String,
         expected_local: String,
     },
+    /// Merged content with conflict markers; the mapping keeps its agreed
+    /// version and records the remote one as pending.
+    Mark {
+        remote: SpaceFileMeta,
+        revision: String,
+        local_path: String,
+        bytes: Vec<u8>,
+        base_text: String,
+        expected_local: Option<String>,
+    },
     Forget {
         old_remote: String,
     },
@@ -318,6 +343,7 @@ fn plan_pull(
             ),
         ));
     }
+    refuse_pending_conflicts(&state, request.route)?;
     let listing = selected_listing(kind, space.list()?, request)?;
     let mut report = SpacePullReport {
         route: request.route.to_string(),
@@ -334,6 +360,7 @@ fn plan_pull(
         adopted: 0,
         moved: 0,
         conflicts: 0,
+        conflict_markers: 0,
         overwritten: 0,
         retained: 0,
         archived: 0,
@@ -517,9 +544,20 @@ fn plan_pull(
                             local_text,
                             &base,
                             remote_text,
-                            &format!("SILVERBULLET {}", file.name),
+                            &format!("{}{}", kind.marker_label(), file.name),
                         )?;
-                        if merge.has_conflicts {
+                        if merge.has_conflicts
+                            && request.conflict_markers
+                            && request.authority == SpacePullAuthority::Review
+                        {
+                            (
+                                SpacePullActionKind::ConflictMarkers,
+                                Some(
+                                    "local and remote edits overlap; marked for review".to_string(),
+                                ),
+                                Some(merge.content.into_bytes()),
+                            )
+                        } else if merge.has_conflicts {
                             (
                                 SpacePullActionKind::Conflict,
                                 Some("local and remote edits overlap".to_string()),
@@ -556,6 +594,20 @@ fn plan_pull(
                 report
                     .actions
                     .push(action(SpacePullActionKind::Conflict, reason));
+            }
+            (SpacePullActionKind::ConflictMarkers, Some(bytes)) => {
+                report.conflict_markers += 1;
+                report
+                    .actions
+                    .push(action(SpacePullActionKind::ConflictMarkers, reason));
+                changes.push(Planned::Mark {
+                    remote: file.clone(),
+                    revision: remote.revision.clone(),
+                    local_path: local_path.clone(),
+                    bytes,
+                    base_text: page_text.clone().unwrap_or_default(),
+                    expected_local: local_digest.clone(),
+                });
             }
             (kind, Some(bytes)) => {
                 match kind {
@@ -725,6 +777,11 @@ pub fn pull_space(
                 local_path,
                 expected_local,
                 ..
+            }
+            | Planned::Mark {
+                local_path,
+                expected_local,
+                ..
             } => ensure_local(paths, local_path, expected_local.as_deref())?,
             Planned::Move {
                 from,
@@ -781,8 +838,32 @@ pub fn pull_space(
                         content_type: remote.content_type,
                         local_hash: local_hash(&bytes),
                         base,
+                        pending: None,
                     },
                 );
+            }
+            Planned::Mark {
+                remote,
+                revision,
+                local_path,
+                bytes,
+                base_text,
+                ..
+            } => {
+                secure_write(paths.vault_root(), Path::new(&local_path), &bytes).map_err(
+                    |error| AppError::operation(format!("failed to write `{local_path}`: {error}")),
+                )?;
+                written = true;
+                let base = store_base(paths, kind, request.route, &base_text)?;
+                if let Some(mapping) = state.files.get_mut(&remote.name) {
+                    mapping.pending = Some(PendingConflict {
+                        revision,
+                        last_modified: remote.last_modified,
+                        size: remote.size,
+                        content_type: remote.content_type,
+                        base,
+                    });
+                }
             }
             Planned::Move {
                 remote,
@@ -808,6 +889,7 @@ pub fn pull_space(
                         content_type: remote.content_type,
                         local_hash: local_now,
                         base: old.and_then(|old| old.base),
+                        pending: None,
                     },
                 );
             }
@@ -864,6 +946,7 @@ mod tests {
             authority: SpacePullAuthority::Review,
             missing: SpaceMissingPolicy::Retain,
             apply_remote_moves: true,
+            conflict_markers: false,
             max_files: 100,
             max_content_bytes: 1_000_000,
             dry_run: false,

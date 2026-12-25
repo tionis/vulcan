@@ -10,6 +10,7 @@
 
 #[cfg(feature = "web")]
 mod client;
+mod conflicts;
 mod memory;
 mod pull;
 mod push;
@@ -18,6 +19,9 @@ mod transform;
 
 #[cfg(feature = "web")]
 pub use client::{HttpSpaceClient, SpaceClientOptions};
+pub use conflicts::{
+    space_conflicts, SpaceConflictFile, SpaceConflictOperation, SpaceConflictReport,
+};
 pub use memory::MemorySpace;
 pub use pull::{
     pull_space, SpaceMissingPolicy, SpacePullAction, SpacePullActionKind, SpacePullAuthority,
@@ -322,6 +326,16 @@ impl SpaceKind {
         match self {
             Self::SilverBullet => "SilverBullet",
             Self::GitWiki => "Git wiki",
+        }
+    }
+
+    /// The label the remote side of diff3 conflict markers carries, before
+    /// the remote path.
+    #[must_use]
+    pub(crate) fn marker_label(self) -> &'static str {
+        match self {
+            Self::SilverBullet => "SILVERBULLET ",
+            Self::GitWiki => "GITWIKI ",
         }
     }
 

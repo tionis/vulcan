@@ -42,6 +42,50 @@ pub(super) struct Mapping {
     /// diff3 base; pages only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) base: Option<String>,
+    /// The remote version a pull merged with conflict markers into the local
+    /// file, waiting for `continue` or `abort`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) pending: Option<PendingConflict>,
+}
+
+/// The remote side of an unresolved conflict: `continue` makes it the
+/// agreed version, `abort` drops it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct PendingConflict {
+    pub(super) revision: String,
+    pub(super) last_modified: i64,
+    pub(super) size: u64,
+    #[serde(default)]
+    pub(super) content_type: String,
+    /// BLAKE3 of the transformed remote page, stored as a base.
+    pub(super) base: String,
+}
+
+impl RouteState {
+    /// Remote paths with unresolved conflicts.
+    pub(super) fn pending_conflicts(&self) -> Vec<&str> {
+        self.files
+            .iter()
+            .filter(|(_, mapping)| mapping.pending.is_some())
+            .map(|(remote, _)| remote.as_str())
+            .collect()
+    }
+}
+
+/// Refuses a run while conflicts from an earlier one wait for review.
+pub(super) fn refuse_pending_conflicts(state: &RouteState, route: &str) -> Result<(), AppError> {
+    let pending = state.pending_conflicts();
+    if pending.is_empty() {
+        return Ok(());
+    }
+    Err(AppError::operation_with_code(
+        "conflicts_unresolved",
+        format!(
+            "route `{route}` has {} unresolved conflict(s) from an earlier run ({}); resolve the markers and run `vulcan integration conflicts {route} continue`, or `abort` to restore the local versions",
+            pending.len(),
+            pending.join(", ")
+        ),
+    ))
 }
 
 pub(super) fn state_relative(kind: SpaceKind, route: &str) -> PathBuf {
@@ -105,7 +149,13 @@ pub(super) fn save_state(
     let referenced = state
         .files
         .values()
-        .filter_map(|mapping| mapping.base.clone())
+        .flat_map(|mapping| {
+            mapping
+                .base
+                .iter()
+                .chain(mapping.pending.as_ref().map(|pending| &pending.base))
+                .cloned()
+        })
         .collect::<BTreeSet<_>>();
     if let Ok(entries) = std::fs::read_dir(&bases) {
         for entry in entries.flatten() {

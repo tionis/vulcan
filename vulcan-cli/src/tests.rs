@@ -2030,7 +2030,7 @@ fn parses_outline_pull_conflict_modes() {
         lifecycle.command,
         Command::Pull {
             command: PullCommand::Outline {
-                conflict_operation: Some(OutlinePullConflictOperationArg::Status),
+                conflict_operation: Some(ConflictOperationArg::Status),
                 ..
             }
         }

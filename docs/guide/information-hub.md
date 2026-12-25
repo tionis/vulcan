@@ -384,7 +384,7 @@ apply_remote_moves = true                 # follow remote renames with link-rewr
 - It checks `/.ping`'s `X-Server-Version` and refuses servers outside the reviewed 3.0 series.
 - One `/.fs` listing plans the run. Only new files and files whose `lastModified` or size changed are fetched, and every body is checked against its SHA-256 revision. `Library/`, hidden files, and SilverBullet's `*.conflicted-<hash>` copies are never pulled.
 - Pages pass through the inbound transforms: admonitions (`> **note** Title`) become callouts (`> [!note] Title`). Space Lua, Space Style, `${…}` expressions, and baked sections are kept as text, never run, and reported.
-- A page edited on both sides is merged with diff3 against the version the route last wrote. Overlapping edits stop a `review` route before anything is written; a `remote` route replaces the local page. A local file the route never wrote that is in the way counts as a conflict too, unless it already matches.
+- A page edited on both sides is merged with diff3 against the version the route last wrote. Overlapping edits stop a `review` route before anything is written, unless the run asks for conflict markers (see [Reviewing conflicts](#reviewing-silverbullet-and-git-wiki-conflicts)); a `remote` route replaces the local page. A local file the route never wrote that is in the way counts as a conflict too, unless it already matches.
 - A remote file with the same content as one that disappeared is a rename, followed by a link-rewriting move when `apply_remote_moves` is set. Other removals keep the local file (`retain`) or archive it, if it was not edited locally.
 - Before writing, a second listing must match the first and every local file must still be as planned, or the run stops without changes. Paths are NFC-normalized, and names that would collide on case-insensitive filesystems get a suffix derived from the remote path.
 
@@ -430,7 +430,7 @@ missing_policy = "archive"
 missing_archive = "Archive/Garden"
 ```
 
-Each run pulls, then pushes, over the shared state. Edits on separate lines of the same page on both sides merge; overlapping ones stop the run as conflicts for you to resolve, and nothing is decided by timestamp. A page deleted in the space moves its note to `missing_archive`; a note deleted in the vault moves its page to the remote archive, which the route never pulls back. Mirror routes push every file under `local_root` and refuse a run in which a page would not come back unchanged, such as a note whose quote literally starts with `> **note**`. Full-space mirroring, the rest of SilverBullet's Markdown (SB.2 part 2), the runtime, and the first-party plug are later work.
+Each run pulls, then pushes, over the shared state. Edits on separate lines of the same page on both sides merge; overlapping ones stop the run as conflicts for you to resolve (or are marked for review, below), and nothing is decided by timestamp. A page deleted in the space moves its note to `missing_archive`; a note deleted in the vault moves its page to the remote archive, which the route never pulls back. Mirror routes push every file under `local_root` and refuse a run in which a page would not come back unchanged, such as a note whose quote literally starts with `> **note**`. Full-space mirroring, the rest of SilverBullet's Markdown (SB.2 part 2), the runtime, and the first-party plug are later work.
 
 #### SilverBullet link semantics
 
@@ -451,6 +451,33 @@ In those folders:
 - Caret links (`[[^Library/Std]]`) name SilverBullet's own `Library/` pages, which routes never pull, and are not reported as missing.
 
 `vulcan doctor` lists, under `silverbullet_links`, every link there that SilverBullet and Obsidian resolve differently, with both targets: information for deciding which links to rewrite, never counted as an issue. Notes outside these folders keep Obsidian's rules. The rules follow SilverBullet 3.0.1 and are checked against upstream's own resolution cases.
+
+#### Reviewing SilverBullet and Git wiki conflicts
+
+A `review` pull or mirror route that meets overlapping edits stops before writing anything and lists the files. To resolve them in the files themselves, run the route once with `--conflict-markers`:
+
+```sh
+vulcan integration run garden --conflict-markers
+```
+
+The run applies everything else and writes diff3 markers into each conflicting page, with the vault's side first:
+
+```text
+<<<<<<< LOCAL
+the vault's lines
+||||||| BASE
+the lines both sides started from
+=======
+the space's lines
+>>>>>>> SILVERBULLET Garden/Page.md
+```
+
+(`GITWIKI <path>` for Git wiki routes.) A mirror route stops before its push phase, so no page with markers reaches the space, and the route refuses every run (`conflicts_unresolved`) until the conflicts are reviewed. `vulcan integration conflicts garden` lists them and says which still hold markers; `integration status garden` counts them too. Edit each file to the text you want, then:
+
+- `vulcan integration conflicts garden continue` accepts the resolutions. The space's version becomes the one both sides agree on, and the resolved file counts as a local edit: a pull route keeps it, and a mirror route's next run pushes it (under that version's `If-Match`, so a page edited in SilverBullet meanwhile is still a conflict). It refuses while any file still holds markers, and a file deleted while marked counts as resolved by deleting it.
+- `vulcan integration conflicts garden abort` puts back the vault's side of every marker block and forgets the space's version, so the next run meets the same conflict again. Under a permission profile, every file is checked before any is written.
+
+Both take `--dry-run`, never contact the space, and work without the daemon; files with broken markers (an unclosed block, a stray separator) refuse both until repaired by hand. The daemon answers `GET /{id}/integrations/routes/{name}/conflicts` and `POST .../conflicts/continue|abort`. Outline routes take `--conflict-markers` too (Outline's markers end in `>>>>>>> OUTLINE <id>`); `integration conflicts` reports and aborts them, and its `continue` only checks that no markers remain, because the next Outline pull adopts the resolved files itself.
 
 ## Safety invariants
 
