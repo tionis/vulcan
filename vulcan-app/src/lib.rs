@@ -52,6 +52,7 @@ pub mod canvas;
 pub mod changesets;
 pub mod chat;
 pub mod checkbox;
+pub mod collab;
 pub mod commit;
 pub mod config;
 pub mod customjs;

@@ -1,0 +1,1377 @@
+//! `CollabHost` driven with a fake clock, a fake file and simulated clients
+//! that behave like Vulcan's provider (design §13).
+
+use super::doc::{denormalize, file_hash, normalize, FileStyle, ROOT};
+use super::host::{
+    Access, CollabAuthority, CollabHost, ConnId, FileStat, FlushJob, FlushRequest, HostParams,
+    JoinError, NoteFile, Output, Principal,
+};
+use super::protocol::{self, CloseReason, Incoming, Mode, Settled, VulcanMessage};
+use super::CollabSettings;
+use crate::AppError;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
+use yrs::updates::decoder::Decode;
+use yrs::{
+    ClientID, Doc, GetString, OffsetKind, Options, ReadTxn, Text, TextRef, Transact, Update,
+};
+
+// ---------------------------------------------------------------- fakes
+
+#[derive(Default)]
+struct FileState {
+    bytes: Option<Vec<u8>>,
+    mtime: u64,
+    /// Appended by every write that lacks it, as an mdbase rule would.
+    stamp: Option<String>,
+    refuse: Option<String>,
+    after_error: Option<String>,
+    /// Rewrites the file just before every flush writes (a writer that
+    /// never stops).
+    interfere: bool,
+    writes: Vec<FlushRequest>,
+    after: Vec<bool>,
+}
+
+#[derive(Default)]
+struct FakeFile(Mutex<FileState>);
+
+impl FakeFile {
+    fn new(text: &str) -> Arc<Self> {
+        let file = Self::default();
+        file.0.lock().unwrap().bytes = Some(text.as_bytes().to_vec());
+        Arc::new(file)
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, FileState> {
+        self.0.lock().unwrap()
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8(self.state().bytes.clone().unwrap()).unwrap()
+    }
+
+    /// Someone else writes the file (a new mtime).
+    fn outside_write(&self, text: &str) {
+        let mut state = self.state();
+        state.bytes = Some(text.as_bytes().to_vec());
+        state.mtime += 1;
+    }
+
+    /// A write that keeps size and mtime, as `rsync -t` can.
+    fn sneaky_write(&self, text: &str) {
+        let mut state = self.state();
+        assert_eq!(state.bytes.as_ref().unwrap().len(), text.len());
+        state.bytes = Some(text.as_bytes().to_vec());
+    }
+}
+
+impl NoteFile for FakeFile {
+    fn stat(&self) -> std::io::Result<Option<FileStat>> {
+        let state = self.state();
+        Ok(state.bytes.as_ref().map(|bytes| FileStat {
+            len: bytes.len() as u64,
+            modified: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(state.mtime)),
+        }))
+    }
+
+    fn read(&self) -> std::io::Result<Option<Vec<u8>>> {
+        Ok(self.state().bytes.clone())
+    }
+
+    fn write(&self, request: &FlushRequest) -> Result<String, AppError> {
+        let mut state = self.state();
+        state.writes.push(request.clone());
+        if state.interfere {
+            let mut bytes = state.bytes.clone().unwrap();
+            bytes.extend_from_slice(b"x");
+            state.bytes = Some(bytes);
+            state.mtime += 1;
+        }
+        if let Some(reason) = &state.refuse {
+            return Err(AppError::operation(reason.clone()));
+        }
+        let current = state
+            .bytes
+            .clone()
+            .ok_or_else(|| AppError::operation("gone"))?;
+        if file_hash(&current) != request.expected_hash {
+            return Err(AppError::operation_with_code("stale_content", "changed"));
+        }
+        let mut written = request.text.clone().unwrap();
+        if let Some(stamp) = &state.stamp {
+            if !written.contains(stamp.as_str()) {
+                written.push_str(stamp);
+            }
+        }
+        state.bytes = Some(written.as_bytes().to_vec());
+        state.mtime += 1;
+        Ok(written)
+    }
+
+    fn after_write(&self, request: &FlushRequest) -> Option<String> {
+        let mut state = self.state();
+        state.after.push(request.commit);
+        state.after_error.clone()
+    }
+}
+
+#[derive(Clone, Default)]
+struct FakeAuthority {
+    access: Arc<Mutex<HashMap<String, Access>>>,
+}
+
+impl FakeAuthority {
+    fn set(&self, key: &str, access: Access) {
+        self.access.lock().unwrap().insert(key.to_string(), access);
+    }
+}
+
+impl CollabAuthority for FakeAuthority {
+    /// `guest:*` principals may not see notes tagged `#private`.
+    fn access(&self, principal: &Principal, _path: &str, text: &str) -> Access {
+        let access = self
+            .access
+            .lock()
+            .unwrap()
+            .get(&principal.key)
+            .copied()
+            .unwrap_or(Access::Write);
+        if self.depends_on_content(principal) && text.contains("#private") {
+            return Access::None;
+        }
+        access
+    }
+
+    fn depends_on_content(&self, principal: &Principal) -> bool {
+        principal.key.starts_with("guest:")
+    }
+}
+
+fn person(key: &str) -> Principal {
+    Principal {
+        key: key.to_string(),
+        name: key.split(':').nth(1).unwrap_or(key).to_string(),
+        profile: None,
+        grant: None,
+    }
+}
+
+// ------------------------------------------------------- simulated client
+
+/// A browser tab running Vulcan's provider: `hello` first, the epoch gate,
+/// sync, and local edits held back until it answered the server's sync
+/// step 1 (before that, an edit could reach the server ahead of the offline
+/// edits its step 2 carries, and the server refuses updates with gaps).
+struct Client {
+    doc: Doc,
+    text: TextRef,
+    epoch: Option<String>,
+    settled: Option<Settled>,
+    /// Answered the server's sync step 1 on this connection.
+    ready: bool,
+    mode: Option<Mode>,
+    reason: Option<String>,
+    acks: BTreeMap<String, u32>,
+    statuses: Vec<(bool, Option<String>)>,
+    closing: Option<(CloseReason, bool)>,
+    /// Every frame kind received, in order (for ordering checks).
+    log: Vec<String>,
+    presence: usize,
+}
+
+impl Client {
+    fn new(client_id: u64) -> Self {
+        let mut options = Options::with_client_id(ClientID::new(client_id));
+        options.offset_kind = OffsetKind::Utf16;
+        let doc = Doc::with_options(options);
+        let text = doc.get_or_insert_text(ROOT);
+        Self {
+            doc,
+            text,
+            epoch: None,
+            settled: None,
+            ready: false,
+            mode: None,
+            reason: None,
+            acks: BTreeMap::new(),
+            statuses: Vec::new(),
+            closing: None,
+            log: Vec::new(),
+            presence: 0,
+        }
+    }
+
+    fn content(&self) -> String {
+        self.text.get_string(&self.doc.transact())
+    }
+
+    fn syncs(&self) -> bool {
+        self.settled.is_some_and(Settled::syncs)
+    }
+
+    fn may_send(&self) -> bool {
+        self.ready && self.syncs() && self.mode == Some(Mode::Edit)
+    }
+
+    /// A new connection: the gate closes until its `hello`.
+    fn reconnecting(&mut self) {
+        self.settled = None;
+        self.ready = false;
+    }
+
+    /// Handles a server frame; returns the frames it answers with.
+    fn receive(&mut self, frame: &[u8]) -> Vec<Vec<u8>> {
+        let mut replies = Vec::new();
+        match protocol::decode(frame).expect("the server sends valid frames") {
+            Incoming::Vulcan(VulcanMessage::Hello {
+                epoch,
+                mode,
+                settled,
+                reason,
+                ..
+            }) => {
+                self.log.push("hello".into());
+                let first = self.settled.is_none();
+                self.epoch = Some(epoch);
+                self.settled = Some(settled);
+                self.mode = Some(mode);
+                self.reason = reason;
+                if first && settled.syncs() {
+                    replies.push(protocol::sync_step1(&self.doc.transact().state_vector()));
+                    // y-codemirror publishes the local cursor on connect.
+                    let own = self.doc.client_id().get();
+                    replies.push(protocol::awareness_frame(&super::awareness::encode(&[
+                        super::awareness::Entry {
+                            client: own,
+                            clock: 0,
+                            json: r#"{"cursor":null}"#.into(),
+                        },
+                    ])));
+                }
+            }
+            Incoming::SyncStep1(vector) if self.syncs() => {
+                self.log.push("step1".into());
+                if self.mode == Some(Mode::Edit) {
+                    let diff = self.doc.transact().encode_diff_v1(&vector);
+                    replies.push(protocol::sync_step2(&diff));
+                }
+                self.ready = true;
+            }
+            Incoming::SyncStep2(update) | Incoming::Update(update) if self.syncs() => {
+                self.log.push("update".into());
+                self.doc
+                    .transact_mut()
+                    .apply_update(Update::decode_v1(update).unwrap())
+                    .unwrap();
+            }
+            Incoming::Awareness(_) => self.presence += 1,
+            Incoming::Vulcan(VulcanMessage::Ack { clocks }) => self.acks = clocks,
+            Incoming::Vulcan(VulcanMessage::Status { saved, error, .. }) => {
+                self.statuses.push((saved, error));
+            }
+            Incoming::Vulcan(VulcanMessage::Ping) => {
+                replies.push(protocol::vulcan_frame(&VulcanMessage::Pong));
+            }
+            Incoming::Vulcan(VulcanMessage::Closing { reason, retry }) => {
+                self.log.push("closing".into());
+                self.closing = Some((reason, retry));
+            }
+            other => panic!("unexpected frame for the client: {other:?}"),
+        }
+        replies
+    }
+
+    /// Edits locally; returns the update frame when the gate lets it out.
+    fn edit(
+        &mut self,
+        change: impl FnOnce(&TextRef, &mut yrs::TransactionMut<'_>),
+    ) -> Option<Vec<u8>> {
+        let update = {
+            let mut txn = self.doc.transact_mut();
+            change(&self.text, &mut txn);
+            txn.encode_update_v1()
+        };
+        self.may_send().then(|| protocol::sync_update(&update))
+    }
+
+    fn insert(&mut self, position: u32, text: &str) -> Option<Vec<u8>> {
+        self.edit(|root, txn| root.insert(txn, position, text))
+    }
+
+    fn append(&mut self, text: &str) -> Option<Vec<u8>> {
+        let length = u32::try_from(self.content().encode_utf16().count()).unwrap();
+        self.insert(length, text)
+    }
+
+    /// Every local update acknowledged.
+    fn all_acked(&self) -> bool {
+        let vector = self.doc.transact().state_vector();
+        let own = self.doc.client_id();
+        let clock = vector.get(&own);
+        clock == 0 || self.acks.get(&own.get().to_string()) == Some(&clock)
+    }
+}
+
+// --------------------------------------------------------------- harness
+
+struct Harness {
+    host: CollabHost,
+    file: Arc<FakeFile>,
+    authority: FakeAuthority,
+    start: Instant,
+    now: Instant,
+    clients: BTreeMap<ConnId, Client>,
+    to_client: VecDeque<(ConnId, Vec<u8>)>,
+    to_server: VecDeque<(ConnId, Vec<u8>)>,
+    jobs: VecDeque<FlushJob>,
+    /// Run flushes as soon as they are handed out.
+    auto_flush: bool,
+    closed: Vec<(ConnId, CloseReason)>,
+    next_conn: ConnId,
+}
+
+impl Harness {
+    fn new(text: &str) -> Self {
+        Self::with_settings(text, CollabSettings::default())
+    }
+
+    fn with_settings(text: &str, settings: CollabSettings) -> Self {
+        let file = FakeFile::new(text);
+        let authority = FakeAuthority::default();
+        let start = Instant::now();
+        let host = CollabHost::new(HostParams {
+            path: "Plan.md".into(),
+            bytes: text.as_bytes().to_vec(),
+            file: Arc::clone(&file) as Arc<dyn NoteFile>,
+            authority: Box::new(authority.clone()),
+            settings,
+            now: start,
+        })
+        .unwrap();
+        Self {
+            host,
+            file,
+            authority,
+            start,
+            now: start,
+            clients: BTreeMap::new(),
+            to_client: VecDeque::new(),
+            to_server: VecDeque::new(),
+            jobs: VecDeque::new(),
+            auto_flush: true,
+            closed: Vec::new(),
+            next_conn: 1,
+        }
+    }
+
+    fn elapsed_ms(&self) -> u128 {
+        self.now.duration_since(self.start).as_millis()
+    }
+
+    fn take(&mut self, outputs: Vec<Output>) {
+        for output in outputs {
+            match output {
+                Output::Send { to, frame } => self.to_client.push_back((to, frame)),
+                Output::Close { to, reason } => self.closed.push((to, reason)),
+                Output::Flush(job) => self.jobs.push_back(job),
+            }
+        }
+    }
+
+    /// Delivers everything both ways and runs flushes when automatic.
+    fn pump(&mut self) {
+        loop {
+            if let Some((to, frame)) = self.to_client.pop_front() {
+                if let Some(client) = self.clients.get_mut(&to) {
+                    for reply in client.receive(&frame) {
+                        self.to_server.push_back((to, reply));
+                    }
+                }
+                if self.closed.iter().any(|(id, _)| *id == to) {
+                    self.drop_queues(to);
+                }
+                continue;
+            }
+            if let Some((from, frame)) = self.to_server.pop_front() {
+                let outputs = self.host.on_frame(from, &frame, self.now);
+                self.take(outputs);
+                continue;
+            }
+            if self.auto_flush {
+                if let Some(job) = self.jobs.pop_front() {
+                    let outcome = job.run();
+                    let outputs = self.host.on_flush_done(outcome, self.now);
+                    self.take(outputs);
+                    continue;
+                }
+            }
+            break;
+        }
+    }
+
+    fn drop_queues(&mut self, conn: ConnId) {
+        // A closed socket delivers nothing more either way.
+        let closing_sent = self
+            .clients
+            .get(&conn)
+            .is_some_and(|client| client.closing.is_some());
+        if closing_sent || self.closed.iter().any(|(id, _)| *id == conn) {
+            self.to_server.retain(|(id, _)| *id != conn);
+        }
+    }
+
+    fn join_as(
+        &mut self,
+        principal: Principal,
+        client_id: u64,
+        epoch: Option<&str>,
+    ) -> Result<ConnId, JoinError> {
+        let conn = self.next_conn;
+        self.next_conn += 1;
+        let outputs = self.host.join(conn, principal, epoch, self.now)?;
+        self.clients.insert(conn, Client::new(client_id));
+        self.take(outputs);
+        self.pump();
+        Ok(conn)
+    }
+
+    fn join(&mut self, name: &str, client_id: u64) -> ConnId {
+        self.join_as(person(&format!("human:{name}")), client_id, None)
+            .unwrap()
+    }
+
+    fn send(&mut self, conn: ConnId, frame: Option<Vec<u8>>) {
+        if let Some(frame) = frame {
+            self.to_server.push_back((conn, frame));
+        }
+        self.pump();
+    }
+
+    fn type_text(&mut self, conn: ConnId, text: &str) {
+        let frame = self.clients.get_mut(&conn).unwrap().append(text);
+        self.send(conn, frame);
+    }
+
+    /// The socket closes; nothing else is delivered.
+    fn disconnect(&mut self, conn: ConnId) -> Client {
+        let outputs = self.host.disconnect(conn, self.now);
+        self.to_client.retain(|(id, _)| *id != conn);
+        self.to_server.retain(|(id, _)| *id != conn);
+        self.take(outputs);
+        self.clients.remove(&conn).unwrap()
+    }
+
+    fn leave(&mut self, conn: ConnId) -> Client {
+        let client = self.disconnect(conn);
+        self.pump();
+        client
+    }
+
+    /// Advances the clock in ticks of `step` up to `ms` later.
+    fn advance_by(&mut self, ms: u64, step: u64) {
+        let target = self.now + Duration::from_millis(ms);
+        while self.now < target {
+            self.now = (self.now + Duration::from_millis(step)).min(target);
+            let outputs = self.host.tick(self.now);
+            self.take(outputs);
+            self.pump();
+        }
+    }
+
+    fn advance(&mut self, ms: u64) {
+        self.advance_by(ms, 250);
+    }
+
+    fn writes(&self) -> usize {
+        self.file.state().writes.len()
+    }
+
+    fn client(&self, conn: ConnId) -> &Client {
+        &self.clients[&conn]
+    }
+
+    /// File, document and every open client hold the same text.
+    fn assert_converged(&self) {
+        let file = normalize(self.file.text().as_bytes()).unwrap().text;
+        assert_eq!(self.host.text(), file, "document and file");
+        assert_eq!(self.host.base(), file, "base and file");
+        for (conn, client) in &self.clients {
+            if client.syncs() {
+                assert_eq!(client.content(), file, "client {conn}");
+            }
+        }
+    }
+}
+
+fn count(haystack: &str, needle: &str) -> usize {
+    haystack.matches(needle).count()
+}
+
+// ----------------------------------------------------------------- tests
+
+#[test]
+fn the_quiet_period_flushes_two_seconds_after_the_last_change() {
+    let mut harness = Harness::new("# Plan\n");
+    let alice = harness.join("alice", 101);
+    assert_eq!(harness.client(alice).content(), "# Plan\n");
+    harness.type_text(alice, "one\n");
+    harness.advance(1750);
+    assert_eq!(harness.writes(), 0, "not yet quiet");
+    harness.advance(500);
+    assert_eq!(harness.writes(), 1);
+    assert_eq!(harness.file.text(), "# Plan\none\n");
+    let request = harness.file.state().writes[0].clone();
+    assert!(!request.commit, "an intermediate flush does not commit");
+    assert_eq!(request.principal.key, "human:alice");
+    assert_eq!(request.expected_hash, file_hash(b"# Plan\n"));
+    assert!(harness.client(alice).statuses.last().unwrap().0, "saved");
+    assert!(harness.client(alice).all_acked());
+    harness.advance(10_000);
+    assert_eq!(harness.writes(), 1, "nothing more to flush");
+    harness.assert_converged();
+}
+
+#[test]
+fn continuous_typing_flushes_at_most_thirty_seconds_after_the_first_change() {
+    let mut harness = Harness::new("");
+    let alice = harness.join("alice", 101);
+    for second in 0..31 {
+        harness.type_text(alice, &format!("{second} "));
+        harness.advance(1000);
+    }
+    assert_eq!(harness.writes(), 1, "the 30 s flush while typing went on");
+    assert!(harness.elapsed_ms() >= 30_000);
+}
+
+#[test]
+fn the_last_leave_flushes_with_commit_after_the_grace() {
+    // A long quiet period, so the leave is what makes the flush due.
+    let settings = CollabSettings {
+        quiet: Duration::from_secs(20),
+        ..CollabSettings::default()
+    };
+    let mut harness = Harness::with_settings("a\n", settings);
+    let alice = harness.join("alice", 101);
+    harness.type_text(alice, "b\n");
+    harness.leave(alice);
+    harness.advance(4750);
+    assert_eq!(harness.writes(), 0, "the grace absorbs a reconnect");
+    harness.advance(500);
+    assert_eq!(harness.writes(), 1);
+    assert_eq!(
+        harness.file.state().after,
+        [true],
+        "the commit-bearing flush"
+    );
+    assert_eq!(harness.file.text(), "a\nb\n");
+    harness.advance(30_000);
+    assert_eq!(harness.writes(), 1);
+}
+
+#[test]
+fn a_reconnect_within_the_grace_cancels_the_last_leave_flush() {
+    let settings = CollabSettings {
+        quiet: Duration::from_secs(20),
+        ..CollabSettings::default()
+    };
+    let mut harness = Harness::with_settings("a\n", settings);
+    let alice = harness.join("alice", 101);
+    harness.type_text(alice, "b\n");
+    harness.leave(alice);
+    harness.advance(3000);
+    let _again = harness.join("alice", 101);
+    harness.advance(5000);
+    assert_eq!(harness.writes(), 0);
+}
+
+#[test]
+fn leaving_after_an_intermediate_flush_commits_without_writing_again() {
+    let mut harness = Harness::new("a\n");
+    let alice = harness.join("alice", 101);
+    harness.type_text(alice, "b\n");
+    harness.advance(2250);
+    harness.leave(alice);
+    harness.advance(6000);
+    assert_eq!(harness.writes(), 1, "nothing new to write");
+    assert_eq!(harness.file.state().after, [false, true], "but a commit");
+}
+
+#[test]
+fn the_hosts_own_flush_is_never_taken_for_an_outside_write() {
+    // Review A1: the write lands while the flush has not reported back, and
+    // detection keeps polling meanwhile.
+    let mut harness = Harness::new("ab\n");
+    harness.auto_flush = false;
+    let alice = harness.join("alice", 101);
+    harness.type_text(alice, "X\n");
+    harness.advance(2250);
+    let job = harness.jobs.pop_front().expect("a flush is due");
+    let outcome = job.run();
+    assert_eq!(harness.file.text(), "ab\nX\n");
+    // Ticks while the outcome is still on its way.
+    harness.advance(5000);
+    assert!(harness.jobs.is_empty(), "one flush at a time");
+    assert_eq!(harness.host.text(), "ab\nX\n");
+    let outputs = harness.host.on_flush_done(outcome, harness.now);
+    harness.take(outputs);
+    harness.pump();
+    harness.advance(5000);
+    assert_eq!(count(harness.host.text(), "X"), 1);
+    assert!(harness.jobs.is_empty());
+    harness.assert_converged();
+}
+
+#[test]
+fn text_an_mdbase_rule_adds_flows_back_once() {
+    // Review A3: `W != T`; a later reread must not merge it again.
+    let mut harness = Harness::new("a\n");
+    harness.file.state().stamp = Some("stamp: 1\n".into());
+    let alice = harness.join("alice", 101);
+    harness.type_text(alice, "b\n");
+    harness.advance(2250);
+    assert_eq!(harness.file.text(), "a\nb\nstamp: 1\n");
+    assert_eq!(harness.host.text(), "a\nb\nstamp: 1\n");
+    harness.advance(10_000);
+    assert_eq!(count(harness.host.text(), "stamp"), 1);
+    assert_eq!(harness.writes(), 1, "the stamped text is already on disk");
+    harness.assert_converged();
+}
+
+#[test]
+fn stale_flushes_merge_retry_and_back_off() {
+    let mut harness = Harness::new("a\n");
+    harness.file.state().interfere = true;
+    let alice = harness.join("alice", 101);
+    harness.type_text(alice, "b\n");
+    harness.advance(2000);
+    // The first attempt (at 2 s) and three immediate retries.
+    assert_eq!(harness.writes(), 4);
+    let error = harness.client(alice).statuses.last().unwrap().1.clone();
+    assert_eq!(error.as_deref(), Some("the file keeps changing"));
+    harness.advance(750);
+    assert_eq!(harness.writes(), 4, "backing off");
+    harness.advance(250);
+    assert_eq!(harness.writes(), 5, "1 s later");
+    harness.advance(1750);
+    assert_eq!(harness.writes(), 5);
+    harness.advance(250);
+    assert_eq!(harness.writes(), 6, "2 s later");
+    // Every interfering write was merged, none lost, none doubled.
+    harness.file.state().interfere = false;
+    harness.advance(5000);
+    let text = harness.file.text();
+    assert_eq!((count(&text, "x"), count(&text, "b")), (6, 1), "{text:?}");
+    assert!(harness.client(alice).statuses.last().unwrap().1.is_none());
+    harness.assert_converged();
+}
+
+#[test]
+fn a_refused_flush_keeps_the_text_and_retries_on_change_or_after_a_minute() {
+    let mut harness = Harness::new("a\n");
+    harness.file.state().refuse = Some("mdbase: `status` is required".into());
+    let alice = harness.join("alice", 101);
+    harness.type_text(alice, "b\n");
+    harness.advance(2250);
+    assert_eq!(harness.writes(), 1);
+    let (saved, error) = harness.client(alice).statuses.last().unwrap().clone();
+    assert!(!saved);
+    assert!(error.unwrap().contains("required"));
+    assert_eq!(harness.host.text(), "a\nb\n");
+    assert_eq!(harness.file.text(), "a\n");
+    harness.advance(30_000);
+    assert_eq!(harness.writes(), 1, "no retry before a minute");
+    harness.advance(30_000);
+    assert_eq!(harness.writes(), 2, "retried after a minute");
+    // The next change retries after the quiet period.
+    harness.file.state().refuse = None;
+    harness.type_text(alice, "c\n");
+    harness.advance(2250);
+    assert_eq!(harness.file.text(), "a\nb\nc\n");
+    assert!(harness.client(alice).statuses.last().unwrap().0);
+    harness.assert_converged();
+}
+
+#[test]
+fn a_failed_commit_after_the_write_keeps_the_base_at_what_was_written() {
+    // Review A2: the write is the commit point.
+    let mut harness = Harness::new("a\n");
+    harness.file.state().after_error = Some("the commit failed: git said no".into());
+    let alice = harness.join("alice", 101);
+    harness.type_text(alice, "b\n");
+    harness.advance(2250);
+    assert_eq!(harness.file.text(), "a\nb\n");
+    assert_eq!(harness.host.base(), "a\nb\n");
+    assert!(!harness.host.is_dirty());
+    assert!(harness
+        .client(alice)
+        .statuses
+        .iter()
+        .any(|(_, error)| error.as_deref() == Some("the commit failed: git said no")));
+    harness.advance(10_000);
+    assert_eq!(harness.writes(), 1);
+    assert_eq!(count(harness.host.text(), "b"), 1);
+}
+
+#[test]
+fn losing_the_write_grant_turns_editing_into_reading() {
+    let mut harness = Harness::new("a\n");
+    let alice = harness.join("alice", 101);
+    harness.authority.set("human:alice", Access::Read);
+    harness.advance(5000);
+    assert_eq!(harness.host.mode(alice), Some(Mode::Read));
+    assert_eq!(harness.client(alice).mode, Some(Mode::Read));
+    // Updates from a reader are not applied (its provider would not send
+    // them; a client that does is ignored).
+    let frame = harness
+        .clients
+        .get_mut(&alice)
+        .unwrap()
+        .edit(|root, txn| root.insert(txn, 0, "z"));
+    assert!(frame.is_none());
+    let update = {
+        let client = harness.clients.get_mut(&alice).unwrap();
+        let mut txn = client.doc.transact_mut();
+        client.text.insert(&mut txn, 0, "y");
+        protocol::sync_update(&txn.encode_update_v1())
+    };
+    harness.send(alice, Some(update));
+    assert_eq!(harness.host.text(), "a\n");
+    // Losing read access closes the connection.
+    harness.authority.set("human:alice", Access::None);
+    harness.advance(5000);
+    assert_eq!(
+        harness.client(alice).closing,
+        Some((CloseReason::Revoked, false))
+    );
+    assert!(harness.closed.contains(&(alice, CloseReason::Revoked)));
+}
+
+#[test]
+fn a_tag_typed_in_the_live_frontmatter_closes_a_guest_before_the_broadcast() {
+    // Review B9.
+    let mut harness = Harness::new("---\ntags: []\n---\nbody\n");
+    let alice = harness.join("alice", 101);
+    let guest = harness.join_as(person("guest:bob"), 202, None).unwrap();
+    assert_eq!(harness.host.mode(guest), Some(Mode::Edit));
+    let before = harness.client(guest).log.len();
+    let frame = harness
+        .clients
+        .get_mut(&alice)
+        .unwrap()
+        .insert(4, "#private ");
+    harness.send(alice, frame);
+    let guest_client = harness.client(guest);
+    assert_eq!(guest_client.closing, Some((CloseReason::Revoked, false)));
+    assert!(
+        !guest_client.log[before..]
+            .iter()
+            .any(|kind| kind == "update"),
+        "the guest never received the text that carried the tag: {:?}",
+        &guest_client.log[before..]
+    );
+    assert!(!guest_client.content().contains("#private"));
+    // A guest cannot join while the live document carries the tag.
+    assert_eq!(
+        harness
+            .join_as(person("guest:carol"), 303, None)
+            .unwrap_err(),
+        JoinError::NotFound
+    );
+}
+
+#[test]
+fn outside_writes_merge_between_editor_updates() {
+    let mut harness = Harness::new("one\n");
+    let alice = harness.join("alice", 101);
+    harness.type_text(alice, "[a1]\n");
+    harness.file.outside_write("[f1]\none\n");
+    harness.advance(250);
+    harness.type_text(alice, "[a2]\n");
+    harness.advance(5000);
+    for marker in ["[a1]", "[a2]", "[f1]", "one"] {
+        assert_eq!(count(harness.host.text(), marker), 1, "{marker}");
+    }
+    harness.assert_converged();
+}
+
+#[test]
+fn an_outside_write_during_a_flush_is_merged_and_the_flush_retried() {
+    let mut harness = Harness::new("one\n");
+    harness.auto_flush = false;
+    let alice = harness.join("alice", 101);
+    harness.type_text(alice, "[a1]\n");
+    harness.advance(2250);
+    let job = harness.jobs.pop_front().unwrap();
+    harness.file.outside_write("[f1]\none\n");
+    let outcome = job.run();
+    assert!(outcome.result.is_err(), "stale");
+    let outputs = harness.host.on_flush_done(outcome, harness.now);
+    harness.take(outputs);
+    harness.auto_flush = true;
+    harness.pump();
+    harness.advance(3000);
+    assert_eq!(harness.file.text(), "[f1]\none\n[a1]\n");
+    harness.assert_converged();
+}
+
+#[test]
+fn two_outside_writes_in_one_tick_merge_the_latest() {
+    let mut harness = Harness::new("one\n");
+    let alice = harness.join("alice", 101);
+    harness.type_text(alice, "[a1]\n");
+    harness.file.outside_write("[f1]\none\n");
+    harness.file.outside_write("[f1]\n[f2]\none\n");
+    harness.advance(5000);
+    for marker in ["[a1]", "[f1]", "[f2]"] {
+        assert_eq!(count(harness.host.text(), marker), 1, "{marker}");
+    }
+    harness.assert_converged();
+}
+
+#[test]
+fn a_same_size_same_mtime_write_is_seen_by_the_unconditional_hash() {
+    let mut harness = Harness::new("abc\n");
+    let alice = harness.join("alice", 101);
+    harness.file.sneaky_write("abd\n");
+    harness.advance(1750);
+    assert_eq!(harness.host.text(), "abc\n", "the stat saw nothing");
+    harness.advance(500);
+    assert_eq!(harness.host.text(), "abd\n");
+    assert_eq!(harness.client(alice).content(), "abd\n");
+    harness.advance(5000);
+    assert_eq!(harness.writes(), 0, "an outside write needs no flush");
+}
+
+#[test]
+fn a_watcher_event_merges_at_once() {
+    let mut harness = Harness::new("abc\n");
+    let alice = harness.join("alice", 101);
+    harness.file.outside_write("abc\nmore\n");
+    let outputs = harness.host.on_file_event(harness.now);
+    harness.take(outputs);
+    harness.pump();
+    assert_eq!(harness.client(alice).content(), "abc\nmore\n");
+}
+
+#[test]
+fn the_epoch_gate_keeps_a_stale_history_out() {
+    let mut harness = Harness::new("shared\n");
+    let epoch = harness.host.epoch();
+    // A client of an older epoch holding the same text plus its own edit.
+    let stale = harness
+        .join_as(
+            person("human:alice"),
+            101,
+            Some("01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+        )
+        .unwrap();
+    let client = harness.client(stale);
+    assert_eq!(client.settled, Some(Settled::Stale));
+    assert_eq!(client.content(), "", "no sync on a stale connection");
+    // Even a client that ignores the gate cannot merge its history.
+    let update = {
+        let client = harness.clients.get_mut(&stale).unwrap();
+        let mut txn = client.doc.transact_mut();
+        client.text.insert(&mut txn, 0, "shared\nmine\n");
+        protocol::sync_update(&txn.encode_update_v1())
+    };
+    harness.send(stale, Some(update));
+    assert_eq!(harness.host.text(), "shared\n");
+    // A resuming client syncs as usual.
+    let resumed = harness
+        .join_as(person("human:bob"), 202, Some(&epoch))
+        .unwrap();
+    assert_eq!(harness.client(resumed).settled, Some(Settled::Resume));
+    assert_eq!(harness.client(resumed).content(), "shared\n");
+}
+
+#[test]
+fn a_client_that_reconnects_resumes_without_duplication() {
+    let mut harness = Harness::new("a\n");
+    let alice = harness.join("alice", 101);
+    harness.type_text(alice, "b\n");
+    let mut client = harness.leave(alice);
+    // Offline edits, then a resume with the epoch.
+    let length = u32::try_from(client.content().len()).unwrap();
+    let _ = client.insert(length, "offline\n");
+    let epoch = client.epoch.clone().unwrap();
+    let conn = harness.next_conn;
+    harness.next_conn += 1;
+    let outputs = harness
+        .host
+        .join(conn, person("human:alice"), Some(&epoch), harness.now)
+        .unwrap();
+    client.reconnecting();
+    harness.clients.insert(conn, client);
+    harness.take(outputs);
+    harness.pump();
+    assert_eq!(harness.host.text(), "a\nb\noffline\n");
+    assert_eq!(harness.client(conn).content(), "a\nb\noffline\n");
+    assert!(harness.client(conn).all_acked());
+}
+
+#[test]
+fn an_update_under_another_connections_id_closes_the_sender() {
+    let mut harness = Harness::new("a\n");
+    let alice = harness.join("alice", 101);
+    harness.type_text(alice, "b\n");
+    // Mallory forges an update under Alice's client id.
+    let mallory = harness.join("mallory", 202);
+    let forged = Client::new(101);
+    forged
+        .doc
+        .transact_mut()
+        .apply_update(Update::decode_v1(&harness.host.document().encode_state()).unwrap())
+        .unwrap();
+    let update = {
+        let mut txn = forged.doc.transact_mut();
+        forged.text.insert(&mut txn, 0, "forged ");
+        protocol::sync_update(&txn.encode_update_v1())
+    };
+    harness.send(mallory, Some(update));
+    assert_eq!(
+        harness.client(mallory).closing,
+        Some((CloseReason::InvalidUpdate, false))
+    );
+    assert_eq!(harness.host.text(), "a\nb\n");
+    // Even after Alice leaves, her id stays hers.
+    harness.leave(alice);
+    let mallory = harness.join("mallory", 202);
+    let update = {
+        let mut txn = forged.doc.transact_mut();
+        forged.text.insert(&mut txn, 0, "again ");
+        protocol::sync_update(&txn.encode_update_v1())
+    };
+    harness.send(mallory, Some(update));
+    assert_eq!(
+        harness.client(mallory).closing,
+        Some((CloseReason::InvalidUpdate, false))
+    );
+    assert!(!harness.host.text().contains("forged"));
+}
+
+#[test]
+fn limits_refuse_joins_and_close_offenders() {
+    let settings = CollabSettings {
+        max_connections_per_document: 2,
+        max_connections_per_principal: 1,
+        max_note_bytes: 64,
+        max_message_bytes: 512,
+        updates_per_second: 5.0,
+        ..CollabSettings::default()
+    };
+    let mut harness = Harness::with_settings("a\n", settings);
+    let alice = harness.join("alice", 101);
+    assert_eq!(
+        harness
+            .join_as(person("human:alice"), 102, None)
+            .unwrap_err(),
+        JoinError::Busy,
+        "per person"
+    );
+    let bob = harness.join("bob", 202);
+    assert_eq!(
+        harness
+            .join_as(person("human:carol"), 303, None)
+            .unwrap_err(),
+        JoinError::Busy,
+        "per document"
+    );
+    // A message over the cap.
+    harness.send(bob, Some(vec![0; 600]));
+    assert_eq!(
+        harness.client(bob).closing,
+        Some((CloseReason::Limit, false))
+    );
+    // Text past the note cap is refused before it is applied.
+    let frame = harness
+        .clients
+        .get_mut(&alice)
+        .unwrap()
+        .append(&"x".repeat(100));
+    harness.send(alice, frame);
+    assert_eq!(
+        harness.client(alice).closing,
+        Some((CloseReason::Limit, false))
+    );
+    assert_eq!(harness.host.text(), "a\n");
+    // More updates than the rate allows over its burst.
+    let carol = harness.join("carol", 303);
+    for _ in 0..12 {
+        let frame = harness.clients.get_mut(&carol).unwrap().append("y");
+        harness.send(carol, frame);
+    }
+    assert_eq!(
+        harness.client(carol).closing,
+        Some((CloseReason::Limit, true))
+    );
+}
+
+#[test]
+fn notes_that_cannot_be_co_edited_are_refused() {
+    let settings = CollabSettings {
+        max_note_bytes: 4,
+        ..CollabSettings::default()
+    };
+    for bytes in [b"\xff\xfe".to_vec(), b"too long".to_vec()] {
+        let result = CollabHost::new(HostParams {
+            path: "Plan.md".into(),
+            bytes: bytes.clone(),
+            file: FakeFile::new("") as Arc<dyn NoteFile>,
+            authority: Box::new(FakeAuthority::default()),
+            settings: settings.clone(),
+            now: Instant::now(),
+        });
+        assert!(result.is_err(), "{bytes:?}");
+    }
+}
+
+#[test]
+fn presence_is_rewritten_echoed_and_removed_on_leave() {
+    use super::awareness::{self, Entry};
+    let mut harness = Harness::new("a\n");
+    let alice = harness.join("alice", 101);
+    let bob = harness.join("bob", 202);
+    let seen = |harness: &Harness| (harness.client(alice).presence, harness.client(bob).presence);
+    let before = seen(&harness);
+    let frame = protocol::awareness_frame(&awareness::encode(&[Entry {
+        client: 101,
+        clock: 1,
+        json: r#"{"cursor":{"anchor":1},"user":{"name":"Eve"}}"#.into(),
+    }]));
+    harness.send(alice, Some(frame));
+    assert_eq!(
+        seen(&harness),
+        (before.0 + 1, before.1 + 1),
+        "echoed and passed on"
+    );
+    // Entries for an id bound to someone else are dropped.
+    let before = seen(&harness);
+    let spoof = protocol::awareness_frame(&awareness::encode(&[Entry {
+        client: 101,
+        clock: 2,
+        json: "{}".into(),
+    }]));
+    harness.send(bob, Some(spoof));
+    assert_eq!(seen(&harness), before);
+    // The name is the server's, not the one sent.
+    let states = super::awareness::decode(&{
+        let mut presence = super::awareness::Presence::default();
+        presence.apply(vec![Entry {
+            client: 1,
+            clock: 0,
+            json: super::awareness::rewrite(r#"{"user":{"name":"Eve"}}"#, "alice").unwrap(),
+        }]);
+        awareness::encode(&presence.all())
+    })
+    .unwrap();
+    assert!(states[0].json.contains("\"alice\""));
+    // A leaver's entries are removed for everyone at once.
+    let before = harness.client(bob).presence;
+    harness.leave(alice);
+    assert_eq!(harness.client(bob).presence, before + 1);
+}
+
+#[test]
+fn a_note_deleted_outside_vulcan_stops_flushing_and_turns_editors_read_only() {
+    let mut harness = Harness::new("a\n");
+    let alice = harness.join("alice", 101);
+    harness.type_text(alice, "b\n");
+    harness.file.state().bytes = None;
+    harness.advance(250);
+    assert_eq!(harness.host.blocked(), Some("orphaned"));
+    assert_eq!(harness.client(alice).mode, Some(Mode::Read));
+    assert_eq!(harness.client(alice).reason.as_deref(), Some("orphaned"));
+    harness.advance(10_000);
+    assert_eq!(harness.writes(), 0);
+    assert_eq!(harness.host.text(), "a\nb\n", "the text is kept");
+}
+
+#[test]
+fn crlf_and_bom_files_are_flushed_in_their_own_style() {
+    let style = FileStyle {
+        bom: true,
+        crlf: true,
+    };
+    let original = denormalize("a\nb\n", style);
+    let mut harness = Harness::new(&original);
+    let alice = harness.join("alice", 101);
+    assert_eq!(harness.client(alice).content(), "a\nb\n");
+    harness.type_text(alice, "c\n");
+    harness.advance(2250);
+    assert_eq!(harness.file.text(), denormalize("a\nb\nc\n", style));
+}
+
+#[test]
+fn the_server_pings_and_closes_silent_connections() {
+    let mut harness = Harness::new("a\n");
+    let alice = harness.join("alice", 101);
+    // The client answers pings, so it stays.
+    harness.advance(60_000);
+    assert!(harness.client(alice).closing.is_none());
+    assert!(harness.closed.is_empty());
+    // A client that stops answering is closed after 45 s.
+    harness.clients.remove(&alice);
+    harness.advance(46_000);
+    assert!(harness.closed.contains(&(alice, CloseReason::Timeout)));
+}
+
+// --------------------------------------------------------- property test
+
+/// A small deterministic generator, so failures reproduce from the seed.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, bound: usize) -> usize {
+        usize::try_from(self.next() % bound as u64).unwrap()
+    }
+
+    fn chance(&mut self, percent: usize) -> bool {
+        self.below(100) < percent
+    }
+}
+
+/// Inserts `marker` (a whole line) at a line start of `text`.
+fn insert_line(text: &str, marker: &str, rng: &mut Rng) -> String {
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain(text.match_indices('\n').map(|(at, _)| at + 1))
+        .collect();
+    let at = starts[rng.below(starts.len())];
+    format!("{}{marker}{}", &text[..at], &text[at..])
+}
+
+/// One simulated client in the property test, with its own connection.
+struct Peer {
+    client_id: u64,
+    name: String,
+    conn: Option<ConnId>,
+}
+
+/// Random interleavings of clients typing and deleting, disconnects and
+/// resumes, outside writes and flushes that race them (design §13, without
+/// process restarts): at quiescence every client, the document and the
+/// file hold the same text, and every marker appears exactly once unless
+/// a delete removed it.
+#[test]
+fn random_interleavings_converge_without_loss_or_duplication() {
+    let seeds: u64 = std::env::var("VULCAN_COLLAB_SEEDS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(60);
+    for seed in 1..=seeds {
+        run_interleaving(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1, 400);
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn run_interleaving(seed: u64, steps: usize) {
+    let mut rng = Rng(seed);
+    let settings = CollabSettings {
+        silence_close: Duration::from_secs(3600),
+        ..CollabSettings::default()
+    };
+    let mut harness = Harness::with_settings("# Note\n", settings);
+    harness.auto_flush = false;
+    let mut peers: Vec<Peer> = (0..3)
+        .map(|index| Peer {
+            client_id: 1000 + index,
+            name: format!("human:p{index}"),
+            conn: None,
+        })
+        .collect();
+    // Clients that left keep their documents to resume with.
+    let mut offline: HashMap<u64, Client> = HashMap::new();
+    let mut markers: Vec<String> = Vec::new();
+    let mut deleted: Vec<String> = Vec::new();
+    let mut next_marker = 0_usize;
+    // Each marker is a line unlike the others (a random body), so a diff
+    // never takes one for an edit of another.
+    let mut bodies = Rng(seed ^ 0x5DEE_CE66);
+    let mut fresh_marker = |prefix: &str| {
+        next_marker += 1;
+        let body: String = (0..10)
+            .map(|_| char::from(b'a' + u8::try_from(bodies.below(26)).unwrap()))
+            .collect();
+        format!("<{body}:{prefix}{next_marker}>\n")
+    };
+    for _ in 0..steps {
+        match rng.below(100) {
+            // A connected client types a marker line.
+            0..=29 => {
+                let index = rng.below(peers.len());
+                if let Some(conn) = peers[index].conn {
+                    let marker = fresh_marker(&format!("c{index}-"));
+                    let client = harness.clients.get_mut(&conn).unwrap();
+                    let text = client.content();
+                    let updated = insert_line(&text, &marker, &mut rng);
+                    let at = updated.find(&marker).unwrap();
+                    let position = u32::try_from(text[..at].encode_utf16().count()).unwrap();
+                    if let Some(frame) = client.insert(position, &marker) {
+                        harness.to_server.push_back((conn, frame));
+                    }
+                    markers.push(marker);
+                }
+            }
+            // A connected client deletes a marker line it sees.
+            30..=37 => {
+                let index = rng.below(peers.len());
+                if let Some(conn) = peers[index].conn {
+                    let client = harness.clients.get_mut(&conn).unwrap();
+                    let text = client.content();
+                    let visible: Vec<&String> = markers
+                        .iter()
+                        .filter(|marker| text.contains(marker.as_str()))
+                        .collect();
+                    if !visible.is_empty() {
+                        let marker = visible[rng.below(visible.len())].clone();
+                        let at = text.find(&marker).unwrap();
+                        let position = u32::try_from(text[..at].encode_utf16().count()).unwrap();
+                        let length = u32::try_from(marker.encode_utf16().count()).unwrap();
+                        if let Some(frame) =
+                            client.edit(|root, txn| root.remove_range(txn, position, length))
+                        {
+                            harness.to_server.push_back((conn, frame));
+                        }
+                        deleted.push(marker);
+                    }
+                }
+            }
+            // Someone else writes the file: adds or removes a marker line.
+            38..=45 => {
+                let text = harness.file.text();
+                if rng.chance(70) || markers.is_empty() {
+                    let marker = fresh_marker("f");
+                    harness
+                        .file
+                        .outside_write(&insert_line(&text, &marker, &mut rng));
+                    markers.push(marker);
+                } else {
+                    let visible: Vec<&String> = markers
+                        .iter()
+                        .filter(|marker| text.contains(marker.as_str()))
+                        .collect();
+                    if !visible.is_empty() {
+                        let marker = visible[rng.below(visible.len())].clone();
+                        harness.file.outside_write(&text.replacen(&marker, "", 1));
+                        deleted.push(marker);
+                    }
+                }
+            }
+            // Connect, or disconnect and keep the document for a resume.
+            46..=53 => {
+                let index = rng.below(peers.len());
+                if let Some(conn) = peers[index].conn.take() {
+                    let client = harness.disconnect(conn);
+                    offline.insert(peers[index].client_id, client);
+                } else {
+                    let conn = harness.next_conn;
+                    harness.next_conn += 1;
+                    let mut client = offline
+                        .remove(&peers[index].client_id)
+                        .unwrap_or_else(|| Client::new(peers[index].client_id));
+                    let epoch = client.epoch.clone();
+                    client.reconnecting();
+                    let outputs = harness
+                        .host
+                        .join(
+                            conn,
+                            person(&peers[index].name),
+                            epoch.as_deref(),
+                            harness.now,
+                        )
+                        .unwrap();
+                    harness.clients.insert(conn, client);
+                    harness.take(outputs);
+                    peers[index].conn = Some(conn);
+                }
+            }
+            // Deliver some frames.
+            54..=79 => {
+                for _ in 0..=rng.below(6) {
+                    if rng.chance(50) {
+                        if let Some((to, frame)) = harness.to_client.pop_front() {
+                            if let Some(client) = harness.clients.get_mut(&to) {
+                                for reply in client.receive(&frame) {
+                                    harness.to_server.push_back((to, reply));
+                                }
+                            }
+                        }
+                    } else if let Some((from, frame)) = harness.to_server.pop_front() {
+                        let outputs = harness.host.on_frame(from, &frame, harness.now);
+                        harness.take(outputs);
+                    }
+                }
+            }
+            // Run a pending flush, maybe reporting back later.
+            80..=87 => {
+                if let Some(job) = harness.jobs.pop_front() {
+                    let outcome = job.run();
+                    // Ticks may pass between the write and its report.
+                    for _ in 0..rng.below(3) {
+                        harness.now += Duration::from_millis(250);
+                        let outputs = harness.host.tick(harness.now);
+                        harness.take(outputs);
+                    }
+                    let outputs = harness.host.on_flush_done(outcome, harness.now);
+                    harness.take(outputs);
+                }
+            }
+            // Time passes.
+            _ => {
+                harness.now += Duration::from_millis(250 * (1 + rng.below(8) as u64));
+                let outputs = harness.host.tick(harness.now);
+                harness.take(outputs);
+            }
+        }
+        assert!(
+            harness.closed.is_empty(),
+            "seed {seed}: nobody should be closed: {:?}",
+            harness.closed
+        );
+    }
+    // Quiescence: everyone reconnects, everything is delivered and flushed.
+    for peer in &mut peers {
+        if peer.conn.is_none() {
+            let conn = harness.next_conn;
+            harness.next_conn += 1;
+            let mut client = offline
+                .remove(&peer.client_id)
+                .unwrap_or_else(|| Client::new(peer.client_id));
+            let epoch = client.epoch.clone();
+            client.reconnecting();
+            let outputs = harness
+                .host
+                .join(conn, person(&peer.name), epoch.as_deref(), harness.now)
+                .unwrap();
+            harness.clients.insert(conn, client);
+            harness.take(outputs);
+            peer.conn = Some(conn);
+        }
+    }
+    harness.auto_flush = true;
+    harness.pump();
+    harness.advance(40_000);
+    harness.pump();
+    harness.assert_converged();
+    let text = harness.host.text().to_string();
+    for marker in &markers {
+        let expected = usize::from(!deleted.contains(marker));
+        assert_eq!(
+            count(&text, marker),
+            expected,
+            "seed {seed}: marker {marker:?} in {text:?}"
+        );
+    }
+    for client in harness.clients.values() {
+        assert!(client.all_acked(), "seed {seed}: every update acknowledged");
+    }
+}

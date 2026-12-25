@@ -13,6 +13,7 @@ cargo +nightly fuzz run dql
 cargo +nightly fuzz run expression
 cargo +nightly fuzz run tasks
 cargo +nightly fuzz run config
+cargo +nightly fuzz run collab_update
 ```
 
 `cargo-fuzz` uses nightly-only sanitizer flags (`-Zsanitizer=address`). If you run it from the repo root on the stable toolchain, it will fail with the exact `the option 'Z' is only accepted on the nightly compiler` error you saw.
@@ -31,6 +32,7 @@ Each target exercises a user-authored text surface through the public API:
 - `expression`: expression parser
 - `tasks`: Tasks query parser
 - `config`: `.vulcan/config.toml` validation
+- `collab_update`: untrusted co-editing (Yjs v1) updates through the pre-parser and identity checks, then `yrs`; an admitted update must apply without leaving pending items
 
 When a target finds a crash or panic:
 

@@ -46,6 +46,7 @@ vulcan-core = { path = "../vulcan-core", version = "0.6.0", default-features = f
 vulcan-sync = { path = "../vulcan-sync", version = "0.6.0" }
 vulcan-secrets = { path = "../vulcan-secrets", version = "0.6.0" }
 yaml_serde.workspace = true
+yrs.workspace = true
 zeroize.workspace = true
 rquickjs.workspace = true
 zip.workspace = true

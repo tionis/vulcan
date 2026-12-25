@@ -78,3 +78,6 @@ jobs:
 
       - name: Fuzz config ingestion
         run: cargo +nightly fuzz run config -- -max_total_time=20
+
+      - name: Fuzz co-editing updates
+        run: cargo +nightly fuzz run collab_update -- -max_total_time=20

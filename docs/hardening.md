@@ -80,6 +80,7 @@ cargo +nightly fuzz run dql -- -max_total_time=30
 cargo +nightly fuzz run expression -- -max_total_time=30
 cargo +nightly fuzz run tasks -- -max_total_time=30
 cargo +nightly fuzz run config -- -max_total_time=30
+cargo +nightly fuzz run collab_update -- -max_total_time=30
 ```
 
 `cargo-fuzz` relies on nightly-only sanitizer flags, so plain `cargo fuzz ...` from the stable repo root will fail. If you want to avoid `+nightly`, `cd fuzz` first; that subtree pins nightly in `fuzz/rust-toolchain.toml`.
