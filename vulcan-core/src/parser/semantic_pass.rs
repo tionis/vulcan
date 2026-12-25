@@ -66,7 +66,7 @@ where
     .map_err(|payload| format_panic_payload(payload.as_ref()))
 }
 
-fn catch_unwind_quietly<F, T>(operation: F) -> std::thread::Result<T>
+pub(crate) fn catch_unwind_quietly<F, T>(operation: F) -> std::thread::Result<T>
 where
     F: FnOnce() -> T,
 {
@@ -85,7 +85,7 @@ fn panic_hook_lock() -> &'static Mutex<()> {
     LOCK.get_or_init(|| Mutex::new(()))
 }
 
-fn format_panic_payload(payload: &(dyn std::any::Any + Send)) -> String {
+pub(crate) fn format_panic_payload(payload: &(dyn std::any::Any + Send)) -> String {
     if let Some(message) = payload.downcast_ref::<String>() {
         message.clone()
     } else if let Some(message) = payload.downcast_ref::<&str>() {
@@ -1061,7 +1061,7 @@ fn inline_numerals_trigger<'t>(
 }
 
 /// Whether the byte at `offset` follows an odd run of backslashes.
-fn escaped_at(source: &[u8], offset: usize) -> bool {
+pub(crate) fn escaped_at(source: &[u8], offset: usize) -> bool {
     source[..offset]
         .iter()
         .rev()

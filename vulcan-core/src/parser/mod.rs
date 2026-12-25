@@ -1,10 +1,11 @@
-mod block_ref;
+pub(crate) mod block_ref;
 mod comment_scanner;
 mod dataview;
 mod link_classifier;
 mod options;
 mod semantic_pass;
 mod tag_extractor;
+pub mod tree;
 pub mod types;
 
 pub(crate) use link_classifier::is_attachment_extension;

@@ -1,13 +1,25 @@
 use std::ops::Range;
 
-use pulldown_cmark::{Event, Options, Parser, Tag};
+use pulldown_cmark::{Event, LinkType, Options, Parser, Tag};
 
 /// Finds Obsidian `%%` comment regions.
 ///
 /// `%%` is only a comment delimiter in ordinary Markdown text: markers inside code spans,
-/// code blocks, math, and frontmatter are literal and never open or close a comment.
+/// code blocks, math, frontmatter, link destinations, and URLs are literal and never open or
+/// close a comment. An unclosed `%%` is literal text here.
 #[must_use]
 pub fn scan_comment_regions(source: &str, options: Options) -> Vec<Range<usize>> {
+    scan(source, options, false)
+}
+
+/// [`scan_comment_regions`], except that an unclosed `%%` hides the rest of the source, as
+/// pages readers see treat it.
+#[must_use]
+pub fn scan_comment_regions_to_end(source: &str, options: Options) -> Vec<Range<usize>> {
+    scan(source, options, true)
+}
+
+fn scan(source: &str, options: Options, hide_unclosed: bool) -> Vec<Range<usize>> {
     if !source.contains("%%") {
         return Vec::new();
     }
@@ -41,6 +53,9 @@ pub fn scan_comment_regions(source: &str, options: Options) -> Vec<Range<usize>>
             index += 1;
         }
     }
+    if let Some(start) = open_region.filter(|_| hide_unclosed) {
+        regions.push(start..source.len());
+    }
 
     regions
 }
@@ -53,11 +68,61 @@ fn literal_regions(source: &str, options: Options) -> Vec<Range<usize>> {
             Event::Code(_)
             | Event::InlineMath(_)
             | Event::DisplayMath(_)
-            | Event::Start(Tag::CodeBlock(_) | Tag::MetadataBlock(_)) => Some(range),
+            | Event::Start(
+                Tag::CodeBlock(_)
+                | Tag::MetadataBlock(_)
+                | Tag::Link {
+                    link_type: LinkType::Autolink | LinkType::Email,
+                    ..
+                },
+            ) => Some(range),
+            // The destination of `[text](destination)`.
+            Event::Start(
+                Tag::Link {
+                    link_type: LinkType::Inline,
+                    ..
+                }
+                | Tag::Image {
+                    link_type: LinkType::Inline,
+                    ..
+                },
+            ) => source[range.clone()]
+                .rfind("](")
+                .map(|at| range.start + at..range.end),
             _ => None,
         })
         .collect::<Vec<_>>();
+    regions.extend(bare_url_regions(source));
     regions.sort_by_key(|range| range.start);
+    regions
+}
+
+/// Bare `http(s)://` URLs in text. A `%%` that ends one (before whitespace or the end) still
+/// closes a comment, so `%%https://example.org%%` is a comment.
+fn bare_url_regions(source: &str) -> Vec<Range<usize>> {
+    let mut regions = Vec::new();
+    let mut from = 0;
+    while let Some(found) = source[from..].find("://") {
+        let colon = from + found;
+        from = colon + 3;
+        let scheme_start = source[..colon]
+            .rfind(|c: char| !c.is_ascii_alphabetic())
+            .map_or(0, |at| at + 1);
+        if !matches!(
+            source[scheme_start..colon].to_ascii_lowercase().as_str(),
+            "http" | "https"
+        ) {
+            continue;
+        }
+        let mut end = source[colon..]
+            .find(char::is_whitespace)
+            .map_or(source.len(), |at| colon + at);
+        while source[..end].ends_with("%%") {
+            end -= 2;
+        }
+        regions.push(scheme_start..end);
+        from = from.max(end);
+    }
     regions
 }
 
@@ -151,6 +216,26 @@ mod tests {
         let start = source.find("%%hidden").expect("comment should exist");
 
         assert_eq!(scan(source), vec![start..start + 10]);
+    }
+
+    #[test]
+    fn unclosed_comments_hide_the_rest_when_asked() {
+        let source = "alpha %%secret\nmore";
+
+        assert_eq!(
+            scan_comment_regions_to_end(source, parser_options()),
+            vec![6..source.len()]
+        );
+    }
+
+    #[test]
+    fn markers_inside_link_destinations_and_urls_are_literal() {
+        let source = "[a](https://x.org/%%20) and https://y.org/a%%b %%hidden%%";
+        let start = source.find("%%hidden").expect("comment should exist");
+
+        assert_eq!(scan(source), vec![start..start + 10]);
+        // A `%%` ending a bare URL still closes the comment it is in.
+        assert_eq!(scan("%%https://y.org%% after"), vec![0..17]);
     }
 
     #[test]
