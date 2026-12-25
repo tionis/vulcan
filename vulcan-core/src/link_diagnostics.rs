@@ -494,7 +494,7 @@ fn decoded(link: &RawLink, value: &str) -> Option<String> {
     }
 }
 
-fn percent_decode(value: &str) -> Option<String> {
+pub(crate) fn percent_decode(value: &str) -> Option<String> {
     let bytes = value.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut index = 0;
@@ -511,7 +511,7 @@ fn percent_decode(value: &str) -> Option<String> {
     String::from_utf8(decoded).ok()
 }
 
-fn encode_fragment(text: &str) -> String {
+pub(crate) fn encode_fragment(text: &str) -> String {
     text.replace('%', "%25").replace(' ', "%20")
 }
 

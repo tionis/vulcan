@@ -1521,16 +1521,17 @@ fn load_subpath_links(
     let sql = match subpath_kind {
         "heading" => {
             "
-            SELECT source.path, links.raw_text, links.byte_offset
+            SELECT source.path, links.raw_text, links.byte_offset, links.target_heading
             FROM links
             JOIN documents AS source ON source.id = links.source_document_id
-            WHERE links.resolved_target_id = ?1 AND links.target_heading = ?2
+            WHERE links.resolved_target_id = ?1
+              AND (links.target_heading = ?2 OR instr(links.target_heading, '%') > 0)
             ORDER BY source.path, links.byte_offset
             "
         }
         "block" => {
             "
-            SELECT source.path, links.raw_text, links.byte_offset
+            SELECT source.path, links.raw_text, links.byte_offset, links.target_block
             FROM links
             JOIN documents AS source ON source.id = links.source_document_id
             WHERE links.resolved_target_id = ?1 AND links.target_block = ?2
@@ -1546,10 +1547,22 @@ fn load_subpath_links(
             raw_text: row.get(1)?,
             byte_offset: row.get(2)?,
         })
+        .map(|link| (link, row.get::<_, String>(3)))
     })?;
 
-    rows.collect::<Result<Vec<_>, _>>()
-        .map_err(RefactorError::from)
+    // Markdown links percent-encode their fragment (`#Part%20one`), so a
+    // stored subpath matches when it equals the value raw or decoded.
+    let mut links = Vec::new();
+    for row in rows {
+        let (link, subpath) = row?;
+        let subpath = subpath?;
+        if subpath == value
+            || crate::link_diagnostics::percent_decode(&subpath).as_deref() == Some(value)
+        {
+            links.push(link);
+        }
+    }
+    Ok(links)
 }
 
 fn plan_subpath_link_rewrites(
@@ -1899,6 +1912,16 @@ fn rewrite_link_subpath(
         String::new()
     };
     let target = format!("{target_path}{suffix}");
+    // A Markdown destination ends at the first space unless it is wrapped in
+    // angle brackets, so the new fragment is percent-encoded or kept inside them.
+    let markdown_target = if link.raw_text.contains("](<") {
+        format!("<{target}>")
+    } else {
+        format!(
+            "{target_path}{}",
+            crate::link_diagnostics::encode_fragment(&suffix)
+        )
+    };
 
     if link.raw_text.starts_with("![[") {
         if let Some(display_text) = link.display_text.as_deref() {
@@ -1917,13 +1940,13 @@ fn rewrite_link_subpath(
             .display_text
             .clone()
             .unwrap_or_else(|| extract_markdown_label(&link.raw_text));
-        format!("![{label}]({target})")
+        format!("![{label}]({markdown_target})")
     } else if link.raw_text.starts_with('[') {
         let label = link
             .display_text
             .clone()
             .unwrap_or_else(|| extract_markdown_label(&link.raw_text));
-        format!("[{label}]({target})")
+        format!("[{label}]({markdown_target})")
     } else {
         link.raw_text.clone()
     }
@@ -2301,6 +2324,45 @@ mod tests {
         assert!(home.contains("[[Projects/Alpha#^alpha-progress]]"));
         assert!(alpha.contains("Self link [[#Progress]]."));
         assert!(alpha.contains("^alpha-progress"));
+        assert_eq!(
+            doctor_vault(&paths)
+                .expect("doctor should succeed")
+                .summary
+                .unresolved_links,
+            0
+        );
+    }
+
+    #[test]
+    fn heading_rename_percent_encodes_spaces_in_markdown_link_fragments() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let vault_root = temp_dir.path().join("vault");
+        std::fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
+        fs::write(vault_root.join("Target.md"), "# Status open\n\nBody\n")
+            .expect("target should write");
+        fs::write(
+            vault_root.join("Source.md"),
+            "[a](Target.md#Status%20open) [b](<Target.md#Status open>) [[Target#Status open]]\n",
+        )
+        .expect("source should write");
+        let paths = VaultPaths::new(&vault_root);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+
+        rename_heading(
+            &paths,
+            "Target.md",
+            "Status open",
+            "Status: done 100%",
+            false,
+        )
+        .expect("heading rename should succeed");
+
+        let source = fs::read_to_string(vault_root.join("Source.md")).expect("source should read");
+        assert_eq!(
+            source,
+            "[a](Target.md#Status:%20done%20100%25) [b](<Target.md#Status: done 100%>) \
+             [[Target#Status: done 100%]]\n"
+        );
         assert_eq!(
             doctor_vault(&paths)
                 .expect("doctor should succeed")
