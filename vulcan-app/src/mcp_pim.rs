@@ -1,5 +1,5 @@
 //! MCP tools over calendar and contact sources: `calendar_agenda`,
-//! `event_show`, `contact_search`, and `contact_show`. They read the
+//! `calendar_free`, `event_show`, `contact_search`, and `contact_show`. They read the
 //! device-local replicas through the caller's `sources` scopes and never
 //! touch vault files.
 
@@ -19,6 +19,8 @@ use crate::tasks::reminders::ReminderTimezone;
 pub const MCP_AGENDA_DEFAULT_DAYS: i64 = 7;
 /// Longest window `calendar_agenda` expands.
 pub const MCP_AGENDA_MAX_DAYS: i64 = 366;
+/// Shortest slot `calendar_free` reports when `minutes` is omitted.
+pub const MCP_FREE_DEFAULT_MINUTES: i64 = 30;
 pub const MCP_CONTACT_DEFAULT_LIMIT: usize = 20;
 pub const MCP_CONTACT_MAX_LIMIT: usize = 200;
 
@@ -33,6 +35,27 @@ pub struct McpCalendarAgendaArgs {
     pub zone: Option<String>,
     #[serde(default)]
     pub sources: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpCalendarFreeArgs {
+    #[serde(default)]
+    pub minutes: Option<i64>,
+    #[serde(default)]
+    pub from: Option<String>,
+    #[serde(default)]
+    pub to: Option<String>,
+    #[serde(default)]
+    pub zone: Option<String>,
+    #[serde(default)]
+    pub sources: Vec<String>,
+    #[serde(default)]
+    pub day_start: Option<String>,
+    #[serde(default)]
+    pub day_end: Option<String>,
+    #[serde(default)]
+    pub all_day_busy: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -125,6 +148,41 @@ pub fn calendar_agenda_input_schema() -> Value {
 }
 
 #[must_use]
+pub fn calendar_free_input_schema() -> Value {
+    schema_object(
+        vec![
+            ("minutes", schema_integer("Shortest slot to report, in minutes; default 30.")),
+            (
+                "from",
+                schema_string("Window start: a date (YYYY-MM-DD), a local date-time, or an RFC 3339 instant; default today."),
+            ),
+            (
+                "to",
+                schema_string("Window end (exclusive), same forms; default 7 days after `from`, at most 366 days."),
+            ),
+            (
+                "zone",
+                schema_string("IANA zone for dates, local times and day hours; default the vault's reminder timezone."),
+            ),
+            (
+                "sources",
+                schema_array(
+                    schema_string("Calendar source name."),
+                    "Only these calendar sources; default every readable one.",
+                ),
+            ),
+            ("day_start", schema_string("Only look from this local time (HH:MM) each day; needs `day_end`.")),
+            ("day_end", schema_string("Only look until this local time (HH:MM) each day; before `day_start` runs past midnight.")),
+            (
+                "all_day_busy",
+                crate::mcp_schemas::schema_boolean("Let all-day events take up their days (by default they do not)."),
+            ),
+        ],
+        &[],
+    )
+}
+
+#[must_use]
 pub fn event_show_input_schema() -> Value {
     schema_object(
         vec![
@@ -175,13 +233,16 @@ fn config(paths: &VaultPaths) -> vulcan_core::VaultConfig {
     load_vault_config(paths).config
 }
 
-pub fn calendar_agenda(
-    paths: &VaultPaths,
-    guard: &ProfilePermissionGuard,
-    args: &McpCalendarAgendaArgs,
-) -> Result<Value, McpMethodError> {
-    let config = config(paths);
-    let zone = match args.zone.as_deref() {
+/// The zone and `[from, to)` window of an agenda-style call: `zone` or the
+/// vault's reminder timezone, from today and for [`MCP_AGENDA_DEFAULT_DAYS`]
+/// by default, at most [`MCP_AGENDA_MAX_DAYS`].
+fn agenda_window(
+    config: &vulcan_core::VaultConfig,
+    from: Option<&str>,
+    to: Option<&str>,
+    zone: Option<&str>,
+) -> Result<(TimeZone, Timestamp, Timestamp), McpMethodError> {
+    let zone = match zone {
         Some(name) => TimeZone::get(name)
             .map_err(|_| McpMethodError::invalid_params(format!("unknown zone `{name}`")))?,
         None => ReminderTimezone::from_config(&config.tasks.reminders)
@@ -189,7 +250,7 @@ pub fn calendar_agenda(
             .time_zone()
             .clone(),
     };
-    let from = if let Some(text) = args.from.as_deref() {
+    let from = if let Some(text) = from {
         parse_bound(text, &zone)?
     } else {
         let today = Timestamp::from_millisecond(vulcan_core::current_utc_timestamp_ms())
@@ -204,7 +265,7 @@ pub fn calendar_agenda(
             .map(|zoned| zoned.timestamp())
             .map_err(tool_error)
     };
-    let to = match args.to.as_deref() {
+    let to = match to {
         Some(text) => parse_bound(text, &zone)?,
         None => days_after(MCP_AGENDA_DEFAULT_DAYS)?,
     };
@@ -216,6 +277,21 @@ pub fn calendar_agenda(
             "the window may cover at most {MCP_AGENDA_MAX_DAYS} days"
         )));
     }
+    Ok((zone, from, to))
+}
+
+pub fn calendar_agenda(
+    paths: &VaultPaths,
+    guard: &ProfilePermissionGuard,
+    args: &McpCalendarAgendaArgs,
+) -> Result<Value, McpMethodError> {
+    let config = config(paths);
+    let (zone, from, to) = agenda_window(
+        &config,
+        args.from.as_deref(),
+        args.to.as_deref(),
+        args.zone.as_deref(),
+    )?;
     let stale = refresh_for_read(
         paths,
         &config,
@@ -236,6 +312,67 @@ pub fn calendar_agenda(
     .map_err(tool_error)?;
     Ok(with_stale(
         serde_json::to_value(agenda).map_err(tool_error)?,
+        &stale,
+    ))
+}
+
+pub fn calendar_free(
+    paths: &VaultPaths,
+    guard: &ProfilePermissionGuard,
+    args: &McpCalendarFreeArgs,
+) -> Result<Value, McpMethodError> {
+    let config = config(paths);
+    let (zone, from, to) = agenda_window(
+        &config,
+        args.from.as_deref(),
+        args.to.as_deref(),
+        args.zone.as_deref(),
+    )?;
+    let minutes = args.minutes.unwrap_or(MCP_FREE_DEFAULT_MINUTES);
+    if minutes < 1 {
+        return Err(McpMethodError::invalid_params(
+            "`minutes` must be at least 1",
+        ));
+    }
+    let clock = |text: &str| {
+        text.trim().parse::<jiff::civil::Time>().map_err(|_| {
+            McpMethodError::invalid_params(format!("`{text}` is not a time of day (HH:MM)"))
+        })
+    };
+    let day_hours = match (args.day_start.as_deref(), args.day_end.as_deref()) {
+        (Some(start), Some(end)) => Some((clock(start)?, clock(end)?)),
+        (None, None) => None,
+        _ => {
+            return Err(McpMethodError::invalid_params(
+                "`day_start` and `day_end` go together",
+            ))
+        }
+    };
+    let stale = refresh_for_read(
+        paths,
+        &config,
+        guard,
+        crate::pim::ReadScope::Calendars,
+        &args.sources,
+    );
+    let free = crate::pim::source_free(
+        paths,
+        &config,
+        guard,
+        &args.sources,
+        from,
+        to,
+        &zone,
+        DEFAULT_SERIES_LIMIT,
+        crate::pim::FreeOptions {
+            minutes,
+            day_hours,
+            all_day_busy: args.all_day_busy,
+        },
+    )
+    .map_err(tool_error)?;
+    Ok(with_stale(
+        serde_json::to_value(free).map_err(tool_error)?,
         &stale,
     ))
 }
@@ -436,7 +573,7 @@ mod tests {
         for (name, body) in [
             (
                 "team",
-                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:review\r\nDTSTART:20261201T120000Z\r\nSUMMARY:Design review\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:review\r\nDTSTART:20261201T120000Z\r\nDTEND:20261201T130000Z\r\nSUMMARY:Design review\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
             ),
             (
                 "people",
@@ -558,6 +695,45 @@ mod tests {
             .join("Notes/2026-12-01 Design review.md")
             .is_file());
         assert!(meeting_note_create(&paths, &all, "unrestricted", &args(false)).is_err());
+    }
+
+    #[test]
+    fn free_slots_skip_the_readable_events() {
+        let (_dir, paths) = vault();
+        let all = guard(&paths, "unrestricted");
+        let args = McpCalendarFreeArgs {
+            minutes: Some(60),
+            from: Some("2026-12-01".into()),
+            to: Some("2026-12-02".into()),
+            zone: None,
+            sources: Vec::new(),
+            day_start: Some("09:00".into()),
+            day_end: Some("17:00".into()),
+            all_day_busy: false,
+        };
+        let free = calendar_free(&paths, &all, &args).unwrap();
+        assert_eq!(free["reproducible"], false);
+        let starts: Vec<&str> = free["slots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|slot| slot["start"].as_str().unwrap())
+            .collect();
+        assert_eq!(starts.len(), 2, "{free}");
+        assert!(starts[0].starts_with("2026-12-01T09:00:00+01:00"));
+
+        let readonly = guard(&paths, "readonly");
+        let open = calendar_free(&paths, &readonly, &args).unwrap();
+        assert_eq!(open["slots"][0]["minutes"], 480);
+        assert!(calendar_free(
+            &paths,
+            &all,
+            &McpCalendarFreeArgs {
+                day_end: None,
+                ..args
+            }
+        )
+        .is_err());
     }
 
     #[test]

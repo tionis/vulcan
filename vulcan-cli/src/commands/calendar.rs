@@ -16,8 +16,8 @@ use vulcan_core::pim::tz::ZoneSource;
 use serde_json::json;
 use vulcan_app::integrations::{ensure_route_owner, route_applies_on_this_device};
 use vulcan_app::pim::{
-    list_sources, reference_routes, refresh_route, source_agenda, ReadScope, RefreshOutcome,
-    SourceAgenda,
+    list_sources, reference_routes, refresh_route, source_agenda, source_free, FreeOptions,
+    ReadScope, RefreshOutcome, SourceAgenda, SourceFree,
 };
 use vulcan_core::config::IntegrationConnectorConfig;
 use vulcan_core::{load_vault_config, PermissionGuard, VaultConfig, VaultPaths};
@@ -104,6 +104,7 @@ pub(crate) fn handle_calendar_command(
             .map_err(CliError::operation)?;
             print_agenda(cli.output, &agenda, &zone)
         }
+        CalendarCommand::Free { .. } => free_command(cli, paths, command),
         CalendarCommand::Inspect { file } => {
             let text = read_calendar(file)?;
             print_inspection(cli.output, &inspect_calendar(&text))
@@ -122,6 +123,60 @@ pub(crate) fn handle_calendar_command(
             print_expansion(cli.output, &expansion, &zone)
         }
     }
+}
+
+fn free_command(cli: &Cli, paths: &VaultPaths, command: &CalendarCommand) -> Result<(), CliError> {
+    let CalendarCommand::Free {
+        minutes,
+        from,
+        to,
+        zone,
+        sources,
+        day_start,
+        day_end,
+        all_day_busy,
+        series_limit,
+        offline,
+    } = command
+    else {
+        unreachable!("free_command takes `calendar free`");
+    };
+    let guard = crate::selected_permission_guard(cli, paths)?;
+    let zone = resolve_zone(zone.as_deref())?;
+    let (from, to) = window(from.as_deref(), to.as_deref(), &zone, DEFAULT_AGENDA_DAYS)?;
+    if *minutes < 1 {
+        return Err(CliError::operation("--minutes must be at least 1"));
+    }
+    let day_hours = match (day_start, day_end) {
+        (Some(start), Some(end)) => Some((parse_clock(start)?, parse_clock(end)?)),
+        _ => None,
+    };
+    let config = load_config(paths)?;
+    refresh_for_read(
+        paths,
+        &config,
+        &guard,
+        ReadScope::Calendars,
+        sources,
+        *offline,
+    );
+    let free = source_free(
+        paths,
+        &config,
+        &guard,
+        sources,
+        from,
+        to,
+        &zone,
+        *series_limit,
+        FreeOptions {
+            minutes: *minutes,
+            day_hours,
+            all_day_busy: *all_day_busy,
+        },
+    )
+    .map_err(CliError::operation)?;
+    print_free(cli.output, &free)
 }
 
 fn resolve_zone(name: Option<&str>) -> Result<TimeZone, CliError> {
@@ -180,6 +235,40 @@ fn print_agenda(
         println!("{}\t[{}]", human_line(&row.occurrence, zone), row.source);
     }
     for diagnostic in &agenda.diagnostics {
+        eprintln!("warning: {}: {}", diagnostic.source, diagnostic.message);
+    }
+    Ok(())
+}
+
+/// A local clock time, `HH:MM` (or `HH:MM:SS`).
+fn parse_clock(text: &str) -> Result<jiff::civil::Time, CliError> {
+    text.trim()
+        .parse::<jiff::civil::Time>()
+        .map_err(|_| CliError::operation(format!("`{text}` is not a time of day (HH:MM)")))
+}
+
+fn print_free(output: OutputFormat, free: &SourceFree) -> Result<(), CliError> {
+    if output == OutputFormat::Json {
+        return print_json(free);
+    }
+    for source in &free.sources {
+        if source.refreshed_unix_seconds.is_none() {
+            eprintln!(
+                "note: source `{}` has not been refreshed on this device; run `vulcan calendar refresh {}`",
+                source.source, source.source
+            );
+        }
+    }
+    if free.slots.is_empty() {
+        println!(
+            "No open slot of {} minutes between {} and {}.",
+            free.minutes, free.from, free.to
+        );
+    }
+    for slot in &free.slots {
+        println!("{} to {}\t({} min)", slot.start, slot.end, slot.minutes);
+    }
+    for diagnostic in &free.diagnostics {
         eprintln!("warning: {}: {}", diagnostic.source, diagnostic.message);
     }
     Ok(())

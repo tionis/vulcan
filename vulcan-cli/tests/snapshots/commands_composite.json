@@ -24173,7 +24173,7 @@
       },
       {
         "about": "Inspect and expand iCalendar files, and read the vault's calendar sources",
-        "after_help": "Examples:\n  vulcan calendar inspect holidays.ics\n  vulcan calendar expand work.ics --from 2026-12-01 --to 2027-01-01\n  curl -s https://example.org/feed.ics | vulcan --output json calendar expand - --zone Europe/Berlin\n\n  vulcan calendar list\n  vulcan calendar refresh team-calendar\n  vulcan calendar agenda --from 2026-12-01 --to 2026-12-08\n  vulcan calendar event standup@example.com\n\n`inspect` and `expand` read one file (or `-` for stdin) and use no vault, cache,\nor configuration. `expand` applies RRULE, RDATE, EXDATE, and overrides; floating\ntimes and all-day dates are placed in `--zone`, which defaults to the system zone.\n\n`list`, `refresh`, `agenda`, and `event` work on the vault's calendar sources: `[integrations.routes]`\nwith a `webcal`, `caldav`, or `carddav` connector, read into a device-local replica under `.vulcan/pim/`\nand never written into the vault. `refresh` without names refreshes every enabled\nsource; `vulcan integration run --scheduled` refreshes the ones that are due.\n`agenda` reads the replicas only: its results depend on when each source was\nlast refreshed on this device.",
+        "after_help": "Examples:\n  vulcan calendar inspect holidays.ics\n  vulcan calendar expand work.ics --from 2026-12-01 --to 2027-01-01\n  curl -s https://example.org/feed.ics | vulcan --output json calendar expand - --zone Europe/Berlin\n\n  vulcan calendar list\n  vulcan calendar refresh team-calendar\n  vulcan calendar agenda --from 2026-12-01 --to 2026-12-08\n  vulcan calendar free --minutes 60 --day-start 09:00 --day-end 17:00\n  vulcan calendar event standup@example.com\n\n`inspect` and `expand` read one file (or `-` for stdin) and use no vault, cache,\nor configuration. `expand` applies RRULE, RDATE, EXDATE, and overrides; floating\ntimes and all-day dates are placed in `--zone`, which defaults to the system zone.\n\n`list`, `refresh`, `agenda`, `free`, and `event` work on the vault's calendar sources: `[integrations.routes]`\nwith a `webcal`, `caldav`, or `carddav` connector, read into a device-local replica under `.vulcan/pim/`\nand never written into the vault. `refresh` without names refreshes every enabled\nsource; `vulcan integration run --scheduled` refreshes the ones that are due.\n`agenda` and `free` read the replicas only: their results depend on when each source was\nlast refreshed on this device.",
         "name": "calendar",
         "options": [],
         "subcommands": [
@@ -24527,6 +24527,129 @@
                 "subcommands": []
               }
             ]
+          },
+          {
+            "about": "Find open slots of a given length in the calendar sources' merged agenda",
+            "name": "free",
+            "options": [
+              {
+                "help": "Shortest slot to report, in minutes",
+                "id": "minutes",
+                "long": "minutes",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "MINUTES"
+                ]
+              },
+              {
+                "help": "Window start: a date (YYYY-MM-DD), a local date-time, or an RFC 3339 instant; default today",
+                "id": "from",
+                "long": "from",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "FROM"
+                ]
+              },
+              {
+                "help": "Window end (exclusive), in the same forms; default 7 days after --from",
+                "id": "to",
+                "long": "to",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "TO"
+                ]
+              },
+              {
+                "help": "IANA zone for dates, local times, and floating events; default the system zone",
+                "id": "zone",
+                "long": "zone",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "ZONE"
+                ]
+              },
+              {
+                "help": "Only this source; repeatable",
+                "id": "sources",
+                "long": "source",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "SOURCES"
+                ]
+              },
+              {
+                "help": "Only look from this local time (HH:MM) each day",
+                "id": "day_start",
+                "long": "day-start",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "DAY_START"
+                ]
+              },
+              {
+                "help": "Only look until this local time (HH:MM) each day",
+                "id": "day_end",
+                "long": "day-end",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "DAY_END"
+                ]
+              },
+              {
+                "help": "Let all-day events take up their days",
+                "id": "all_day_busy",
+                "long": "all-day-busy",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "ALL_DAY_BUSY"
+                ]
+              },
+              {
+                "help": "Occurrences generated per recurring event before it is cut short",
+                "id": "series_limit",
+                "long": "series-limit",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "SERIES_LIMIT"
+                ]
+              },
+              {
+                "help": "Answer from the replicas without refreshing sources older than their `max_age_seconds`",
+                "id": "offline",
+                "long": "offline",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "OFFLINE"
+                ]
+              }
+            ],
+            "subcommands": []
           },
           {
             "about": "List the events of the vault's calendar sources in a time window",

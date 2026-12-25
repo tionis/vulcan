@@ -95,6 +95,10 @@ pub struct Occurrence {
     pub overridden: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+    /// `TRANSP:TRANSPARENT`: the event does not take up time (free-slot
+    /// searches ignore it).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub transparent: bool,
     /// Index of the `VEVENT` this occurrence's data came from, in [`Calendar::events`].
     #[serde(skip)]
     pub event: usize,
@@ -591,6 +595,10 @@ impl Context<'_> {
             recurrence_id,
             overridden,
             status: event.status.clone(),
+            transparent: event
+                .transparency
+                .as_deref()
+                .is_some_and(|value| value.eq_ignore_ascii_case("TRANSPARENT")),
             event: index,
             span: (start_instant, end_instant.max(start_instant)),
         })

@@ -518,6 +518,13 @@ impl McpToolExecution<'_> {
                         crate::mcp_pim::calendar_agenda(self.paths, self.guard, &args)?,
                     )
                 }
+                McpToolId::CalendarFree => {
+                    let args: crate::mcp_pim::McpCalendarFreeArgs = parse(arguments)?;
+                    self.value(
+                        tool.name,
+                        crate::mcp_pim::calendar_free(self.paths, self.guard, &args)?,
+                    )
+                }
                 McpToolId::EventShow => {
                     let args: crate::mcp_pim::McpEventShowArgs = parse(arguments)?;
                     self.value(

@@ -396,6 +396,36 @@ fn agenda_reads_refreshed_sources_in_a_window() {
         ]
     );
 
+    let free = json(
+        &run(&[
+            "calendar",
+            "free",
+            "--from",
+            "2026-12-01",
+            "--to",
+            "2026-12-02",
+            "--zone",
+            "Europe/Berlin",
+            "--minutes",
+            "45",
+            "--day-start",
+            "08:00",
+            "--day-end",
+            "12:00",
+        ])
+        .success(),
+    );
+    assert_eq!(free["reproducible"], false);
+    assert_eq!(free["sources"][0]["source"], "team");
+    assert_eq!(
+        free["slots"],
+        serde_json::json!([
+            {"start": "2026-12-01T08:00:00+01:00", "end": "2026-12-01T09:00:00+01:00", "minutes": 60},
+            {"start": "2026-12-01T09:15:00+01:00", "end": "2026-12-01T12:00:00+01:00", "minutes": 165},
+        ])
+    );
+    run(&["calendar", "free", "--day-start", "08:00"]).failure();
+
     let event = json(&run(&["calendar", "event", "standup@example.com"]).success());
     let summaries: Vec<&str> = event
         .as_array()

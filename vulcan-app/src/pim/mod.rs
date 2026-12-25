@@ -11,6 +11,7 @@ mod dav;
 pub mod delta;
 pub mod fanout;
 pub mod feed;
+pub mod free;
 pub mod full_calendar;
 #[cfg(feature = "web")]
 pub mod jmap;
@@ -26,6 +27,7 @@ mod webcal;
 
 pub use delta::{ItemKey, SourceDelta};
 pub use fanout::{fan_out_source_change, SourceFanOut};
+pub use free::{free_slots, source_free, FreeOptions, FreeSlot, SourceFree};
 pub use query::{
     birthdays_on, find_contact, find_events, search_contacts, source_agenda, SourceAgenda,
     SourceBirthday, SourceContact, SourceEvent, SourceOccurrence,

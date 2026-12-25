@@ -97,6 +97,7 @@ pub enum McpToolId {
     ChangesetAbandon,
     OperationGet,
     CalendarAgenda,
+    CalendarFree,
     EventShow,
     ContactSearch,
     ContactShow,
@@ -766,6 +767,18 @@ pub const MCP_TOOL_CATALOG: &[McpToolCatalogEntry] = &[
         examples: &["calendar_agenda {\"from\":\"2026-12-01\",\"to\":\"2026-12-08\"}"],
     },
     McpToolCatalogEntry {
+        id: McpToolId::CalendarFree,
+        name: "calendar_free",
+        title: "Find Free Time",
+        description: "Find open slots of at least `minutes` in a time window over the merged agenda of the vault's calendar sources, optionally only between `day_start` and `day_end` each day. Cancelled, transparent and (by default) all-day events do not take up time. Results come from device-local replicas; check `sources[].refreshed_unix_seconds` before promising a slot.",
+        visibility: McpVisibilityRequirement::SourcesRead,
+        destructive: false,
+        annotations: mcp_annotations(true, false, true, false),
+        input_schema: crate::mcp_pim::calendar_free_input_schema,
+        output_schema: None,
+        examples: &["calendar_free {\"minutes\":60,\"day_start\":\"09:00\",\"day_end\":\"17:00\"}"],
+    },
+    McpToolCatalogEntry {
         id: McpToolId::EventShow,
         name: "event_show",
         title: "Show A Calendar Event",
@@ -1180,6 +1193,7 @@ mod tests {
         use vulcan_core::config::{SourcePermissionConfig, SourceScopeConfig};
         let pim = [
             "calendar_agenda",
+            "calendar_free",
             "event_show",
             "contact_search",
             "contact_show",

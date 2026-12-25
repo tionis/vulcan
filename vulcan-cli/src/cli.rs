@@ -8682,17 +8682,18 @@ Examples:
   vulcan calendar list
   vulcan calendar refresh team-calendar
   vulcan calendar agenda --from 2026-12-01 --to 2026-12-08
+  vulcan calendar free --minutes 60 --day-start 09:00 --day-end 17:00
   vulcan calendar event standup@example.com
 
 `inspect` and `expand` read one file (or `-` for stdin) and use no vault, cache,
 or configuration. `expand` applies RRULE, RDATE, EXDATE, and overrides; floating
 times and all-day dates are placed in `--zone`, which defaults to the system zone.
 
-`list`, `refresh`, `agenda`, and `event` work on the vault's calendar sources: `[integrations.routes]`
+`list`, `refresh`, `agenda`, `free`, and `event` work on the vault's calendar sources: `[integrations.routes]`
 with a `webcal`, `caldav`, or `carddav` connector, read into a device-local replica under `.vulcan/pim/`
 and never written into the vault. `refresh` without names refreshes every enabled
 source; `vulcan integration run --scheduled` refreshes the ones that are due.
-`agenda` reads the replicas only: its results depend on when each source was
+`agenda` and `free` read the replicas only: their results depend on when each source was
 last refreshed on this device.";
 
 pub(crate) const HEDGEDOC_COMMAND_AFTER_HELP: &str = "\
@@ -9052,6 +9053,60 @@ pub enum CalendarCommand {
     Types {
         #[command(subcommand)]
         command: CalendarTypesCommand,
+    },
+    #[command(
+        about = "Find open slots of a given length in the calendar sources' merged agenda",
+        long_about = "Find open slots of at least --minutes in a time window, over the merged agenda of every enabled calendar source the permission profile may read (or the named ones). Cancelled and transparent (TRANSP:TRANSPARENT) events do not take up time, nor do all-day events unless --all-day-busy is given. --day-start and --day-end limit the search to those local hours each day (an end before the start runs past midnight). Like `calendar agenda` it reads the device-local replicas, refreshing stale ones first unless --offline, and JSON reports `reproducible: false` with each source's refresh time."
+    )]
+    Free {
+        #[arg(
+            long,
+            default_value_t = 30,
+            help = "Shortest slot to report, in minutes"
+        )]
+        minutes: i64,
+        #[arg(
+            long,
+            help = "Window start: a date (YYYY-MM-DD), a local date-time, or an RFC 3339 instant; default today"
+        )]
+        from: Option<String>,
+        #[arg(
+            long,
+            help = "Window end (exclusive), in the same forms; default 7 days after --from"
+        )]
+        to: Option<String>,
+        #[arg(
+            long,
+            help = "IANA zone for dates, local times, and floating events; default the system zone"
+        )]
+        zone: Option<String>,
+        #[arg(long = "source", help = "Only this source; repeatable")]
+        sources: Vec<String>,
+        #[arg(
+            long,
+            requires = "day_end",
+            help = "Only look from this local time (HH:MM) each day"
+        )]
+        day_start: Option<String>,
+        #[arg(
+            long,
+            requires = "day_start",
+            help = "Only look until this local time (HH:MM) each day"
+        )]
+        day_end: Option<String>,
+        #[arg(long, help = "Let all-day events take up their days")]
+        all_day_busy: bool,
+        #[arg(
+            long,
+            default_value_t = 100_000,
+            help = "Occurrences generated per recurring event before it is cut short"
+        )]
+        series_limit: usize,
+        #[arg(
+            long,
+            help = "Answer from the replicas without refreshing sources older than their `max_age_seconds`"
+        )]
+        offline: bool,
     },
     #[command(about = "List the events of the vault's calendar sources in a time window")]
     Agenda {
