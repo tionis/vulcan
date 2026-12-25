@@ -149,6 +149,39 @@ are written once and shared between `lists`, `children`, and `tasks`
 (`dataview_list_objects_by_index_write_each_item_once`, `lazy_page_fields_serialize_like_eager_pages`),
 and note frontmatter loads from stored JSON (`note_frontmatter_comes_from_the_stored_json`).
 
+### First scan at lifetime scale
+
+The generated 50-year journal (`scripts/generate_dataviewjs_vault.py /tmp/dv-50y --days 18250`:
+18,250 daily notes with about 24 list items each, 40 project notes, 594 MB of cache) is the scan
+baseline. `scripts/benchmark_scan.sh` times a full rebuild and a no-op scan of any vault; the
+first scan is an incremental scan of a vault without a cache (`rm .vulcan/cache.db*`, then
+`vulcan scan`). On a sprite (8 vCPU, network-backed disk, release, 2026-12-25):
+
+| Scan | Time |
+|---|---|
+| First scan (no cache) | 78-147 s, typically about 125 s |
+| Full rebuild (`scan --full`) | 193 s |
+| No-op incremental scan | 0.9 s |
+
+Profiled by timing each step of the first scan's transaction (one run of 147 s):
+
+| Step | Time |
+|---|---|
+| Parsing and writing the notes (`apply_incremental_scan`, about 480 notes a second) | 38.2 s |
+| Property catalog | 0.4 s |
+| Link resolution | 12.6 s |
+| Full-text index rebuild | 13.1 s |
+| Graph confidence | 1.4 s |
+| Commit | 74.7 s |
+| Scan checkpoint and the rest after the commit | 6 s |
+
+The commit dominates and varies most: the transaction writes about 600 MB through a 16 MB page
+cache into the WAL, and SQLite's automatic checkpoint at the commit then copies all of it into the
+database file, so the cache is written twice on a disk where large writes are slow. The reference
+host scanned the same vault in 48 s (2026-11-30). Ways to cut the first scan, not yet pursued:
+checkpointing in steps or skipping the WAL for a cache no reader has opened yet, and the full-text
+rebuild and link resolution, which together cost two thirds of the parse.
+
 ### mdbase App and script workloads
 
 The accepted targets and measurement protocol are in the [MDB performance and native integration contract](specs/mdb/PERFORMANCE_AND_NATIVE_INTEGRATION.md#3-performance-acceptance-contract). Bounded warm local metadata queries target p95 below 50 ms and p99 below 100 ms; a direct CLI query with an existing index and normal unchanged-vault freshness checking targets p95 below 100 ms. These targets are not claims about the current binary. Cold/rebuild/reconciliation work, durable writes, and expensive query classes are measured separately. Follow the contract's fixture, permission, exact-result, concurrency, percentile, and work-counter requirements before claiming App-backend readiness.
