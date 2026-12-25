@@ -180,6 +180,9 @@ pub enum RewriteRecovery {
 
 thread_local! {
     static INTERRUPT_AFTER_STEPS: Cell<Option<usize>> = const { Cell::new(None) };
+    /// Whether a live [`RewriteSession`] on this thread owns the journal file. A scan the
+    /// session runs between its steps must not mistake that journal for a crashed change.
+    static SESSION_OWNS_JOURNAL: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Test kill point: the next journaled change on this thread stops after `steps` file steps
@@ -374,6 +377,9 @@ fn load_journal(paths: &VaultPaths) -> std::io::Result<Option<RewriteJournal>> {
 pub fn recover_interrupted_rewrites(
     paths: &VaultPaths,
 ) -> Result<RewriteRecovery, RewriteJournalError> {
+    if SESSION_OWNS_JOURNAL.with(Cell::get) {
+        return Ok(RewriteRecovery::None);
+    }
     let Some(journal) = load_journal(paths)? else {
         return Ok(RewriteRecovery::None);
     };
@@ -501,7 +507,7 @@ impl<'a> RewriteSession<'a> {
             self.journal.steps.truncate(first);
             return Err(error.into());
         }
-        self.published = true;
+        self.set_published(true);
         for index in first..self.journal.steps.len() {
             if let Err(cause) = apply_step(self.paths, &self.journal.steps[index]) {
                 self.abort()?;
@@ -510,17 +516,22 @@ impl<'a> RewriteSession<'a> {
             self.applied_steps += 1;
             if take_interrupt(self.applied_steps) {
                 // Leave everything behind, as a crash would.
-                self.published = false;
+                self.set_published(false);
                 return Err(RewriteJournalError::Interrupted);
             }
         }
         Ok(())
     }
 
+    fn set_published(&mut self, published: bool) {
+        self.published = published;
+        SESSION_OWNS_JOURNAL.with(|cell| cell.set(published));
+    }
+
     /// Rolls back every step taken so far and clears the journal.
     pub fn abort(&mut self) -> Result<(), RewriteJournalError> {
         if self.published {
-            self.published = false;
+            self.set_published(false);
             roll_back(self.paths, &self.journal)?;
             remove_journal(self.paths)?;
         }
@@ -537,7 +548,7 @@ impl<'a> RewriteSession<'a> {
     /// has already scanned every move with its rename hint.
     pub fn commit(mut self) -> Result<(), RewriteJournalError> {
         if self.published {
-            self.published = false;
+            self.set_published(false);
             remove_journal(self.paths)?;
         }
         Ok(())
@@ -550,7 +561,7 @@ impl<'a> RewriteSession<'a> {
         if self.published {
             self.journal.applied = true;
             write_journal(self.paths, &self.journal)?;
-            self.published = false;
+            self.set_published(false);
         }
         Ok(())
     }

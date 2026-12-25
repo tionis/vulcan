@@ -310,7 +310,7 @@ pub use mdbase::{
     MdbaseConfigError, MdbaseDiagnosticSeverity, MdbaseSettings, MdbaseValidationLevel,
     MDBASE_CONFIG_FILE_NAME, SUPPORTED_MDBASE_SPEC_MINOR,
 };
-pub use move_rewrite::{move_note, LinkChange, MoveError, MoveSummary, RewrittenFile};
+pub use move_rewrite::{move_note, move_notes, LinkChange, MoveError, MoveSummary, RewrittenFile};
 pub use navigation::NavigationConfig;
 pub use note::{
     byte_range_for_line_span, locate_note_range, outline_note, read_note, select_note_outline,

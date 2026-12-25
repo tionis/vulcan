@@ -753,6 +753,39 @@ pub fn move_note(
     move_note_with_profile(paths, source_path, destination, dry_run, None)
 }
 
+/// Move several notes, in order, as one journaled change
+/// ([`vulcan_core::move_notes`]): all of them land or none do, and a crash
+/// part-way is rolled back by the next scan, move, or refactor. Returns
+/// `None`, having moved nothing, when a moved note or a note whose links the
+/// moves rewrite is an mdbase record; the caller then moves them one at a
+/// time with [`move_note_with_profile`], which validates each record.
+pub fn move_notes_journaled(
+    paths: &VaultPaths,
+    moves: &[(String, String)],
+    permission_profile: Option<&str>,
+) -> Result<Option<Vec<MoveSummary>>, AppError> {
+    let selection = vulcan_core::resolve_permission_profile(paths, permission_profile)
+        .map_err(AppError::operation)?;
+    let guard = ProfilePermissionGuard::new(paths, selection);
+    if let Some(collection) = crate::mdbase::load_mdbase_routing_collection(paths, &guard)? {
+        for (source, destination) in moves {
+            let candidates =
+                vulcan_core::move_rewrite::move_candidate_paths(paths, source, destination)
+                    .map_err(AppError::operation)?;
+            for path in &candidates {
+                if vulcan_core::mdbase::is_mdbase_record_path(&collection, path)
+                    .map_err(AppError::operation)?
+                {
+                    return Ok(None);
+                }
+            }
+        }
+    }
+    vulcan_core::move_notes(paths, moves, false)
+        .map(Some)
+        .map_err(AppError::operation)
+}
+
 /// Move a note and rewrite references to it. When the note or any rewritten
 /// reference is an mdbase record, the move, its reference rewrites, and any
 /// ordinary companions commit as one validated mdbase rename under

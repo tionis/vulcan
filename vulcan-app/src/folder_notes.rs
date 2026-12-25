@@ -1,4 +1,4 @@
-use crate::browse::move_note_with_profile;
+use crate::browse::{move_note_with_profile, move_notes_journaled};
 use crate::config::{
     apply_config_batch_report, plan_config_batch_report, ConfigMutationOperation, ConfigTarget,
 };
@@ -39,6 +39,25 @@ pub struct FolderNoteConversionReport {
     pub config_updated: bool,
     #[serde(skip_serializing)]
     pub changed_paths: Vec<String>,
+}
+
+/// Applies the planned moves together, so they land all or none: a failure
+/// rolls back the moves before it, and a crash is rolled back by the next
+/// scan, move, or refactor. `None` when a move touches an mdbase record;
+/// those moves go one validated rename at a time instead.
+fn apply_moves_journaled(
+    paths: &VaultPaths,
+    preflight: &[(String, String, String, MoveSummary)],
+    request: &FolderNoteConversionRequest,
+) -> Result<Option<std::vec::IntoIter<MoveSummary>>, AppError> {
+    let moves = preflight
+        .iter()
+        .map(|(_, source, destination, _)| (source.clone(), destination.clone()))
+        .collect::<Vec<_>>();
+    Ok(
+        move_notes_journaled(paths, &moves, request.permission_profile.as_deref())?
+            .map(Vec::into_iter),
+    )
 }
 
 pub fn convert_folder_notes(
@@ -101,6 +120,11 @@ pub fn convert_folder_notes(
         ));
     }
 
+    let mut journaled = if request.dry_run {
+        None
+    } else {
+        apply_moves_journaled(paths, &preflight, request)?
+    };
     let mut moves = Vec::new();
     let mut changed_paths = BTreeSet::new();
     for (folder, source_path, destination_path, planned_summary) in preflight {
@@ -108,6 +132,10 @@ pub fn convert_folder_notes(
             rewritten_files, ..
         } = if request.dry_run {
             planned_summary
+        } else if let Some(summaries) = journaled.as_mut() {
+            summaries
+                .next()
+                .ok_or_else(|| AppError::operation("journaled move summary missing"))?
         } else {
             move_note_with_profile(
                 paths,
@@ -380,6 +408,84 @@ mod tests {
             load_vault_config(&paths).config.folder_notes,
             convention(FolderNotePlacement::Inside, "index")
         );
+    }
+
+    #[test]
+    fn a_conversion_is_all_or_nothing_across_a_crash_or_a_failed_move() {
+        // A crash after the first move's file move, a crash after the whole
+        // first move, and a failure on the second move.
+        for (kill_after, block_second) in [(Some(1), false), (Some(2), false), (None, true)] {
+            let (temp, paths) = initialized_vault();
+            fs::create_dir_all(temp.path().join("Projects/Deep")).expect("nested folders");
+            let parent = "# Projects\n\n[Deep](Deep/Deep.md)\n";
+            fs::write(temp.path().join("Projects/Projects.md"), parent).expect("parent");
+            fs::write(temp.path().join("Projects/Deep/Deep.md"), "# Deep\n").expect("nested");
+            fs::write(temp.path().join("Home.md"), "[[Projects/Projects]]\n").expect("home");
+            scan_vault(&paths, ScanMode::Full).expect("scan");
+            let config_before =
+                fs::read_to_string(temp.path().join(".vulcan/config.toml")).unwrap_or_default();
+            vulcan_core::rewrite_journal::interrupt_after_steps_for_tests(kill_after);
+            let request = FolderNoteConversionRequest {
+                source: None,
+                destination: convention(FolderNotePlacement::Inside, "index"),
+                dry_run: false,
+                permission_profile: None,
+            };
+            if block_second {
+                // The preflight passes; the second move then finds its destination taken.
+                let preview = convert_folder_notes(
+                    &paths,
+                    &FolderNoteConversionRequest {
+                        dry_run: true,
+                        ..request.clone()
+                    },
+                )
+                .expect("preview");
+                assert_eq!(preview.moves.len(), 2);
+                let second = &preview.moves[1].destination_path;
+                let blocked = move_notes_journaled(
+                    &paths,
+                    &[
+                        (
+                            preview.moves[0].source_path.clone(),
+                            preview.moves[0].destination_path.clone(),
+                        ),
+                        (preview.moves[1].source_path.clone(), "Home.md".to_string()),
+                    ],
+                    None,
+                );
+                assert!(blocked.is_err(), "{second}: destination exists");
+            } else {
+                convert_folder_notes(&paths, &request).expect_err("killed part-way");
+                scan_vault(&paths, ScanMode::Incremental).expect("recovery scan");
+            }
+
+            assert_eq!(
+                fs::read_to_string(temp.path().join("Projects/Projects.md")).expect("parent"),
+                parent,
+                "{kill_after:?}"
+            );
+            assert!(temp.path().join("Projects/Deep/Deep.md").is_file());
+            assert!(!temp.path().join("Projects/index.md").exists());
+            assert!(!temp.path().join("Projects/Deep/index.md").exists());
+            assert_eq!(
+                fs::read_to_string(temp.path().join("Home.md")).expect("home"),
+                "[[Projects/Projects]]\n"
+            );
+            assert_eq!(
+                fs::read_to_string(temp.path().join(".vulcan/config.toml")).unwrap_or_default(),
+                config_before
+            );
+            // The rolled-back vault converts cleanly.
+            assert_eq!(
+                convert_folder_notes(&paths, &request)
+                    .expect("conversion")
+                    .moves
+                    .len(),
+                2
+            );
+            assert!(temp.path().join("Projects/Deep/index.md").is_file());
+        }
     }
 
     #[test]

@@ -34,6 +34,8 @@ pub enum MoveError {
     },
     /// A file changed on disk between planning and applying the move.
     ConcurrentModification(String),
+    /// A test kill point stopped the move as a crash would, leaving its journal behind.
+    Interrupted,
     /// Applying the move failed; the files already changed were restored.
     RolledBack {
         cause: Box<MoveError>,
@@ -64,6 +66,7 @@ impl Display for MoveError {
                 formatter,
                 "{path} changed while the move was being prepared; rerun the move"
             ),
+            Self::Interrupted => formatter.write_str("the move was interrupted"),
             Self::RolledBack { cause } => write!(
                 formatter,
                 "move failed and its partial changes were rolled back: {cause}"
@@ -85,6 +88,7 @@ impl Error for MoveError {
             Self::Sqlite(error) => Some(error),
             Self::RolledBack { cause } => Some(cause.as_ref()),
             Self::DestinationExists(_)
+            | Self::Interrupted
             | Self::MissingLinkSpan { .. }
             | Self::ConcurrentModification(_) => None,
         }
@@ -116,14 +120,10 @@ impl From<RewriteJournalError> for MoveError {
             RewriteJournalError::RolledBack { cause } => Self::RolledBack {
                 cause: Box::new(Self::Io(cause)),
             },
-            RewriteJournalError::Interrupted => Self::Io(std::io::Error::other(error_text())),
+            RewriteJournalError::Interrupted => Self::Interrupted,
             RewriteJournalError::Io(error) => Self::Io(error),
         }
     }
-}
-
-fn error_text() -> String {
-    RewriteJournalError::Interrupted.to_string()
 }
 
 impl From<rusqlite::Error> for MoveError {
@@ -231,6 +231,77 @@ pub fn move_note_unlocked(
         )]),
     )?;
     Ok(summary)
+}
+
+/// Moves several notes, in order, as one journaled change: all of them land or none do. Each
+/// move is planned after the previous one is applied and indexed, so later moves see earlier
+/// ones. A failed move rolls back every move before it and reindexes; a crash part-way is
+/// rolled back by the next scan, move, or refactor. A dry run plans each move against the
+/// current vault.
+pub fn move_notes(
+    paths: &VaultPaths,
+    moves: &[(String, String)],
+    dry_run: bool,
+) -> Result<Vec<MoveSummary>, MoveError> {
+    let _lock = acquire_write_lock(paths)?;
+    ensure_no_pending_ordinary_write_batch(paths)?;
+    if dry_run {
+        return moves
+            .iter()
+            .map(|(source, destination)| move_note_unlocked(paths, source, destination, true))
+            .collect();
+    }
+    recover_before_mutation(paths)?;
+    let mut session = RewriteSession::begin(paths);
+    let mut applied = HashMap::new();
+    let mut summaries = Vec::with_capacity(moves.len());
+    let result = (|| -> Result<(), MoveError> {
+        for (source, destination) in moves {
+            let (mut summary, plans) = prepare_note_move(paths, source, destination)?;
+            summary.dry_run = false;
+            if summary.source_path != summary.destination_path {
+                apply_move_in(
+                    &mut session,
+                    paths,
+                    &summary.source_path,
+                    &summary.destination_path,
+                    &plans,
+                )?;
+                // Index the move so the next one plans against current links. The session owns
+                // the journal, so this scan leaves it alone.
+                let hint = HashMap::from([(
+                    summary.destination_path.clone(),
+                    summary.source_path.clone(),
+                )]);
+                scan_vault_unlocked_with_renames(paths, &hint)?;
+                applied.insert(
+                    summary.source_path.clone(),
+                    summary.destination_path.clone(),
+                );
+            }
+            summaries.push(summary);
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        if matches!(error, MoveError::Interrupted) {
+            // A test kill point: leave the journal behind as a crash would.
+            return Err(error);
+        }
+        session.abort()?;
+        // Moving back keeps each document's identity: the original path replaces the moved one.
+        if !applied.is_empty() {
+            scan_vault_unlocked_with_renames(paths, &applied)?;
+        }
+        return Err(match error {
+            rolled @ MoveError::RolledBack { .. } => rolled,
+            cause => MoveError::RolledBack {
+                cause: Box::new(cause),
+            },
+        });
+    }
+    session.commit()?;
+    Ok(summaries)
 }
 
 fn prepare_note_move(
@@ -2289,6 +2360,110 @@ mod tests {
             assert!(error.to_string().contains("unsafe vault path"), "{error}");
             assert_eq!(fs::read_to_string(&outside).expect("outside"), "keep me\n");
             assert!(paths.vault_root().join("Old.md").exists());
+        }
+    }
+
+    fn chained_move_vault() -> (TempDir, VaultPaths) {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let vault_root = temp_dir.path().join("vault");
+        fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
+        fs::write(vault_root.join("A.md"), "# A\n\nSee [B](B.md).\n").expect("a");
+        fs::write(vault_root.join("B.md"), "# B\n").expect("b");
+        fs::write(vault_root.join("Home.md"), "[A](A.md) and [B](B.md)\n").expect("home");
+        let paths = VaultPaths::new(&vault_root);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+        (temp_dir, paths)
+    }
+
+    fn document_id(paths: &VaultPaths, path: &str) -> Option<String> {
+        open_existing_cache(paths)
+            .expect("cache")
+            .query_row("SELECT id FROM documents WHERE path = ?1", [path], |row| {
+                row.get(0)
+            })
+            .ok()
+    }
+
+    fn chained_moves() -> Vec<(String, String)> {
+        vec![
+            ("A.md".to_string(), "Archive/Alpha.md".to_string()),
+            ("B.md".to_string(), "Archive/Beta.md".to_string()),
+        ]
+    }
+
+    #[test]
+    fn move_notes_plans_each_move_after_the_previous_one() {
+        let (_temp_dir, paths) = chained_move_vault();
+        let root = paths.vault_root();
+        let a_id = document_id(&paths, "A.md");
+
+        let summaries = move_notes(&paths, &chained_moves(), false).expect("moves");
+
+        assert_eq!(summaries.len(), 2);
+        assert_eq!(
+            fs::read_to_string(root.join("Home.md")).expect("home"),
+            "[A](Alpha.md) and [B](Beta.md)\n"
+        );
+        // The second move rewrote the link in the already moved note.
+        assert_eq!(
+            fs::read_to_string(root.join("Archive/Alpha.md")).expect("a"),
+            "# A\n\nSee [B](Beta.md).\n"
+        );
+        assert_eq!(document_id(&paths, "Archive/Alpha.md"), a_id);
+        assert!(!crate::rewrite_journal::journal_exists(&paths).expect("journal"));
+    }
+
+    #[test]
+    fn move_notes_rolls_back_earlier_moves_when_a_later_one_fails() {
+        let (_temp_dir, paths) = chained_move_vault();
+        let root = paths.vault_root();
+        let a_id = document_id(&paths, "A.md");
+        let moves = vec![
+            ("A.md".to_string(), "Archive/Alpha.md".to_string()),
+            ("B.md".to_string(), "Home.md".to_string()),
+        ];
+
+        let error = move_notes(&paths, &moves, false).expect_err("destination exists");
+
+        assert!(matches!(error, MoveError::RolledBack { .. }), "{error}");
+        assert_eq!(
+            fs::read_to_string(root.join("A.md")).expect("a"),
+            "# A\n\nSee [B](B.md).\n"
+        );
+        assert!(!root.join("Archive/Alpha.md").exists());
+        assert_eq!(
+            fs::read_to_string(root.join("Home.md")).expect("home"),
+            "[A](A.md) and [B](B.md)\n"
+        );
+        assert_eq!(document_id(&paths, "A.md"), a_id);
+        assert!(!crate::rewrite_journal::journal_exists(&paths).expect("journal"));
+    }
+
+    #[test]
+    fn move_notes_rolls_back_a_crash_at_every_kill_point() {
+        for kill_after in 1..=3 {
+            let (_temp_dir, paths) = chained_move_vault();
+            let root = paths.vault_root();
+            crate::rewrite_journal::interrupt_after_steps_for_tests(Some(kill_after));
+
+            let error = move_notes(&paths, &chained_moves(), false).expect_err("killed");
+            assert!(matches!(error, MoveError::Interrupted), "{error}");
+
+            scan_vault(&paths, ScanMode::Incremental).expect("recovery scan");
+
+            assert_eq!(
+                fs::read_to_string(root.join("A.md")).expect("a"),
+                "# A\n\nSee [B](B.md).\n",
+                "kill point {kill_after}"
+            );
+            assert_eq!(fs::read_to_string(root.join("B.md")).expect("b"), "# B\n");
+            assert_eq!(
+                fs::read_to_string(root.join("Home.md")).expect("home"),
+                "[A](A.md) and [B](B.md)\n",
+                "kill point {kill_after}"
+            );
+            assert!(!root.join("Archive/Alpha.md").exists());
+            assert!(!root.join("Archive/Beta.md").exists());
         }
     }
 
