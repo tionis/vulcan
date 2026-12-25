@@ -6,6 +6,7 @@ use super::host::{
     Access, CollabAuthority, CollabHost, ConnId, FileStat, FlushJob, FlushRequest, HostParams,
     JoinError, NoteFile, Output, Principal,
 };
+use super::log::CollabStore;
 use super::protocol::{self, CloseReason, Incoming, Mode, Settled, VulcanMessage};
 use super::CollabSettings;
 use crate::AppError;
@@ -20,47 +21,47 @@ use yrs::{
 // ---------------------------------------------------------------- fakes
 
 #[derive(Default)]
-struct FileState {
-    bytes: Option<Vec<u8>>,
-    mtime: u64,
+pub(super) struct FileState {
+    pub(super) bytes: Option<Vec<u8>>,
+    pub(super) mtime: u64,
     /// Appended by every write that lacks it, as an mdbase rule would.
-    stamp: Option<String>,
-    refuse: Option<String>,
-    after_error: Option<String>,
+    pub(super) stamp: Option<String>,
+    pub(super) refuse: Option<String>,
+    pub(super) after_error: Option<String>,
     /// Rewrites the file just before every flush writes (a writer that
     /// never stops).
-    interfere: bool,
-    writes: Vec<FlushRequest>,
-    after: Vec<bool>,
+    pub(super) interfere: bool,
+    pub(super) writes: Vec<FlushRequest>,
+    pub(super) after: Vec<bool>,
 }
 
 #[derive(Default)]
-struct FakeFile(Mutex<FileState>);
+pub(super) struct FakeFile(pub(super) Mutex<FileState>);
 
 impl FakeFile {
-    fn new(text: &str) -> Arc<Self> {
+    pub(super) fn new(text: &str) -> Arc<Self> {
         let file = Self::default();
         file.0.lock().unwrap().bytes = Some(text.as_bytes().to_vec());
         Arc::new(file)
     }
 
-    fn state(&self) -> std::sync::MutexGuard<'_, FileState> {
+    pub(super) fn state(&self) -> std::sync::MutexGuard<'_, FileState> {
         self.0.lock().unwrap()
     }
 
-    fn text(&self) -> String {
+    pub(super) fn text(&self) -> String {
         String::from_utf8(self.state().bytes.clone().unwrap()).unwrap()
     }
 
     /// Someone else writes the file (a new mtime).
-    fn outside_write(&self, text: &str) {
+    pub(super) fn outside_write(&self, text: &str) {
         let mut state = self.state();
         state.bytes = Some(text.as_bytes().to_vec());
         state.mtime += 1;
     }
 
     /// A write that keeps size and mtime, as `rsync -t` can.
-    fn sneaky_write(&self, text: &str) {
+    pub(super) fn sneaky_write(&self, text: &str) {
         let mut state = self.state();
         assert_eq!(state.bytes.as_ref().unwrap().len(), text.len());
         state.bytes = Some(text.as_bytes().to_vec());
@@ -118,12 +119,12 @@ impl NoteFile for FakeFile {
 }
 
 #[derive(Clone, Default)]
-struct FakeAuthority {
-    access: Arc<Mutex<HashMap<String, Access>>>,
+pub(super) struct FakeAuthority {
+    pub(super) access: Arc<Mutex<HashMap<String, Access>>>,
 }
 
 impl FakeAuthority {
-    fn set(&self, key: &str, access: Access) {
+    pub(super) fn set(&self, key: &str, access: Access) {
         self.access.lock().unwrap().insert(key.to_string(), access);
     }
 }
@@ -149,7 +150,7 @@ impl CollabAuthority for FakeAuthority {
     }
 }
 
-fn person(key: &str) -> Principal {
+pub(super) fn person(key: &str) -> Principal {
     Principal {
         key: key.to_string(),
         name: key.split(':').nth(1).unwrap_or(key).to_string(),
@@ -164,25 +165,27 @@ fn person(key: &str) -> Principal {
 /// sync, and local edits held back until it answered the server's sync
 /// step 1 (before that, an edit could reach the server ahead of the offline
 /// edits its step 2 carries, and the server refuses updates with gaps).
-struct Client {
-    doc: Doc,
-    text: TextRef,
-    epoch: Option<String>,
-    settled: Option<Settled>,
+pub(super) struct Client {
+    pub(super) doc: Doc,
+    pub(super) text: TextRef,
+    pub(super) epoch: Option<String>,
+    pub(super) settled: Option<Settled>,
     /// Answered the server's sync step 1 on this connection.
-    ready: bool,
-    mode: Option<Mode>,
-    reason: Option<String>,
-    acks: BTreeMap<String, u32>,
-    statuses: Vec<(bool, Option<String>)>,
-    closing: Option<(CloseReason, bool)>,
+    pub(super) ready: bool,
+    pub(super) mode: Option<Mode>,
+    pub(super) reason: Option<String>,
+    pub(super) acks: BTreeMap<String, u32>,
+    pub(super) statuses: Vec<(bool, Option<String>)>,
+    pub(super) closing: Option<(CloseReason, bool)>,
+    /// The last `hello`'s `flushed`.
+    pub(super) flushed: Option<bool>,
     /// Every frame kind received, in order (for ordering checks).
-    log: Vec<String>,
-    presence: usize,
+    pub(super) log: Vec<String>,
+    pub(super) presence: usize,
 }
 
 impl Client {
-    fn new(client_id: u64) -> Self {
+    pub(super) fn new(client_id: u64) -> Self {
         let mut options = Options::with_client_id(ClientID::new(client_id));
         options.offset_kind = OffsetKind::Utf16;
         let doc = Doc::with_options(options);
@@ -198,31 +201,32 @@ impl Client {
             acks: BTreeMap::new(),
             statuses: Vec::new(),
             closing: None,
+            flushed: None,
             log: Vec::new(),
             presence: 0,
         }
     }
 
-    fn content(&self) -> String {
+    pub(super) fn content(&self) -> String {
         self.text.get_string(&self.doc.transact())
     }
 
-    fn syncs(&self) -> bool {
+    pub(super) fn syncs(&self) -> bool {
         self.settled.is_some_and(Settled::syncs)
     }
 
-    fn may_send(&self) -> bool {
+    pub(super) fn may_send(&self) -> bool {
         self.ready && self.syncs() && self.mode == Some(Mode::Edit)
     }
 
     /// A new connection: the gate closes until its `hello`.
-    fn reconnecting(&mut self) {
+    pub(super) fn reconnecting(&mut self) {
         self.settled = None;
         self.ready = false;
     }
 
     /// Handles a server frame; returns the frames it answers with.
-    fn receive(&mut self, frame: &[u8]) -> Vec<Vec<u8>> {
+    pub(super) fn receive(&mut self, frame: &[u8]) -> Vec<Vec<u8>> {
         let mut replies = Vec::new();
         match protocol::decode(frame).expect("the server sends valid frames") {
             Incoming::Vulcan(VulcanMessage::Hello {
@@ -230,9 +234,11 @@ impl Client {
                 mode,
                 settled,
                 reason,
+                flushed,
                 ..
             }) => {
                 self.log.push("hello".into());
+                self.flushed = flushed;
                 let first = self.settled.is_none();
                 self.epoch = Some(epoch);
                 self.settled = Some(settled);
@@ -284,7 +290,7 @@ impl Client {
     }
 
     /// Edits locally; returns the update frame when the gate lets it out.
-    fn edit(
+    pub(super) fn edit(
         &mut self,
         change: impl FnOnce(&TextRef, &mut yrs::TransactionMut<'_>),
     ) -> Option<Vec<u8>> {
@@ -296,17 +302,17 @@ impl Client {
         self.may_send().then(|| protocol::sync_update(&update))
     }
 
-    fn insert(&mut self, position: u32, text: &str) -> Option<Vec<u8>> {
+    pub(super) fn insert(&mut self, position: u32, text: &str) -> Option<Vec<u8>> {
         self.edit(|root, txn| root.insert(txn, position, text))
     }
 
-    fn append(&mut self, text: &str) -> Option<Vec<u8>> {
+    pub(super) fn append(&mut self, text: &str) -> Option<Vec<u8>> {
         let length = u32::try_from(self.content().encode_utf16().count()).unwrap();
         self.insert(length, text)
     }
 
     /// Every local update acknowledged.
-    fn all_acked(&self) -> bool {
+    pub(super) fn all_acked(&self) -> bool {
         let vector = self.doc.transact().state_vector();
         let own = self.doc.client_id();
         let clock = vector.get(&own);
@@ -316,40 +322,53 @@ impl Client {
 
 // --------------------------------------------------------------- harness
 
-struct Harness {
-    host: CollabHost,
-    file: Arc<FakeFile>,
-    authority: FakeAuthority,
-    start: Instant,
-    now: Instant,
-    clients: BTreeMap<ConnId, Client>,
-    to_client: VecDeque<(ConnId, Vec<u8>)>,
-    to_server: VecDeque<(ConnId, Vec<u8>)>,
-    jobs: VecDeque<FlushJob>,
+pub(super) struct Harness {
+    pub(super) host: CollabHost,
+    pub(super) file: Arc<FakeFile>,
+    pub(super) authority: FakeAuthority,
+    pub(super) start: Instant,
+    pub(super) now: Instant,
+    pub(super) clients: BTreeMap<ConnId, Client>,
+    pub(super) to_client: VecDeque<(ConnId, Vec<u8>)>,
+    pub(super) to_server: VecDeque<(ConnId, Vec<u8>)>,
+    pub(super) jobs: VecDeque<FlushJob>,
     /// Run flushes as soon as they are handed out.
-    auto_flush: bool,
-    closed: Vec<(ConnId, CloseReason)>,
-    next_conn: ConnId,
+    pub(super) auto_flush: bool,
+    pub(super) closed: Vec<(ConnId, CloseReason)>,
+    pub(super) next_conn: ConnId,
 }
 
 impl Harness {
-    fn new(text: &str) -> Self {
+    pub(super) fn new(text: &str) -> Self {
         Self::with_settings(text, CollabSettings::default())
     }
 
-    fn with_settings(text: &str, settings: CollabSettings) -> Self {
+    pub(super) fn with_settings(text: &str, settings: CollabSettings) -> Self {
+        Self::with_store(text, settings, None)
+    }
+
+    /// A harness whose host keeps its update log in `store`.
+    pub(super) fn with_store(
+        text: &str,
+        settings: CollabSettings,
+        store: Option<CollabStore>,
+    ) -> Self {
         let file = FakeFile::new(text);
         let authority = FakeAuthority::default();
         let start = Instant::now();
-        let host = CollabHost::new(HostParams {
-            path: "Plan.md".into(),
-            bytes: text.as_bytes().to_vec(),
-            file: Arc::clone(&file) as Arc<dyn NoteFile>,
-            authority: Box::new(authority.clone()),
-            settings,
-            now: start,
-        })
-        .unwrap();
+        let mut params = params(&file, &authority, settings, start, store);
+        params.bytes = text.as_bytes().to_vec();
+        let host = CollabHost::new(params).unwrap();
+        Self::around(host, file, authority, start)
+    }
+
+    /// A harness around a host made elsewhere (a recovered one).
+    pub(super) fn around(
+        host: CollabHost,
+        file: Arc<FakeFile>,
+        authority: FakeAuthority,
+        start: Instant,
+    ) -> Self {
         Self {
             host,
             file,
@@ -366,11 +385,33 @@ impl Harness {
         }
     }
 
-    fn elapsed_ms(&self) -> u128 {
+    /// A client joining (or resuming) with its own document; returns the
+    /// connection.
+    pub(super) fn rejoin(&mut self, name: &str, mut client: Client) -> ConnId {
+        let conn = self.next_conn;
+        self.next_conn += 1;
+        let epoch = client.epoch.clone();
+        client.reconnecting();
+        let outputs = self
+            .host
+            .join(
+                conn,
+                person(&format!("human:{name}")),
+                epoch.as_deref(),
+                self.now,
+            )
+            .unwrap();
+        self.clients.insert(conn, client);
+        self.take(outputs);
+        self.pump();
+        conn
+    }
+
+    pub(super) fn elapsed_ms(&self) -> u128 {
         self.now.duration_since(self.start).as_millis()
     }
 
-    fn take(&mut self, outputs: Vec<Output>) {
+    pub(super) fn take(&mut self, outputs: Vec<Output>) {
         for output in outputs {
             match output {
                 Output::Send { to, frame } => self.to_client.push_back((to, frame)),
@@ -381,7 +422,7 @@ impl Harness {
     }
 
     /// Delivers everything both ways and runs flushes when automatic.
-    fn pump(&mut self) {
+    pub(super) fn pump(&mut self) {
         loop {
             if let Some((to, frame)) = self.to_client.pop_front() {
                 if let Some(client) = self.clients.get_mut(&to) {
@@ -411,7 +452,7 @@ impl Harness {
         }
     }
 
-    fn drop_queues(&mut self, conn: ConnId) {
+    pub(super) fn drop_queues(&mut self, conn: ConnId) {
         // A closed socket delivers nothing more either way.
         let closing_sent = self
             .clients
@@ -422,7 +463,7 @@ impl Harness {
         }
     }
 
-    fn join_as(
+    pub(super) fn join_as(
         &mut self,
         principal: Principal,
         client_id: u64,
@@ -437,25 +478,25 @@ impl Harness {
         Ok(conn)
     }
 
-    fn join(&mut self, name: &str, client_id: u64) -> ConnId {
+    pub(super) fn join(&mut self, name: &str, client_id: u64) -> ConnId {
         self.join_as(person(&format!("human:{name}")), client_id, None)
             .unwrap()
     }
 
-    fn send(&mut self, conn: ConnId, frame: Option<Vec<u8>>) {
+    pub(super) fn send(&mut self, conn: ConnId, frame: Option<Vec<u8>>) {
         if let Some(frame) = frame {
             self.to_server.push_back((conn, frame));
         }
         self.pump();
     }
 
-    fn type_text(&mut self, conn: ConnId, text: &str) {
+    pub(super) fn type_text(&mut self, conn: ConnId, text: &str) {
         let frame = self.clients.get_mut(&conn).unwrap().append(text);
         self.send(conn, frame);
     }
 
     /// The socket closes; nothing else is delivered.
-    fn disconnect(&mut self, conn: ConnId) -> Client {
+    pub(super) fn disconnect(&mut self, conn: ConnId) -> Client {
         let outputs = self.host.disconnect(conn, self.now);
         self.to_client.retain(|(id, _)| *id != conn);
         self.to_server.retain(|(id, _)| *id != conn);
@@ -463,14 +504,14 @@ impl Harness {
         self.clients.remove(&conn).unwrap()
     }
 
-    fn leave(&mut self, conn: ConnId) -> Client {
+    pub(super) fn leave(&mut self, conn: ConnId) -> Client {
         let client = self.disconnect(conn);
         self.pump();
         client
     }
 
     /// Advances the clock in ticks of `step` up to `ms` later.
-    fn advance_by(&mut self, ms: u64, step: u64) {
+    pub(super) fn advance_by(&mut self, ms: u64, step: u64) {
         let target = self.now + Duration::from_millis(ms);
         while self.now < target {
             self.now = (self.now + Duration::from_millis(step)).min(target);
@@ -480,20 +521,20 @@ impl Harness {
         }
     }
 
-    fn advance(&mut self, ms: u64) {
+    pub(super) fn advance(&mut self, ms: u64) {
         self.advance_by(ms, 250);
     }
 
-    fn writes(&self) -> usize {
+    pub(super) fn writes(&self) -> usize {
         self.file.state().writes.len()
     }
 
-    fn client(&self, conn: ConnId) -> &Client {
+    pub(super) fn client(&self, conn: ConnId) -> &Client {
         &self.clients[&conn]
     }
 
     /// File, document and every open client hold the same text.
-    fn assert_converged(&self) {
+    pub(super) fn assert_converged(&self) {
         let file = normalize(self.file.text().as_bytes()).unwrap().text;
         assert_eq!(self.host.text(), file, "document and file");
         assert_eq!(self.host.base(), file, "base and file");
@@ -505,7 +546,26 @@ impl Harness {
     }
 }
 
-fn count(haystack: &str, needle: &str) -> usize {
+/// Host parameters over a fake file at `Plan.md`; `bytes` stays empty.
+pub(super) fn params(
+    file: &Arc<FakeFile>,
+    authority: &FakeAuthority,
+    settings: CollabSettings,
+    now: Instant,
+    store: Option<CollabStore>,
+) -> HostParams {
+    HostParams {
+        path: "Plan.md".into(),
+        bytes: Vec::new(),
+        file: Arc::clone(file) as Arc<dyn NoteFile>,
+        authority: Box::new(authority.clone()),
+        settings,
+        now,
+        store,
+    }
+}
+
+pub(super) fn count(haystack: &str, needle: &str) -> usize {
     haystack.matches(needle).count()
 }
 
@@ -1023,6 +1083,7 @@ fn notes_that_cannot_be_co_edited_are_refused() {
             authority: Box::new(FakeAuthority::default()),
             settings: settings.clone(),
             now: Instant::now(),
+            store: None,
         });
         assert!(result.is_err(), "{bytes:?}");
     }
@@ -1121,27 +1182,27 @@ fn the_server_pings_and_closes_silent_connections() {
 // --------------------------------------------------------- property test
 
 /// A small deterministic generator, so failures reproduce from the seed.
-struct Rng(u64);
+pub(super) struct Rng(u64);
 
 impl Rng {
-    fn next(&mut self) -> u64 {
+    pub(super) fn next(&mut self) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         self.0
     }
 
-    fn below(&mut self, bound: usize) -> usize {
+    pub(super) fn below(&mut self, bound: usize) -> usize {
         usize::try_from(self.next() % bound as u64).unwrap()
     }
 
-    fn chance(&mut self, percent: usize) -> bool {
+    pub(super) fn chance(&mut self, percent: usize) -> bool {
         self.below(100) < percent
     }
 }
 
 /// Inserts `marker` (a whole line) at a line start of `text`.
-fn insert_line(text: &str, marker: &str, rng: &mut Rng) -> String {
+pub(super) fn insert_line(text: &str, marker: &str, rng: &mut Rng) -> String {
     let starts: Vec<usize> = std::iter::once(0)
         .chain(text.match_indices('\n').map(|(at, _)| at + 1))
         .collect();
@@ -1150,10 +1211,10 @@ fn insert_line(text: &str, marker: &str, rng: &mut Rng) -> String {
 }
 
 /// One simulated client in the property test, with its own connection.
-struct Peer {
-    client_id: u64,
-    name: String,
-    conn: Option<ConnId>,
+pub(super) struct Peer {
+    pub(super) client_id: u64,
+    pub(super) name: String,
+    pub(super) conn: Option<ConnId>,
 }
 
 /// Random interleavings of clients typing and deleting, disconnects and
@@ -1173,7 +1234,7 @@ fn random_interleavings_converge_without_loss_or_duplication() {
 }
 
 #[allow(clippy::too_many_lines)]
-fn run_interleaving(seed: u64, steps: usize) {
+pub(super) fn run_interleaving(seed: u64, steps: usize) {
     let mut rng = Rng(seed);
     let settings = CollabSettings {
         silence_close: Duration::from_secs(3600),

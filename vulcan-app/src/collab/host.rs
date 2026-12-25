@@ -13,19 +13,29 @@
 //! [`CollabHost::on_flush_done`], which moves the base to what was written
 //! before detection resumes: the host never mistakes its own write for
 //! someone else's (review A1).
+//!
+//! With a [`CollabStore`] the host keeps the epoch's update log
+//! ([`super::log`]): every applied update, merge and flush step is a record,
+//! and an editor's update is acknowledged or broadcast to the others only
+//! after its record is synced (design §6.6).
 
 use super::awareness::{self, Entry, Presence};
 use super::doc::{denormalize, file_hash, normalize, CollabDoc, FileStyle, NotCoeditable};
+use super::log::{
+    Base, CollabLog, CollabStore, EpochState, LogHeader, Record, Snapshot, Unflushed,
+    FORMAT_VERSION,
+};
 use super::protocol::{self, CloseReason, Holder, Incoming, Mode, Settled, VulcanMessage};
 use super::validate::{self, Admission, Refusal};
 use super::CollabSettings;
 use crate::integrations::live::{now_unix_ms, LiveText};
+use crate::state_lock::StateLock;
 use crate::AppError;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use yrs::updates::decoder::Decode;
-use yrs::Update;
+use yrs::{StateVector, Update};
 
 /// A connection's id, chosen by the driver.
 pub type ConnId = u64;
@@ -265,6 +275,8 @@ struct Connection {
     updates: Bucket,
     bytes: Bucket,
     awareness: Bucket,
+    /// For a `stale` connection: whether its epoch's text reached the file.
+    flushed: Option<bool>,
 }
 
 enum FlushState {
@@ -275,6 +287,7 @@ enum FlushState {
         /// The last contribution the snapshot holds.
         seq: u64,
         commit: bool,
+        writer: Principal,
     },
 }
 
@@ -288,9 +301,57 @@ pub struct HostParams {
     pub authority: Box<dyn CollabAuthority>,
     pub settings: CollabSettings,
     pub now: Instant,
+    /// Where the epoch's update log lives; `None` hosts without one (tests
+    /// of the host alone).
+    pub store: Option<CollabStore>,
+}
+
+/// Why a document could not be opened.
+#[derive(Debug)]
+pub enum OpenError {
+    NotCoeditable(NotCoeditable),
+    /// The update log or the index could not be written.
+    Store(AppError),
+}
+
+impl From<NotCoeditable> for OpenError {
+    fn from(error: NotCoeditable) -> Self {
+        Self::NotCoeditable(error)
+    }
+}
+
+impl From<AppError> for OpenError {
+    fn from(error: AppError) -> Self {
+        Self::Store(error)
+    }
+}
+
+impl std::fmt::Display for OpenError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotCoeditable(error) => write!(formatter, "{error}"),
+            Self::Store(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
+/// A document and what it carries besides its text, seeded or replayed
+/// from a log.
+pub(super) struct Restored {
+    pub doc: CollabDoc,
+    pub base: Base,
+    pub style: FileStyle,
+    /// Contributors since the last completed flush, oldest first.
+    pub contributions: Vec<Principal>,
+    pub owners: HashMap<u64, String>,
+    /// Every server client id of the epoch, this run's included.
+    pub runs: Vec<u64>,
+    pub uncommitted: bool,
+    pub last_writer: Option<Principal>,
 }
 
 /// One open note's co-editing state.
+#[allow(clippy::struct_excessive_bools)] // independent flags, not states
 pub struct CollabHost {
     path: String,
     settings: CollabSettings,
@@ -329,6 +390,36 @@ pub struct CollabHost {
     /// The last status sent: saved, error.
     status: (bool, Option<String>),
     flushed_at: Option<u64>,
+    store: Option<CollabStore>,
+    log: Option<CollabLog>,
+    /// A failed log's lock, still held so no other process recovers it.
+    failed_lock: Option<StateLock>,
+    /// The log could not be written: editors became readers.
+    log_failed: bool,
+    /// Broadcasts (and the connection they skip) waiting for their record
+    /// to be synced.
+    held: Vec<(Option<ConnId>, Vec<u8>)>,
+    /// Connections whose acknowledgment waits for the sync.
+    ack_held: Vec<ConnId>,
+    /// What acknowledgments may cover: the state when the log last synced.
+    synced: StateVector,
+    last_sync: Instant,
+    runs: Vec<u64>,
+    /// When the last connection left (or the host started without one).
+    idle_since: Option<Instant>,
+    /// Since when a refused flush or a block keeps the document unflushed.
+    unflushed_since: Option<Instant>,
+    /// The encoded document reached its cap: flush, then move everyone to a
+    /// fresh epoch (design §6.4).
+    rolling: bool,
+}
+
+/// How a document parked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Parked {
+    /// The epoch that is parked now: a fresh one after a rollover.
+    pub epoch: String,
+    pub rolled_over: bool,
 }
 
 impl std::fmt::Debug for CollabHost {
@@ -343,40 +434,79 @@ impl std::fmt::Debug for CollabHost {
 }
 
 impl CollabHost {
-    /// Seeds a new epoch from the file's bytes.
+    /// Seeds a new epoch from the file's bytes, and starts its log when
+    /// there is a store.
     ///
     /// # Errors
     ///
-    /// When the file is not UTF-8 or larger than the text cap.
-    pub fn new(params: HostParams) -> Result<Self, NotCoeditable> {
+    /// When the file is not UTF-8 or larger than the text cap, or the log
+    /// cannot be written.
+    pub fn new(params: HostParams) -> Result<Self, OpenError> {
         let normalized = normalize(&params.bytes)?;
         let max = params.settings.max_note_bytes;
         if normalized.text.len() > max {
             return Err(NotCoeditable::TooLarge {
                 bytes: normalized.text.len(),
                 max,
-            });
+            }
+            .into());
         }
         let doc = CollabDoc::seed(&normalized.text);
-        let reserved = vec![doc.seed_client(), doc.run_client()];
+        let runs = vec![doc.run_client()];
+        let restored = Restored {
+            doc,
+            base: Base {
+                hash: file_hash(&params.bytes),
+                text: normalized.text,
+            },
+            style: normalized.style,
+            contributions: Vec::new(),
+            owners: HashMap::new(),
+            runs,
+            uncommitted: false,
+            last_writer: None,
+        };
+        let log = match &params.store {
+            Some(store) => Some(start_log(store, &params.path, &restored)?),
+            None => None,
+        };
+        Ok(Self::assemble(params, restored, log))
+    }
+
+    /// The host of a seeded or replayed document. `params.bytes` is unused.
+    pub(super) fn assemble(params: HostParams, restored: Restored, log: Option<CollabLog>) -> Self {
+        let Restored {
+            doc,
+            base,
+            style,
+            contributions,
+            owners,
+            runs,
+            uncommitted,
+            last_writer,
+        } = restored;
+        let mut reserved = vec![doc.seed_client()];
+        reserved.extend(runs.iter().copied());
         let encoded_estimate = doc.encode_state().len();
+        let synced = doc.state_vector();
         let stat = params.file.stat().ok().flatten();
         let now = params.now;
-        Ok(Self {
+        let contributions: Vec<(u64, Principal)> = (1_u64..).zip(contributions).collect();
+        Self {
             path: params.path,
             settings: params.settings,
             file: params.file,
             authority: params.authority,
-            live: LiveText::with_base(Box::new(doc), normalized.text),
-            style: normalized.style,
-            base_hash: file_hash(&params.bytes),
+            live: LiveText::with_base(Box::new(doc), base.text),
+            style,
+            base_hash: base.hash,
             encoded_estimate,
             connections: BTreeMap::new(),
-            owners: HashMap::new(),
+            owners,
             reserved,
             presence: Presence::default(),
-            contributions: Vec::new(),
-            seq: 0,
+            seq: contributions.len() as u64,
+            contributions,
             last_change: None,
             first_unflushed: None,
             edit_left_at: None,
@@ -385,8 +515,8 @@ impl CollabHost {
             retry_at: None,
             retry_now: false,
             refused: None,
-            uncommitted: false,
-            last_writer: None,
+            uncommitted,
+            last_writer,
             last_stat: stat,
             last_stat_at: now,
             last_hash_at: now,
@@ -394,7 +524,230 @@ impl CollabHost {
             blocked: None,
             status: (true, None),
             flushed_at: None,
+            store: params.store,
+            log,
+            failed_lock: None,
+            log_failed: false,
+            held: Vec::new(),
+            ack_held: Vec::new(),
+            synced,
+            last_sync: now,
+            runs,
+            idle_since: Some(now),
+            unflushed_since: None,
+            rolling: false,
+        }
+    }
+
+    /// A replayed document goes live without connections (design §6.6
+    /// steps 3–4): an outside write since the base is merged at once, and
+    /// the document flushes and commits as after a last leave.
+    pub fn recovered(&mut self, now: Instant) -> Vec<Output> {
+        self.edit_left_at = Some(now);
+        self.on_file_event(now)
+    }
+
+    /// Whether the document may park now: nobody connected for
+    /// `park_after`, everything flushed and committed (design §6.4).
+    #[must_use]
+    pub fn parkable(&self, now: Instant) -> bool {
+        self.connections.is_empty()
+            && self
+                .idle_since
+                .is_some_and(|at| now.saturating_duration_since(at) >= self.settings.park_after)
+            && !self.is_dirty()
+            && !self.flush_in_flight()
+            && !self.uncommitted
+            && !self.rolling
+            && self.blocked.is_none()
+            && self.refused.is_none()
+            && self.log.is_some()
+    }
+
+    /// Whether a refused flush or a block kept the document unflushed for
+    /// longer than `unflushed_retention`: its text is to become a recovery
+    /// record ([`Self::discard`]).
+    #[must_use]
+    pub fn expired(&self, now: Instant) -> bool {
+        self.unflushed_since.is_some_and(|at| {
+            now.saturating_duration_since(at) >= self.settings.unflushed_retention
         })
+    }
+
+    /// Parks the document: compacts its log, releases its lock and marks
+    /// the epoch parked in the index. A document whose encoded state
+    /// outgrew `rollover_factor` times its text parks as a fresh epoch
+    /// seeded from the base, the old one ending with `flushed: true`.
+    ///
+    /// # Errors
+    ///
+    /// When the document is not [`Self::parkable`] or the store fails; the
+    /// host is handed back unchanged.
+    pub fn park(mut self, now: Instant) -> Result<Parked, (Box<Self>, AppError)> {
+        if !self.parkable(now) {
+            return Err((
+                Box::new(self),
+                AppError::operation("the document cannot park now"),
+            ));
+        }
+        let store = self.store.clone().expect("a parkable host has a log");
+        let epoch = self.epoch();
+        let now_ms = now_unix_ms();
+        let snapshot = self.snapshot();
+        let text_len = self.base().len().max(MIN_ROLLOVER_TEXT);
+        if snapshot.state.len() > self.settings.rollover_factor.saturating_mul(text_len) {
+            let fresh = CollabDoc::seed(self.base());
+            let restored = Restored {
+                runs: vec![fresh.run_client()],
+                doc: fresh,
+                base: snapshot.base.clone(),
+                style: self.style,
+                contributions: Vec::new(),
+                owners: HashMap::new(),
+                uncommitted: false,
+                last_writer: None,
+            };
+            let new_epoch = restored.doc.epoch().to_string();
+            let result = start_log(&store, &self.path, &restored).and_then(|log| {
+                drop(log.close());
+                store.update_index(|index| {
+                    index.end(&epoch, &self.path, true, now_ms);
+                    index.set(&self.path, &new_epoch, EpochState::Parked, now_ms);
+                })
+            });
+            if let Err(error) = result {
+                return Err((Box::new(self), error));
+            }
+            let log = self.log.take().expect("a parkable host has a log");
+            let lock = log.close();
+            let _ = store.remove_log(&epoch);
+            drop(lock);
+            return Ok(Parked {
+                epoch: new_epoch,
+                rolled_over: true,
+            });
+        }
+        let records = [
+            Record::Snapshot(Box::new(snapshot)),
+            Record::Run {
+                client: self.live.document().run_client(),
+            },
+        ];
+        let compacted = self
+            .log
+            .as_mut()
+            .expect("a parkable host has a log")
+            .compact(&records)
+            .and_then(|()| {
+                store.update_index(|index| {
+                    index.set(&self.path, &epoch, EpochState::Parked, now_ms);
+                })
+            });
+        if let Err(error) = compacted {
+            return Err((Box::new(self), error));
+        }
+        drop(self.log.take().map(CollabLog::close));
+        Ok(Parked {
+            epoch,
+            rolled_over: false,
+        })
+    }
+
+    /// Gives the document up: closes every connection with `reason`, turns
+    /// its text into a recovery record (unless it is empty and flushed),
+    /// ends the epoch (`flushed` says whether its text reached the file)
+    /// and deletes its log (design §6.4, §9.4).
+    pub fn discard(
+        mut self,
+        reason: CloseReason,
+        record_reason: &str,
+        flushed: bool,
+        now: Instant,
+    ) -> (
+        Vec<Output>,
+        Result<Option<super::recovery::RecoveryRecord>, AppError>,
+    ) {
+        let mut out = Vec::new();
+        let ids: Vec<ConnId> = self.connections.keys().copied().collect();
+        for conn in ids {
+            self.close(conn, reason, false, now, &mut out);
+        }
+        let Some(store) = self.store.clone() else {
+            return (out, Ok(None));
+        };
+        let mut contributors: Vec<String> = self
+            .contributors()
+            .into_iter()
+            .map(|principal| principal.name)
+            .collect();
+        if contributors.is_empty() {
+            contributors.extend(
+                self.last_writer
+                    .iter()
+                    .map(|principal| principal.name.clone()),
+            );
+        }
+        let record = super::recovery::RecoveryRecord::new(
+            &self.path,
+            &self.epoch(),
+            denormalize(self.text(), self.style),
+            contributors,
+            record_reason,
+        );
+        let result = record.save(&store).and_then(|()| {
+            let epoch = self.epoch();
+            store.update_index(|index| index.end(&epoch, &self.path, flushed, now_unix_ms()))?;
+            let lock = self.log.take().map(CollabLog::close);
+            let _ = store.remove_log(&epoch);
+            drop(lock);
+            drop(self.failed_lock.take());
+            Ok(Some(record))
+        });
+        (out, result)
+    }
+
+    /// The epoch's log, while it is kept.
+    #[must_use]
+    pub fn log(&self) -> Option<&CollabLog> {
+        self.log.as_ref()
+    }
+
+    /// The store the log lives in.
+    #[must_use]
+    pub fn store(&self) -> Option<&CollabStore> {
+        self.store.as_ref()
+    }
+
+    /// Why editors cannot edit, if they cannot.
+    fn read_only(&self) -> Option<&'static str> {
+        self.blocked
+            .or_else(|| self.log_failed.then_some("log_failed"))
+    }
+
+    /// What a compacted log holds besides this run's record.
+    fn snapshot(&self) -> Snapshot {
+        let mut owners: Vec<(u64, String)> = self
+            .owners
+            .iter()
+            .map(|(client, owner)| (*client, owner.clone()))
+            .collect();
+        owners.sort();
+        Snapshot {
+            state: self.live.document().encode_state(),
+            base: Base {
+                hash: self.base_hash.clone(),
+                text: self.base().to_string(),
+            },
+            contributors: self
+                .contributions
+                .iter()
+                .map(|(_, principal)| principal.clone())
+                .collect(),
+            owners,
+            runs: self.runs.clone(),
+            uncommitted: self.uncommitted,
+            last_writer: self.last_writer.clone(),
+        }
     }
 
     #[must_use]
@@ -476,7 +829,8 @@ impl CollabHost {
             path: self.path.clone(),
             max_bytes: self.settings.max_note_bytes,
             settled: connection.settled,
-            flushed: (connection.settled == Settled::Stale).then_some(false),
+            flushed: (connection.settled == Settled::Stale)
+                .then(|| connection.flushed.unwrap_or(false)),
         })
     }
 
@@ -508,12 +862,13 @@ impl CollabHost {
         {
             return Err(JoinError::Busy);
         }
-        let (mode, reason) = match (access, self.blocked) {
+        let (mode, reason) = match (access, self.read_only()) {
             (_, Some(blocked)) => (Mode::Read, Some(blocked.to_string())),
             (Access::Write, None) => (Mode::Edit, None),
             _ => (Mode::Read, None),
         };
         let settled = protocol::settle(epoch, &self.epoch());
+        let flushed = (settled == Settled::Stale).then(|| self.ended_flushed(epoch));
         let content_dependent = self.authority.depends_on_content(&principal);
         let connection = Connection {
             principal,
@@ -529,12 +884,15 @@ impl CollabHost {
             updates: Bucket::new(limits.updates_per_second, limits.burst, now),
             bytes: Bucket::new(limits.bytes_per_second, limits.burst, now),
             awareness: Bucket::new(limits.awareness_per_second, Duration::from_secs(1), now),
+            flushed,
         };
         let mut out = vec![Output::Send {
             to: conn,
             frame: self.hello(&connection),
         }];
         if settled.syncs() {
+            // The step 2 the client asks for holds only synced records.
+            self.sync_log(now, true, &mut out);
             out.push(Output::Send {
                 to: conn,
                 frame: protocol::sync_step1(&self.live.document().state_vector()),
@@ -550,6 +908,7 @@ impl CollabHost {
         if mode == Mode::Edit {
             self.edit_left_at = None;
         }
+        self.idle_since = None;
         self.connections.insert(conn, connection);
         Ok(out)
     }
@@ -575,6 +934,9 @@ impl CollabHost {
         }
         if connection.mode == Mode::Edit && self.edit_connections() == 0 {
             self.edit_left_at = Some(now);
+        }
+        if self.connections.is_empty() {
+            self.idle_since = Some(now);
         }
     }
 
@@ -632,10 +994,14 @@ impl CollabHost {
         };
         let syncs = connection.settled.syncs();
         match incoming {
-            Incoming::SyncStep1(vector) if syncs => out.push(Output::Send {
-                to: conn,
-                frame: protocol::sync_step2(&self.live.document().diff(&vector)),
-            }),
+            Incoming::SyncStep1(vector) if syncs => {
+                // Never hand out items a crash could still lose.
+                self.sync_log(now, true, &mut out);
+                out.push(Output::Send {
+                    to: conn,
+                    frame: protocol::sync_step2(&self.live.document().diff(&vector)),
+                });
+            }
             Incoming::SyncStep2(update) | Incoming::Update(update) if syncs => {
                 if !connection.updates.take(1.0, now) {
                     self.close(conn, CloseReason::Limit, true, now, &mut out);
@@ -660,6 +1026,7 @@ impl CollabHost {
             }),
             _ => {}
         }
+        self.sync_log(now, false, &mut out);
         self.finish(now, &mut out);
         out
     }
@@ -693,6 +1060,18 @@ impl CollabHost {
     }
 
     fn apply_update(&mut self, conn: ConnId, bytes: &[u8], now: Instant, out: &mut Vec<Output>) {
+        if self.rolling {
+            // Everyone moves to a fresh epoch as `stale` once the text is
+            // flushed; a client with updates not acknowledged by then saves
+            // a copy (design §6.4).
+            return;
+        }
+        if self.encoded_estimate.saturating_add(bytes.len()) > self.settings.max_encoded_bytes() {
+            self.rolling = true;
+            self.retry_now = true;
+            self.schedule_flush(now, out);
+            return;
+        }
         let refusal = |host: &mut Self, refusal: Refusal, out: &mut Vec<Output>| {
             let (reason, retry) = match refusal {
                 Refusal::Invalid(_) => (CloseReason::InvalidUpdate, false),
@@ -738,19 +1117,171 @@ impl CollabHost {
         self.bind(conn, &newly_bound);
         self.encoded_estimate += bytes.len();
         let changed = self.text() != before || self.live.document().state_vector() != vector;
-        if let Some(connection) = self.connections.get_mut(&conn) {
-            connection.ack_due = true;
-        }
+        // Acknowledged once the record is synced.
+        self.ack_held.push(conn);
         if !changed {
             return;
         }
         self.seq += 1;
         let principal = self.connections[&conn].principal.clone();
-        self.contributions.push((self.seq, principal));
+        self.contributions.push((self.seq, principal.clone()));
+        self.append(
+            &Record::Update {
+                update: bytes.to_vec(),
+                contributor: principal,
+            },
+            now,
+            out,
+        );
         self.changed(now);
         // Content-dependent rules see the change before anyone receives it.
         self.recheck_content(now, out);
-        self.broadcast(out, Some(conn), &protocol::sync_update(bytes));
+        self.held.push((Some(conn), protocol::sync_update(bytes)));
+    }
+
+    /// Writes a record to the log, if there is one.
+    fn append(&mut self, record: &Record, now: Instant, out: &mut Vec<Output>) {
+        if let Some(log) = &mut self.log {
+            if log.append(record).is_err() {
+                self.fail_log(now, out);
+            }
+        }
+    }
+
+    /// Syncs the log when records wait and the group window passed (or at
+    /// once when `force`d), then releases what waited for it: broadcasts and
+    /// acknowledgments. Compacts a log that grew past its record budget.
+    fn sync_log(&mut self, now: Instant, force: bool, out: &mut Vec<Output>) {
+        if let Some(log) = &mut self.log {
+            if log.needs_sync() {
+                let due =
+                    now.saturating_duration_since(self.last_sync) >= self.settings.log_sync_every;
+                if !force && !due {
+                    return;
+                }
+                let synced = log.sync();
+                self.last_sync = now;
+                if synced.is_err() {
+                    self.fail_log(now, out);
+                }
+            }
+        }
+        self.release(out);
+        if self
+            .log
+            .as_ref()
+            .is_some_and(|log| log.records() >= self.settings.compact_every)
+        {
+            self.compact(now, out);
+        }
+    }
+
+    /// Everything written is durable: send what waited for it.
+    fn release(&mut self, out: &mut Vec<Output>) {
+        if !self.log_failed {
+            self.synced = self.live.document().state_vector();
+            for conn in std::mem::take(&mut self.ack_held) {
+                if let Some(connection) = self.connections.get_mut(&conn) {
+                    connection.ack_due = true;
+                }
+            }
+        }
+        for (except, frame) in std::mem::take(&mut self.held) {
+            self.broadcast(out, except, &frame);
+        }
+    }
+
+    /// Rewrites the log as a snapshot and this run's record (design §6.6),
+    /// never while a flush's intent is open.
+    fn compact(&mut self, now: Instant, out: &mut Vec<Output>) {
+        if self.flush_in_flight() || self.log.is_none() {
+            return;
+        }
+        let snapshot = self.snapshot();
+        let state_len = snapshot.state.len();
+        let records = [
+            Record::Snapshot(Box::new(snapshot)),
+            Record::Run {
+                client: self.live.document().run_client(),
+            },
+        ];
+        let compacted = self
+            .log
+            .as_mut()
+            .map(|log| log.compact(&records))
+            .expect("checked above");
+        match compacted {
+            Ok(()) => {
+                self.encoded_estimate = state_len;
+                self.last_sync = now;
+                self.release(out);
+            }
+            Err(_) => self.fail_log(now, out),
+        }
+    }
+
+    /// The log cannot be written: nothing more may be acknowledged, so
+    /// editors become readers. The document keeps flushing what it holds,
+    /// and the log's lock stays held.
+    fn fail_log(&mut self, now: Instant, out: &mut Vec<Output>) {
+        if let Some(log) = self.log.take() {
+            self.failed_lock = Some(log.close());
+        }
+        self.log_failed = true;
+        self.ack_held.clear();
+        let ids: Vec<ConnId> = self.connections.keys().copied().collect();
+        let reason = self.read_only().map(str::to_string);
+        for conn in ids {
+            let connection = self.connections.get_mut(&conn).expect("listed above");
+            if connection.mode == Mode::Read && connection.reason.is_some() {
+                continue;
+            }
+            connection.mode = Mode::Read;
+            connection.reason.clone_from(&reason);
+            let connection = &self.connections[&conn];
+            out.push(Output::Send {
+                to: conn,
+                frame: self.hello(connection),
+            });
+        }
+        if self.edit_connections() == 0 {
+            self.edit_left_at.get_or_insert(now);
+        }
+        self.release(out);
+    }
+
+    /// Whether the ended `epoch` is known to have reached the file.
+    fn ended_flushed(&self, epoch: Option<&str>) -> bool {
+        match (&self.store, epoch) {
+            (Some(store), Some(epoch)) => store
+                .index()
+                .ok()
+                .and_then(|index| index.flushed(epoch))
+                .unwrap_or(false),
+            _ => false,
+        }
+    }
+
+    /// Records in the index why the document stays unflushed, or that it
+    /// no longer does (doctor's `collab_unflushed`). Best effort.
+    fn note_unflushed(&self, reason: Option<&str>) {
+        if let Some(store) = &self.store {
+            let epoch = self.epoch();
+            let unflushed = reason.map(|reason| Unflushed {
+                reason: reason.to_string(),
+                since_ms: now_unix_ms(),
+            });
+            let _ = store.update_index(|index| {
+                let current = index
+                    .find(&epoch)
+                    .and_then(|(_, entry)| entry.unflushed.clone());
+                if current.as_ref().map(|current| &current.reason)
+                    != unflushed.as_ref().map(|new| &new.reason)
+                {
+                    index.set_unflushed(&epoch, unflushed.as_ref());
+                }
+            });
+        }
     }
 
     fn changed(&mut self, now: Instant) {
@@ -832,7 +1363,7 @@ impl CollabHost {
             .authority
             .access(&connection.principal, &self.path, self.text());
         let content_dependent = self.authority.depends_on_content(&connection.principal);
-        let mode = match (access, self.blocked) {
+        let mode = match (access, self.read_only()) {
             (Access::Gone | Access::None, _) => {
                 self.close(conn, CloseReason::Revoked, false, now, out);
                 return;
@@ -840,11 +1371,12 @@ impl CollabHost {
             (Access::Write, None) => Mode::Edit,
             _ => Mode::Read,
         };
+        let reason = self.read_only().map(str::to_string);
         let connection = self.connections.get_mut(&conn).expect("checked above");
         connection.content_dependent = content_dependent;
         if connection.mode != mode {
             connection.mode = mode;
-            connection.reason = self.blocked.map(str::to_string);
+            connection.reason = reason;
             let connection = &self.connections[&conn];
             out.push(Output::Send {
                 to: conn,
@@ -863,6 +1395,7 @@ impl CollabHost {
         let mut out = Vec::new();
         self.detect(now, true, &mut out);
         self.schedule_flush(now, &mut out);
+        self.sync_log(now, false, &mut out);
         self.finish(now, &mut out);
         out
     }
@@ -901,6 +1434,7 @@ impl CollabHost {
         }
         self.detect(now, false, &mut out);
         self.schedule_flush(now, &mut out);
+        self.sync_log(now, false, &mut out);
         self.finish(now, &mut out);
         out
     }
@@ -908,7 +1442,7 @@ impl CollabHost {
     /// Acknowledgments and status, after any change.
     fn finish(&mut self, now: Instant, out: &mut Vec<Output>) {
         let ack_every = self.settings.ack_every;
-        let doc = self.live.document();
+        let synced = &self.synced;
         for (id, connection) in &mut self.connections {
             let due = connection.ack_due
                 && connection
@@ -922,7 +1456,7 @@ impl CollabHost {
             let clocks = connection
                 .bound
                 .iter()
-                .map(|client| (client.to_string(), doc.clock(*client)))
+                .map(|client| (client.to_string(), synced.get(&yrs::ClientID::new(*client))))
                 .collect();
             out.push(Output::Send {
                 to: *id,
@@ -993,19 +1527,40 @@ impl CollabHost {
         let Ok(normalized) = normalize(&bytes) else {
             return self.block("not_coeditable", now, out);
         };
-        if normalized.text == self.base() || self.merge_file(&normalized.text, now, out) {
+        if normalized.text == self.base() {
             self.base_hash = hash;
+        } else {
+            self.merge_file(&normalized.text, &hash, now, out);
         }
     }
 
-    /// The file moved from the base to `file`: merge it into the document
-    /// and move the base, broadcasting the server's transaction. `false`
-    /// when the merge failed and the base stayed.
-    fn merge_file(&mut self, file: &str, now: Instant, out: &mut Vec<Output>) -> bool {
+    /// The file moved from the base to `file` (hashing to `hash`): merge it
+    /// into the document and move the base, logging both in one record and
+    /// broadcasting the server's transaction once it is synced. `false` when
+    /// the merge failed and the base stayed.
+    fn merge_file(&mut self, file: &str, hash: &str, now: Instant, out: &mut Vec<Output>) -> bool {
         if self.live.sync(file).is_err() {
             return false;
         }
         let updates = self.live.document_mut().take_local_updates();
+        let update = match updates.as_slice() {
+            [] => Vec::new(),
+            [one] => one.clone(),
+            many => yrs::merge_updates_v1(many).unwrap_or_else(|_| many.concat()),
+        };
+        self.append(
+            &Record::Merge {
+                update,
+                base: Base {
+                    hash: hash.to_string(),
+                    text: file.to_string(),
+                },
+            },
+            now,
+            out,
+        );
+        self.sync_log(now, true, out);
+        self.base_hash = hash.to_string();
         if updates.is_empty() {
             return true;
         }
@@ -1023,6 +1578,8 @@ impl CollabHost {
             return;
         }
         self.blocked = Some(reason);
+        self.unflushed_since.get_or_insert(now);
+        self.note_unflushed(Some(reason));
         let ids: Vec<ConnId> = self.connections.keys().copied().collect();
         for conn in ids {
             let connection = self.connections.get_mut(&conn).expect("listed above");
@@ -1055,6 +1612,10 @@ impl CollabHost {
             return;
         }
         if self.retry_at.is_some_and(|at| now < at) {
+            return;
+        }
+        if self.rolling && !self.is_dirty() {
+            self.roll_over(now, out);
             return;
         }
         let timings = &self.settings;
@@ -1112,10 +1673,23 @@ impl CollabHost {
                 return;
             }
         };
+        if text.is_some() {
+            // The intent is durable before the write can happen.
+            self.append(
+                &Record::FlushIntent {
+                    text: snapshot.clone(),
+                    old_hash: self.base_hash.clone(),
+                },
+                now,
+                out,
+            );
+            self.sync_log(now, true, out);
+        }
         self.flush = FlushState::InFlight {
             snapshot: snapshot.clone(),
             seq: self.seq,
             commit,
+            writer: principal.clone(),
         };
         self.retry_now = false;
         self.last_writer = Some(principal.clone());
@@ -1132,7 +1706,82 @@ impl CollabHost {
         }));
     }
 
+    /// Moves every connection to a fresh epoch seeded from the base, which
+    /// the file holds: the old epoch ends with `flushed: true` and everyone
+    /// gets `hello {settled: "stale", flushed: true}` (design §6.4).
+    fn roll_over(&mut self, now: Instant, out: &mut Vec<Output>) {
+        let old_epoch = self.epoch();
+        let fresh = CollabDoc::seed(self.base());
+        let restored = Restored {
+            runs: vec![fresh.run_client()],
+            doc: fresh,
+            base: Base {
+                hash: self.base_hash.clone(),
+                text: self.base().to_string(),
+            },
+            style: self.style,
+            contributions: Vec::new(),
+            owners: HashMap::new(),
+            uncommitted: self.uncommitted,
+            last_writer: self.last_writer.clone(),
+        };
+        if let Some(store) = self.store.clone() {
+            match start_log(&store, &self.path, &restored) {
+                Ok(log) => {
+                    let _ = store.update_index(|index| {
+                        index.end(&old_epoch, &self.path, true, now_unix_ms());
+                        index.set(
+                            &self.path,
+                            &restored.doc.epoch().to_string(),
+                            EpochState::Live,
+                            now_unix_ms(),
+                        );
+                    });
+                    let old = self.log.replace(log).map(CollabLog::close);
+                    let _ = store.remove_log(&old_epoch);
+                    drop(old);
+                    drop(self.failed_lock.take());
+                    self.log_failed = false;
+                }
+                Err(_) => {
+                    // Without a log for the new epoch, keep refusing updates
+                    // and try again on the next tick.
+                    return;
+                }
+            }
+        }
+        let Restored {
+            doc, runs, base, ..
+        } = restored;
+        self.reserved = vec![doc.seed_client(), doc.run_client()];
+        self.runs = runs;
+        self.encoded_estimate = doc.encode_state().len();
+        self.synced = doc.state_vector();
+        self.live = LiveText::with_base(Box::new(doc), base.text);
+        self.owners.clear();
+        self.contributions.clear();
+        self.presence = Presence::default();
+        self.held.clear();
+        self.ack_held.clear();
+        self.rolling = false;
+        let ids: Vec<ConnId> = self.connections.keys().copied().collect();
+        for conn in ids {
+            let connection = self.connections.get_mut(&conn).expect("listed above");
+            connection.settled = Settled::Stale;
+            connection.flushed = Some(true);
+            connection.bound.clear();
+            let connection = &self.connections[&conn];
+            out.push(Output::Send {
+                to: conn,
+                frame: self.hello(connection),
+            });
+        }
+        let _ = now;
+    }
+
     fn refuse(&mut self, reason: String, now: Instant) {
+        self.unflushed_since.get_or_insert(now);
+        self.note_unflushed(Some(&reason));
         self.refused = Some(reason);
         self.retry_at = Some(now + self.settings.refused_retry);
         self.retry_now = true;
@@ -1145,20 +1794,38 @@ impl CollabHost {
             snapshot,
             seq,
             commit,
+            writer,
         } = std::mem::replace(&mut self.flush, FlushState::Idle)
         else {
             return out;
         };
         match outcome.result {
             Ok(Some(written)) => {
-                self.base_hash = file_hash(written.as_bytes());
+                let hash = file_hash(written.as_bytes());
+                self.append(
+                    &Record::Flushed {
+                        hash: hash.clone(),
+                        written: written.clone(),
+                        commit,
+                        writer,
+                    },
+                    now,
+                    &mut out,
+                );
+                // Synced at once: recovery need not guess whether it happened.
+                self.sync_log(now, true, &mut out);
+                self.base_hash.clone_from(&hash);
                 let written = normalize(written.as_bytes())
                     .map_or_else(|_| snapshot.clone(), |normalized| normalized.text);
                 // The file moved from T to W, the document from T to D.
                 self.live.applied(&snapshot);
                 if written != snapshot {
-                    let _ = self.merge_file(&written, now, &mut out);
+                    let _ = self.merge_file(&written, &hash, now, &mut out);
                 }
+                if self.refused.is_some() {
+                    self.note_unflushed(None);
+                }
+                self.unflushed_since = None;
                 self.contributions.retain(|(at, _)| *at > seq);
                 self.stale_attempts = 0;
                 self.retry_at = None;
@@ -1170,9 +1837,12 @@ impl CollabHost {
                 // Step 4: reread at once; another hash is an outside write
                 // with base W.
                 self.detect(now, true, &mut out);
+                self.compact(now, &mut out);
             }
             Ok(None) => self.uncommitted = false,
-            Err(FlushError::Stale(_)) => {
+            Err(FlushError::Stale(reason)) => {
+                self.append(&Record::FlushAborted { reason }, now, &mut out);
+                self.sync_log(now, true, &mut out);
                 self.stale_attempts += 1;
                 let immediate = self.settings.stale_immediate_retries;
                 self.retry_now = true;
@@ -1183,7 +1853,17 @@ impl CollabHost {
                 });
                 self.detect(now, true, &mut out);
             }
-            Err(FlushError::Refused(reason)) => self.refuse(reason, now),
+            Err(FlushError::Refused(reason)) => {
+                self.append(
+                    &Record::FlushAborted {
+                        reason: reason.clone(),
+                    },
+                    now,
+                    &mut out,
+                );
+                self.sync_log(now, true, &mut out);
+                self.refuse(reason, now);
+            }
         }
         if let Some(error) = outcome.after_error {
             // Reported once; it does not make the flush a failure.
@@ -1200,7 +1880,53 @@ impl CollabHost {
             }
         }
         self.schedule_flush(now, &mut out);
+        self.sync_log(now, false, &mut out);
         self.finish(now, &mut out);
         out
     }
+}
+
+/// Below this many bytes of text a parking document is compared with this
+/// size instead, so tiny notes do not roll over on every park.
+const MIN_ROLLOVER_TEXT: usize = 4096;
+
+/// Starts the log of a newly seeded epoch: locks it, writes its snapshot and
+/// this run's record, and indexes the path's live epoch.
+pub(super) fn start_log(
+    store: &CollabStore,
+    path: &str,
+    restored: &Restored,
+) -> Result<CollabLog, AppError> {
+    let epoch = restored.doc.epoch().to_string();
+    let lock = store.lock_epoch(&epoch)?;
+    let header = LogHeader {
+        version: FORMAT_VERSION,
+        path: path.to_string(),
+        epoch: epoch.clone(),
+        seed_client: restored.doc.seed_client(),
+        bom: restored.style.bom,
+        crlf: restored.style.crlf,
+    };
+    let snapshot = Snapshot {
+        state: restored.doc.encode_state(),
+        base: restored.base.clone(),
+        contributors: Vec::new(),
+        owners: Vec::new(),
+        runs: restored.runs.clone(),
+        uncommitted: false,
+        last_writer: None,
+    };
+    let log = CollabLog::create(
+        store,
+        lock,
+        header,
+        &[
+            Record::Snapshot(Box::new(snapshot)),
+            Record::Run {
+                client: restored.doc.run_client(),
+            },
+        ],
+    )?;
+    store.update_index(|index| index.set(path, &epoch, EpochState::Live, now_unix_ms()))?;
+    Ok(log)
 }

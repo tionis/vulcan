@@ -9,7 +9,10 @@
 //! [`protocol`] holds the frames and the epoch gate, [`awareness`] rewrites
 //! presence, and [`host`] is the per-note state machine
 //! ([`host::CollabHost`]) that flushes, merges outside writes and rechecks
-//! authority. [`vault`] connects the host to a real vault. The
+//! authority. [`log`] keeps each epoch's update log and the epoch index, and
+//! [`recovery`] brings documents back from their logs after a crash or
+//! parking and keeps what cannot reach the file as recovery records.
+//! [`vault`] connects the host to a real vault. The
 //! daemon (`vulcan-daemon::collab_ws`) only moves frames between sockets and
 //! one actor thread per document.
 
@@ -20,9 +23,12 @@ pub mod host;
 mod lib0;
 pub mod log;
 pub mod protocol;
+pub mod recovery;
 pub mod validate;
 pub mod vault;
 
+#[cfg(test)]
+mod recovery_tests;
 #[cfg(test)]
 mod tests;
 
@@ -66,6 +72,23 @@ pub struct CollabSettings {
     pub stale_immediate_retries: u32,
     pub backoff_start: Duration,
     pub backoff_max: Duration,
+    /// The update log is synced at most this often; acknowledgments and
+    /// broadcasts wait for it (design §6.6).
+    pub log_sync_every: Duration,
+    /// A log is compacted after this many records.
+    pub compact_every: usize,
+    /// A flushed document nobody is connected to parks after this long.
+    pub park_after: Duration,
+    /// A parked epoch is kept this long (`[web] collab_park_hours`).
+    pub park_retention: Duration,
+    /// An unflushed document becomes a recovery record after this long.
+    pub unflushed_retention: Duration,
+    /// A parking document whose encoded state outgrew this many times its
+    /// text parks as a fresh epoch.
+    pub rollover_factor: usize,
+    /// Logs and recovery records of one vault together; past it new
+    /// documents are refused.
+    pub max_store_bytes: u64,
 }
 
 impl Default for CollabSettings {
@@ -93,6 +116,13 @@ impl Default for CollabSettings {
             stale_immediate_retries: 3,
             backoff_start: Duration::from_secs(1),
             backoff_max: Duration::from_secs(60),
+            log_sync_every: Duration::from_millis(250),
+            compact_every: 1000,
+            park_after: Duration::from_secs(60),
+            park_retention: Duration::from_hours(24),
+            unflushed_retention: Duration::from_hours(24),
+            rollover_factor: 4,
+            max_store_bytes: 256 << 20,
         }
     }
 }

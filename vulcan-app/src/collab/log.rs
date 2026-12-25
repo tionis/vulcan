@@ -685,21 +685,17 @@ impl EpochIndex {
         }
     }
 
-    /// Ends `epoch`: it leaves the paths and is remembered with whether its
-    /// text reached the file. Prunes ended epochs past their retention.
-    pub fn end(&mut self, epoch: &str, flushed: bool, now_ms: u64) {
-        let path = self
-            .find(epoch)
-            .map(|(path, _)| path.to_string())
-            .or_else(|| self.ended.get(epoch).map(|ended| ended.path.clone()))
-            .unwrap_or_default();
+    /// Ends `epoch` (last at `path`): it leaves the paths and is remembered
+    /// with whether its text reached the file. Prunes ended epochs past
+    /// their retention.
+    pub fn end(&mut self, epoch: &str, path: &str, flushed: bool, now_ms: u64) {
         self.paths.retain(|_, entry| entry.epoch != epoch);
         self.ended.insert(
             epoch.to_string(),
             Ended {
                 flushed,
                 at_ms: now_ms,
-                path,
+                path: path.to_string(),
             },
         );
         self.ended
@@ -1088,7 +1084,7 @@ mod tests {
         assert!(store.index().unwrap().paths["Plan.md"].unflushed.is_some());
 
         store
-            .update_index(|index| index.end("E1", true, 20))
+            .update_index(|index| index.end("E1", "Plan.md", true, 20))
             .unwrap();
         let index = store.index().unwrap();
         assert!(index.find("E1").is_none());
@@ -1096,7 +1092,7 @@ mod tests {
         assert_eq!(index.ended["E1"].path, "Plan.md");
         // Ended epochs are pruned after their retention.
         store
-            .update_index(|index| index.end("E2", false, 20 + ENDED_RETENTION_MS))
+            .update_index(|index| index.end("E2", "Other.md", false, 20 + ENDED_RETENTION_MS))
             .unwrap();
         let index = store.index().unwrap();
         assert_eq!(index.flushed("E1"), None);
