@@ -29,7 +29,6 @@ pub struct SafeHtml(String);
 impl SafeHtml {
     /// HTML whose every untrusted part is already escaped or sanitized.
     #[must_use]
-    #[allow(dead_code)] // The renderer's writers use it once it switches.
     pub(crate) fn trusted(html: String) -> Self {
         Self(html)
     }

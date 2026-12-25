@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { matchTitles, recentKey, recentPages, rememberPage, segments, type TitleEntry } from "./palette";
+import { matchTitles, recentKey, recentPages, rememberPage, segments, slugifyFragment, type TitleEntry } from "./palette";
 
 const entries: TitleEntry[] = [
   { path: "a/Lantern care.md", title: "Lantern care", aliases: [], headings: ["Wicks"] },
@@ -62,5 +62,14 @@ describe("recent pages", () => {
     expect(recentPages(recentKey("v", "wiki", null), storage)).toEqual([]);
     store.set(scope, "not json");
     expect(recentPages(scope, storage)).toEqual([]);
+  });
+});
+
+describe("slugifyFragment", () => {
+  it("gives a heading the renderer's id: h-, lowercase, dashes, letters of any script", () => {
+    expect(slugifyFragment("Café Über-Größe!")).toBe("h-café-über-größe");
+    expect(slugifyFragment("  A  B\tc ")).toBe("h-a-b-c");
+    expect(slugifyFragment("日本語 見出し")).toBe("h-日本語-見出し");
+    expect(slugifyFragment("?!")).toBe("h-section");
   });
 });

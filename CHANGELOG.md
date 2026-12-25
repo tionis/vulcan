@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **HTML rendering.** `note get --mode html`, MCP `note_get` HTML, `render --mode html`, the web
+  app, hub posts and site pages render from one document tree with an emitter that escapes by
+  construction (docs/specs/wiki-shell.md, shell slice 5). The markup changes: heading ids are
+  Unicode slugs prefixed `h-` (`# Café Größe` is `h-café-größe`, repeats `-1`, `-2`), and link
+  fragments follow; links carry Obsidian classes (`internal-link`, `is-unresolved`,
+  `external-link`) and tags are `<a class="tag">`; callouts are rendered on the server, foldable
+  ones as `<details>`; custom task statuses (`- [/]`), highlights, block anchors (`id="^id"`),
+  image sizes (`![[a.png|100x80]]`) and footnotes render; block elements carry `data-line`;
+  table alignment is a class; an unclosed `%%` hides the rest of the note; links and images keep
+  only http, https, mailto and relative URLs; raw HTML is sanitized one element at a time with
+  the Markdown inside it kept. `HtmlRenderResult` carries `version` (2).
+
 ## 0.6.0 — 2026-12-22
 
 Vulcan 0.6.0 brings the vault to the browser. A live web app at `<endpoint>/app/` reads the wiki

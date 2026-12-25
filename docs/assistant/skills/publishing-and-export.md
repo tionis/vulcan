@@ -109,4 +109,4 @@ rpg-engine wikis (`connector = "rpgengine"`, a profile under `[integrations.rpge
 - Dry-run an Outline pull into an explicit namespace, then preserve, overwrite, or materialize markers for reviewed local/remote conflicts.
 - Configure and validate a collaborative-player-wiki mirror route, explicitly bind pre-existing documents, plan it, then run it interactively and inspect durable status.
 - List an Outline workspace's collections, create and bind a missing player wiki, then publish the configured selection into it.
-- Render one note to HTML to inspect markdown/parser behavior.
+- Render one note to HTML to inspect markdown/parser behavior. Heading ids are `h-` plus a Unicode slug (`#h-some-heading`), block anchors `#^id`; link to a heading in rendered HTML by that id, never by guessing an ASCII slug.

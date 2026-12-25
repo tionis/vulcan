@@ -1992,7 +1992,7 @@ graph = false
     assert!(!note_html.contains(r#"class="site-module-toolbar""#));
     assert!(!note_html.contains(r#"data-site-module="toc""#));
     assert!(note_html.contains(r"Guide.md"));
-    assert!(note_html.contains(r#"<h1 id="guide">Guide</h1>"#));
+    assert!(note_html.contains(r#"<h1 id="h-guide""#) && note_html.contains(">Guide</h1>"));
 }
 
 #[test]

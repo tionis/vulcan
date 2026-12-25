@@ -11,6 +11,7 @@
 
 mod build;
 mod obsidian;
+mod splice;
 #[cfg(test)]
 mod tests;
 
@@ -276,6 +277,70 @@ fn push_plain_text(inlines: &[Inline], text: &mut String) {
             | InlineKind::Html(_)
             | InlineKind::FootnoteReference(_)
             | InlineKind::Rendered(_) => {}
+        }
+    }
+}
+
+impl DocumentTree {
+    /// Call `visit` with every inline node, containers before their
+    /// children, in document order; footnote definitions last.
+    pub fn visit_inlines<'t>(&'t self, visit: &mut dyn FnMut(&'t Inline)) {
+        for block in &self.blocks {
+            visit_block_inlines(block, visit);
+        }
+        for footnote in &self.footnotes {
+            for block in &footnote.blocks {
+                visit_block_inlines(block, visit);
+            }
+        }
+    }
+}
+
+fn visit_block_inlines<'t>(block: &'t Block, visit: &mut dyn FnMut(&'t Inline)) {
+    match &block.kind {
+        BlockKind::Paragraph(inlines) | BlockKind::Plain(inlines) => {
+            visit_inline_list(inlines, visit);
+        }
+        BlockKind::Heading { content, .. } => visit_inline_list(content, visit),
+        BlockKind::Quote(blocks) => {
+            for block in blocks {
+                visit_block_inlines(block, visit);
+            }
+        }
+        BlockKind::Callout(callout) => {
+            visit_inline_list(&callout.title, visit);
+            for block in &callout.body {
+                visit_block_inlines(block, visit);
+            }
+        }
+        BlockKind::List { items, .. } => {
+            for block in items.iter().flat_map(|item| &item.blocks) {
+                visit_block_inlines(block, visit);
+            }
+        }
+        BlockKind::Table { head, rows, .. } => {
+            for cell in head.iter().chain(rows.iter().flatten()) {
+                visit_inline_list(&cell.content, visit);
+            }
+        }
+        BlockKind::Code { .. }
+        | BlockKind::Html(_)
+        | BlockKind::Rule
+        | BlockKind::Embed(_)
+        | BlockKind::Rendered(_) => {}
+    }
+}
+
+fn visit_inline_list<'t>(inlines: &'t [Inline], visit: &mut dyn FnMut(&'t Inline)) {
+    for inline in inlines {
+        visit(inline);
+        match &inline.kind {
+            InlineKind::Emphasis(children)
+            | InlineKind::Strong(children)
+            | InlineKind::Strikethrough(children)
+            | InlineKind::Highlight(children) => visit_inline_list(children, visit),
+            InlineKind::Link(link) => visit_inline_list(&link.content, visit),
+            _ => {}
         }
     }
 }

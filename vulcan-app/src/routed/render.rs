@@ -426,7 +426,10 @@ mod tests {
         assert!(first.contains("Alpha: #work open"), "{first}");
         assert!(first.contains("- [ ] Ship alpha"), "{first}");
         let (again, reused) = render(NoteReadMode::Html);
-        assert!(again.contains("Alpha: #work open"), "{again}");
+        assert!(
+            again.contains("Alpha: <span class=\"tag\">#work</span> open"),
+            "{again}"
+        );
         assert!(reused.same(&universe), "an unchanged cache reloaded");
 
         std::fs::write(

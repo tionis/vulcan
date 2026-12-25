@@ -5493,8 +5493,8 @@ fn note_get_html_mode_renders_selected_markdown() {
         .expect("html content should be serialized as a string");
 
     assert_eq!(json["metadata"]["mode"], "html");
-    assert!(html.contains("<h1 id=\"dashboard\">Dashboard</h1>"));
-    assert!(html.contains("<h2 id=\"tasks\">Tasks</h2>"));
+    assert!(html.contains("<h1 id=\"h-dashboard\"") && html.contains(">Dashboard</h1>"));
+    assert!(html.contains("<h2 id=\"h-tasks\"") && html.contains(">Tasks</h2>"));
     assert!(html.contains("TODO first"));
     assert!(!html.contains("status: active"));
 }
@@ -39105,7 +39105,7 @@ fn note_get_html_uses_shared_html_renderer() {
         .clone();
     let html = String::from_utf8(output).expect("html output should be utf-8");
 
-    assert!(html.contains("<h2 id=\"lists\">Lists</h2>"));
+    assert!(html.contains("<h2 id=\"h-lists\"") && html.contains(">Lists</h2>"));
     assert!(html.contains("class=\"dataview-inline-field\""));
     assert!(html.contains("class=\"dql-table\""));
     // DataviewJS runs in the strict sandbox by default.
@@ -39136,7 +39136,7 @@ fn render_html_uses_shared_html_renderer_for_vault_files() {
         .clone();
     let html = String::from_utf8(output).expect("html output should be utf-8");
 
-    assert!(html.contains("<h2 id=\"lists\">Lists</h2>"));
+    assert!(html.contains("<h2 id=\"h-lists\"") && html.contains(">Lists</h2>"));
     assert!(html.contains("class=\"dql-table\""));
     // DataviewJS runs in the strict sandbox by default.
     assert!(!html.contains("DataviewJS disabled"));

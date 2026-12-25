@@ -52,14 +52,13 @@ test.describe("note frame", () => {
     const box = page.getByRole("region", { name: "Table 1" });
     await expect(box).toHaveAttribute("tabindex", "0");
     await expect(page.locator("pre .copy-code")).toHaveCount(1);
-    const folded = page.locator('.callout[data-callout="tip"]');
-    const fold = folded.locator(".callout-fold");
-    await expect(fold).toHaveAttribute("aria-expanded", "false");
+    const folded = page.locator('details.callout[data-callout="tip"]');
+    await expect(folded).not.toHaveAttribute("open");
     await expect(folded.locator(".callout-content")).toBeHidden();
-    await fold.click();
+    await folded.locator("summary.callout-title").click();
     await expect(folded.locator(".callout-content")).toBeVisible();
     expect(await axe(page)).toEqual([]);
-    await expect(page.locator('.callout[data-callout="note"] .callout-fold')).toHaveCount(0);
+    await expect(page.locator('.callout[data-callout="note"] summary')).toHaveCount(0);
     await expect(page.locator("article a.is-unresolved")).toHaveText("Nowhere at all");
   });
 
@@ -74,7 +73,7 @@ test.describe("note frame", () => {
       "Last words",
     ]);
     await outline.getByRole("link", { name: "Last words" }).click();
-    await expect(page).toHaveURL(/#last-words$/);
+    await expect(page).toHaveURL(/#h-last-words$/);
     await expect(outline.getByRole("link", { name: "Last words" })).toHaveAttribute(
       "aria-current",
       "location",
@@ -90,17 +89,14 @@ test.describe("note frame", () => {
     await page.locator("article").getByRole("link", { name: "the hidden term" }).click();
     await expect(hidden).toBeVisible();
     await expect(hidden).toBeInViewport();
-    await expect(page.locator('.callout[data-callout="example"] .callout-fold')).toHaveAttribute(
-      "aria-expanded",
-      "true",
-    );
+    await expect(page.locator('details.callout[data-callout="example"]')).toHaveAttribute("open", "");
   });
 
   test("a note's own H1 under a different title becomes a section heading", async ({ page }) => {
     await page.goto(`${VAULT}/n/wiki/Reference/Glossary.md`);
     await expect(page.locator("main h1.title")).toHaveText("Glossary");
     await expect(page.locator("main h1")).toHaveCount(1);
-    await expect(page.locator("article h2#terms")).toContainText("Terms");
+    await expect(page.locator("article h2#h-terms")).toContainText("Terms");
   });
 
   test("breadcrumbs lead to folder pages", async ({ page }) => {

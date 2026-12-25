@@ -137,6 +137,25 @@ wikilinks, embeds, callouts, task lists, headings, backlinks, and publication di
 The shared contracts exposed by the builder are `RenderContext`, `RenderedNote`, `RenderedEmbed`, and
 `SiteRoute`; later note pages should reuse those structures instead of defining parallel HTML/page models.
 
+The renderer parses each note once into a document tree (comments removed, Obsidian syntax as
+nodes) and writes HTML escaped by construction. What readers get:
+
+- Headings have ids `h-` plus a Unicode slug (lowercase, whitespace as `-`, punctuation dropped,
+  repeats `-1`, `-2`); a link to `[[Note#Some Heading]]` carries `#h-some-heading`, a link to a
+  block `#^id`, and the block's element has `id="^id"`.
+- Callouts are `<div class="callout" data-callout="type">` with `callout-title` and
+  `callout-content`; foldable ones (`[!type]-`, `[!type]+`) are `<details>` that open without
+  JavaScript.
+- Links are `internal-link`, `external-link` (with `rel="noopener nofollow"`) or
+  `internal-link is-unresolved` without an href; tags are `<a class="tag">` or `<span class="tag">`;
+  task items carry `data-task` with their status character; `==highlights==` are `<mark>`.
+- Block elements carry `data-line`, the 0-based source line they start on.
+- Only http, https, mailto and relative URLs become hrefs or image sources. Raw HTML in notes is
+  sanitized one element at a time, so Markdown inside a `<details>` or `<span>` still renders.
+
+The old site shell has no callout styles yet; the new shell (docs/specs/wiki-shell.md, slice 8)
+replaces it.
+
 ## Published search
 
 When `search = true`, the site build emits a static `/assets/search-index.json` payload plus a

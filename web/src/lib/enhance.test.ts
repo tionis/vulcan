@@ -6,8 +6,8 @@ const HTML = [
   "<h2 id='intro'>Intro</h2>",
   "<table><tr><th>A</th></tr><tr><td>1</td></tr></table>",
   "<pre><code>let x = 1;</code></pre>",
-  "<blockquote><p>[!tip]- Folded title\nHidden body</p><p>More</p></blockquote>",
-  "<blockquote><p>[!note] Open</p></blockquote>",
+  '<details class="callout" data-callout="tip" data-callout-fold="-"><summary class="callout-title"><span class="callout-title-inner">Folded title</span></summary><div class="callout-content"><p>Hidden body</p><p>More</p></div></details>',
+  '<div class="callout" data-callout="note"><div class="callout-title"><div class="callout-title-inner">Open</div></div><div class="callout-content"></div></div>',
   "<blockquote><p>Just a quote</p></blockquote>",
 ].join("");
 
@@ -33,31 +33,23 @@ describe("enhance", () => {
     expect(anchor.getAttribute("aria-hidden")).toBe("true");
   });
 
-  it("marks up callouts and folds those that say so", () => {
+  it("leaves the renderer's callouts as they are", () => {
     const root = fresh();
     enhance(root);
-    const [folded, open, plain] = root.querySelectorAll("blockquote");
-    expect(folded!.dataset.callout).toBe("tip");
-    expect(folded!.querySelector(".callout-title")?.textContent).toContain("Folded title");
-    expect(folded!.querySelector<HTMLElement>(".callout-content")!.hidden).toBe(true);
-    const button = folded!.querySelector<HTMLButtonElement>(".callout-fold")!;
-    expect(button.getAttribute("aria-expanded")).toBe("false");
-    button.click();
-    expect(button.getAttribute("aria-expanded")).toBe("true");
-    expect(folded!.querySelector<HTMLElement>(".callout-content")!.hidden).toBe(false);
-    expect(folded!.querySelector(".callout-content")?.textContent).toContain("Hidden body");
-    expect(open!.dataset.callout).toBe("note");
-    expect(open!.querySelector(".callout-fold")).toBeNull();
-    expect(plain!.classList.contains("callout")).toBe(false);
+    const folded = root.querySelector<HTMLDetailsElement>("details.callout")!;
+    expect(folded.dataset.callout).toBe("tip");
+    expect(folded.open).toBe(false);
+    expect(foldState(root)).toEqual([false]);
+    expect(root.querySelector("blockquote")!.classList.contains("callout")).toBe(false);
   });
 
   it("is idempotent, and its cleanup restores the HTML", () => {
     const root = fresh();
     const original = root.innerHTML;
     enhance(root);
-    const once = root.innerHTML.replace(/callout-\d+/g, "callout-n");
+    const once = root.innerHTML;
     const cleanup = enhance(root);
-    expect(root.innerHTML.replace(/callout-\d+/g, "callout-n")).toBe(once);
+    expect(root.innerHTML).toBe(once);
     expect(root.querySelectorAll(".copy-code")).toHaveLength(1);
     expect(root.querySelectorAll(".table-box")).toHaveLength(1);
     cleanup();
@@ -72,9 +64,7 @@ describe("enhance", () => {
 
   it("is exact inside callouts: twice is once, and the cleanup restores the HTML", () => {
     const root = document.createElement("article");
-    const inner =
-      "<blockquote><p>[!info]- Inside</p><h3 id='deep'>Deep</h3>" +
-      "<pre><code>x</code></pre><table><tr><td>1</td></tr></table></blockquote>";
+    const inner = `<details class="callout" data-callout="info" data-callout-fold="-"><summary class="callout-title"><span class="callout-title-inner">Inside</span></summary><div class="callout-content"><h3 id='deep'>Deep</h3><pre><code>x</code></pre><table><tbody><tr><td>1</td></tr></tbody></table></div></details>`;
     root.innerHTML = inner;
     const parsed = root.innerHTML;
     document.body.append(root);
@@ -96,26 +86,27 @@ describe("enhance", () => {
 
   it("opens the folded callouts around a heading a link names", () => {
     const root = document.createElement("article");
-    root.innerHTML = "<blockquote><p>[!tip]- Folded</p><h3 id='inside'>Inside</h3></blockquote>";
+    root.innerHTML = `<details class="callout" data-callout="tip" data-callout-fold="-"><summary class="callout-title"><span class="callout-title-inner">Folded</span></summary><div class="callout-content"><h3 id='inside'>Inside</h3></div></details>`;
     document.body.append(root);
     enhance(root);
     const heading = root.querySelector("#inside")!;
-    expect(root.querySelector<HTMLElement>(".callout-content")!.hidden).toBe(true);
+    const callout = root.querySelector<HTMLDetailsElement>("details.callout")!;
+    expect(callout.open).toBe(false);
     expect(reveal(heading)).toBe(true);
-    expect(root.querySelector<HTMLElement>(".callout-content")!.hidden).toBe(false);
+    expect(callout.open).toBe(true);
     expect(reveal(heading)).toBe(false);
   });
 
   it("keeps the callouts the reader opened or folded across a new pass", () => {
     const root = document.createElement("article");
-    const html =
-      "<blockquote><p>[!tip]- One</p><p>a</p></blockquote>" +
-      "<blockquote><p>[!note]+ Two</p><p>b</p></blockquote>";
+    const html = `<details class="callout" data-callout="tip" data-callout-fold="-"><summary class="callout-title"><span class="callout-title-inner">One</span></summary><div class="callout-content"><p>a</p></div></details><details class="callout" data-callout="note" data-callout-fold="+" open=""><summary class="callout-title"><span class="callout-title-inner">Two</span></summary><div class="callout-content"><p>b</p></div></details>`;
     root.innerHTML = html;
     document.body.append(root);
     let cleanup = enhance(root);
     expect(foldState(root)).toEqual([false, true]);
-    for (const button of root.querySelectorAll<HTMLButtonElement>(".callout-fold")) button.click();
+    for (const callout of root.querySelectorAll<HTMLDetailsElement>("details.callout")) {
+      callout.open = !callout.open;
+    }
     const state = foldState(root);
     expect(state).toEqual([true, false]);
     cleanup();
@@ -124,9 +115,6 @@ describe("enhance", () => {
     expect(foldState(root)).toEqual([false, true]);
     restoreFolds(root, state);
     expect(foldState(root)).toEqual([true, false]);
-    const [first, second] = root.querySelectorAll(".callout-fold");
-    expect(first!.getAttribute("aria-expanded")).toBe("true");
-    expect(second!.getAttribute("aria-expanded")).toBe("false");
     // A note that changed shape keeps its callouts as written.
     restoreFolds(root, [false]);
     expect(foldState(root)).toEqual([true, false]);

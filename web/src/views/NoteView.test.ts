@@ -28,7 +28,7 @@ const note = {
   title: "Glossary",
   h1_is_title: false,
   headings: [],
-  html: '<blockquote><p>[!example]- Rare terms</p><h3 id="hidden-term">Hidden term</h3></blockquote>',
+  html: '<details class="callout" data-callout="example" data-callout-fold="-"><summary class="callout-title"><span class="callout-title-inner">Rare terms</span></summary><div class="callout-content"><h3 id="h-hidden-term">Hidden term</h3></div></details>',
   frontmatter: null,
   content_hash: "hash",
   diagnostics: [],
@@ -83,11 +83,10 @@ describe("NoteView", () => {
     openVault("default", site);
     mounted = mount(NoteView, { target: document.body, props: { vaultId: "default", path: note.path } });
     await settled();
-    const fold = document.querySelector<HTMLButtonElement>(".callout-fold");
+    const fold = document.querySelector<HTMLDetailsElement>("details.callout");
     expect(fold).not.toBeNull();
     // The reader (or a fragment link) opens the callout before the list is in.
-    fold!.click();
-    expect(fold!.getAttribute("aria-expanded")).toBe("true");
+    fold!.open = true;
 
     release();
     await settled();
@@ -96,7 +95,7 @@ describe("NoteView", () => {
     // nor shown again from blank, which would fold the callout again.
     expect(vault.site.home).toBe(note.path);
     expect(calls.filter((route) => route.endsWith("/note"))).toHaveLength(1);
-    expect(document.querySelector(".callout-fold")).toBe(fold);
-    expect(fold!.getAttribute("aria-expanded")).toBe("true");
+    expect(document.querySelector("details.callout")).toBe(fold);
+    expect(fold!.open).toBe(true);
   });
 });

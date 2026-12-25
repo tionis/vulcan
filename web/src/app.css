@@ -338,22 +338,32 @@
   .prose .callout-content > :last-child {
     margin-bottom: 0;
   }
-  .prose .callout-content:not([hidden]) {
+  .prose .callout-content {
     margin-top: 6px;
   }
-  .prose .callout-fold {
-    padding: 0 6px;
-    border: 0;
-    background: none;
-    line-height: 1;
+  .prose summary.callout-title {
+    cursor: pointer;
+    list-style: none;
   }
-  .prose .callout-fold::before {
+  .prose summary.callout-title::-webkit-details-marker {
+    display: none;
+  }
+  .prose summary.callout-title::before {
     content: "▾";
     display: inline-block;
     transition: transform 0.12s;
   }
-  .prose .callout.is-collapsed .callout-fold::before {
+  .prose details.callout:not([open]) > summary.callout-title::before {
     transform: rotate(-90deg);
+  }
+  .prose :is(th, td).align-left {
+    text-align: left;
+  }
+  .prose :is(th, td).align-center {
+    text-align: center;
+  }
+  .prose :is(th, td).align-right {
+    text-align: right;
   }
   .prose .callout[data-callout="warning"],
   .prose .callout[data-callout="caution"],
@@ -408,8 +418,7 @@
   }
   .no-print,
   .copy-code,
-  .heading-anchor,
-  .callout-fold {
+  .heading-anchor {
     display: none !important;
   }
   .prose {
@@ -428,8 +437,5 @@
   }
   .prose :is(h1, h2, h3) {
     break-after: avoid;
-  }
-  .callout-content[hidden] {
-    display: block !important;
   }
 }

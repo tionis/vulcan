@@ -8,7 +8,12 @@ use crate::dynamic_content::{
     DynamicOutcome, NoteEmbedContext,
 };
 use crate::dynamic_content::{LinkDestination, LinkUniverse};
+use crate::emit::{emit, EmitContext, EmitOptions, LinkTarget, SafeHtml};
 use crate::parse_document;
+use crate::parser::tree::{
+    parse_fragment_tree, parse_tree, Embed as TreeEmbed, Image as TreeImage, Link as TreeLink,
+    LinkSyntax,
+};
 use crate::parser::{
     fragment_parser_options, parser_options, LinkKind, ParseDiagnosticKind, ParsedDocument,
 };
@@ -16,7 +21,6 @@ use crate::paths::VaultPaths;
 use crate::permissions::PermissionGuard;
 use crate::properties::{load_note_index, load_note_index_with_guard, NoteRecord};
 use crate::tasks::TasksQueryResult;
-use ammonia::Builder as HtmlSanitizer;
 use pulldown_cmark::{
     html, CowStr, Event as MarkdownEvent, LinkType, Parser as MarkdownParser, Tag as MarkdownTag,
     TagEnd as MarkdownTagEnd,
@@ -100,8 +104,15 @@ pub struct HtmlRenderHeading {
     pub id: String,
 }
 
+/// The version of the HTML the renderer writes: 2 is the document tree's
+/// emitter (Unicode `h-` heading ids, Obsidian markup classes).
+pub const HTML_RENDER_VERSION: u32 = 2;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HtmlRenderResult {
+    /// [`HTML_RENDER_VERSION`] of the renderer that wrote `html`.
+    #[serde(default)]
+    pub version: u32,
     pub html: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -127,6 +138,14 @@ pub struct VaultHtmlRenderer {
 #[derive(Debug, Default)]
 struct HtmlRenderState {
     embed_stack: Vec<String>,
+    /// Renders entered so far; the first is the page itself, the others
+    /// embedded notes and Markdown in query results.
+    depth: usize,
+    /// Id namespaces handed to nested renders, so their ids stay apart.
+    namespaces: usize,
+    /// Render with the pipeline before the document tree, for comparing
+    /// the two (`VaultHtmlRenderer::render_legacy`).
+    legacy: bool,
 }
 
 struct HtmlRenderEnvironment<'a> {
@@ -167,6 +186,9 @@ struct NoteLinkContext<'a> {
     folder_notes: &'a crate::folder_notes::FolderNotesConfig,
     links: &'a dyn Fn() -> Option<&'a LinkUniverse>,
     mode: LinkResolutionMode,
+    /// Link fragments as the pipeline before the document tree wrote
+    /// heading ids.
+    legacy: bool,
 }
 
 /// What a rendered link's destination becomes.
@@ -216,6 +238,23 @@ impl VaultHtmlRenderer {
     /// one, since the loaded note universe would not match the guard.
     #[must_use]
     pub fn render(&self, source: &str, options: &HtmlRenderOptions<'_>) -> HtmlRenderResult {
+        self.render_with(source, options, false)
+    }
+
+    /// [`Self::render`] through the pipeline before the document tree, for
+    /// the differential run that compares the two. Goes with that run.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn render_legacy(&self, source: &str, options: &HtmlRenderOptions<'_>) -> HtmlRenderResult {
+        self.render_with(source, options, true)
+    }
+
+    fn render_with(
+        &self,
+        source: &str,
+        options: &HtmlRenderOptions<'_>,
+        legacy: bool,
+    ) -> HtmlRenderResult {
         assert!(
             options.guard.is_none() || self.guarded,
             "a guarded render needs a renderer loaded with the same guard"
@@ -245,7 +284,10 @@ impl VaultHtmlRenderer {
             js_universe: &self.js_universe,
             note_store: options.note_store,
         };
-        let mut state = HtmlRenderState::default();
+        let mut state = HtmlRenderState {
+            legacy,
+            ..HtmlRenderState::default()
+        };
         render_html_internal(
             &self.paths,
             source,
@@ -304,6 +346,268 @@ fn render_html_internal(
     env: &HtmlRenderEnvironment<'_>,
     state: &mut HtmlRenderState,
 ) -> HtmlRenderResult {
+    if state.legacy {
+        return render_legacy_html(paths, source, source_path, full_document, env, state);
+    }
+    let top = state.depth == 0;
+    state.depth += 1;
+    let rendered = render_tree_html(paths, source, source_path, full_document, top, env, state);
+    state.depth -= 1;
+    rendered
+}
+
+/// Parse `source` into a document tree, put the dynamic content's HTML
+/// into it, and emit it.
+fn render_tree_html(
+    paths: &VaultPaths,
+    source: &str,
+    source_path: Option<&str>,
+    full_document: bool,
+    top: bool,
+    env: &HtmlRenderEnvironment<'_>,
+    state: &mut HtmlRenderState,
+) -> HtmlRenderResult {
+    let parsed = parse_document(source, env.config);
+    let mut diagnostics = parsed
+        .diagnostics
+        .iter()
+        .map(|diagnostic| HtmlRenderDiagnostic {
+            kind: parse_diagnostic_kind_name(diagnostic.kind).to_string(),
+            message: diagnostic.message.clone(),
+        })
+        .collect::<Vec<_>>();
+    let replacements = dynamic_replacements(
+        paths,
+        source,
+        source_path,
+        &parsed,
+        env,
+        state,
+        &mut diagnostics,
+    );
+    let mut tree = if full_document {
+        parse_tree(source)
+    } else {
+        parse_fragment_tree(source)
+    };
+    diagnostics.extend(tree.diagnostics.iter().map(|message| HtmlRenderDiagnostic {
+        kind: "unsupported_syntax".to_string(),
+        message: message.clone(),
+    }));
+    let ranges = replacements
+        .iter()
+        .enumerate()
+        .map(|(index, replacement)| (replacement.start..replacement.end, index))
+        .collect::<Vec<_>>();
+    let _ = tree.splice_rendered(source, &ranges);
+    let fragments = replacements
+        .into_iter()
+        .map(|replacement| SafeHtml::trusted(replacement.replacement))
+        .collect::<Vec<_>>();
+    let namespace = (!top).then(|| {
+        state.namespaces += 1;
+        format!("e{}", state.namespaces)
+    });
+    let emitted = {
+        let mut context = TreeRenderContext {
+            paths,
+            source_path,
+            parsed: &parsed,
+            env,
+            state,
+            diagnostics: &mut diagnostics,
+        };
+        emit(
+            &tree,
+            &fragments,
+            &mut context,
+            &EmitOptions {
+                strict_line_breaks: env.config.strict_line_breaks,
+                lines: top.then_some(source),
+                id_namespace: namespace.as_deref(),
+                raw_html: env.raw_html_policy,
+            },
+        )
+    };
+    if emitted.raw_html_sanitized > 0 {
+        diagnostics.push(HtmlRenderDiagnostic {
+            kind: "raw_html_sanitized".to_string(),
+            message: format!(
+                "sanitized {} raw HTML fragment(s) during HTML rendering",
+                emitted.raw_html_sanitized
+            ),
+        });
+    }
+    if emitted.raw_html_stripped > 0 {
+        diagnostics.push(HtmlRenderDiagnostic {
+            kind: "raw_html_stripped".to_string(),
+            message: format!(
+                "stripped {} raw HTML fragment(s) during HTML rendering",
+                emitted.raw_html_stripped
+            ),
+        });
+    }
+    let headings = emitted
+        .headings
+        .into_iter()
+        .map(|heading| HtmlRenderHeading {
+            level: heading.level,
+            text: heading.text,
+            id: heading.id,
+        })
+        .collect::<Vec<_>>();
+    HtmlRenderResult {
+        version: HTML_RENDER_VERSION,
+        html: emitted.html,
+        title: select_render_title(source_path, &headings),
+        headings,
+        diagnostics,
+    }
+}
+
+/// What the emitter asks of a render: link targets by the vault's
+/// resolver, embeds rendered under the same guard, tag pages.
+struct TreeRenderContext<'a, 'e> {
+    paths: &'a VaultPaths,
+    source_path: Option<&'a str>,
+    parsed: &'a ParsedDocument,
+    env: &'a HtmlRenderEnvironment<'e>,
+    state: &'a mut HtmlRenderState,
+    diagnostics: &'a mut Vec<HtmlRenderDiagnostic>,
+}
+
+impl EmitContext for TreeRenderContext<'_, '_> {
+    fn link(&mut self, link: &TreeLink) -> LinkTarget {
+        let destination = link.destination.as_str();
+        if link.syntax == LinkSyntax::Autolink {
+            return LinkTarget::External(destination.to_string());
+        }
+        // A heading or block of this page.
+        if let Some(fragment) = destination.strip_prefix('#') {
+            return LinkTarget::Internal(format!("#{}", fragment_id(fragment)));
+        }
+        let link_type = match link.syntax {
+            LinkSyntax::Wiki => LinkType::WikiLink {
+                has_pothole: link.has_display,
+            },
+            LinkSyntax::Markdown | LinkSyntax::Autolink => LinkType::Inline,
+        };
+        let context = NoteLinkContext {
+            targets: self.env.link_targets,
+            folder_notes: &self.env.config.folder_notes,
+            links: self.env.links,
+            mode: self.env.config.link_resolution,
+            legacy: false,
+        };
+        let source_path = self.source_path.unwrap_or_default();
+        match rewrite_link_destination(source_path, link_type, destination, context) {
+            LinkRewrite::Href(href) if href.is_empty() => LinkTarget::Text,
+            LinkRewrite::Href(href) => link_target(encode_url(&href)),
+            LinkRewrite::Unresolved => LinkTarget::Unresolved,
+            LinkRewrite::Keep if destination.is_empty() => LinkTarget::Text,
+            LinkRewrite::Keep => link_target(encode_url(destination)),
+        }
+    }
+
+    fn image_source(&mut self, image: &TreeImage) -> Option<String> {
+        let source_path = self.source_path.unwrap_or_default();
+        match rewrite_image_destination(
+            source_path,
+            &image.destination,
+            &self.env.link_targets.asset_hrefs,
+        ) {
+            Some(source) if source.is_empty() => None,
+            Some(source) => Some(encode_url(&source)),
+            None => Some(encode_url(&image.destination)),
+        }
+    }
+
+    fn embed(
+        &mut self,
+        embed: &TreeEmbed,
+        range: &std::ops::Range<usize>,
+        _block: bool,
+    ) -> SafeHtml {
+        if !embed.is_note() {
+            return SafeHtml::trusted(render_asset_embed_html(
+                self.source_path,
+                Some(embed.path()).filter(|path| !path.is_empty()),
+                embed.display.as_deref(),
+                embed.size,
+                self.env,
+            ));
+        }
+        let link = self
+            .parsed
+            .links
+            .iter()
+            .find(|link| link.link_kind == LinkKind::Embed && link.byte_offset == range.start);
+        let html = match link {
+            Some(link) => render_note_embed_html(
+                self.paths,
+                self.source_path,
+                link,
+                self.env,
+                self.state,
+                self.diagnostics,
+            ),
+            None if self.env.quiet_embed_failures => String::new(),
+            None => render_message_html("Embed error:", "the embed could not be read"),
+        };
+        SafeHtml::trusted(html)
+    }
+
+    fn tag_href(&mut self, tag: &str) -> Option<String> {
+        self.env.link_targets.tag_hrefs.get(tag).cloned()
+    }
+}
+
+/// An href the resolver produced: external when it has a scheme or is a
+/// fragment of another page's form, else a vault link.
+fn link_target(href: String) -> LinkTarget {
+    if href.contains("://") || href.starts_with("mailto:") || href.starts_with("tel:") {
+        LinkTarget::External(href)
+    } else {
+        LinkTarget::Internal(href)
+    }
+}
+
+/// The element id a link fragment names: a block (`^id`) as written, a
+/// heading by its id.
+fn fragment_id(fragment: &str) -> String {
+    if fragment.starts_with('^') {
+        fragment.to_string()
+    } else {
+        crate::emit::heading_id(fragment)
+    }
+}
+
+/// Percent-encode what may not stand in a URL as written (spaces,
+/// quotes, angle brackets, non-ASCII), keeping its delimiters and any
+/// existing escapes, as the Markdown renderer did.
+fn encode_url(url: &str) -> String {
+    let mut encoded = String::with_capacity(url.len());
+    for byte in url.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~:/?#[]@!$&'()*+,;=%".contains(&byte) {
+            encoded.push(char::from(byte));
+        } else {
+            let _ = write!(encoded, "%{byte:02X}");
+        }
+    }
+    encoded
+}
+
+/// The pipeline before the document tree: dynamic content spliced into
+/// the source as placeholders, rendered by pulldown-cmark's HTML writer.
+/// Kept only for the differential run (`render_legacy`).
+fn render_legacy_html(
+    paths: &VaultPaths,
+    source: &str,
+    source_path: Option<&str>,
+    full_document: bool,
+    env: &HtmlRenderEnvironment<'_>,
+    state: &mut HtmlRenderState,
+) -> HtmlRenderResult {
     let parsed = parse_document(source, env.config);
     let mut diagnostics = parsed
         .diagnostics
@@ -332,6 +636,7 @@ fn render_html_internal(
             folder_notes: &env.config.folder_notes,
             links: env.links,
             mode: env.config.link_resolution,
+            legacy: true,
         },
         env.raw_html_policy,
         env.config.strict_line_breaks,
@@ -359,6 +664,7 @@ fn render_html_internal(
         html = inject_heading_ids(&html, &headings);
     }
     HtmlRenderResult {
+        version: 1,
         html,
         title: select_render_title(source_path, &headings),
         headings,
@@ -366,8 +672,9 @@ fn render_html_internal(
     }
 }
 
-#[allow(clippy::too_many_lines)]
-fn render_markdown_with_replacements(
+/// The HTML of a note's inline fields and dynamic regions (queries,
+/// inline expressions, base embeds) by source range.
+fn dynamic_replacements(
     paths: &VaultPaths,
     source: &str,
     source_path: Option<&str>,
@@ -375,7 +682,7 @@ fn render_markdown_with_replacements(
     env: &HtmlRenderEnvironment<'_>,
     state: &mut HtmlRenderState,
     diagnostics: &mut Vec<HtmlRenderDiagnostic>,
-) -> (String, Vec<String>) {
+) -> Vec<HtmlMarkdownReplacement> {
     let mut replacements = Vec::new();
 
     for field in crate::dynamic_content::rendered_inline_fields(parsed) {
@@ -420,7 +727,20 @@ fn render_markdown_with_replacements(
             replacement,
         });
     }
+    replacements
+}
 
+fn render_markdown_with_replacements(
+    paths: &VaultPaths,
+    source: &str,
+    source_path: Option<&str>,
+    parsed: &ParsedDocument,
+    env: &HtmlRenderEnvironment<'_>,
+    state: &mut HtmlRenderState,
+    diagnostics: &mut Vec<HtmlRenderDiagnostic>,
+) -> (String, Vec<String>) {
+    let mut replacements =
+        dynamic_replacements(paths, source, source_path, parsed, env, state, diagnostics);
     for link in &parsed.links {
         if link.link_kind != LinkKind::Embed {
             continue;
@@ -436,7 +756,13 @@ fn render_markdown_with_replacements(
         let replacement = if link.is_note_embed {
             render_note_embed_html(paths, source_path, link, env, state, diagnostics)
         } else {
-            render_asset_embed_html(source_path, link, env)
+            render_asset_embed_html(
+                source_path,
+                link.target_path_candidate.as_deref(),
+                link.display_text.as_deref(),
+                None,
+                env,
+            )
         };
         replacements.push(HtmlMarkdownReplacement {
             start: link.byte_offset,
@@ -582,14 +908,14 @@ fn render_note_embed_html(
 
 fn render_asset_embed_html(
     source_path: Option<&str>,
-    link: &crate::RawLink,
+    candidate: Option<&str>,
+    display: Option<&str>,
+    size: Option<crate::parser::tree::ImageSize>,
     env: &HtmlRenderEnvironment<'_>,
 ) -> String {
-    let resolved = link
-        .target_path_candidate
-        .as_deref()
+    let resolved = candidate
         .and_then(|candidate| resolve_relative_asset_path(source_path, candidate))
-        .or_else(|| link.target_path_candidate.clone())
+        .or_else(|| candidate.map(ToOwned::to_owned))
         .unwrap_or_else(|| "Attachment".to_string());
     let href = resolve_asset_href(
         source_path.unwrap_or_default(),
@@ -598,9 +924,7 @@ fn render_asset_embed_html(
         &env.link_targets.asset_hrefs,
     )
     .unwrap_or(resolved.clone());
-    let label = link
-        .display_text
-        .as_deref()
+    let label = display
         .filter(|text| !text.trim().is_empty())
         .map(ToOwned::to_owned)
         .or_else(|| {
@@ -615,10 +939,22 @@ fn render_asset_embed_html(
         .and_then(|value| value.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
+    if !crate::emit::safe_url(&href) {
+        return format!(
+            "<span class=\"asset-embed asset-embed-unavailable\">{}</span>",
+            escape_html_text(&label)
+        );
+    }
+    let dimensions = size.map_or_else(String::new, |size| {
+        let height = size
+            .height
+            .map_or_else(String::new, |height| format!(" height=\"{height}\""));
+        format!(" width=\"{}\"{height}", size.width)
+    });
 
     match extension.as_str() {
         "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "bmp" | "tif" | "tiff" => format!(
-            "<figure class=\"asset-embed asset-embed-image\"><img src=\"{}\" alt=\"{}\" /></figure>",
+            "<figure class=\"asset-embed asset-embed-image\"><img src=\"{}\" alt=\"{}\"{dimensions} /></figure>",
             escape_html_text(&href),
             escape_html_text(&label)
         ),
@@ -1618,9 +1954,7 @@ fn rewrite_raw_html_event<'a>(
 }
 
 fn sanitize_html_fragment(raw: &str) -> String {
-    let mut sanitizer = HtmlSanitizer::default();
-    sanitizer.add_generic_attributes(["class"]);
-    sanitizer.clean(raw).to_string()
+    crate::emit::sanitize_raw_html(raw)
 }
 
 fn rewrite_link_destination(
@@ -1663,6 +1997,7 @@ fn rewrite_link_destination(
             fragment,
             &links.targets.note_hrefs,
             links.folder_notes,
+            links.legacy,
         )
         .or_else(|| resolve_asset_href("", path, fragment, &links.targets.asset_hrefs));
         return href.map_or(LinkRewrite::Keep, LinkRewrite::Href);
@@ -1676,6 +2011,7 @@ fn rewrite_link_destination(
         fragment,
         &links.targets.note_hrefs,
         links.folder_notes,
+        links.legacy,
     )
     .or_else(|| {
         resolve_asset_href(
@@ -1733,7 +2069,7 @@ fn collect_headings(parsed: &ParsedDocument) -> Vec<HtmlRenderHeading> {
         .headings
         .iter()
         .map(|heading| {
-            let slug = slugify_fragment(&heading.text);
+            let slug = legacy_slug(&heading.text);
             let count = seen.entry(slug.clone()).or_insert(0);
             *count += 1;
             let id = if *count == 1 {
@@ -1922,6 +2258,7 @@ fn resolve_note_href(
     fragment: Option<&str>,
     targets: &HashMap<String, String>,
     folder_notes: &crate::folder_notes::FolderNotesConfig,
+    legacy: bool,
 ) -> Option<String> {
     for key in resolve_lookup_keys(source_document_path, path_part) {
         let mut candidates = vec![key.clone()];
@@ -1946,10 +2283,13 @@ fn resolve_note_href(
                 continue;
             };
             let mut rewritten = target.clone();
-            if let Some(fragment) = fragment
-                .map(slugify_fragment)
-                .filter(|value| !value.is_empty())
-            {
+            if let Some(fragment) = fragment.filter(|value| !value.is_empty()).map(|value| {
+                if legacy {
+                    legacy_slug(value)
+                } else {
+                    fragment_id(value)
+                }
+            }) {
                 rewritten.push('#');
                 rewritten.push_str(&fragment);
             }
@@ -1979,9 +2319,15 @@ fn resolve_asset_href(
     None
 }
 
-/// The fragment a link to the heading `text` carries in rendered HTML.
+/// The fragment a link to the heading `text` carries in rendered HTML:
+/// the heading's id.
 #[must_use]
 pub fn slugify_fragment(text: &str) -> String {
+    crate::emit::heading_id(text)
+}
+
+/// Heading ids as the pipeline before the document tree wrote them.
+fn legacy_slug(text: &str) -> String {
     let mut slug = String::new();
     let mut last_was_dash = false;
     for character in text.trim().chars() {
@@ -2212,7 +2558,11 @@ mod tests {
 
         let rendered = render_note_html(&paths, "Table.md", source);
 
-        assert!(rendered.html.contains("<table>"), "{}", rendered.html);
+        assert!(
+            rendered.html.contains("<table data-line=\"0\">"),
+            "{}",
+            rendered.html
+        );
         assert!(rendered.html.contains("<th>Who</th>"), "{}", rendered.html);
         assert!(
             rendered.html.contains("<del>old</del>"),
@@ -2234,9 +2584,12 @@ mod tests {
 
         let rendered = render_note_html(&paths, "Dashboard.md", &source);
 
-        assert!(rendered
-            .html
-            .contains("<h1 id=\"dashboard\">Dashboard</h1>"));
+        assert!(
+            rendered.html.contains(">Dashboard</h1>")
+                && rendered.html.contains("<h1 id=\"h-dashboard\""),
+            "{}",
+            rendered.html
+        );
         assert!(rendered
             .html
             .contains("class=\"asset-embed asset-embed-image\""));
@@ -2316,10 +2669,10 @@ mod tests {
 
         assert!(rendered
             .html
-            .contains(r#"<a href="/notes/projects/alpha/">Alpha</a>"#));
+            .contains(r#"<a class="internal-link" href="/notes/projects/alpha/">Alpha</a>"#));
         assert!(rendered
             .html
-            .contains(r#"<a href="/notes/guides/">Guides</a>"#));
+            .contains(r#"<a class="internal-link" href="/notes/guides/">Guides</a>"#));
     }
 
     #[test]
@@ -2370,8 +2723,12 @@ mod tests {
         let (_temp_dir, paths) = build_render_vault();
         let rendered = render_note_fragment_html(&paths, Some("Dashboard.md"), "---\n\nAfter");
 
-        assert!(rendered.html.contains("<hr />"));
-        assert!(rendered.html.contains("<p>After</p>"));
+        assert!(
+            rendered.html.contains("<hr data-line=\"0\">"),
+            "{}",
+            rendered.html
+        );
+        assert!(rendered.html.contains("<p data-line=\"2\">After</p>"));
     }
 
     #[test]
@@ -2411,7 +2768,7 @@ mod tests {
             "{html}"
         );
         assert!(
-            html.contains("<a class=\"tag-link\" href=\"/tags/project\">#project</a>"),
+            html.contains("<a class=\"tag\" href=\"/tags/project\">#project</a>"),
             "{html}"
         );
         assert!(!html.contains("onclick"), "{html}");
@@ -2474,16 +2831,16 @@ mod tests {
         .html;
 
         for expected in [
-            r#"<a href="/n/Sub%20Folder/Deep%20Note.md">Deep Note</a>"#,
-            r#"<a href="/n/Sub%20Folder/Deep%20Note.md">Lower</a>"#,
-            r#"<a href="/n/Home.md">alias</a>"#,
-            r#"<a href="/n/Caf%C3%A9.md">Café</a>"#,
-            r#"<a href="/n/Sub%20Folder/Deep%20Note.md#deep">Heading</a>"#,
-            r#"<a class="is-unresolved">Missing Note</a>"#,
-            r#"<a href="missing.pdf">missing.pdf</a>"#,
-            r#"<a href="/a/files/report.pdf">report.pdf</a>"#,
-            r#"<a class="is-unresolved">data.csv</a>"#,
-            r#"<a class="is-unresolved">Note v1.2</a>"#,
+            r#"<a class="internal-link" href="/n/Sub%20Folder/Deep%20Note.md">Deep Note</a>"#,
+            r#"<a class="internal-link" href="/n/Sub%20Folder/Deep%20Note.md">Lower</a>"#,
+            r#"<a class="internal-link" href="/n/Home.md">alias</a>"#,
+            r#"<a class="internal-link" href="/n/Caf%C3%A9.md">Café</a>"#,
+            r#"<a class="internal-link" href="/n/Sub%20Folder/Deep%20Note.md#h-deep">Heading</a>"#,
+            r#"<a class="internal-link is-unresolved">Missing Note</a>"#,
+            r#"<a class="internal-link" href="missing.pdf">missing.pdf</a>"#,
+            r#"<a class="internal-link" href="/a/files/report.pdf">report.pdf</a>"#,
+            r#"<a class="internal-link is-unresolved">data.csv</a>"#,
+            r#"<a class="internal-link is-unresolved">Note v1.2</a>"#,
         ] {
             assert!(html.contains(expected), "missing {expected} in {html}");
         }
@@ -2576,16 +2933,16 @@ mod tests {
             assert!(!html.contains(leaked), "`{leaked}` in {html}");
         }
         for expected in [
-            r#"<a class="is-unresolved">Private/Plan</a>"#,
-            r#"<a class="is-unresolved">Plan</a>"#,
+            r#"<a class="internal-link is-unresolved">Private/Plan</a>"#,
+            r#"<a class="internal-link is-unresolved">Plan</a>"#,
         ] {
             assert!(html.contains(expected), "missing {expected} in {html}");
         }
         // Hidden and missing targets are indistinguishable.
         assert_eq!(
-            html.matches(r#"<a class="is-unresolved">Private/Plan</a>"#)
+            html.matches(r#"<a class="internal-link is-unresolved">Private/Plan</a>"#)
                 .count(),
-            html.matches(r#"<a class="is-unresolved">Private/Nothing</a>"#)
+            html.matches(r#"<a class="internal-link is-unresolved">Private/Nothing</a>"#)
                 .count()
                 + 1,
             "{html}"
@@ -2626,9 +2983,12 @@ mod tests {
         assert!(!html.contains("ags: [home]"), "{html}");
         assert!(!html.contains("aliases"), "{html}");
         assert!(!html.contains("/tags/home/"), "{html}");
-        assert!(html.contains("<h1 id=\"home\">Home</h1>"), "{html}");
         assert!(
-            html.contains("<a class=\"tag-link\" href=\"/tags/inline/\">#inline</a>"),
+            html.contains("<h1 id=\"h-home\" data-line=\"5\">Home</h1>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<a class=\"tag\" href=\"/tags/inline/\">#inline</a>"),
             "{html}"
         );
     }

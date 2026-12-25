@@ -120,7 +120,6 @@ const en = {
   "enhance.copyLabel": "Copy code",
   "enhance.table": "Table {index}",
   "enhance.tableNamed": "Table: {name}",
-  "enhance.fold": "Show or hide",
   "route.loaded": "{title}",
   "nav.work": "Work",
   "work.title": "Work",

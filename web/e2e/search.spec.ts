@@ -68,7 +68,7 @@ test.describe("search palette on a desktop", () => {
     const match = palette(page).getByRole("group", { name: "Pages" }).getByRole("option").first();
     await expect(match).toContainText("Getting started");
     await page.keyboard.press("Enter");
-    await expect(page).toHaveURL(/Getting%20started\.md#install$/);
+    await expect(page).toHaveURL(/Getting%20started\.md#h-install$/);
   });
 
   test("groups full-text results by note with highlighted matches", async ({ page }) => {

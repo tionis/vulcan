@@ -116,7 +116,7 @@ fn a_profile_hides_what_it_may_not_read_everywhere() {
     let html = home.body["html"].as_str().unwrap();
     assert!(!html.contains("/n/Private/Secret.md"), "{html}");
     assert!(
-        html.contains(r#"<a class="is-unresolved">Private/Secret</a>"#),
+        html.contains(r#"<a class="internal-link is-unresolved">Private/Secret</a>"#),
         "an unreadable note is not linked: {html}"
     );
     let sources = home.body["backlinks"]
@@ -227,7 +227,12 @@ fn a_preview_is_the_start_of_a_note_or_section_rendered_with_app_links() {
     assert!(html.contains("More."), "{html}");
     assert!(!html.contains("Alpha"), "{html}");
     // As a rendered link's fragment names it.
-    let slug = get(&paths, "unrestricted", "preview", "path=Home&heading=later");
+    let slug = get(
+        &paths,
+        "unrestricted",
+        "preview",
+        "path=Home&heading=h-later",
+    );
     assert_eq!(slug.body["html"], section.body["html"]);
     let unknown = get(
         &paths,

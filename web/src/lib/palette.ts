@@ -140,20 +140,23 @@ export function rememberPage(scope: string, page: RecentPage, storage: Storage =
   }
 }
 
-/** The fragment rendered HTML gives the heading `text` (vulcan_core::slugify_fragment). */
+/**
+ * The fragment rendered HTML gives the heading `text`, its id
+ * (vulcan_core::emit::heading_id): `h-` and a slug that lowercases, turns
+ * whitespace runs into `-`, drops punctuation and keeps letters and digits
+ * of any script.
+ */
 export function slugifyFragment(text: string): string {
   let slug = "";
   let dash = false;
   for (const char of text.trim()) {
-    const lower = /^[A-Za-z0-9]$/.test(char) ? char.toLowerCase() : null;
-    if (lower !== null) {
-      slug += lower;
+    if (/^\s$/u.test(char)) {
+      dash = slug !== "";
+    } else if (/^[\p{Alphabetic}\p{N}_-]$/u.test(char)) {
+      if (dash) slug += "-";
       dash = false;
-    } else if (!dash) {
-      slug += "-";
-      dash = true;
+      slug += char.toLowerCase();
     }
   }
-  slug = slug.replace(/^-+|-+$/g, "");
-  return slug === "" ? "section" : slug;
+  return `h-${slug === "" ? "section" : slug}`;
 }

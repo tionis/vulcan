@@ -3276,7 +3276,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(html.metadata.mode, "html");
-        assert!(html.content.contains("<h1 id=\"first\">First</h1>"));
+        assert!(
+            html.content.contains(">First</h1>") && html.content.contains("<h1 id=\"h-first\""),
+            "{}",
+            html.content
+        );
     }
 
     #[test]
