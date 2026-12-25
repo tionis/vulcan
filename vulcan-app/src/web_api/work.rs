@@ -281,6 +281,7 @@ mod tests {
                 method: "GET",
                 route,
                 query,
+                body: b"",
             },
         );
         assert_eq!(response.status, 200, "{}", response.body);

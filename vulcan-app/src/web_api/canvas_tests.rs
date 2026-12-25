@@ -85,6 +85,7 @@ fn get(paths: &VaultPaths, profile: &str, route: &str, query: &str) -> WebApiRes
             method: "GET",
             route,
             query,
+            body: b"",
         },
     )
 }

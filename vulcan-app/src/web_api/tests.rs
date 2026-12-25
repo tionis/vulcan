@@ -50,6 +50,7 @@ fn get(paths: &VaultPaths, profile: &str, route: &str, query: &str) -> WebApiRes
             method: "GET",
             route,
             query,
+            body: b"",
         },
     )
 }
@@ -199,6 +200,7 @@ fn only_reads_and_known_routes_are_answered() {
             method: "POST",
             route: "notes",
             query: "",
+            body: b"",
         },
     );
     assert_eq!(post.status, 405);

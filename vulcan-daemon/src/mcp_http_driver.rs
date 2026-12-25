@@ -2019,6 +2019,187 @@ data: {"paths":[{"path":"Public/Open.md","change":"modified"}],"generation":1}"#
         (response.status, value)
     }
 
+    /// A JSON POST to the web app's API with `headers` (a cookie, an
+    /// origin) added to the content type.
+    fn app_post(
+        driver: &McpHttpDriver<'_, McpProtocolCore>,
+        headers: &[(&str, &str)],
+        path: &str,
+        body: &Value,
+    ) -> (u16, Value) {
+        let mut all =
+            BTreeMap::from([("content-type".to_string(), "application/json".to_string())]);
+        for (name, value) in headers {
+            all.insert((*name).to_string(), (*value).to_string());
+        }
+        let request = McpHttpRequest {
+            cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
+            method: "POST".into(),
+            path: format!("/mcp/app/api/{path}"),
+            query: String::new(),
+            headers: all,
+            body: body.to_string().into_bytes(),
+        };
+        let response = crate::web_app_api::handle_web_app_api(driver, &request, path);
+        let value = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
+        (response.status, value)
+    }
+
+    /// A person writes through their own profile, within the remote's
+    /// ceiling, and only with a same-origin JSON POST.
+    #[cfg(feature = "oauth")]
+    #[test]
+    fn people_manage_notes_through_their_own_profile() {
+        let temporary = tempfile::tempdir().unwrap();
+        let listener = operator_listener(temporary.path());
+        let vault = temporary.path().join("vault");
+        reader_vault(&vault, "editor");
+        let config = vault.join(".vulcan/config.toml");
+        let mut text = std::fs::read_to_string(&config).unwrap();
+        text.push_str(
+            "\n[permissions.profiles.editor]\nread = { allow = [\"folder:Public/**\"] }\n\
+             write = { allow = [\"folder:Public/**\"] }\nrefactor = { allow = [\"folder:Public/**\"] }\n\
+             destructive = \"allow\"\ncpu_limit_ms = 5000\nmemory_limit_mb = 64\nstack_limit_kb = 256\n",
+        );
+        std::fs::write(&config, text).unwrap();
+        let driver = McpHttpDriver {
+            inner: &listener,
+            hosted: None,
+            core_factory: factory,
+            indieauth_exchange: web_exchange,
+        };
+        let create = json!({"path": "Public/New", "body": "Hello."});
+        assert_eq!(
+            app_post(&driver, &[], "personal/notes/create", &create).0,
+            401
+        );
+
+        let cookie = web_session(&driver);
+        let session = format!("vulcan_web_session={cookie}");
+        let own = [
+            ("cookie", session.as_str()),
+            ("origin", "https://mcp.example.test"),
+        ];
+        // Another site's page cannot change anything with the cookie.
+        let foreign = [
+            ("cookie", session.as_str()),
+            ("origin", "https://evil.example"),
+        ];
+        let (status, refused) = app_post(&driver, &foreign, "personal/notes/create", &create);
+        assert_eq!(status, 403, "{refused}");
+        assert!(!vault.join("Public/New.md").exists());
+
+        let (status, created) = app_post(&driver, &own, "personal/notes/create", &create);
+        assert_eq!(status, 200, "{created}");
+        assert_eq!(created["path"], "Public/New.md");
+        assert!(vault.join("Public/New.md").exists());
+        let (status, refused) = app_post(
+            &driver,
+            &own,
+            "personal/notes/create",
+            &json!({"path": "Private/New"}),
+        );
+        assert_eq!(status, 403, "outside the write paths: {refused}");
+
+        // A hidden note is missing, to a move and a delete alike.
+        for (route, body) in [
+            (
+                "personal/notes/delete",
+                json!({"path": "Private/Secret.md", "dry_run": true}),
+            ),
+            (
+                "personal/notes/move",
+                json!({"path": "Private/Secret.md", "destination": "Public/S", "dry_run": true}),
+            ),
+        ] {
+            let (status, answer) = app_post(&driver, &own, route, &body);
+            assert_eq!(status, 404, "{route}: {answer}");
+        }
+        // Moving `Public/Open.md` would rewrite the hidden note's link to
+        // it, which this person may not write, so it is refused without
+        // naming that note.
+        let (status, refused) = app_post(
+            &driver,
+            &own,
+            "personal/notes/move",
+            &json!({"path": "Public/Open.md", "destination": "Public/Moved", "dry_run": true}),
+        );
+        assert_eq!(status, 403, "{refused}");
+        assert!(!refused.to_string().contains("Secret"), "{refused}");
+        let (status, preview) = app_post(
+            &driver,
+            &own,
+            "personal/notes/delete",
+            &json!({"path": "Public/Open.md", "dry_run": true}),
+        );
+        assert_eq!(status, 200, "{preview}");
+        assert_eq!(
+            preview["backlink_count"], 0,
+            "the hidden backlink is not shown: {preview}"
+        );
+        let (status, deleted) = app_post(
+            &driver,
+            &own,
+            "personal/notes/delete",
+            &json!({"path": "Public/New.md"}),
+        );
+        assert_eq!(status, 200, "{deleted}");
+        assert!(!vault.join("Public/New.md").exists());
+
+        // A profile beyond the remote's ceiling (`writer`) writes nothing.
+        let mut text = std::fs::read_to_string(&config).unwrap();
+        text = text.replace("profile = \"editor\"", "profile = \"unrestricted\"");
+        std::fs::write(&config, text).unwrap();
+        let (status, refused) = app_post(&driver, &own, "personal/notes/create", &create);
+        assert_eq!(status, 403, "{refused}");
+        assert!(refused.to_string().contains("exceeds"), "{refused}");
+        assert!(!vault.join("Public/New.md").exists());
+    }
+
+    /// A loopback listener without a token admits any local caller, so a
+    /// change must still come from its own origin as JSON.
+    #[test]
+    fn a_loopback_listener_takes_changes_from_its_own_origin_only() {
+        let temporary = tempfile::tempdir().unwrap();
+        let paths = VaultPaths::new(temporary.path());
+        std::fs::write(temporary.path().join("Home.md"), "# Home\n").unwrap();
+        vulcan_core::paths::initialize_vulcan_dir(&paths).unwrap();
+        vulcan_core::scan_vault(&paths, vulcan_core::ScanMode::Full).unwrap();
+        let mut listener = host::<McpProtocolCore>(&paths);
+        listener.requested_profile = Some("writer".into());
+        let driver = driver(&listener);
+        let body = json!({"text": "an idea"});
+        let host_header = ("host", "127.0.0.1:4321");
+        for headers in [
+            vec![host_header, ("origin", "https://evil.example")],
+            vec![host_header, ("origin", "null")],
+            vec![host_header, ("content-type", "text/plain")],
+        ] {
+            // A foreign origin is already turned away as a connection
+            // (401); a non-JSON change by the change check (403).
+            let (status, refused) = app_post(&driver, &headers, "default/inbox", &body);
+            assert!(
+                matches!(status, 401 | 403),
+                "{headers:?}: {status} {refused}"
+            );
+        }
+        assert!(!temporary.path().join("Inbox.md").exists());
+        let (status, captured) = app_post(
+            &driver,
+            &[host_header, ("origin", "http://127.0.0.1:4321")],
+            "default/inbox",
+            &body,
+        );
+        assert_eq!(status, 200, "{captured}");
+        assert!(temporary.path().join("Inbox.md").exists());
+
+        // The listener's profile bounds the writes.
+        listener.requested_profile = Some("readonly".into());
+        let driver = self::driver(&listener);
+        let (status, refused) = app_post(&driver, &[host_header], "default/inbox", &body);
+        assert_eq!(status, 403, "{refused}");
+    }
+
     #[cfg(feature = "oauth")]
     #[test]
     fn people_read_the_wiki_through_their_own_profile() {

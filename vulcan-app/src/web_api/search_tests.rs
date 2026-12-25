@@ -75,6 +75,7 @@ fn get(paths: &VaultPaths, profile: &str, route: &str, query: &str) -> WebApiRes
             method: "GET",
             route,
             query,
+            body: b"",
         },
     )
 }
@@ -310,6 +311,7 @@ fn the_title_index_lists_readable_pages_and_is_cached_per_profile() {
                 method: "GET",
                 route: "search/titles",
                 query: "",
+                body: b"",
             },
             Some(&renders),
         );
@@ -354,6 +356,7 @@ fn pages_of_one_search_are_cut_from_one_ranking() {
                 method: "GET",
                 route: "search",
                 query,
+                body: b"",
             },
             Some(&renders),
         );

@@ -918,7 +918,7 @@ fn make_task<C: McpRequestCore>(
 
 /// The listener's own origin: its public URL's, else the request's host
 /// on loopback.
-fn own_origin<C: McpRequestCore>(
+pub(crate) fn own_origin<C: McpRequestCore>(
     context: &McpHttpDriver<'_, C>,
     request: &McpHttpRequest,
 ) -> Option<String> {

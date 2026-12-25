@@ -4,7 +4,8 @@
 //! A caller is a person signed in with the web session, read through the
 //! permission profile `[hub.humans.<name>] profile` gives them, or a bearer
 //! connection, read through its own profile. Either is capped by the
-//! listener's ceiling. The reads themselves are `vulcan_app::web_api`.
+//! listener's ceiling. The reads and the note-management writes
+//! themselves are `vulcan_app::web_api`.
 
 use serde_json::json;
 use vulcan_app::web_api::{handle_web_api_retained, WebApiRequest, WebApiResponse, WebAppAddress};
@@ -222,6 +223,22 @@ pub fn handle_web_app_api<C: McpRequestCore>(
         Ok(None) => return json_error(401, "unauthorized", "sign in to read this vault"),
         Err(response) => return response,
     };
+    // A change is a JSON `POST` from the listener's own origin, whoever
+    // makes it: a session cookie rides along on any request a browser
+    // sends, and a loopback listener without a token admits any local
+    // caller, a page on another site included.
+    if request.method != "GET"
+        && !crate::hub_web::mutation_allowed(
+            request,
+            crate::hub_web::own_origin(context, request).as_deref(),
+        )
+    {
+        return json_error(
+            403,
+            "permission_denied",
+            "a change must be a same-origin JSON POST",
+        );
+    }
     let base = crate::web_app::app_base(&context.endpoint);
     let response = handle_web_api_retained(
         &vault.paths,
@@ -234,6 +251,7 @@ pub fn handle_web_app_api<C: McpRequestCore>(
             method: &request.method,
             route,
             query: &request.query,
+            body: &request.body,
         },
         // The listener keeps renders, and universes and site pages for
         // every vault it serves.

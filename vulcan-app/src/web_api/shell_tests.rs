@@ -72,6 +72,7 @@ fn get_as(paths: &VaultPaths, profile: &str, route: &str, query: &str) -> WebApi
             method: "GET",
             route,
             query,
+            body: b"",
         },
     );
     assert!(response.status < 500, "{route}?{query}: {}", response.body);

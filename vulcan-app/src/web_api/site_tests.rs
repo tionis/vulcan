@@ -88,6 +88,7 @@ fn get_as(paths: &VaultPaths, profile: &str, route: &str, query: &str) -> WebApi
             method: "GET",
             route,
             query,
+            body: b"",
         },
     );
     assert!(
@@ -242,6 +243,7 @@ fn a_site_never_widens_what_the_profile_reads() {
             method: "GET",
             route: "note",
             query: "path=wiki/Guides/Guide.md",
+            body: b"",
         },
     );
     assert_eq!(guide.status, 404);
@@ -258,6 +260,7 @@ fn a_failing_selection_is_reported() {
             method: "GET",
             route: "notes",
             query: "site=broken",
+            body: b"",
         },
     );
     assert_eq!(response.status, 500, "{}", response.body);
@@ -327,6 +330,7 @@ fn retained_renders_cache_pages_per_vault_profile_and_clock() {
         method: "GET",
         route: "notes",
         query,
+        body: b"",
     };
     let notes = |paths: &VaultPaths, profile: Option<&str>| {
         handle_web_api_retained(paths, profile, ADDRESS, &request(""), Some(&renders))

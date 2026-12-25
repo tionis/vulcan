@@ -28,6 +28,9 @@ pub struct WebApiRequest<'a> {
     pub route: &'a str,
     /// The raw query string.
     pub query: &'a str,
+    /// The request's body: JSON for the management routes, empty for
+    /// reads.
+    pub body: &'a [u8],
 }
 
 /// Where the app lives, for the links rendered notes carry.
@@ -105,15 +108,25 @@ pub fn handle_web_api_retained(
     request: &WebApiRequest<'_>,
     renders: Option<&RetainedRenders>,
 ) -> WebApiResponse {
-    if request.method != "GET" {
-        return WebApiResponse::error(405, "method_not_allowed", "the wiki API only reads");
+    let route = request.route.trim_matches('/');
+    let managing = manage::handles(request.method, route);
+    if request.method != "GET" && !managing {
+        return WebApiResponse::error(
+            405,
+            "method_not_allowed",
+            "the wiki API only reads, but for its management routes",
+        );
     }
     let guard = match resolve_permission_profile(paths, profile) {
         Ok(selection) => ProfilePermissionGuard::new(paths, selection),
         Err(error) => return WebApiResponse::error(403, "permission_denied", error.to_string()),
     };
+    // Note management is not narrowed by a site: it is bounded by the
+    // profile alone.
+    if managing {
+        return manage::handle(paths, &guard, request.method, route, request.body);
+    }
     let query = Query::parse(request.query);
-    let route = request.route.trim_matches('/');
     // Files and history are reads of one file under the profile, which a
     // site does not narrow.
     if let Some(file) = route.strip_prefix("files/") {
@@ -1044,6 +1057,7 @@ impl Query {
 
 mod canvas;
 pub mod live;
+mod manage;
 mod search;
 pub mod sites;
 pub mod universe;
@@ -1051,6 +1065,8 @@ pub mod work;
 
 #[cfg(test)]
 mod canvas_tests;
+#[cfg(test)]
+mod manage_tests;
 #[cfg(test)]
 mod search_tests;
 #[cfg(test)]
