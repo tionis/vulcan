@@ -138,6 +138,14 @@ function reloadNotesSoon(id: string, site: string): void {
   }, 250);
 }
 
+/**
+ * Reads the note list again after a change the app made itself, so the
+ * explorer shows it without waiting for the live stream.
+ */
+export function notesChanged(): void {
+  if (vault.id !== null) reloadNotesSoon(vault.id, vault.site.name);
+}
+
 const parse = <T>(event: Event): T => JSON.parse((event as MessageEvent<string>).data) as T;
 
 function connect(id: string, site: string): void {

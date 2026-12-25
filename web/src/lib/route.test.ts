@@ -51,6 +51,18 @@ describe("routes", () => {
       path: "Boards/Road map.canvas",
     });
     expect(parseRoute("grimoire/c/")).toEqual({ view: "home", vault: "grimoire" });
+    expect(parseRoute("grimoire/new")).toEqual({ view: "new", vault: "grimoire", folder: null });
+    expect(parseRoute("grimoire/new", "?folder=wiki%2FIdeas")).toEqual({
+      view: "new",
+      vault: "grimoire",
+      folder: "wiki/Ideas",
+    });
+    expect(parseRoute("grimoire/m/wiki/Home%20Page.md")).toEqual({
+      view: "manage",
+      vault: "grimoire",
+      path: "wiki/Home Page.md",
+    });
+    expect(parseRoute("grimoire/m/")).toEqual({ view: "home", vault: "grimoire" });
     expect(parseRoute("grimoire/bogus")).toEqual({ view: "missing", path: "grimoire/bogus" });
   });
 
@@ -72,6 +84,9 @@ describe("routes", () => {
       { view: "hub", vault: "v", section: "ask", id: "01ASK" },
       { view: "work", vault: "v", slug: null },
       { view: "work", vault: "v", slug: "ship it+1" },
+      { view: "new", vault: "v", folder: null },
+      { view: "new", vault: "v", folder: "a b/c&d" },
+      { view: "manage", vault: "v", path: "a b/c#d?.md" },
     ];
     for (const route of routes) {
       const [path, search] = routePath(route).split("?");

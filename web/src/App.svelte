@@ -23,6 +23,9 @@
   import SearchPalette from "./components/SearchPalette.svelte";
   import { recentKey, rememberPage } from "./lib/palette";
   import WorkView from "./views/WorkView.svelte";
+  import NewNoteView from "./views/NewNoteView.svelte";
+  import ManageView from "./views/ManageView.svelte";
+  import { folderOf } from "./lib/manage";
 
   let theme = $state<Theme>(storedTheme());
   let menu = $state(false);
@@ -111,6 +114,7 @@
     graph: "nav.graph",
     hub: "nav.hub",
     work: "nav.work",
+    new: "new.title",
   };
   $effect(() => {
     void router.visits;
@@ -237,6 +241,10 @@
   );
   const inHub = $derived(route.view === "hub");
   const inWork = $derived(route.view === "work");
+  /** Where a new note goes by default: the folder of the page shown. */
+  const newFolder = $derived(
+    route.view === "note" ? folderOf(route.path) || null : route.view === "folder" ? route.path || null : null,
+  );
 </script>
 
 <svelte:window onkeydown={keys} />
@@ -330,6 +338,7 @@
         </button>
       {/if}
       <nav class="links" aria-label={t("nav.main")}>
+        <a href={href({ view: "new", vault: vaultId, folder: newFolder })} aria-current={route.view === "new" ? "page" : undefined}>{t("nav.new")}</a>
         <a href={href({ view: "graph", vault: vaultId })} aria-current={route.view === "graph" ? "page" : undefined}>{t("nav.graph")}</a>
         <a href={href({ view: "tags", vault: vaultId, tag: null })} aria-current={route.view === "tags" ? "page" : undefined}>{t("nav.tags")}</a>
         <a href={href({ view: "properties", vault: vaultId, key: null })} aria-current={route.view === "properties" ? "page" : undefined}>{t("nav.properties")}</a>
@@ -376,6 +385,7 @@
           <p class="muted">{t("app.loading")}</p>
         {/if}
         <ul class="drawer-only drawer-links">
+          <li><a href={href({ view: "new", vault: vaultId, folder: newFolder })}>{t("nav.new")}</a></li>
           <li><a href={href({ view: "graph", vault: vaultId })}>{t("nav.graph")}</a></li>
           <li><a href={href({ view: "tags", vault: vaultId, tag: null })}>{t("nav.tags")}</a></li>
           <li><a href={href({ view: "properties", vault: vaultId, key: null })}>{t("nav.properties")}</a></li>
@@ -408,6 +418,14 @@
       {:else if route.view === "work"}
         {#key `${vaultId}/${route.slug ?? ""}`}
           <WorkView {vaultId} slug={route.slug} reader={session.me?.subject ?? null} />
+        {/key}
+      {:else if route.view === "new"}
+        {#key `${vaultId}/${route.folder ?? ""}`}
+          <NewNoteView {vaultId} folder={route.folder} />
+        {/key}
+      {:else if route.view === "manage"}
+        {#key `${vaultId}/${route.path}`}
+          <ManageView {vaultId} path={route.path} />
         {/key}
       {:else if route.view === "properties"}
         <PropertiesView {vaultId} key={route.key} />

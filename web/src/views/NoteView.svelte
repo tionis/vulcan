@@ -178,7 +178,8 @@
       {/if}
       <p class="facts muted">
         {t("note.words", { count: note.info.word_count })} ·
-        <span title={note.content_hash}>{note.path}</span>
+        <span title={note.content_hash}>{note.path}</span> ·
+        <a href={href({ view: "manage", vault: vaultId, path: note.path })}>{t("note.manage")}</a>
       </p>
     </div>
     <aside class="side" aria-label={t("side.label")}>

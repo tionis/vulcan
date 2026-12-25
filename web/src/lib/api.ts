@@ -99,6 +99,53 @@ export interface NoteView {
   info: NoteInfo;
 }
 
+/** A template the create form offers. */
+export interface TemplateEntry {
+  name: string;
+  source: string;
+  path: string;
+}
+
+export interface CreateRequest {
+  path: string;
+  template?: string;
+  body?: string;
+  dry_run?: boolean;
+}
+
+/** A created note, or with `dry_run` the one that would be. */
+export interface CreateAnswer {
+  path: string;
+  dry_run?: boolean;
+  would_create?: boolean;
+  template?: string | null;
+}
+
+/** A move and the link rewrites it makes (or would make). */
+export interface MoveAnswer {
+  dry_run: boolean;
+  source_path: string;
+  destination_path: string;
+  rewritten_files: { path: string; changes: { before: string; after: string }[] }[];
+  navigation_warning?: string;
+}
+
+/** A delete and the links it leaves broken (or would). */
+export interface DeleteAnswer {
+  path: string;
+  dry_run: boolean;
+  deleted: boolean;
+  backlink_count: number;
+  backlinks: Backlink[];
+}
+
+export interface CaptureAnswer {
+  path: string;
+  appended?: boolean;
+  dry_run?: boolean;
+  would_create?: boolean;
+}
+
 /** A JSON Canvas file the reader may read (roadmap 18.5). */
 export interface CanvasEntry {
   path: string;
@@ -384,6 +431,29 @@ async function get<T>(route: string, params?: Record<string, string>): Promise<T
   return body as T;
 }
 
+/**
+ * A change through the note-management routes: a same-origin JSON `POST`
+ * (docs/specs/web-app.md §8).
+ */
+async function post<T>(route: string, body: unknown): Promise<T> {
+  const response = await fetch(apiUrl(appBase(), route), {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { accept: "application/json", "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const parsed: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
+    const error = (parsed as { error?: { code?: string; message?: string } } | null)?.error;
+    throw new ApiError(
+      response.status,
+      error?.code ?? "failed",
+      error?.message ?? `${response.status} ${response.statusText}`,
+    );
+  }
+  return parsed as T;
+}
+
 /** The `site` parameter: every wiki read takes the site it is scoped to. */
 const scoped = (site: string, params: Record<string, string> = {}): Record<string, string> => ({
   ...params,
@@ -449,6 +519,17 @@ export const api = {
   /** The readable task notes with one slug: one, several when it is ambiguous, or none. */
   workItem: (vault: string, slug: string) =>
     get<{ items: WorkItem[] }>(`${segment(vault)}/work/${segment(slug)}`).then((body) => body.items),
+  /** The templates the create form offers. */
+  templates: (vault: string) =>
+    get<{ templates: TemplateEntry[] }>(`${segment(vault)}/templates`).then((body) => body.templates),
+  createNote: (vault: string, request: CreateRequest) =>
+    post<CreateAnswer>(`${segment(vault)}/notes/create`, request),
+  moveNote: (vault: string, request: { path: string; destination: string; dry_run?: boolean }) =>
+    post<MoveAnswer>(`${segment(vault)}/notes/move`, request),
+  deleteNote: (vault: string, request: { path: string; dry_run?: boolean; expected_hash?: string }) =>
+    post<DeleteAnswer>(`${segment(vault)}/notes/delete`, request),
+  capture: (vault: string, request: { text: string; dry_run?: boolean }) =>
+    post<CaptureAnswer>(`${segment(vault)}/inbox`, request),
   tagNotes: (vault: string, site: string, tag: string) =>
     get<{ notes: NoteIdentity[] }>(
       `${segment(vault)}/tags/${tag.split("/").map(segment).join("/")}`,

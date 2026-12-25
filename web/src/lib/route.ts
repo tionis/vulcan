@@ -16,6 +16,10 @@ export type Route =
   | { view: "hub"; vault: string; section: string; id: string | null }
   /** Work: the task notes, or one task's item page (`slug`). */
   | { view: "work"; vault: string; slug: string | null }
+  /** Create a note (in `folder` when given) or capture into the inbox (roadmap 14.2). */
+  | { view: "new"; vault: string; folder: string | null }
+  /** Move, rename or delete one note, with previews (roadmap 14.2). */
+  | { view: "manage"; vault: string; path: string }
   | { view: "missing"; path: string };
 
 const decode = (segments: string[]): string =>
@@ -61,6 +65,12 @@ export function parseRoute(path: string, search = ""): Route {
     }
     case "work":
       return { view: "work", vault, slug: rest.length > 0 ? decode(rest) : null };
+    case "new":
+      return { view: "new", vault, folder: query.get("folder") || null };
+    case "m":
+      return rest.length > 0
+        ? { view: "manage", vault, path: decode(rest) }
+        : { view: "home", vault };
     default:
       return { view: "missing", path };
   }
@@ -126,6 +136,12 @@ function basePath(route: Route): string {
       return `${encodeURIComponent(route.vault)}/work${
         route.slug === null ? "" : `/${encodeURIComponent(route.slug)}`
       }`;
+    case "new":
+      return `${encodeURIComponent(route.vault)}/new${
+        route.folder === null ? "" : `?${new URLSearchParams({ folder: route.folder })}`
+      }`;
+    case "manage":
+      return `${encodeURIComponent(route.vault)}/m/${encode(route.path)}`;
     case "missing":
       return route.path;
   }

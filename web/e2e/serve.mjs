@@ -21,6 +21,9 @@ rmSync(run, { recursive: true, force: true });
 cpSync(join(here, "fixtures", "vault"), vault, { recursive: true });
 mkdirSync(join(vault, ".vulcan"), { recursive: true });
 copyFileSync(join(here, "fixtures", "config.toml"), join(vault, ".vulcan", "config.toml"));
+// A template for the create form (manage.spec.ts), kept out of the vault's notes.
+mkdirSync(join(vault, ".vulcan", "templates"), { recursive: true });
+writeFileSync(join(vault, ".vulcan", "templates", "Meeting.md"), "---\nkind: meeting\n---\n## Agenda\n");
 // A folder larger than the explorer shows at once.
 mkdirSync(join(vault, "wiki", "Archive"), { recursive: true });
 for (let index = 1; index <= 250; index++) {
