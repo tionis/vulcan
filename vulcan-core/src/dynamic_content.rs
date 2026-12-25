@@ -13,6 +13,7 @@ use crate::dql::{
     evaluate_dql_with_guard, evaluate_dql_with_note_index_and_config, DqlDiagnostic,
     DqlQueryResult, DqlQueryType, DqlTaskLayout,
 };
+use crate::note_lookup::{IndexedNoteLookup, NoteLookup};
 use crate::parser::{LinkKind, ParsedDocument};
 use crate::paths::VaultPaths;
 use crate::permissions::PermissionGuard;
@@ -104,8 +105,13 @@ pub struct RenderDiagnostic {
 pub(crate) struct DynamicContentContext<'a> {
     pub paths: &'a VaultPaths,
     pub config: &'a VaultConfig,
-    /// The caller's note universe; loaded under `guard` when one is set.
+    /// The caller's eagerly loaded note universe, under `guard` when one is
+    /// set; `None` when the render reads through a note store.
     pub note_index: Option<&'a HashMap<String, NoteRecord>>,
+    /// The notes inline expressions, Meta Bind fields, Numerals, and embeds
+    /// reach: `note_index`, or a lookup through the note store that loads
+    /// only what they read.
+    pub notes: Option<&'a dyn NoteLookup>,
     pub guard: Option<&'a dyn PermissionGuard>,
     pub permission_profile: Option<&'a str>,
     pub dataview_js: DataviewJsRenderPolicy,
@@ -167,44 +173,10 @@ pub(crate) fn evaluate_dynamic_regions(
 ) -> Vec<DynamicRegion> {
     let mut regions = Vec::new();
 
-    let note = source_path.zip(ctx.note_index).and_then(|(path, index)| {
-        index
-            .values()
-            .find(|note| note.document_path == path)
-            .map(|note| (note, index))
-    });
-    // Results are keyed by expression text rather than position so a
-    // partial selection of the note still pairs each expression correctly.
-    // Class files the reader cannot read are not loaded for them.
-    let read_filter = ctx
-        .guard
-        .map(|guard| crate::permissions::PermissionFilter::new(guard.grant().read.clone()));
-    let bridge = crate::customjs::DqlBridge::new(ctx.paths, ctx.config, read_filter.as_ref());
-    let functions = bridge
-        .as_ref()
-        .map(|bridge| bridge as &dyn crate::expression::eval::ExternalFunctions);
-    let inline_results = note.map(|(note, index)| {
-        evaluate_note_inline_expressions_with_functions(note, index, functions)
-    });
-    let results_by_expression = inline_results
-        .iter()
-        .flatten()
-        .map(|result| (result.expression.as_str(), result))
-        .collect::<HashMap<_, _>>();
-    for expression in &parsed.inline_expressions {
-        let outcome = match results_by_expression.get(expression.expression.as_str()) {
-            Some(evaluated) => evaluated.error.as_ref().map_or_else(
-                || DynamicOutcome::InlineValue(evaluated.value.clone()),
-                |error| DynamicOutcome::InlineError(error.clone()),
-            ),
-            None => DynamicOutcome::Unevaluated(expression.expression.clone()),
-        };
-        regions.push(DynamicRegion {
-            start: expression.byte_range.start,
-            end: expression.byte_range.end,
-            outcome,
-        });
-    }
+    let note = source_path
+        .zip(ctx.notes)
+        .and_then(|(path, notes)| notes.note_at(path).map(|note| (note, notes)));
+    push_inline_expression_regions(ctx, note, parsed, &mut regions);
 
     for comment in &parsed.comment_regions {
         regions.push(DynamicRegion {
@@ -228,7 +200,7 @@ pub(crate) fn evaluate_dynamic_regions(
         crate::metabind::DataviewJsScripts::new(ctx.paths, source_path, dataview_js_options(ctx));
     for field in crate::metabind::evaluate_note_fields(
         ctx.config,
-        ctx.note_index,
+        ctx.notes,
         note.map(|(note, _)| note.document_path.as_str()),
         parsed,
         &crate::metabind::MetaBindEnv {
@@ -277,6 +249,54 @@ pub(crate) fn evaluate_dynamic_regions(
     }
 
     regions
+}
+
+/// The note's inline expressions, evaluated over the notes they reach.
+fn push_inline_expression_regions(
+    ctx: &DynamicContentContext<'_>,
+    note: Option<(&NoteRecord, &dyn NoteLookup)>,
+    parsed: &ParsedDocument,
+    regions: &mut Vec<DynamicRegion>,
+) {
+    // Results are keyed by expression text rather than position so a
+    // partial selection of the note still pairs each expression correctly.
+    // Class files the reader cannot read are not loaded for them.
+    let read_filter = ctx
+        .guard
+        .map(|guard| crate::permissions::PermissionFilter::new(guard.grant().read.clone()));
+    let bridge = crate::customjs::DqlBridge::new(ctx.paths, ctx.config, read_filter.as_ref());
+    let functions = bridge
+        .as_ref()
+        .map(|bridge| bridge as &dyn crate::expression::eval::ExternalFunctions);
+    // Only inline expressions read the note's file object.
+    let inline_results =
+        note.filter(|_| !parsed.inline_expressions.is_empty())
+            .map(|(note, notes)| {
+                evaluate_note_inline_expressions_with_functions(
+                    &notes.hydrated(note),
+                    notes,
+                    functions,
+                )
+            });
+    let results_by_expression = inline_results
+        .iter()
+        .flatten()
+        .map(|result| (result.expression.as_str(), result))
+        .collect::<HashMap<_, _>>();
+    for expression in &parsed.inline_expressions {
+        let outcome = match results_by_expression.get(expression.expression.as_str()) {
+            Some(evaluated) => evaluated.error.as_ref().map_or_else(
+                || DynamicOutcome::InlineValue(evaluated.value.clone()),
+                |error| DynamicOutcome::InlineError(error.clone()),
+            ),
+            None => DynamicOutcome::Unevaluated(expression.expression.clone()),
+        };
+        regions.push(DynamicRegion {
+            start: expression.byte_range.start,
+            end: expression.byte_range.end,
+            outcome,
+        });
+    }
 }
 
 /// An inline field to render, from the page or from a list item or task.
@@ -351,7 +371,7 @@ fn inline_field_markdown(source: &str, field: &RenderedInlineField<'_>) -> Strin
 
 /// Whether evaluating `parsed` reads the whole note universe. Tasks blocks
 /// do unless a note store loads their tasks (`tasks_from_store`).
-fn needs_note_index(parsed: &ParsedDocument, tasks_from_store: bool) -> bool {
+pub(crate) fn needs_note_index(parsed: &ParsedDocument, tasks_from_store: bool) -> bool {
     !parsed.inline_expressions.is_empty()
         || (!parsed.tasks_blocks.is_empty() && !tasks_from_store)
         || !parsed.numerals_blocks.is_empty()
@@ -475,7 +495,7 @@ fn push_numerals_regions(
     let source_path = note.map(|note| note.document_path.as_str());
     for region in crate::numerals::evaluate_numerals_in_source(
         ctx.config,
-        ctx.note_index,
+        ctx.notes,
         source_path,
         source,
         parsed,
@@ -549,11 +569,9 @@ impl<'a> NoteJsScope<'a> {
     }
 }
 
-pub(crate) fn build_resolver_documents(
-    note_index: &HashMap<String, NoteRecord>,
-) -> Vec<ResolverDocument> {
-    let mut documents = note_index
-        .values()
+pub(crate) fn build_resolver_documents(notes: &dyn NoteLookup) -> Vec<ResolverDocument> {
+    let mut documents = notes
+        .notes()
         .map(|note| ResolverDocument {
             id: note.document_id.clone(),
             path: note.document_path.clone(),
@@ -597,17 +615,14 @@ pub(crate) enum LinkDestination {
 }
 
 impl LinkUniverse {
-    /// The universe for a render over `note_index`, which a guard narrowed
-    /// when `guarded`; `None` without a cache.
-    pub(crate) fn load(
-        paths: &VaultPaths,
-        note_index: &HashMap<String, NoteRecord>,
-        guarded: bool,
-    ) -> Option<Self> {
-        let documents = if guarded {
+    /// The universe for a render over `notes`, which a guard narrowed when
+    /// `guarded`; `None` without a cache. A lookup that indexes identities
+    /// reads them from the cache rather than loading every note.
+    pub(crate) fn load(paths: &VaultPaths, notes: &dyn NoteLookup, guarded: bool) -> Option<Self> {
+        let documents = if guarded || notes.indexes_identities() {
             crate::scan::load_indexed_resolver_documents(paths)?
         } else {
-            build_resolver_documents(note_index)
+            build_resolver_documents(notes)
         };
         Some(Self {
             index: ResolverIndex::build(&documents),
@@ -615,12 +630,7 @@ impl LinkUniverse {
                 .iter()
                 .map(|document| (document.id.clone(), document.path.clone()))
                 .collect(),
-            visible: guarded.then(|| {
-                note_index
-                    .values()
-                    .map(|note| note.document_path.clone())
-                    .collect()
-            }),
+            visible: guarded.then(|| notes.paths().map(ToOwned::to_owned).collect()),
         })
     }
 
@@ -900,11 +910,12 @@ fn evaluate_tasks_block(ctx: &DynamicContentContext<'_>, source: &str) -> Dynami
     let source = &crate::tasks::tasks_query_source(tasks_config, source, true);
     let result = match (ctx.note_store, ctx.guard, ctx.note_index) {
         // Only the notes with tasks load, through the host's store.
-        (Some(store), Some(guard), _) => {
-            match crate::properties::load_inline_task_notes_in(
-                store,
-                crate::properties::NoteIndexReadScope::Guard(guard),
-            ) {
+        (Some(store), guard, _) => {
+            let scope = guard.map_or(
+                crate::properties::NoteIndexReadScope::Filter(None),
+                crate::properties::NoteIndexReadScope::Guard,
+            );
+            match crate::properties::load_inline_task_notes_in(store, scope) {
                 Ok(task_notes) => crate::tasks::TaskRowIndex::from_notes(
                     task_notes.iter().map(std::convert::AsRef::as_ref),
                 )
@@ -1074,7 +1085,10 @@ pub struct EvaluatedMarkdownOptions<'a> {
     /// The host's note store, such as a long-lived session's snapshot,
     /// which DQL and Tasks blocks read through instead of loading from the
     /// cache themselves; every block of a render then sees one cache state
-    /// and reuses the notes the session retains. Requires `guard`.
+    /// and reuses the notes the session retains. Inline expressions, Meta
+    /// Bind fields, Numerals, and embeds read the notes they reach through
+    /// it too instead of loading every note. DQL blocks read through it
+    /// only under `guard`.
     pub note_store: Option<&'a dyn crate::note_store::NoteStore>,
 }
 
@@ -1142,6 +1156,45 @@ pub struct EvaluatedRegions {
     pub diagnostics: Vec<RenderDiagnostic>,
 }
 
+/// The notes one render reaches through its note store, looked up on first
+/// use and shared by the note and everything it embeds.
+pub(crate) struct StoreNotes<'a> {
+    store: Option<&'a dyn crate::note_store::NoteStore>,
+    guard: Option<&'a dyn PermissionGuard>,
+    lookup: std::cell::OnceCell<Option<IndexedNoteLookup<'a>>>,
+}
+
+impl<'a> StoreNotes<'a> {
+    pub(crate) fn new(options: &EvaluatedMarkdownOptions<'a>) -> Self {
+        Self::from_store(options.note_store, options.guard)
+    }
+
+    pub(crate) fn from_store(
+        store: Option<&'a dyn crate::note_store::NoteStore>,
+        guard: Option<&'a dyn PermissionGuard>,
+    ) -> Self {
+        Self {
+            store,
+            guard,
+            lookup: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// The lookup over the readable notes; `None` without a store or when
+    /// the store cannot be read.
+    pub(crate) fn get(&self) -> Option<&IndexedNoteLookup<'a>> {
+        self.lookup
+            .get_or_init(|| {
+                let scope = self.guard.map_or(
+                    crate::properties::NoteIndexReadScope::Filter(None),
+                    crate::properties::NoteIndexReadScope::Guard,
+                );
+                self.store?.lookup(scope, None).ok()
+            })
+            .as_ref()
+    }
+}
+
 /// Holds the vault context so several notes can be rendered cheaply. The
 /// note index loads on the first note that has dynamic content, so notes
 /// without any never pay for it.
@@ -1199,7 +1252,14 @@ impl EvaluatedMarkdownRenderer {
             options.guard.is_some() == self.guarded,
             "a render must use the guard the renderer was loaded with"
         );
-        self.render_nested(source, options.source_path, options, &mut Vec::new())
+        let store_notes = StoreNotes::new(options);
+        self.render_nested(
+            source,
+            options.source_path,
+            options,
+            &store_notes,
+            &mut Vec::new(),
+        )
     }
 
     /// Evaluate `source`'s inline expressions, query blocks, and `.base`
@@ -1228,11 +1288,13 @@ impl EvaluatedMarkdownRenderer {
                 diagnostics: Vec::new(),
             };
         }
-        let note_index = self.note_index_for(&parsed, options);
+        let store_notes = StoreNotes::new(options);
+        let (note_index, notes) = self.notes_for(&parsed, options, &store_notes);
         let ctx = DynamicContentContext {
             paths: &self.paths,
             config: &self.config,
             note_index,
+            notes,
             guard: options.guard,
             permission_profile: options.permission_profile,
             dataview_js: options.dataview_js,
@@ -1320,11 +1382,13 @@ impl EvaluatedMarkdownRenderer {
                 })
                 .collect();
         }
-        let note_index = self.note_index_for(&parsed, options);
+        let store_notes = StoreNotes::new(options);
+        let (note_index, notes) = self.notes_for(&parsed, options, &store_notes);
         let ctx = DynamicContentContext {
             paths: &self.paths,
             config: &self.config,
             note_index,
+            notes,
             guard: options.guard,
             permission_profile: options.permission_profile,
             dataview_js: options.dataview_js,
@@ -1366,27 +1430,41 @@ impl EvaluatedMarkdownRenderer {
             .collect()
     }
 
-    /// The note universe, loaded only for what reads it: inline expressions,
-    /// Tasks blocks without a note store, Meta Bind fields, Numerals, and
-    /// note embeds. DQL blocks plan their own reads without it, so a note
-    /// with only queries never loads every note; once loaded, every later
-    /// render shares it.
-    fn note_index_for(
-        &self,
+    /// The notes a render reads, loaded only for what reads them: inline
+    /// expressions, Tasks blocks without a note store, Meta Bind fields,
+    /// Numerals, and note embeds. DQL blocks plan their own reads, so a note
+    /// with only queries never loads every note. Without a note store the
+    /// eager universe loads once and every later render shares it; with
+    /// one, a lookup through it loads only the notes evaluation reaches.
+    fn notes_for<'r>(
+        &'r self,
         parsed: &ParsedDocument,
         options: &EvaluatedMarkdownOptions<'_>,
-    ) -> Option<&HashMap<String, NoteRecord>> {
+        store_notes: &'r StoreNotes<'_>,
+    ) -> (
+        Option<&'r HashMap<String, NoteRecord>>,
+        Option<&'r dyn NoteLookup>,
+    ) {
         let guard = options.guard;
-        let tasks_from_store = options.note_store.is_some() && guard.is_some();
+        let tasks_from_store = options.note_store.is_some();
         if !needs_note_index(parsed, tasks_from_store) {
-            return self.note_index.get().and_then(Option::as_ref);
+            let index = self.note_index.get().and_then(Option::as_ref);
+            return (index, index.map(|index| index as &dyn NoteLookup));
         }
-        self.note_index
+        if options.note_store.is_some() {
+            return (
+                None,
+                store_notes.get().map(|lookup| lookup as &dyn NoteLookup),
+            );
+        }
+        let index = self
+            .note_index
             .get_or_init(|| match guard {
                 Some(guard) => load_note_index_with_guard(&self.paths, guard).ok(),
                 None => load_note_index(&self.paths).ok(),
             })
-            .as_ref()
+            .as_ref();
+        (index, index.map(|index| index as &dyn NoteLookup))
     }
 
     fn render_nested(
@@ -1394,6 +1472,7 @@ impl EvaluatedMarkdownRenderer {
         source: &str,
         source_path: Option<&str>,
         options: &EvaluatedMarkdownOptions<'_>,
+        store_notes: &StoreNotes<'_>,
         embed_stack: &mut Vec<String>,
     ) -> EvaluatedMarkdown {
         let parsed = parse_document(source, &self.config);
@@ -1403,11 +1482,12 @@ impl EvaluatedMarkdownRenderer {
                 diagnostics: Vec::new(),
             };
         }
-        let note_index = self.note_index_for(&parsed, options);
+        let (note_index, notes) = self.notes_for(&parsed, options, store_notes);
         let ctx = DynamicContentContext {
             paths: &self.paths,
             config: &self.config,
             note_index,
+            notes,
             guard: options.guard,
             permission_profile: options.permission_profile,
             dataview_js: options.dataview_js,
@@ -1434,7 +1514,7 @@ impl EvaluatedMarkdownRenderer {
                         .map(|replacement| (region.start, region.end, replacement))
                 }),
         );
-        if let (Some(source_path), Some(note_index)) = (source_path, note_index) {
+        if let (Some(source_path), Some(notes)) = (source_path, notes) {
             for link in &parsed.links {
                 if link.link_kind != LinkKind::Embed
                     || !link.is_note_embed
@@ -1448,8 +1528,9 @@ impl EvaluatedMarkdownRenderer {
                 let body = self.note_embed_markdown(
                     source_path,
                     link,
-                    note_index,
+                    notes,
                     options,
+                    store_notes,
                     embed_stack,
                     &mut diagnostics,
                 );
@@ -1468,17 +1549,19 @@ impl EvaluatedMarkdownRenderer {
 
     /// Transclude one note embed as a callout holding the embedded note's
     /// evaluated content, or explain why it cannot be shown.
+    #[allow(clippy::too_many_arguments)]
     fn note_embed_markdown(
         &self,
         source_path: &str,
         link: &crate::RawLink,
-        note_index: &HashMap<String, NoteRecord>,
+        notes: &dyn NoteLookup,
         options: &EvaluatedMarkdownOptions<'_>,
+        store_notes: &StoreNotes<'_>,
         embed_stack: &mut Vec<String>,
         diagnostics: &mut Vec<RenderDiagnostic>,
     ) -> String {
         let links = self.links.get_or_init(|| {
-            LinkUniverse::load(&self.paths, note_index, self.guarded).map(std::sync::Arc::new)
+            LinkUniverse::load(&self.paths, notes, self.guarded).map(std::sync::Arc::new)
         });
         let embed = match resolve_note_embed_content(
             &NoteEmbedContext {
@@ -1504,7 +1587,13 @@ impl EvaluatedMarkdownRenderer {
             content: selected,
         } = embed;
         embed_stack.push(key);
-        let embedded = self.render_nested(&selected, Some(&target_path), options, embed_stack);
+        let embedded = self.render_nested(
+            &selected,
+            Some(&target_path),
+            options,
+            store_notes,
+            embed_stack,
+        );
         embed_stack.pop();
         diagnostics.extend(embedded.diagnostics);
 
@@ -3173,5 +3262,197 @@ mod tests {
     fn tables_escape_pipes_in_cells() {
         let table = markdown_table(&["A".into()], &[vec![table_cell(&json!("x|y"))]]);
         assert_eq!(table, "| A |\n| --- |\n| x\\|y |\n");
+    }
+
+    fn session_vault() -> (tempfile::TempDir, VaultPaths) {
+        let temp_dir = tempfile::TempDir::new().expect("temp dir should be created");
+        let root = temp_dir.path().join("vault");
+        std::fs::create_dir_all(root.join(".vulcan")).expect(".vulcan dir should exist");
+        for (path, contents) in [
+            (".vulcan/config.toml", SESSION_CONFIG),
+            ("Home.md", SESSION_HOME),
+            (
+                "B/Two.md",
+                "---\ntags: [t, visible]\naliases: [Deux]\nstatus: open\nprice: 5\nnumerals: price\n---\n# Section\n\nTwo is `= this.status` with [[Home]].\n\n- [ ] two task\n",
+            ),
+            (
+                "Hidden.md",
+                "---\ntags: [t]\nstatus: secret\nprice: 7\nnumerals: price\n---\nHidden `= this.status`\n\n- [ ] hidden task\n",
+            ),
+            ("Plain.md", "---\ntags: [visible]\n---\nNo dynamic content.\n"),
+        ] {
+            let target = root.join(path);
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            std::fs::write(target, contents).unwrap();
+        }
+        let paths = VaultPaths::new(&root);
+        crate::scan_vault(&paths, crate::ScanMode::Full).expect("scan should succeed");
+        (temp_dir, paths)
+    }
+
+    const SESSION_CONFIG: &str = "[numerals]\nenabled = true\n\n[permissions.profiles.visible]\nread = { allow = [\"tag:visible\", \"Home.md\"] }\n";
+
+    const SESSION_HOME: &str = concat!(
+        "---\ntags: [visible]\nstatus: draft\npick: Two\n---\n",
+        "# Home\n\n",
+        "This `= this.status`, two `= [[Two]].status`, alias `= [[Deux]].price`, ",
+        "tags `= length([[Two]].file.tags)`, inlinks `= length(this.file.inlinks)`, ",
+        "hidden `= [[Hidden]].status`.\n\n",
+        "View `VIEW[{status}]`, bound `INPUT[text:Two#status]`, ",
+        "options `INPUT[inlineSelect(optionQuery(#t)):pick]`, ",
+        "paths `INPUT[inlineSelect(optionQuery(\"B\")):pick]`.\n\n",
+        "```math\nx = [[Two]].price * 2\ny = [[Hidden]].price\n```\n\n",
+        "Total `#=: 1,000 + 1`\n\n",
+        "![[Two]]\n\n![[Two#Section]]\n\n![[Hidden]]\n\n![[Missing]]\n\n",
+        "[[Two]] [[Deux]] [[Hidden]] [[Plain]]\n\n",
+        "```tasks\nnot done\n```\n\n",
+        "```dataview\nLIST FROM #t\n```\n",
+    );
+
+    /// Renders through a host's note session read the notes they reach
+    /// through its snapshot instead of loading every note, and say exactly
+    /// what renders without one say (QRY.10).
+    #[test]
+    fn renders_through_a_note_session_equal_eager_renders() {
+        let (_temp_dir, paths) = session_vault();
+        let unrestricted = crate::ProfilePermissionGuard::new(
+            &paths,
+            crate::resolve_permission_profile(&paths, None).unwrap(),
+        );
+        let visible = crate::ProfilePermissionGuard::new(
+            &paths,
+            crate::resolve_permission_profile(&paths, Some("visible")).unwrap(),
+        );
+        let session = crate::note_session::NoteStoreSession::new(paths.clone());
+        let sources = [
+            ("Home.md", SESSION_HOME.to_string()),
+            (
+                "B/Two.md",
+                std::fs::read_to_string(paths.vault_root().join("B/Two.md")).unwrap(),
+            ),
+            ("Plain.md", "Only `= this.file.name`.\n".to_string()),
+        ];
+        for guard in [
+            None,
+            Some(&unrestricted as &dyn PermissionGuard),
+            Some(&visible as &dyn PermissionGuard),
+        ] {
+            let profile = guard.map(PermissionGuard::profile_name);
+            for (path, source) in &sources {
+                let label = format!("{path} under {profile:?}");
+                let eager = EvaluatedMarkdownOptions {
+                    source_path: Some(path),
+                    guard,
+                    permission_profile: profile,
+                    ..EvaluatedMarkdownOptions::default()
+                };
+                let snapshot = session.snapshot().expect("the cache should be readable");
+                let through_store = EvaluatedMarkdownOptions {
+                    note_store: Some(&snapshot),
+                    ..eager
+                };
+                let renderer = || EvaluatedMarkdownRenderer::load(&paths, guard);
+                let expected = renderer().render(source, &eager);
+                assert_eq!(
+                    renderer().render(source, &through_store),
+                    expected,
+                    "{label}"
+                );
+                assert_eq!(
+                    renderer().render_regions(source, &through_store),
+                    renderer().render_regions(source, &eager),
+                    "{label}"
+                );
+
+                let html = |note_store| {
+                    crate::html::VaultHtmlRenderer::load_with_guard(&paths, guard).render(
+                        source,
+                        &crate::html::HtmlRenderOptions {
+                            source_path: Some(path),
+                            guard,
+                            permission_profile: profile,
+                            note_store,
+                            ..crate::html::HtmlRenderOptions::default()
+                        },
+                    )
+                };
+                let expected_html = html(None);
+                assert_eq!(
+                    html(Some(&snapshot as &dyn crate::note_store::NoteStore)),
+                    expected_html,
+                    "{label}"
+                );
+                if *path == "Home.md" {
+                    // The fixture exercises what it means to.
+                    let hidden = guard.is_some_and(|guard| guard.profile_name() == "visible");
+                    let numerals = if hidden {
+                        "Note \"Hidden\" not found"
+                    } else {
+                        "x = (5) * 2 → 10"
+                    };
+                    for wanted in ["This draft", "two open", "alias 5", numerals] {
+                        assert!(
+                            expected.markdown.contains(wanted),
+                            "{label}: {wanted}\n{}",
+                            expected.markdown
+                        );
+                    }
+                    assert_eq!(
+                        expected.markdown.contains("hidden secret"),
+                        !hidden,
+                        "{label}\n{}",
+                        expected.markdown
+                    );
+                    assert!(
+                        expected.markdown.contains("> [!embed] B/Two > Section"),
+                        "{label}\n{}",
+                        expected.markdown
+                    );
+                    assert!(expected_html.html.contains("two task"), "{label}");
+                }
+            }
+        }
+    }
+
+    /// A render through a note session hydrates only the notes it reads.
+    #[test]
+    fn renders_through_a_note_session_load_only_what_they_read() {
+        let (_temp_dir, paths) = session_vault();
+        let session = crate::note_session::NoteStoreSession::new(paths.clone());
+        let hydrated = || {
+            session
+                .counters()
+                .hydrated_loaded
+                .load(std::sync::atomic::Ordering::Relaxed)
+        };
+        let snapshot = session.snapshot().expect("the cache should be readable");
+        let rendered = EvaluatedMarkdownRenderer::load(&paths, None).render(
+            "This `= this.status`, two `= [[Two]].status`.\n\n```math\nx = [[Two]].price * 2\n```\n\n![[Plain]]\n",
+            &EvaluatedMarkdownOptions {
+                source_path: Some("Home.md"),
+                note_store: Some(&snapshot),
+                ..EvaluatedMarkdownOptions::default()
+            },
+        );
+        assert!(
+            rendered.markdown.contains("This draft, two open"),
+            "{}",
+            rendered.markdown
+        );
+        assert!(rendered.markdown.contains("→ 10"), "{}", rendered.markdown);
+        // The note itself, whose inline expressions read its file object,
+        // and the one they link to; Numerals and the embed read neither.
+        assert_eq!(hydrated(), 2);
+
+        let html = crate::html::VaultHtmlRenderer::load(&paths).render(
+            "[[Two]] and [[Plain]]\n",
+            &crate::html::HtmlRenderOptions {
+                source_path: Some("Home.md"),
+                note_store: Some(&snapshot),
+                ..crate::html::HtmlRenderOptions::default()
+            },
+        );
+        assert!(html.html.contains("Two"), "{}", html.html);
+        assert_eq!(hydrated(), 2);
     }
 }

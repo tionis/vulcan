@@ -86,6 +86,22 @@ the notes it changed, so their first render after an edit costs what a warm one 
 the task question seven to eight times faster than DataviewJS; what remains, about a second, is
 building and filtering a row for each of the journal's 92,000 tasks.
 
+The "Inline" dashboard has no queries, only inline expressions reading the note and a project
+note, a Meta Bind view, and an embed of that project. Renders without a note session load every
+readable note to evaluate those (the HTML renderer did so for every render); a host's renders now
+read the notes they reach through the session's snapshot, so they hydrate the note and the notes
+its expressions dereference, and link resolution reads identities from the cache. At 50 years on a
+sprite (8 vCPU, release, 2026-12-25, warm medians of three; `VULCAN_DV_BENCH_MODE=html` for HTML):
+
+| Dashboard | Before | After |
+|---|---|---|
+| Inline, Markdown | 2.76 s | 0.13 s |
+| Inline, HTML | 3.18 s | 0.13 s |
+| Due, DQL `TASK`, HTML | 4.13 s | 1.61 s |
+
+Renders without a session (the CLI, site builds, exports) still load every note once per
+renderer, which a build of many notes shares.
+
 Repeat views are what the render cache serves (`RenderCache` in `vulcan-app/src/routed/render.rs`,
 used by the daemon's REST and MCP `note_get`). A render records what it read besides the index
 (`vulcan_core::render_inputs`); the host keeps it unless it read the time of day, randomness, the

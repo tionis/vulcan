@@ -1472,35 +1472,23 @@ pub fn frontmatter_json(parsed: &ParsedDocument) -> Value {
 /// Resolves the note a target names from `source_path`, with Obsidian link
 /// resolution.
 #[must_use]
-pub fn resolve_target_note<'i, S: std::hash::BuildHasher>(
-    index: &'i HashMap<String, NoteRecord, S>,
+pub fn resolve_target_note<'i, N: crate::note_lookup::NoteLookup + ?Sized>(
+    index: &'i N,
     source_path: &str,
     file: &str,
 ) -> Option<&'i NoteRecord> {
-    let path = crate::note_lookup::resolve_identity(
-        || {
-            index.values().map(|note| crate::note_lookup::NoteIdentity {
-                path: &note.document_path,
-                file_name: &note.file_name,
-                aliases: &note.aliases,
-            })
-        },
-        |key| index.get(key).map(|note| note.document_path.as_str()),
-        source_path,
-        file,
-    )?;
-    index.values().find(|note| note.document_path == path)
+    index.resolve(source_path, file)
 }
 
 /// The values a note's fields read and write while it renders.
-struct Values<'a, S> {
+struct Values<'a, N: ?Sized> {
     frontmatter: Value,
     memory: Value,
-    note_index: Option<&'a HashMap<String, NoteRecord, S>>,
+    note_index: Option<&'a N>,
     source_path: Option<&'a str>,
 }
 
-impl<S: std::hash::BuildHasher> Values<'_, S> {
+impl<N: crate::note_lookup::NoteLookup + ?Sized> Values<'_, N> {
     fn read(&self, target: &BindTarget) -> Result<Option<Value>, String> {
         let root_value;
         let root = match (target.storage, &target.file) {
@@ -1650,9 +1638,9 @@ impl MetaBindEnv<'_> {
 /// Renders the note's fields in document order: inputs show their current
 /// values, and views compute from them, seeing earlier views' write-backs.
 #[must_use]
-pub fn evaluate_note_fields<S: std::hash::BuildHasher>(
+pub fn evaluate_note_fields<N: crate::note_lookup::NoteLookup + ?Sized>(
     config: &VaultConfig,
-    note_index: Option<&HashMap<String, NoteRecord, S>>,
+    note_index: Option<&N>,
     source_path: Option<&str>,
     parsed: &ParsedDocument,
     env: &MetaBindEnv<'_>,
@@ -1756,13 +1744,13 @@ fn button_labels(parsed: &ParsedDocument, config: &MetaBindConfig) -> HashMap<St
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_declaration<S: std::hash::BuildHasher>(
+fn render_declaration<N: crate::note_lookup::NoteLookup + ?Sized>(
     declaration: &MetaBindDeclaration,
     inline: bool,
     settings: &MetaBindConfig,
     config: &VaultConfig,
     env: &MetaBindEnv<'_>,
-    values: &mut Values<'_, S>,
+    values: &mut Values<'_, N>,
     math: &mut Option<crate::numerals::MathEvaluator>,
     buttons: &HashMap<String, String>,
     diagnostics: &mut Vec<MetaBindDiagnostic>,
@@ -1837,11 +1825,11 @@ fn render_declaration<S: std::hash::BuildHasher>(
 
 /// Runs a JS view with its bound values; its result is saved to `save to`
 /// for the views after it, as view write-backs are.
-fn render_js_view<S: std::hash::BuildHasher>(
+fn render_js_view<N: crate::note_lookup::NoteLookup + ?Sized>(
     view: &JsViewDeclaration,
     settings: &MetaBindConfig,
     env: &MetaBindEnv<'_>,
-    values: &mut Values<'_, S>,
+    values: &mut Values<'_, N>,
     diagnostics: &mut Vec<MetaBindDiagnostic>,
 ) -> Result<MetaBindOutcome, String> {
     if !settings.enable_js {
@@ -1975,10 +1963,10 @@ const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "svg", 
 /// Adds the options of the input's `optionQuery` arguments: the notes a
 /// Dataview source selects (as links, per `useLinks`), or for image
 /// suggesters the images in a folder.
-fn add_query_options<S: std::hash::BuildHasher>(
+fn add_query_options<N: crate::note_lookup::NoteLookup + ?Sized>(
     settings: &mut InputSettings,
     declaration: &InputDeclaration,
-    values: &Values<'_, S>,
+    values: &Values<'_, N>,
     paths: Option<&VaultPaths>,
     diagnostics: &mut Vec<MetaBindDiagnostic>,
 ) {
@@ -2023,12 +2011,11 @@ fn add_query_options<S: std::hash::BuildHasher>(
         };
         match query_notes(query, index, values.source_path) {
             Ok(notes) => {
-                for note in notes {
-                    let name = note.file_name.clone();
+                for (path, name) in notes {
                     let value = match use_links {
                         "false" => name.clone(),
                         "partial" => format!("[[{name}]]"),
-                        _ => format!("[[{}|{name}]]", note.document_path),
+                        _ => format!("[[{path}|{name}]]"),
                     };
                     settings.options.push(MetaBindOption {
                         value: Value::String(value),
@@ -2083,11 +2070,11 @@ fn image_files(paths: &VaultPaths, folder: &str) -> Vec<String> {
 /// The notes a Dataview source (`#tag`, `"folder"`, `[[note]]`,
 /// `outgoing([[note]])`, combined with `and`, `or`, and `-`) selects, by
 /// path.
-fn query_notes<'i, S: std::hash::BuildHasher>(
+fn query_notes<N: crate::note_lookup::NoteLookup + ?Sized>(
     source: &str,
-    index: &'i HashMap<String, NoteRecord, S>,
+    index: &N,
     source_path: Option<&str>,
-) -> Result<Vec<&'i NoteRecord>, String> {
+) -> Result<Vec<(String, String)>, String> {
     let query = crate::dql::parse_dql(&format!("LIST FROM {source}"))?;
     let Some(expr) = query.commands.iter().find_map(|command| match command {
         crate::dql::DqlDataCommand::From(expr) => Some(expr),
@@ -2095,14 +2082,35 @@ fn query_notes<'i, S: std::hash::BuildHasher>(
     }) else {
         return Err("not a Dataview source".to_string());
     };
+    // Tags are file-object fields: only a tag source reads every note's.
+    let reads_tags = source_reads_tags(expr);
     let mut notes = Vec::new();
-    for note in index.values() {
-        if source_selects(expr, note, index, source_path)? {
-            notes.push(note);
+    for note in index.notes() {
+        let note = if reads_tags {
+            index.hydrated(note)
+        } else {
+            std::borrow::Cow::Borrowed(note)
+        };
+        if source_selects(expr, &note, index, source_path)? {
+            notes.push((note.document_path.clone(), note.file_name.clone()));
         }
     }
-    notes.sort_by(|left, right| left.document_path.cmp(&right.document_path));
+    notes.sort();
     Ok(notes)
+}
+
+fn source_reads_tags(expr: &crate::dql::DqlSourceExpr) -> bool {
+    use crate::dql::DqlSourceExpr;
+    match expr {
+        DqlSourceExpr::Tag(_) => true,
+        DqlSourceExpr::Path(_)
+        | DqlSourceExpr::IncomingLink(_)
+        | DqlSourceExpr::OutgoingLink(_) => false,
+        DqlSourceExpr::Not(inner) => source_reads_tags(inner),
+        DqlSourceExpr::And(left, right) | DqlSourceExpr::Or(left, right) => {
+            source_reads_tags(left) || source_reads_tags(right)
+        }
+    }
 }
 
 fn link_key(path: &str) -> String {
@@ -2113,22 +2121,25 @@ fn normalize_tag(tag: &str) -> String {
     tag.trim_start_matches('#').to_lowercase()
 }
 
-fn source_selects<S: std::hash::BuildHasher>(
+fn source_selects<N: crate::note_lookup::NoteLookup + ?Sized>(
     expr: &crate::dql::DqlSourceExpr,
     note: &NoteRecord,
-    index: &HashMap<String, NoteRecord, S>,
+    index: &N,
     source_path: Option<&str>,
 ) -> Result<bool, String> {
     use crate::dql::{DqlLinkTarget, DqlSourceExpr};
-    let target = |target: &DqlLinkTarget| -> Result<&NoteRecord, String> {
+    // Links and inlinks are file-object fields of the target.
+    let target = |target: &DqlLinkTarget| -> Result<std::borrow::Cow<'_, NoteRecord>, String> {
         match target {
             DqlLinkTarget::SelfReference => source_path
-                .and_then(|path| index.values().find(|note| note.document_path == path))
+                .and_then(|path| index.note_at(path))
+                .map(|note| index.hydrated(note))
                 .ok_or_else(|| "`[[]]` needs the current note".to_string()),
             DqlLinkTarget::Wikilink(raw) => {
                 let inner = raw.trim().trim_start_matches("[[").trim_end_matches("]]");
                 let inner = inner.split(['|', '#']).next().unwrap_or_default();
                 resolve_target_note(index, source_path.unwrap_or_default(), inner)
+                    .map(|note| index.hydrated(note))
                     .ok_or_else(|| format!("no note `{inner}`"))
             }
         }
@@ -2166,12 +2177,12 @@ fn source_selects<S: std::hash::BuildHasher>(
     })
 }
 
-fn render_input<S: std::hash::BuildHasher>(
+fn render_input<N: crate::note_lookup::NoteLookup + ?Sized>(
     input: &InputDeclaration,
     inline: bool,
     settings: &MetaBindConfig,
     env: &MetaBindEnv<'_>,
-    values: &Values<'_, S>,
+    values: &Values<'_, N>,
     diagnostics: &mut Vec<MetaBindDiagnostic>,
 ) -> MetaBindOutcome {
     let (input_settings, mut found) = input_settings(input, inline, settings);
@@ -2259,11 +2270,11 @@ fn math_view(
     }
 }
 
-fn render_view<S: std::hash::BuildHasher>(
+fn render_view<N: crate::note_lookup::NoteLookup + ?Sized>(
     view: &ViewDeclaration,
     settings: &MetaBindConfig,
     config: &VaultConfig,
-    values: &mut Values<'_, S>,
+    values: &mut Values<'_, N>,
     math: &mut Option<crate::numerals::MathEvaluator>,
     diagnostics: &mut Vec<MetaBindDiagnostic>,
 ) -> Result<MetaBindOutcome, String> {
@@ -2655,9 +2666,9 @@ pub fn view_write_backs(fields: &[MetaBindField]) -> Vec<ViewWriteBack> {
 
 /// The note's fields for `vulcan metabind` and editors.
 #[must_use]
-pub fn fields_in_source<S: std::hash::BuildHasher>(
+pub fn fields_in_source<N: crate::note_lookup::NoteLookup + ?Sized>(
     config: &VaultConfig,
-    note_index: Option<&HashMap<String, NoteRecord, S>>,
+    note_index: Option<&N>,
     source_path: Option<&str>,
     source: &str,
     env: &MetaBindEnv<'_>,
@@ -2677,7 +2688,7 @@ mod tests {
     }
 
     fn render(source: &str) -> Vec<MetaBindField> {
-        fields_in_source::<std::collections::hash_map::RandomState>(
+        fields_in_source::<HashMap<String, NoteRecord>>(
             &VaultConfig::default(),
             None,
             Some("Note.md"),
@@ -2787,7 +2798,7 @@ mod tests {
         let source =
             "---\nset: 2020-01-02\n---\n`INPUT[date:missing]` `INPUT[time:t]` `INPUT[date:set]`\n";
         let shown = |env: &MetaBindEnv<'_>| {
-            fields_in_source::<std::collections::hash_map::RandomState>(
+            fields_in_source::<HashMap<String, NoteRecord>>(
                 &VaultConfig::default(),
                 None,
                 Some("Note.md"),
@@ -2873,7 +2884,7 @@ mod tests {
     #[test]
     fn excluded_folders_show_a_notice() {
         let config = VaultConfig::default();
-        let fields = fields_in_source::<std::collections::hash_map::RandomState>(
+        let fields = fields_in_source::<HashMap<String, NoteRecord>>(
             &config,
             None,
             Some("templates/Daily.md"),

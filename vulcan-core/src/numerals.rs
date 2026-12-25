@@ -333,9 +333,9 @@ fn numerals_calls(
 /// unreadable notes out of reach. With `cache`, unchanged notes are answered
 /// from that vault's result cache.
 #[must_use]
-pub fn evaluate_numerals_in_source<S: std::hash::BuildHasher>(
+pub fn evaluate_numerals_in_source<N: crate::note_lookup::NoteLookup + ?Sized>(
     config: &crate::config::VaultConfig,
-    note_index: Option<&std::collections::HashMap<String, crate::NoteRecord, S>>,
+    note_index: Option<&N>,
     source_path: Option<&str>,
     source: &str,
     parsed: &ParsedDocument,
@@ -346,7 +346,7 @@ pub fn evaluate_numerals_in_source<S: std::hash::BuildHasher>(
     }
     let note = source_path
         .zip(note_index)
-        .and_then(|(path, index)| index.values().find(|note| note.document_path == path));
+        .and_then(|(path, index)| index.note_at(path));
     let metadata = note.map_or_else(
         || {
             parsed
@@ -361,19 +361,7 @@ pub fn evaluate_numerals_in_source<S: std::hash::BuildHasher>(
     if let Some(index) = note_index {
         for name in cross_note_reference_names(parsed) {
             let target = name.split(['|', '#']).next().unwrap_or_default();
-            let resolved = crate::note_lookup::resolve_identity(
-                || {
-                    index.values().map(|note| crate::note_lookup::NoteIdentity {
-                        path: &note.document_path,
-                        file_name: &note.file_name,
-                        aliases: &note.aliases,
-                    })
-                },
-                |key| index.get(key).map(|note| note.document_path.as_str()),
-                source_path.unwrap_or_default(),
-                target,
-            )
-            .and_then(|path| index.values().find(|note| note.document_path == path));
+            let resolved = index.resolve(source_path.unwrap_or_default(), target);
             if let Some(target) = resolved {
                 references.insert(
                     name,
@@ -1230,7 +1218,7 @@ mod tests {
 
     fn evaluate(config: &crate::config::VaultConfig, source: &str) -> Vec<String> {
         let parsed = crate::parse_document(source, config);
-        evaluate_numerals_in_source::<std::collections::hash_map::RandomState>(
+        evaluate_numerals_in_source::<std::collections::HashMap<String, crate::NoteRecord>>(
             config, None, None, source, &parsed, None,
         )
         .iter()
@@ -1311,7 +1299,7 @@ mod tests {
         config.numerals.enabled = true;
         let run = |source: &str| {
             let parsed = crate::parse_document(source, &config);
-            evaluate_numerals_in_source::<std::collections::hash_map::RandomState>(
+            evaluate_numerals_in_source::<std::collections::HashMap<String, crate::NoteRecord>>(
                 &config,
                 None,
                 None,

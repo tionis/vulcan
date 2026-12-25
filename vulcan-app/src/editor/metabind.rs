@@ -124,7 +124,7 @@ impl EditorSession {
         let Some(document) = self.document(path) else {
             return;
         };
-        let fields = fields_in_source::<std::hash::RandomState>(
+        let fields = fields_in_source(
             self.config(),
             None::<&NoIndex>,
             Some(path),
@@ -362,7 +362,7 @@ impl EditorSession {
                 "editors set this note's frontmatter targets; use `vulcan metabind set` for `{target}`"
             )));
         }
-        let fields = fields_in_source::<std::hash::RandomState>(
+        let fields = fields_in_source(
             self.config(),
             None::<&NoIndex>,
             Some(path),

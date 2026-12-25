@@ -7,8 +7,9 @@ use crate::dynamic_content::{
     evaluate_dynamic_regions, is_base_path, resolve_note_embed_content, DynamicContentContext,
     DynamicOutcome, NoteEmbedContext,
 };
-use crate::dynamic_content::{LinkDestination, LinkUniverse};
+use crate::dynamic_content::{LinkDestination, LinkUniverse, StoreNotes};
 use crate::emit::{emit, EmitContext, EmitOptions, LinkTarget, SafeHtml};
+use crate::note_lookup::NoteLookup;
 use crate::parse_document;
 use crate::parser::tree::{
     parse_fragment_tree, parse_tree, Embed as TreeEmbed, Image as TreeImage, Link as TreeLink,
@@ -126,7 +127,9 @@ pub struct HtmlRenderResult {
 pub struct VaultHtmlRenderer {
     paths: VaultPaths,
     config: VaultConfig,
-    note_index: Option<HashMap<String, NoteRecord>>,
+    /// Every readable note, loaded on first use by a render without a note
+    /// store.
+    note_index: Arc<OnceLock<Option<HashMap<String, NoteRecord>>>>,
     /// Resolves links and embeds over the vault, admitting `note_index`'s
     /// documents; built on the first link a render resolves.
     links: Arc<OnceLock<Option<LinkUniverse>>>,
@@ -150,7 +153,11 @@ struct HtmlRenderState {
 
 struct HtmlRenderEnvironment<'a> {
     config: &'a VaultConfig,
-    note_index: Option<&'a HashMap<String, NoteRecord>>,
+    /// The eagerly loaded universe; `None` when reading through a note store.
+    note_index: &'a dyn Fn() -> Option<&'a HashMap<String, NoteRecord>>,
+    /// What dynamic content reaches: the eager universe, or a lookup through
+    /// the note store.
+    notes: &'a dyn Fn() -> Option<&'a dyn NoteLookup>,
     links: &'a dyn Fn() -> Option<&'a LinkUniverse>,
     link_targets: &'a HtmlLinkTargets,
     dataview_js_policy: HtmlDataviewJsPolicy,
@@ -206,18 +213,16 @@ impl VaultHtmlRenderer {
         Self::load_with_guard(paths, None)
     }
 
-    /// Load the vault context visible to `guard`, or the whole vault.
+    /// Prepare for the vault context visible to `guard`, or the whole vault.
+    /// Every render must pass the same guard. The notes load on first use,
+    /// and never for renders that read through a note store.
     #[must_use]
     pub fn load_with_guard(paths: &VaultPaths, guard: Option<&dyn PermissionGuard>) -> Self {
         let config = load_vault_config(paths).config;
-        let note_index = match guard {
-            Some(guard) => load_note_index_with_guard(paths, guard).ok(),
-            None => load_note_index(paths).ok(),
-        };
         Self {
             paths: paths.clone(),
             config,
-            note_index,
+            note_index: Arc::new(OnceLock::new()),
             links: Arc::new(OnceLock::new()),
             guarded: guard.is_some(),
             js_universe: crate::DataviewJsUniverse::new(),
@@ -234,8 +239,8 @@ impl VaultHtmlRenderer {
 
     /// # Panics
     ///
-    /// Panics when `options.guard` is set but the renderer was loaded without
-    /// one, since the loaded note universe would not match the guard.
+    /// Panics when `options.guard` disagrees with the guard the renderer was
+    /// loaded with, since the loaded note universe would not match.
     #[must_use]
     pub fn render(&self, source: &str, options: &HtmlRenderOptions<'_>) -> HtmlRenderResult {
         self.render_with(source, options, false)
@@ -258,18 +263,19 @@ impl VaultHtmlRenderer {
         source_path: &str,
         targets: &HtmlLinkTargets,
     ) -> Vec<(String, LinkTarget)> {
+        let note_index = || self.note_index_for(None);
+        let notes = || note_index().map(|index| index as &dyn NoteLookup);
         let links = || {
             self.links
                 .get_or_init(|| {
-                    self.note_index
-                        .as_ref()
-                        .and_then(|index| LinkUniverse::load(&self.paths, index, self.guarded))
+                    notes().and_then(|notes| LinkUniverse::load(&self.paths, notes, self.guarded))
                 })
                 .as_ref()
         };
         let env = HtmlRenderEnvironment {
             config: &self.config,
-            note_index: self.note_index.as_ref(),
+            note_index: &note_index,
+            notes: &notes,
             links: &links,
             link_targets: targets,
             dataview_js_policy: HtmlDataviewJsPolicy::Off,
@@ -306,6 +312,19 @@ impl VaultHtmlRenderer {
             .collect()
     }
 
+    /// The renderer's note universe, loaded under `guard` on first use.
+    fn note_index_for(
+        &self,
+        guard: Option<&dyn PermissionGuard>,
+    ) -> Option<&HashMap<String, NoteRecord>> {
+        self.note_index
+            .get_or_init(|| match guard {
+                Some(guard) => load_note_index_with_guard(&self.paths, guard).ok(),
+                None => load_note_index(&self.paths).ok(),
+            })
+            .as_ref()
+    }
+
     fn render_with(
         &self,
         source: &str,
@@ -313,22 +332,38 @@ impl VaultHtmlRenderer {
         legacy: bool,
     ) -> HtmlRenderResult {
         assert!(
-            options.guard.is_none() || self.guarded,
-            "a guarded render needs a renderer loaded with the same guard"
+            options.guard.is_some() == self.guarded,
+            "a render must use the guard the renderer was loaded with"
         );
         let empty_targets = HtmlLinkTargets::default();
+        let store_notes = StoreNotes::from_store(options.note_store, options.guard);
+        let store_links = std::cell::OnceCell::new();
+        let from_store = options.note_store.is_some();
+        let note_index = || {
+            (!from_store)
+                .then(|| self.note_index_for(options.guard))
+                .flatten()
+        };
+        let notes = || {
+            if from_store {
+                store_notes.get().map(|lookup| lookup as &dyn NoteLookup)
+            } else {
+                note_index().map(|index| index as &dyn NoteLookup)
+            }
+        };
         let links = || {
-            self.links
-                .get_or_init(|| {
-                    self.note_index
-                        .as_ref()
-                        .and_then(|index| LinkUniverse::load(&self.paths, index, self.guarded))
-                })
-                .as_ref()
+            let load =
+                || notes().and_then(|notes| LinkUniverse::load(&self.paths, notes, self.guarded));
+            if from_store {
+                store_links.get_or_init(load).as_ref()
+            } else {
+                self.links.get_or_init(load).as_ref()
+            }
         };
         let env = HtmlRenderEnvironment {
             config: &self.config,
-            note_index: self.note_index.as_ref(),
+            note_index: &note_index,
+            notes: &notes,
             links: &links,
             link_targets: options.link_targets.unwrap_or(&empty_targets),
             dataview_js_policy: options.dataview_js_policy,
@@ -798,10 +833,18 @@ fn dynamic_replacements(
         });
     }
 
+    // Through a note store, only what reads other notes looks them up.
+    let notes =
+        if env.note_store.is_none() || crate::dynamic_content::needs_note_index(parsed, true) {
+            (env.notes)()
+        } else {
+            None
+        };
     let ctx = DynamicContentContext {
         paths,
         config: env.config,
-        note_index: env.note_index,
+        note_index: (env.note_index)(),
+        notes,
         guard: env.guard,
         permission_profile: env.permission_profile,
         dataview_js: env.dataview_js_policy,
