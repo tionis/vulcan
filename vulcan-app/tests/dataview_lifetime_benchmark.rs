@@ -14,8 +14,10 @@
 //! Variables: `VULCAN_DV_BENCH_SAMPLES` (warm renders per dashboard,
 //! default 5), `VULCAN_DV_BENCH_ONLY` (a comma-separated subset of dashboard
 //! names, such as `Due DQL,Due Tasks`), `VULCAN_DV_BENCH_MODE` (`html`
-//! renders HTML instead of Markdown), and `VULCAN_DV_BENCH_REPORT` (a path
-//! for the JSON report). For each dashboard it reports a cold render (a new
+//! renders HTML instead of Markdown; `editor` times an editor session's
+//! evaluated previews, the first and the repeated ones, as `vulcan lsp`
+//! renders them), and `VULCAN_DV_BENCH_REPORT` (a path for the JSON
+//! report). For each dashboard it reports a cold render (a new
 //! host loads the universe and notes), the warm median and maximum, the
 //! first render after the newest journal note is edited and scanned (the
 //! note is restored afterwards), and the median answer from the host's
@@ -216,6 +218,11 @@ fn dataview_dashboard_benchmark() {
         },
     };
 
+    if std::env::var("VULCAN_DV_BENCH_MODE").as_deref() == Ok("editor") {
+        editor_previews(&paths, root, only.as_deref(), samples);
+        return;
+    }
+
     let mut rows = Vec::new();
     let mut due_answers = Vec::new();
     for name in dashboard_names(root) {
@@ -279,6 +286,38 @@ fn dataview_dashboard_benchmark() {
             "dashboards": rows,
         });
         fs::write(path, serde_json::to_string_pretty(&report).expect("json")).expect("report");
+    }
+}
+
+/// Each dashboard's evaluated previews in an editor session with the note
+/// open: the first render and the median of repeated ones.
+fn editor_previews(paths: &VaultPaths, root: &Path, only: Option<&[String]>, samples: usize) {
+    use vulcan_app::editor::EditorSession;
+    use vulcan_core::editor::PositionEncoding;
+    let mut session = EditorSession::new(paths.clone(), PositionEncoding::Utf16);
+    for name in dashboard_names(root) {
+        if only.is_some_and(|names| !names.contains(&name)) {
+            continue;
+        }
+        let note = format!("Dashboards/{name}.md");
+        let text = fs::read_to_string(root.join(&note)).expect("read");
+        session.open(&note, 1, text);
+        let render = || {
+            let started = Instant::now();
+            session
+                .render(&note, None, Some(DataviewJsRenderPolicy::Static))
+                .expect("render")
+                .expect("an open note renders");
+            started.elapsed()
+        };
+        let first = render();
+        let mut repeated: Vec<Duration> = (0..samples).map(|_| render()).collect();
+        repeated.sort();
+        eprintln!(
+            "BENCH editor {name:<12} first {:>8.1} ms   repeated median {:>8.2} ms",
+            millis(first),
+            millis(repeated[repeated.len() / 2]),
+        );
     }
 }
 

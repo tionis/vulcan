@@ -117,6 +117,9 @@ pub struct EditorSession {
     resolver: Arc<Mutex<Option<ResolverState>>>,
     /// The permission profile reads and writes run under, if one was chosen.
     permissions: Option<Arc<vulcan_core::ProfilePermissionGuard>>,
+    /// Retained notes, `DataviewJS` universes, and evaluated previews,
+    /// shared by clones.
+    renders: Arc<render::EditorRenders>,
 }
 
 impl EditorSession {
@@ -124,13 +127,14 @@ impl EditorSession {
     pub fn new(paths: VaultPaths, encoding: PositionEncoding) -> Self {
         let config = Arc::new(load_vault_config(&paths).config);
         Self {
-            paths,
             config,
             encoding,
             documents: HashMap::new(),
             overlay_generation: 0,
             resolver: Arc::new(Mutex::new(None)),
             permissions: None,
+            renders: Arc::new(render::EditorRenders::new(&paths)),
+            paths,
         }
     }
 

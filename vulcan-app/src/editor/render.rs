@@ -8,14 +8,39 @@
 //! floor. Full evaluation (`on`, with the vault's configured sandbox tier and
 //! still never writing) follows `vulcan trust`: a trusted vault gets it by
 //! default, and an untrusted one never does.
+//!
+//! A session keeps what its renders read, as the daemon's `note_get` does:
+//! a note-store session whose snapshot the renders read through, the
+//! `DataviewJS` universes, and evaluated previews in a
+//! [`RenderCache`](crate::routed::render::RenderCache), returned while the
+//! buffer, the cache, and every file a preview read are unchanged.
 
 use super::{EditorRange, EditorSession};
+use crate::routed::render::{RenderCache, RetainedJsUniverses};
 use crate::AppError;
 use vulcan_core::editor::LineIndex;
+use vulcan_core::note_session::NoteStoreSession;
 use vulcan_core::{
-    DataviewJsRenderPolicy, EvaluatedMarkdownOptions, EvaluatedMarkdownRenderer, PermissionGuard,
-    RenderDiagnostic,
+    DataviewJsRenderPolicy, EvaluatedMarkdownOptions, EvaluatedMarkdownRenderer, EvaluatedRegions,
+    PermissionGuard, RenderDiagnostic, VaultPaths,
 };
+
+/// What an editor session keeps between renders.
+pub(crate) struct EditorRenders {
+    session: NoteStoreSession,
+    universes: RetainedJsUniverses,
+    previews: RenderCache<EvaluatedRegions>,
+}
+
+impl EditorRenders {
+    pub(crate) fn new(paths: &VaultPaths) -> Self {
+        Self {
+            session: NoteStoreSession::new(paths.clone()),
+            universes: RetainedJsUniverses::default(),
+            previews: RenderCache::default(),
+        }
+    }
+}
 
 /// One evaluated region of a document.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,19 +79,48 @@ impl EditorSession {
                 .map_err(|error| AppError::operation_with_code("permission_denied", error))?;
         }
         let dataview_js = vulcan_core::vault_dataview_js_policy(self.paths(), requested);
-        let guard = self.guard().map(|guard| guard as &dyn PermissionGuard);
-        let renderer = EvaluatedMarkdownRenderer::load(self.paths(), guard);
-        let evaluated = renderer.render_regions(
-            &view.text,
-            &EvaluatedMarkdownOptions {
-                note_store: None,
-                source_path: Some(path),
-                dataview_js,
-                guard,
-                permission_profile: self.permission_profile(),
-                deterministic: false,
+        let profile = self.guard();
+        let guard = profile.map(|guard| guard as &dyn PermissionGuard);
+        let renders = &self.renders;
+        // Every region is kept; the requested range is cut from them below.
+        let request = format!(
+            "editor-regions\0{path}\0{}\0{}",
+            dataview_js.as_str(),
+            blake3::hash(view.text.as_bytes()).to_hex()
+        );
+        let evaluated = renders.previews.render_under(
+            &renders.session,
+            self.paths(),
+            profile,
+            request,
+            || -> Result<EvaluatedRegions, std::convert::Infallible> {
+                // One snapshot for the whole render, so every region reads
+                // one cache state.
+                let snapshot = renders.session.snapshot();
+                let mut renderer = EvaluatedMarkdownRenderer::load(self.paths(), guard);
+                if let Some(universe) = renders.universes.universe(
+                    &renders.session,
+                    self.paths(),
+                    self.permission_profile(),
+                ) {
+                    renderer = renderer.with_js_universe(universe);
+                }
+                Ok(renderer.render_regions(
+                    &view.text,
+                    &EvaluatedMarkdownOptions {
+                        note_store: snapshot
+                            .as_ref()
+                            .map(|snapshot| snapshot as &dyn vulcan_core::note_store::NoteStore),
+                        source_path: Some(path),
+                        dataview_js,
+                        guard,
+                        permission_profile: self.permission_profile(),
+                        deterministic: false,
+                    },
+                ))
             },
         );
+        let Ok(evaluated) = evaluated;
         let wanted = range.map(|range| {
             let index = LineIndex::new(&view.text);
             index.offset(&view.text, range.start, self.encoding())
@@ -172,5 +226,48 @@ mod tests {
         assert_eq!(only_tasks.regions.len(), 1);
         assert_eq!(only_tasks.regions[0].source, "tasks");
         assert_eq!(session.render("Missing.md", None, Some(Off)).unwrap(), None);
+    }
+
+    /// Previews are kept while the buffer, the cache, and what they read
+    /// are unchanged, and follow edits to any of them (QRY.10).
+    #[test]
+    fn previews_are_kept_until_the_buffer_or_what_they_read_changes() {
+        let card = "---\nstatus: open\n---\n# Card\n";
+        let home = "Card is `= [[Card]].status`.\n\n```dataview\nLIST FROM \"Card\"\n```\n";
+        let (dir, mut session) = vault(&[("Home.md", home), ("Card.md", card)]);
+        session.open("Home.md", 1, home.to_string());
+        let first = session.render("Home.md", None, Some(Off)).unwrap().unwrap();
+        assert_eq!(first.regions[0].markdown, "open");
+        assert_eq!(session.renders.previews.len(), 1);
+        let again = session.render("Home.md", None, Some(Off)).unwrap().unwrap();
+        assert_eq!(again, first);
+        assert_eq!(session.renders.previews.len(), 1);
+
+        // A clone answering on another thread shares the kept previews.
+        let clone = session.clone();
+        assert_eq!(
+            clone.render("Home.md", None, Some(Off)).unwrap().unwrap(),
+            first
+        );
+
+        let edited = home.replace("Card is", "The card is");
+        session
+            .change(
+                "Home.md",
+                2,
+                vec![super::super::EditorTextChange {
+                    range: None,
+                    text: edited,
+                }],
+            )
+            .unwrap();
+        let after_edit = session.render("Home.md", None, Some(Off)).unwrap().unwrap();
+        assert_eq!(after_edit.regions[0].markdown, "open");
+        assert_eq!(session.renders.previews.len(), 2);
+
+        std::fs::write(dir.path().join("Card.md"), card.replace("open", "done")).unwrap();
+        vulcan_core::scan_vault(session.paths(), vulcan_core::ScanMode::Incremental).unwrap();
+        let after_scan = session.render("Home.md", None, Some(Off)).unwrap().unwrap();
+        assert_eq!(after_scan.regions[0].markdown, "done");
     }
 }

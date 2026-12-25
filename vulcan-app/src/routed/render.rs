@@ -121,29 +121,39 @@ struct RenderScope {
     bookmarks: Option<(u64, std::time::SystemTime)>,
 }
 
-struct CachedRender {
+struct CachedRender<T> {
     scope: RenderScope,
     inputs: RenderInputs,
     /// The local days ([`local_days`]) when the render began.
     days: [i64; 2],
-    report: NoteGetReport,
+    report: T,
     used: u64,
 }
 
 /// Rendered notes a long-lived host reuses while nothing they read has
-/// changed (see the module documentation).
-#[derive(Default)]
-pub struct RenderCache {
-    entries: Mutex<RenderEntries>,
+/// changed (see the module documentation): `note_get` reports, or what
+/// another render path produces, such as an editor's evaluated regions.
+pub struct RenderCache<T = NoteGetReport> {
+    entries: Mutex<RenderEntries<T>>,
 }
 
-#[derive(Default)]
-struct RenderEntries {
-    by_request: HashMap<(String, String), CachedRender>,
+impl<T> Default for RenderCache<T> {
+    fn default() -> Self {
+        Self {
+            entries: Mutex::new(RenderEntries {
+                by_request: HashMap::new(),
+                clock: 0,
+            }),
+        }
+    }
+}
+
+struct RenderEntries<T> {
+    by_request: HashMap<(String, String), CachedRender<T>>,
     clock: u64,
 }
 
-impl RenderCache {
+impl<T: Clone> RenderCache<T> {
     /// The kept render of `request` (a description of everything the
     /// request asks for) under `guard`, or the result of `render`, kept
     /// when it may be. Profiles with a policy hook, whose decisions can
@@ -154,12 +164,29 @@ impl RenderCache {
         paths: &VaultPaths,
         guard: &ProfilePermissionGuard,
         request: String,
-        render: impl FnOnce() -> Result<NoteGetReport, E>,
-    ) -> Result<NoteGetReport, E> {
+        render: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.render_under(session, paths, Some(guard), request, render)
+    }
+
+    /// [`Self::render`] for a render under `guard`, or under no permission
+    /// profile at all.
+    pub fn render_under<E>(
+        &self,
+        session: &NoteStoreSession,
+        paths: &VaultPaths,
+        guard: Option<&ProfilePermissionGuard>,
+        request: String,
+        render: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
         let Some(scope) = render_scope(session, paths, guard) else {
             return render();
         };
-        let key = (guard.profile_name().to_owned(), request);
+        // No profile name is empty, so it never shares an entry with one.
+        let key = (
+            guard.map_or_else(String::new, |guard| guard.profile_name().to_owned()),
+            request,
+        );
         let days = local_days(&scope.config);
         if let Some(report) = self.lookup(&key, &scope, days, paths) {
             return Ok(report);
@@ -215,7 +242,7 @@ impl RenderCache {
         scope: &RenderScope,
         days: [i64; 2],
         paths: &VaultPaths,
-    ) -> Option<NoteGetReport> {
+    ) -> Option<T> {
         let (inputs, report) = {
             let mut entries = self.lock();
             entries.clock += 1;
@@ -242,14 +269,14 @@ impl RenderCache {
         }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, RenderEntries> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, RenderEntries<T>> {
         self.entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
-impl std::fmt::Debug for RenderCache {
+impl<T: Clone> std::fmt::Debug for RenderCache<T> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("RenderCache")
@@ -263,13 +290,14 @@ impl std::fmt::Debug for RenderCache {
 fn render_scope(
     session: &NoteStoreSession,
     paths: &VaultPaths,
-    guard: &ProfilePermissionGuard,
+    guard: Option<&ProfilePermissionGuard>,
 ) -> Option<RenderScope> {
-    if guard.has_policy_hook() {
+    if guard.is_some_and(ProfilePermissionGuard::has_policy_hook) {
         return None;
     }
     let state = session.snapshot()?.state_key();
-    let profile = resolve_permission_profile(paths, Some(guard.profile_name())).ok();
+    let profile =
+        guard.and_then(|guard| resolve_permission_profile(paths, Some(guard.profile_name())).ok());
     let bookmarks = std::fs::metadata(paths.vault_root().join(".obsidian/bookmarks.json"))
         .ok()
         .and_then(|metadata| Some((metadata.len(), metadata.modified().ok()?)));

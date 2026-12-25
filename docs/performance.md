@@ -122,6 +122,14 @@ again on its next request, so the first view after a change pays the render in t
 "After an edit" column. Invalidating only renders whose notes changed would not help these
 dashboards: each reads the whole journal, so writing in today's note changes what it shows.
 
+`vulcan lsp` keeps evaluated previews the same way: an editor session holds a note-store
+session, the universes, and a `RenderCache` of each document's regions, keyed by the buffer's
+hash, so redrawing an unchanged document costs a check of what it read. With
+`VULCAN_DV_BENCH_MODE=editor` the lifetime benchmark times `EditorSession::render` on each
+dashboard. At 50 years on a sprite (2026-12-25), repeated previews before → after:
+Inline 2.2 s → 0.07 ms, Due DQL 4.4 s → 0.21 ms, Due Tasks 4.3 s → 0.08 ms. A first preview reads
+through the session (Inline 2.4 s → 0.14 s; Due Tasks 7.4 s → 2.9-3.9 s on a warm disk).
+
 Most of the remaining time is JavaScript reviving list items (about 11 µs each, every step of it
 for Dataview's object shapes) and parsing their JSON; Rust's share of reading every list item fell
 below a quarter once items were written to JSON directly.
