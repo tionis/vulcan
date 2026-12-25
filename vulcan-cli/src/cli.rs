@@ -2790,7 +2790,9 @@ pub enum ExportCommand {
         )]
         frontmatter: bool,
     },
-    #[command(about = "Export matched notes and linked attachments as a ZIP archive")]
+    #[command(
+        about = "Export matched notes with their linked attachments, canvases, and drawings as a ZIP archive"
+    )]
     Zip {
         #[command(flatten)]
         query: ExportQueryArgs,

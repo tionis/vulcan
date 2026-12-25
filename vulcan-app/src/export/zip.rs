@@ -1,6 +1,7 @@
 use super::{
     collect_export_attachment_paths, prepare_export_output_path, render_json_export_payload,
-    ExportLinkRecord, ExportedNoteDocument, ZipExportManifest, ZipExportSummary,
+    ExportLinkRecord, ExportedCanvasDocument, ExportedNoteDocument, ZipExportManifest,
+    ZipExportSummary,
 };
 use crate::AppError;
 use std::fs;
@@ -15,6 +16,7 @@ pub fn write_zip_export(
     report: &QueryReport,
     notes: &[ExportedNoteDocument],
     links: &[ExportLinkRecord],
+    canvases: &[ExportedCanvasDocument],
 ) -> Result<ZipExportSummary, AppError> {
     prepare_export_output_path(output_path)?;
 
@@ -40,7 +42,17 @@ pub fn write_zip_export(
         writer.write_all(&bytes).map_err(AppError::operation)?;
     }
 
-    let notes_json = render_json_export_payload(report, notes, true)?;
+    // As the reader may see them, which is not always as written.
+    for canvas in canvases {
+        writer
+            .start_file(&canvas.document_path, options)
+            .map_err(AppError::operation)?;
+        writer
+            .write_all(canvas.content.as_bytes())
+            .map_err(AppError::operation)?;
+    }
+
+    let notes_json = render_json_export_payload(report, notes, canvases, true)?;
     writer
         .start_file(".vulcan-export/notes.json", options)
         .map_err(AppError::operation)?;
@@ -58,6 +70,10 @@ pub fn write_zip_export(
             .map(|entry| entry.note.document_path.clone())
             .collect(),
         attachments,
+        canvases: canvases
+            .iter()
+            .map(|canvas| canvas.document_path.clone())
+            .collect(),
     };
     let manifest_json = serde_json::to_string_pretty(&manifest).map_err(AppError::operation)?;
     writer
@@ -73,5 +89,6 @@ pub fn write_zip_export(
         path: output_path.display().to_string(),
         result_count: notes.len(),
         attachment_count: manifest.attachments.len(),
+        canvas_count: manifest.canvases.len(),
     })
 }

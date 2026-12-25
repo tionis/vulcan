@@ -1,4 +1,4 @@
-use super::ExportedNoteDocument;
+use super::{ExportedCanvasDocument, ExportedNoteDocument};
 use crate::AppError;
 use serde::Serialize;
 use serde_json::Value;
@@ -32,6 +32,10 @@ pub struct JsonNotesExportReport {
     pub selection_provenance: Vec<SelectionProvenance>,
     pub result_count: usize,
     pub notes: Vec<JsonNoteExportDocument>,
+    /// The canvases and drawings the notes link; see
+    /// [`ExportedCanvasDocument`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub canvases: Vec<ExportedCanvasDocument>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -55,6 +59,7 @@ pub struct JsonExportSummary {
 fn json_note_export_report(
     report: &QueryReport,
     notes: &[ExportedNoteDocument],
+    canvases: &[ExportedCanvasDocument],
 ) -> JsonNotesExportReport {
     JsonNotesExportReport {
         query: report.query.clone(),
@@ -79,15 +84,17 @@ fn json_note_export_report(
                 content: entry.content.clone(),
             })
             .collect(),
+        canvases: canvases.to_vec(),
     }
 }
 
 pub fn render_json_export_payload(
     report: &QueryReport,
     notes: &[ExportedNoteDocument],
+    canvases: &[ExportedCanvasDocument],
     pretty: bool,
 ) -> Result<String, AppError> {
-    let payload = json_note_export_report(report, notes);
+    let payload = json_note_export_report(report, notes, canvases);
     if pretty {
         serde_json::to_string_pretty(&payload).map_err(AppError::operation)
     } else {

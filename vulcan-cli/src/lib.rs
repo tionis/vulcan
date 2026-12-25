@@ -6638,8 +6638,13 @@ fn dispatch(cli: &Cli) -> Result<(), CliError> {
                         export_evaluation(&paths, evaluate, evaluation_guard.as_ref()),
                     )
                     .map_err(CliError::operation)?;
-                    let payload = render_json_export_payload(&report, &prepared.notes, *pretty)
-                        .map_err(CliError::operation)?;
+                    let payload = render_json_export_payload(
+                        &report,
+                        &prepared.notes,
+                        &prepared.canvases,
+                        *pretty,
+                    )
+                    .map_err(CliError::operation)?;
                     let summary = JsonExportSummary {
                         path: path
                             .as_ref()
@@ -6761,9 +6766,15 @@ fn dispatch(cli: &Cli) -> Result<(), CliError> {
                         export_evaluation(&paths, evaluate, evaluation_guard.as_ref()),
                     )
                     .map_err(CliError::operation)?;
-                    let summary =
-                        write_zip_export(&paths, path, &report, &prepared.notes, &prepared.links)
-                            .map_err(CliError::operation)?;
+                    let summary = write_zip_export(
+                        &paths,
+                        path,
+                        &report,
+                        &prepared.notes,
+                        &prepared.links,
+                        &prepared.canvases,
+                    )
+                    .map_err(CliError::operation)?;
                     match cli.output {
                         OutputFormat::Human | OutputFormat::Markdown => {
                             println!("{}", summary.path);
@@ -6909,7 +6920,7 @@ fn dispatch(cli: &Cli) -> Result<(), CliError> {
                 } => {
                     let report = execute_export_query_args(&paths, query, read_filter.as_ref())?;
                     let evaluation_guard = export_evaluation_guard(cli, &paths, evaluate)?;
-                    let PreparedExportData { notes, links } = prepare_evaluated_export_data(
+                    let PreparedExportData { notes, links, .. } = prepare_evaluated_export_data(
                         &paths,
                         &report,
                         read_filter.as_ref(),
@@ -9967,7 +9978,7 @@ fn run_json_export_profile(
     request: ExportContentRequest<'_>,
 ) -> Result<Value, CliError> {
     let (report, prepared) = select_and_prepare_export(paths, &request)?;
-    let payload = render_json_export_payload(&report, &prepared.notes, pretty)
+    let payload = render_json_export_payload(&report, &prepared.notes, &prepared.canvases, pretty)
         .map_err(CliError::operation)?;
     let summary = JsonExportSummary {
         path: output_path.display().to_string(),
@@ -10086,6 +10097,7 @@ fn run_zip_export_profile(
         &report,
         &prepared.notes,
         &prepared.links,
+        &prepared.canvases,
     )
     .map_err(CliError::operation)?;
     finish_export_profile_binary(output, &summary.path, &summary)
@@ -10105,7 +10117,7 @@ fn run_sqlite_export_profile(
         request.read_filter,
     )
     .map_err(CliError::operation)?;
-    let PreparedExportData { notes, links } = prepare_evaluated_export_data(
+    let PreparedExportData { notes, links, .. } = prepare_evaluated_export_data(
         paths,
         &report,
         request.read_filter,

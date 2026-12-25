@@ -40,6 +40,7 @@ use vulcan_core::{
 };
 use zip::write::SimpleFileOptions;
 
+mod canvases;
 pub mod outline;
 mod redaction;
 mod sqlite;
@@ -47,6 +48,7 @@ mod text;
 #[path = "export/zip.rs"]
 mod zip_export;
 
+pub use canvases::ExportedCanvasDocument;
 pub use redaction::LinkRedaction;
 pub use sqlite::{write_sqlite_export, SqliteExportSummary};
 pub use text::{
@@ -243,6 +245,9 @@ struct ExportProfilePersistOutcome {
 pub struct PreparedExportData {
     pub notes: Vec<ExportedNoteDocument>,
     pub links: Vec<ExportLinkRecord>,
+    /// The canvases and drawings the notes link, as the reader may see
+    /// them; see [`ExportedCanvasDocument`].
+    pub canvases: Vec<ExportedCanvasDocument>,
 }
 
 #[derive(Debug, Clone)]
@@ -263,6 +268,13 @@ pub struct ZipExportSummary {
     pub path: String,
     pub result_count: usize,
     pub attachment_count: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub canvas_count: usize,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -297,6 +309,9 @@ pub struct ZipExportManifest {
     pub result_count: usize,
     pub notes: Vec<String>,
     pub attachments: Vec<String>,
+    /// Canvases and drawings, written as the reader may see them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub canvases: Vec<String>,
 }
 
 fn resolve_export_query_ast(
@@ -808,6 +823,28 @@ fn prepare_loaded_export_data(
     evaluation: Option<ExportEvaluation<'_>>,
     rewritten: bool,
 ) -> Result<PreparedExportData, AppError> {
+    let mut prepared = prepare_loaded_export_notes(
+        paths,
+        report,
+        notes,
+        read_filter,
+        transform_rules,
+        evaluation,
+        rewritten,
+    )?;
+    prepared.canvases = canvases::carried_canvases(paths, &prepared.links, read_filter)?;
+    Ok(prepared)
+}
+
+fn prepare_loaded_export_notes(
+    paths: &VaultPaths,
+    report: &QueryReport,
+    notes: Vec<ExportedNoteDocument>,
+    read_filter: Option<&PermissionFilter>,
+    transform_rules: Option<&[ContentTransformRuleConfig]>,
+    evaluation: Option<ExportEvaluation<'_>>,
+    rewritten: bool,
+) -> Result<PreparedExportData, AppError> {
     if let Some(evaluation) = evaluation {
         let effective_transforms = transform_rules
             .filter(|rules| content_transform_rules_have_effective_transforms(rules))
@@ -851,13 +888,21 @@ fn prepare_loaded_export_data(
             });
         }
         let links = filter_export_links(load_export_links(paths, &notes)?, read_filter);
-        return Ok(PreparedExportData { notes, links });
+        return Ok(PreparedExportData {
+            notes,
+            links,
+            canvases: Vec::new(),
+        });
     };
     let effective_transforms =
         build_effective_content_transforms(paths, report, read_filter, transform_rules)?;
     if effective_transforms.is_empty() && !rewritten {
         let links = filter_export_links(load_export_links(paths, &notes)?, read_filter);
-        return Ok(PreparedExportData { notes, links });
+        return Ok(PreparedExportData {
+            notes,
+            links,
+            canvases: Vec::new(),
+        });
     }
 
     prepare_transformed_export_data(paths, notes, read_filter, &effective_transforms)
@@ -984,6 +1029,18 @@ fn export_link_target_allowed(
     read_filter.is_allowed(path)
 }
 
+/// [`export_link_target_allowed`] for the vault file at `path`, judged by
+/// its extension.
+pub(crate) fn export_path_allowed(read_filter: &PermissionFilter, path: &str) -> bool {
+    let is_note = Path::new(path)
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("md"));
+    if read_filter.has_readable_notes() && !is_note {
+        return !read_filter.path_permission().path_deny_matches(path);
+    }
+    read_filter.is_allowed(path)
+}
+
 fn prepare_transformed_export_data(
     paths: &VaultPaths,
     notes: Vec<ExportedNoteDocument>,
@@ -1040,6 +1097,7 @@ fn prepare_rewritten_export_data(
     Ok(PreparedExportData {
         notes: exported_notes,
         links: transformed_links,
+        canvases: Vec::new(),
     })
 }
 
@@ -1224,7 +1282,8 @@ pub fn collect_export_attachment_paths(links: &[ExportLinkRecord]) -> Vec<String
         .iter()
         .filter_map(|link| {
             let extension = link.resolved_target_extension.as_deref()?;
-            (!matches!(extension, "md" | "base"))
+            // Canvases and drawings travel as `PreparedExportData::canvases`.
+            (!matches!(extension, "md" | "base") && !canvases::is_canvas_extension(extension))
                 .then(|| link.resolved_target_path.clone())
                 .flatten()
         })

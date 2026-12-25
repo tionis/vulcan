@@ -7329,7 +7329,7 @@
             "subcommands": []
           },
           {
-            "about": "Export matched notes and linked attachments as a ZIP archive",
+            "about": "Export matched notes with their linked attachments, canvases, and drawings as a ZIP archive",
             "name": "zip",
             "options": [
               {

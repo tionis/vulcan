@@ -620,7 +620,8 @@ fn shared_export_renderers_emit_expected_json_markdown_and_csv() {
     let prepared = prepare_export_data(&paths, &report, None, transform_rules.as_deref())
         .expect("prepared export");
 
-    let json = render_json_export_payload(&report, &prepared.notes, true).expect("json export");
+    let json = render_json_export_payload(&report, &prepared.notes, &prepared.canvases, true)
+        .expect("json export");
     let parsed: Value = serde_json::from_str(&json).expect("json payload");
     assert_eq!(parsed["result_count"], Value::Number(2.into()));
     assert!(!json.contains("assets/secret.png"));
@@ -658,7 +659,7 @@ fn selection_aware_json_export_retains_plan_and_provenance() {
     let report = execute_export_selection(&paths, None, None, Some(&selection), None)
         .expect("selection report");
     let notes = load_exported_notes(&paths, &report).expect("selected notes");
-    let json = render_json_export_payload(&report, &notes, false).expect("selection JSON");
+    let json = render_json_export_payload(&report, &notes, &[], false).expect("selection JSON");
     let parsed: Value = serde_json::from_str(&json).expect("parse selection JSON");
 
     assert_eq!(parsed["selection"]["clauses"][0]["seeds"][0], "Home");
@@ -715,6 +716,7 @@ fn write_zip_export_packages_transformed_notes_and_manifest() {
         &report,
         &prepared.notes,
         &prepared.links,
+        &prepared.canvases,
     )
     .expect("zip export");
 
@@ -788,6 +790,7 @@ fn write_zip_export_omits_attachments_denied_by_the_read_filter() {
         &report,
         &prepared.notes,
         &prepared.links,
+        &prepared.canvases,
     )
     .expect("zip export");
 
@@ -1205,4 +1208,152 @@ fn write_sqlite_export_writes_expected_schema_and_rows() {
     assert_eq!(tag_count, 2);
     assert_eq!(task_count, 1);
     assert_eq!(meta_result_count, "1");
+}
+
+/// A note linking a canvas and a drawing that name a visible note, a
+/// hidden note, and a hidden image.
+fn canvas_export_vault() -> (tempfile::TempDir, VaultPaths) {
+    let (temp_dir, paths) = export_paths();
+    let root = paths.vault_root();
+    fs::create_dir_all(root.join("Private")).expect("private dir");
+    fs::write(
+        root.join("Home.md"),
+        "# Home\n\nSee [[Board.canvas]] and [[Sketch.excalidraw]].\n",
+    )
+    .expect("home");
+    fs::write(root.join("Open.md"), "# Open\n").expect("open");
+    fs::write(root.join("Private/Secret.md"), "# Secret\n").expect("secret");
+    fs::write(root.join("Private/map.png"), "png").expect("image");
+    fs::write(
+        root.join("Board.canvas"),
+        r#"{"nodes":[
+            {"id":"g","type":"group","x":0,"y":0,"width":900,"height":300,"label":"All","background":"Private/map.png"},
+            {"id":"open","type":"file","file":"Open.md","x":10,"y":10,"width":100,"height":100},
+            {"id":"secret","type":"file","file":"Private/Secret.md","x":200,"y":10,"width":100,"height":100,"color":"2"},
+            {"id":"t","type":"text","text":"Plan: [[Private/Secret]] and [[Open]]","x":400,"y":10,"width":100,"height":100}
+        ],"edges":[{"id":"e","fromNode":"open","toNode":"secret","label":"next"}]}"#,
+    )
+    .expect("canvas");
+    fs::write(
+        root.join("Sketch.excalidraw"),
+        r#"{"type":"excalidraw","version":2,"elements":[
+            {"id":"a","type":"rectangle","x":0,"y":0,"width":10,"height":10,"link":"[[Private/Secret]]"},
+            {"id":"b","type":"rectangle","x":20,"y":0,"width":10,"height":10,"link":"[[Open]]"}
+        ]}"#,
+    )
+    .expect("drawing");
+    scan_vault(&paths, ScanMode::Full).expect("vault scan");
+    (temp_dir, paths)
+}
+
+#[test]
+fn exports_carry_linked_canvases_and_drawings() {
+    let (_temp_dir, paths) = canvas_export_vault();
+    let report = execute_export_query(
+        &paths,
+        Some("from notes where file.name = \"Home\""),
+        None,
+        None,
+    )
+    .expect("query report");
+    let prepared = prepare_export_data(&paths, &report, None, None).expect("prepared export");
+    let carried = prepared
+        .canvases
+        .iter()
+        .map(|canvas| (canvas.document_path.as_str(), canvas.kind))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        carried,
+        [
+            (
+                "Board.canvas",
+                vulcan_core::canvas_query::CanvasKind::Canvas
+            ),
+            (
+                "Sketch.excalidraw",
+                vulcan_core::canvas_query::CanvasKind::Excalidraw
+            ),
+        ]
+    );
+    // Unfiltered, they travel byte for byte.
+    assert_eq!(
+        prepared.canvases[0].content,
+        fs::read_to_string(paths.vault_root().join("Board.canvas")).unwrap()
+    );
+    let json = render_json_export_payload(&report, &prepared.notes, &prepared.canvases, false)
+        .expect("json export");
+    let parsed: Value = serde_json::from_str(&json).expect("json payload");
+    assert_eq!(parsed["canvases"][1]["kind"], "excalidraw");
+    assert!(parsed["canvases"][0]["content"]
+        .as_str()
+        .unwrap()
+        .contains("Private/Secret.md"));
+
+    let output_path = paths.vault_root().join("out.zip");
+    let summary = write_zip_export(
+        &paths,
+        &output_path,
+        &report,
+        &prepared.notes,
+        &prepared.links,
+        &prepared.canvases,
+    )
+    .expect("zip export");
+    assert_eq!((summary.attachment_count, summary.canvas_count), (0, 2));
+    let mut archive = ZipArchive::new(fs::File::open(output_path).unwrap()).unwrap();
+    assert!(archive.by_name("Board.canvas").is_ok());
+    let mut manifest = String::new();
+    archive
+        .by_name(".vulcan-export/manifest.json")
+        .unwrap()
+        .read_to_string(&mut manifest)
+        .unwrap();
+    let manifest: Value = serde_json::from_str(&manifest).unwrap();
+    assert_eq!(
+        manifest["canvases"],
+        serde_json::json!(["Board.canvas", "Sketch.excalidraw"])
+    );
+    assert_eq!(manifest["attachments"], serde_json::json!([]));
+}
+
+#[test]
+fn filtered_exports_carry_canvases_as_their_reader_sees_them() {
+    let (_temp_dir, paths) = canvas_export_vault();
+    let filter = PermissionFilter::new(PathPermission {
+        allow: vec![ResourceSpecifier::All],
+        deny: vec![ResourceSpecifier::Folder("Private/**".to_string())],
+    });
+    let report = execute_export_query(&paths, Some("from notes"), None, Some(&filter))
+        .expect("query report");
+    let prepared =
+        prepare_export_data(&paths, &report, Some(&filter), None).expect("prepared export");
+    assert_eq!(prepared.canvases.len(), 2);
+    for canvas in &prepared.canvases {
+        assert!(
+            !canvas.content.contains("Private/"),
+            "{} names a hidden file: {}",
+            canvas.document_path,
+            canvas.content
+        );
+    }
+    let board = vulcan_core::canvas::parse_canvas(&prepared.canvases[0].content)
+        .expect("the carried canvas is still a valid canvas");
+    let secret = board
+        .nodes
+        .iter()
+        .find(|node| node.id() == "secret")
+        .unwrap();
+    assert!(matches!(
+        secret,
+        vulcan_core::canvas::CanvasNode::Text { text, .. } if text.is_empty()
+    ));
+    assert_eq!(board.edges.len(), 1, "the edge to the emptied node stays");
+    let text = board.nodes.iter().find(|node| node.id() == "t").unwrap();
+    assert!(matches!(
+        text,
+        vulcan_core::canvas::CanvasNode::Text { text, .. } if text == "Plan:  and [[Open]]"
+    ));
+    let sketch: Value = serde_json::from_str(&prepared.canvases[1].content).unwrap();
+    assert!(sketch["elements"][0].get("link").is_none());
+    assert_eq!(sketch["elements"][1]["link"], "[[Open]]");
 }
