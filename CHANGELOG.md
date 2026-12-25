@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+Notes for 0.6.1. Canvases join the vault: JSON Canvas files are indexed, searched, linked and
+drawn in the web app. Generated navigation reads and writes Waypoint regions, link diagnostics
+name broken headings and blocks, the agent hub gains a bounded `wait` and a view of what waits on
+a reply, and the MCP server is easier on agents. Vulcan is still pre-alpha: keep independent
+backups and review mutations with `--dry-run`.
+
 ### Changed
 
 - **HTML rendering.** `note get --mode html`, MCP `note_get` HTML, `render --mode html`, the web
@@ -15,6 +21,70 @@
   table alignment is a class; an unclosed `%%` hides the rest of the note; links and images keep
   only http, https, mailto and relative URLs; raw HTML is sanitized one element at a time with
   the Markdown inside it kept. `HtmlRenderResult` carries `version` (2).
+
+### Highlights
+
+- **Canvases.** JSON Canvas files are their own document kind. A scan stores their nodes, edges
+  and groups, indexes text nodes for search, and registers file nodes as links, so canvases join
+  the graph and a note's backlinks include the canvases that show it. `vulcan canvas` lists,
+  summarizes and validates them (`nodes`, `edges`, `refs`, `validate`), search takes
+  `type:canvas` and `type:note`, doctor reports missing targets in `broken_canvas_refs`, and moves
+  rewrite canvas file nodes. The web app draws canvases read-only at `/app/<vault>/c/<path>`
+  (pan, zoom, groups, labelled edges, rendered text and note previews), and they appear in the
+  explorer.
+- **Generated navigation.** A `[navigation]` section and `vulcan navigation plan|reconcile`
+  generate folder-note navigation trees in Waypoint and Landmark regions, rewriting only the
+  lines between a region's markers. `vulcan config import waypoint` maps Waypoint's settings.
+  Doctor gains a `navigation` section; moves and renames report the navigation they change, or
+  regenerate it with `[navigation] on_change = "reconcile"` (the daemon then reconciles after
+  each scan); `[navigation] export` decides whether exports publish regions as stored, refuse
+  stale ones, or regenerate them.
+- **Link diagnostics.** Links are classified in core with stable codes (missing note, outside
+  the vault, ambiguous, missing heading, missing block, malformed subpath) and repair suggestions
+  that are reported, never applied. Doctor gains `broken_subpaths`, checked against the current
+  headings and block ids so a renamed heading breaks links from unchanged notes, and `vulcan lsp`
+  reports missing headings and blocks, an open buffer included. Headings match as Obsidian
+  matches them.
+- **Hub wake-ups.** The hub's `wait` tool blocks until the caller's feed has something that
+  wakes it or a timeout passes (`[hub.limits] wait_seconds`, default 60), for clients without a
+  push. `inbox` with `expects_reply`, `vulcan hub inbox --expects-reply` and `GET inbox/awaiting`
+  list open posts that wait on the caller's reply beside the asks. The agent hub guide has one
+  recipe for getting woken when someone answers.
+- **MCP ergonomics.** Admin tools (`index_scan`, `config_*`, `graph_communities`,
+  `link_suggestion*`, `changeset_*`, `sync_*`) move behind an opt-in `admin_tools` profile field,
+  on for the built-in `maintainer` and `unrestricted` profiles. Note tools accept `path` as an
+  alias of `note`; topic lines in the server instructions list the kinds each topic takes; the
+  hub instructions appear wherever the hub tools do; a call that falls back to the bare grant
+  after using a session gets a warning; the provenance sentence stays on tools that quote others;
+  and the consent page suggests a client metadata document's `client_name` (or its host) as the
+  connection name.
+- **MCP request stats.** `vulcan mcp requests stats` aggregates the request log: calls, errors by
+  outcome, truncated and paged results, and latency percentiles, per tool and per grant. The
+  listing, the stats and the hub API's `requests` route take `--until`.
+- **Worldbuilding.** `vulcan wb check` passes the conformance set at type pack 1.2.1: geometry
+  (shapes, outlines and positions in a frame, per branch and conversion reading), GM-only
+  branches in computation, prepared subjects' plans, order chains through notes, and the pack's
+  `excluded_paths`. `wb explain --op shape --frame` explains outlines.
+
+### Upgrade notes
+
+- **Admin tools are opt-in.** Connections whose profile does not set `admin_tools = true` stop
+  listing the maintenance tools above, and calls to them fail naming the pack. Set it on the
+  profiles of agents that maintain the vault; `maintainer` and `unrestricted` already have it.
+- **Cache schema v43.** Canvases previously indexed as attachments are re-read on the next scan;
+  nothing needs doing.
+- **SSH keys.** ssh-key 0.7 replaces 0.6 for device identities and signed schedules. Keys and
+  signatures are unchanged.
+
+### Fixes
+
+- The note listing and the web explorer no longer list canvases as plain notes.
+- The web app keeps the shown note, and an opened callout, when the site's note list arrives
+  after the note, and no longer fetches the note twice.
+- MCP request-log time bounds with an offset or whole seconds no longer misplace records.
+- Security updates: ammonia 4.2.7 (RUSTSEC-2026-0716) and rsa 0.10 (GHSA-c38w-74pg-36hr), the
+  latter through ssh-key 0.7 and a refreshed fuzz lockfile.
+
 
 ## 0.6.0 — 2026-12-22
 
