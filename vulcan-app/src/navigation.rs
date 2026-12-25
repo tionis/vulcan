@@ -16,8 +16,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use vulcan_core::doctor::DoctorDiagnosticIssue;
 use vulcan_core::navigation::{
-    parse_navigation_markers, plan_note_navigation, NavigationExportPolicy, NavigationNoteMeta,
-    NavigationSnapshot, NavigationStatus, NoteNavigationPlan,
+    parse_navigation_markers, plan_note_navigation, NavigationExportPolicy, NavigationKind,
+    NavigationNoteMeta, NavigationSnapshot, NavigationStatus, NoteNavigationPlan,
 };
 use vulcan_core::ordinary_write::OrdinaryWriteChange;
 use vulcan_core::permissions::PermissionFilter;
@@ -83,8 +83,14 @@ impl NavigationVault {
                 notes.insert(path, note_meta(&frontmatter));
             }
         }
+        let candidates = indexed_marker_notes(&connection, &config);
         let mut texts = BTreeMap::new();
-        for path in files.iter().filter(|path| is_markdown(path)) {
+        for path in files.iter().filter(|path| {
+            is_markdown(path)
+                && candidates
+                    .as_ref()
+                    .is_none_or(|candidates| candidates.contains(*path))
+        }) {
             let Ok(text) =
                 vulcan_core::paths::secure_read_to_string(paths.vault_root(), Path::new(path))
             else {
@@ -140,6 +146,52 @@ impl NavigationVault {
             })
             .collect()
     }
+}
+
+/// The notes whose indexed `%%` lines contain a configured trigger or a
+/// region marker: the only notes that can hold generated navigation. `None`
+/// when the index cannot say, because it predates those lines or a note was
+/// indexed by an older parser; every note is then read.
+fn indexed_marker_notes(
+    connection: &rusqlite::Connection,
+    config: &NavigationConfig,
+) -> Option<BTreeSet<String>> {
+    let outdated: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM documents
+                 WHERE lower(extension) = 'md' AND parser_version != ?1)",
+            [vulcan_core::PARSER_VERSION],
+            |row| row.get(0),
+        )
+        .ok()?;
+    if outdated {
+        return None;
+    }
+    let markers = [config.waypoint_marker.trim(), config.landmark_marker.trim()]
+        .into_iter()
+        .chain(
+            [NavigationKind::Waypoint, NavigationKind::Landmark]
+                .into_iter()
+                .flat_map(|kind| [kind.begin_marker(), kind.end_marker()]),
+        )
+        .collect::<Vec<_>>();
+    let mut statement = connection
+        .prepare(
+            "SELECT DISTINCT documents.path FROM percent_comment_lines
+             JOIN documents ON documents.id = percent_comment_lines.document_id
+             WHERE instr(percent_comment_lines.text, ?1) > 0",
+        )
+        .ok()?;
+    let mut notes = BTreeSet::new();
+    for marker in markers {
+        let rows = statement
+            .query_map([marker], |row| row.get::<_, String>(0))
+            .ok()?;
+        for row in rows {
+            notes.insert(row.ok()?);
+        }
+    }
+    Some(notes)
 }
 
 fn is_markdown(path: &str) -> bool {
@@ -613,6 +665,50 @@ mod tests {
     }
 
     const CURRENT: &str = "%% Begin Waypoint %%\n- [[x]]\n\n%% End Waypoint %%\n";
+
+    #[test]
+    fn the_index_names_the_notes_with_markers_without_reading_others() {
+        let (temp, paths) = vault(&[
+            ("A/A.md", CURRENT),
+            ("A/x.md", "x %% a comment %%"),
+            ("B/B.md", "> %% Contents %%\n"),
+            ("B/y.md", "y"),
+        ]);
+        let connection = vulcan_core::open_cache_connection(&paths).expect("cache");
+        let default = NavigationConfig::default();
+        assert_eq!(
+            indexed_marker_notes(&connection, &default),
+            Some(BTreeSet::from(["A/A.md".to_string()]))
+        );
+        let custom = NavigationConfig {
+            waypoint_marker: "%% Contents %%".to_string(),
+            ..NavigationConfig::default()
+        };
+        assert_eq!(
+            indexed_marker_notes(&connection, &custom),
+            Some(BTreeSet::from(["A/A.md".to_string(), "B/B.md".to_string()]))
+        );
+        fs::write(
+            temp.path().join(".vulcan/config.toml"),
+            "[navigation]\nwaypoint_marker = \"%% Contents %%\"\n",
+        )
+        .expect("config");
+        let loaded = NavigationVault::load(&paths).expect("load");
+        assert_eq!(
+            loaded.texts.keys().collect::<Vec<_>>(),
+            ["A/A.md", "B/B.md"]
+        );
+
+        // A note indexed by an older parser has no lines recorded yet, so
+        // every note is read until the next scan.
+        connection
+            .execute(
+                "UPDATE documents SET parser_version = 0 WHERE path = 'A/x.md'",
+                [],
+            )
+            .expect("age");
+        assert_eq!(indexed_marker_notes(&connection, &default), None);
+    }
 
     #[test]
     fn moves_report_the_regions_they_make_stale() {

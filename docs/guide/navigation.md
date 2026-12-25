@@ -64,6 +64,9 @@ trigger sharing its line with other text, navigation outside a folder note, or t
 paths differ only in letter case. Fix those by hand; Vulcan never guesses how to repair a
 hand-edited region. `--format waypoint` names the persisted format explicitly; it is the only one.
 
+Vulcan finds the notes holding navigation through the index, which records the lines of each note
+containing `%%`, so a marker added outside Vulcan is seen once the vault is scanned.
+
 `vulcan doctor` reports stale regions, unexpanded triggers, orphan markers, notes with several
 regions, and navigation outside valid folder notes, including folder notes made invalid by a move
 or rename made outside Vulcan.

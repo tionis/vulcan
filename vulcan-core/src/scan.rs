@@ -2370,6 +2370,31 @@ fn replace_derived_rows(
     insert_dataview_blocks(transaction, document_id, &parsed.dataview_blocks)?;
     insert_tasks_blocks(transaction, document_id, &parsed.tasks_blocks)?;
     insert_inline_expressions(transaction, document_id, &parsed.inline_expressions)?;
+    insert_percent_comment_lines(transaction, document_id, &note.source)?;
+    Ok(())
+}
+
+/// The lines containing `%%`, where generated-navigation markers can be.
+fn insert_percent_comment_lines(
+    transaction: &Transaction<'_>,
+    document_id: &str,
+    source: &str,
+) -> Result<(), ScanError> {
+    if !source.contains("%%") {
+        return Ok(());
+    }
+    let mut statement = transaction.prepare_cached(
+        "INSERT INTO percent_comment_lines (document_id, line, text) VALUES (?1, ?2, ?3)",
+    )?;
+    for (index, line) in source.lines().enumerate() {
+        if line.contains("%%") {
+            statement.execute(params![
+                document_id,
+                i64::try_from(index + 1).unwrap_or(i64::MAX),
+                line
+            ])?;
+        }
+    }
     Ok(())
 }
 
@@ -4091,6 +4116,7 @@ fn clear_derived_rows(
         "DELETE FROM canvas_edges WHERE canvas_document_id = ?1",
         "DELETE FROM excalidraw_drawings WHERE document_id = ?1",
         "DELETE FROM excalidraw_elements WHERE drawing_document_id = ?1",
+        "DELETE FROM percent_comment_lines WHERE document_id = ?1",
     ];
     for sql in CLEAR_STATEMENTS {
         transaction.prepare_cached(sql)?.execute([document_id])?;

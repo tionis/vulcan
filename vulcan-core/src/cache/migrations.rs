@@ -238,6 +238,11 @@ impl MigrationRegistry {
                 "store Excalidraw drawings and their elements",
                 schema::apply_schema_v44,
             ),
+            Migration::new(
+                45,
+                "store the lines of each note that contain %%",
+                schema::apply_schema_v45,
+            ),
         ])
     }
 

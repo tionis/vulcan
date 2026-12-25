@@ -1,5 +1,21 @@
 use rusqlite::Transaction;
 
+/// The lines of each note that contain `%%`, the only lines that can hold
+/// generated-navigation markers, so moves and plans find the notes with
+/// Waypoint or Landmark markers (whatever their configured spelling) without
+/// reading every note. The parser version bump that came with it re-parses
+/// existing notes.
+pub fn apply_schema_v45(transaction: &Transaction<'_>) -> Result<(), rusqlite::Error> {
+    transaction.execute_batch(
+        "CREATE TABLE percent_comment_lines (
+            document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+            line INTEGER NOT NULL,
+            text TEXT NOT NULL,
+            PRIMARY KEY (document_id, line)
+         ) WITHOUT ROWID;",
+    )
+}
+
 /// Excalidraw drawings: one row per drawing (`.excalidraw` files and
 /// `.excalidraw.md` notes) with how it was stored, or why it could not be
 /// read, and its live elements in scene order. An element's `text` is a
