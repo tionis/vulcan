@@ -878,3 +878,74 @@ local_root = "Pads"
     assert_eq!(server.text("plan").unwrap(), "# Plan\n\nafter the move\n");
     assert_eq!(server.note_count(), 1);
 }
+
+/// Route runs commit what they pull only when the vault opts in to
+/// auto-commit, never on `--no-commit` or a dry run, and never commit route
+/// state, which `.vulcan/.gitignore` keeps out.
+#[test]
+fn route_runs_auto_commit_only_when_the_vault_opts_in() {
+    let vault = Vault::new();
+    git(&vault.root, &["init", "--quiet", "-b", "main"]);
+    let garden = space(&[("Garden/Roses.md", "# Roses\n")]);
+    let space_url = spawn_silverbullet_space(Arc::clone(&garden));
+    let config = |auto_commit: bool| {
+        format!(
+            r#"
+[git]
+auto_commit = {auto_commit}
+
+[integrations.silverbullet.profiles.garden]
+space_url = "{space_url}"
+token_env = "{SB_TOKEN_ENV}"
+remote_root = "Garden"
+max_retries = 0
+
+[integrations.routes.garden]
+connector = "silverbullet"
+profile = "garden"
+direction = "pull"
+authority = "remote"
+local_root = "Garden"
+"#
+        )
+    };
+    vault.config(&config(false));
+    vault.write(".vulcan/.gitignore", "*\n!.gitignore\n!config.toml\n");
+    git(&vault.root, &["add", "--all"]);
+    git(&vault.root, &["commit", "--quiet", "-m", "initial"]);
+    let commits = || {
+        git(&vault.root, &["rev-list", "--count", "HEAD"])
+            .trim()
+            .parse::<u32>()
+            .unwrap()
+    };
+    let start = commits();
+
+    // Without auto-commit, the pull leaves its writes uncommitted.
+    vault.json(&["integration", "run", "garden"]);
+    assert_eq!(commits(), start);
+    assert!(git(&vault.root, &["status", "--porcelain"]).contains("Garden/"));
+    git(&vault.root, &["add", "--all"]);
+    git(&vault.root, &["commit", "--quiet", "-m", "pulled by hand"]);
+
+    vault.config(&config(true));
+    git(&vault.root, &["commit", "--quiet", "-am", "opt in"]);
+    let opted = commits();
+    space_put(&garden, "Garden/Roses.md", "# Roses\n\nRed.\n");
+    vault.json(&["integration", "run", "garden", "--dry-run"]);
+    vault.json(&["integration", "run", "garden", "--no-commit"]);
+    assert_eq!(commits(), opted, "dry runs and --no-commit commit nothing");
+    git(&vault.root, &["checkout", "--quiet", "--", "Garden"]);
+
+    space_put(&garden, "Garden/Tulips.md", "# Tulips\n");
+    vault.json(&["integration", "run", "garden"]);
+    assert_eq!(commits(), opted + 1);
+    assert_eq!(
+        git(&vault.root, &["status", "--porcelain"]).trim(),
+        "",
+        "the pulled notes are committed and route state stays ignored"
+    );
+    let committed = git(&vault.root, &["show", "--name-only", "--format=", "HEAD"]);
+    assert!(committed.contains("Garden/Tulips.md"), "{committed}");
+    assert!(!committed.contains(".vulcan/"), "{committed}");
+}
