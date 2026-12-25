@@ -864,9 +864,12 @@ pub fn list_note_identities_with_filter(
     let connection = open_existing_cache(paths)?;
     let notes = filtered_note_set(&connection, filter)?;
 
+    // Canvases are graph nodes but not notes: callers list them with
+    // `list_canvas_paths`.
     Ok(notes
         .notes
         .into_iter()
+        .filter(|note| !is_canvas_path(&note.path))
         .map(|note| NoteIdentity {
             path: note.path,
             filename: note.filename,
@@ -3149,6 +3152,13 @@ mod tests {
         assert_eq!(analytics.resolved_note_links, 3);
         let hubs = query_graph_hubs(&paths).expect("hubs should succeed");
         assert_eq!(hubs.notes[0].document_path, "Boards/Plan.canvas");
+        // The note listing leaves canvases out; they have their own.
+        let listed = list_note_identities(&paths).expect("notes should list");
+        assert!(
+            listed.iter().all(|note| !note.path.ends_with(".canvas")),
+            "{listed:?}"
+        );
+        assert_eq!(listed.len(), 3);
         let path = query_graph_path(&paths, "Home", "Projects/Beta").expect("path");
         assert_eq!(
             path.path,
