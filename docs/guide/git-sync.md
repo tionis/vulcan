@@ -302,6 +302,25 @@ outcome, and the daemon alerts (`sync_mirror_behind`) once a mirror has missed t
 minutes. Every device that syncs the repository may mirror it; a mirror another device has just
 moved ahead catches up on the next cycle.
 
+Two further switches, both off by default, send a mirror more than the branch:
+
+```sh
+vulcan config set sync.mirror_device_backup true --target local   # needs publish_device_backup
+vulcan config set sync.mirror_tags true --target local
+```
+
+`sync.mirror_device_backup` also pushes this device's backup (the snapshot of uncommitted edits
+that `sync.publish_device_backup` sends to the primary) to each mirror, as the primary holds it;
+without `publish_device_backup` there is nothing to mirror, and `vulcan sync doctor` says so.
+`sync.mirror_tags` copies the primary's tags: each cycle sync fetches them into a private
+namespace, leaving your own tags alone, and creates on each mirror the ones it lacks. A tag the
+mirror already has at another commit is refused, never moved, and tags are never deleted.
+Snapshot tags (`vulcan git snapshot`, `vulcan checkpoint create --git`) stay on the device: a
+mirror receives only tags the primary has, sync never pushes snapshots there, and `checkpoint/*`
+tags are skipped even if someone pushed them. `vulcan sync run` prints what each mirror received,
+`vulcan sync status` what it would, and a refused tag or a failed backup push keeps the mirror's
+alert open like a failed branch push.
+
 ## Conflicts and recovery
 
 Sync no longer records conflicts: a diverged branch it cannot reconcile pauses with an alert that

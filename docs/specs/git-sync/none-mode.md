@@ -14,7 +14,8 @@ rely on.
   `"paths"`, and the removed keys `sync.paths`, `sync.merge_policy`, `sync.merge_automation`,
   `sync.agent_auto_accept`, and `sync.tree_validation`, are ignored with a config diagnostic.
 - `sync.branch_pull`, `sync.branch_push`, `sync.publish_device_backup`, `sync.mirrors`,
-  `sync.poll_min_seconds`, and `sync.poll_max_seconds` shape the cycle described below.
+  `sync.mirror_device_backup`, `sync.mirror_tags`, `sync.poll_min_seconds`, and
+  `sync.poll_max_seconds` shape the cycle described below.
 
 ## What a cycle does
 
@@ -54,6 +55,28 @@ rely on.
    mirror at once as needing someone, until the remote exists or the name is removed. `sync doctor`
    reports the same check as `git.mirrors`, an error.
 
+   Two opt-in switches, both off by default, send more to each mirror on the same terms (never
+   forced, never a ref the primary lacks, never failing the cycle), and only after the branch push
+   to that mirror did not fail, so an unreachable mirror fails once:
+
+   - `sync.mirror_device_backup`: this device's backup ref, at the commit the primary holds after
+     the cycle, by fast-forward (with the LFS fetch above), recorded in
+     `refs/remotes/<mirror>/__vulcan-sync/devices/<profile>/<device-id>`. It needs
+     `sync.publish_device_backup`: an unpublished backup is not mirrored (doctor warns
+     `git.mirror_device_backup`). Reported in the mirror's `device_backup`.
+   - `sync.mirror_tags`: the primary's tags, fetched each cycle into the device-local
+     `refs/vulcan/mirror-source/tags/*` (local tags are never touched or pruned) and created on
+     the mirror where this clone has not recorded them in `refs/vulcan/mirrors/<mirror>/tags/*`.
+     A tag the mirror holds at another object is `rejected` and never moved; no tag is deleted.
+     `checkpoint/*` tags are never mirrored, and local-only tags such as Git snapshots cannot be,
+     since sync never pushes them to the primary. Mirroring local tags would need a separate,
+     explicit switch, which does not exist while it is open whether snapshots may leave the
+     device. Reported in the mirror's `tags`: `outcome` (the worst: `failed`, `rejected`,
+     `pushed`, `up_to_date`) and the `pushed` and `refused` tag names.
+
+   Dry runs preview both from local refs (the tags as last fetched). The daemon's mirror notice
+   stays open while any part of the mirror failed or was refused.
+
 Device-registration refs are observed in the same remote query as the device backup and upstream
 tips, so an unchanged cycle costs one remote round trip.
 
@@ -73,7 +96,9 @@ instead of silently doing nothing.
   snapshots, merges, conflict records, checkpoints, epochs, or semantic proposals. Remote live refs
   and conflict refs left by the removed mode are ignored; nothing deletes them.
 - Uncommitted text does not leave the device unless `publish_device_backup` is set.
-- A mirror only ever receives commits the primary remote already has, and only by fast-forward.
+- A mirror only ever receives commits the primary remote already has, and only by fast-forward;
+  with the opt-in switches, also the device backup and tags the primary has, never moving a tag.
+- Every Vulcan Git command overrides `push.followTags`, so a push never carries local tags along.
 - Sync rewrites commits only under the `rebase` and `guarded-rebase` policies, and never commits
   another branch or worktree builds on.
 - A dry run takes no lock, writes nothing, and previews the remote refs and the branch lane.

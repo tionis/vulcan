@@ -2474,6 +2474,8 @@ fn sync_path_description(path: &str) -> Option<&'static str> {
         "sync.publish_device_backup" => "Also push this device's safety snapshot of uncommitted edits to its private remote branch. Off by default, so uncommitted text never leaves the device.",
         "sync.poll_min_seconds" => "Shortest interval, in seconds, between the daemon's remote checks of an active wiki (default 15, never below 5). Activity resets polling to this interval.",
         "sync.mirrors" => "Git remotes of this clone (`git remote add <name> <url>`) that receive the branch tip the primary remote has after each healthy cycle: fast-forward only, never forced, and never commits the primary lacks. A failing mirror is reported without failing the cycle. Set it in the local config, since remote names belong to each clone.",
+        "sync.mirror_device_backup" => "Also push this device's backup ref to every mirror, as the primary remote holds it after the cycle: fast-forward only, never forced. Needs `sync.publish_device_backup`; off by default, so uncommitted text reaches no mirror.",
+        "sync.mirror_tags" => "Also create on every mirror the tags the primary remote has, fetched into a private namespace each cycle. A tag the mirror holds at another object is refused, never moved, and tags are never deleted. Local-only tags, such as Git snapshots, and `checkpoint/*` tags are never mirrored. Off by default.",
         "sync.poll_max_seconds" => "Longest interval, in seconds, between the daemon's remote checks of an idle wiki (default 900). Each quiet check doubles the interval up to this ceiling.",
         _ => return None,
     })

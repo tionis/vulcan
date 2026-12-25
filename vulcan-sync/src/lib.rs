@@ -54,10 +54,10 @@ pub use platform::{
 };
 pub use refs::{
     conflict_archive_ref, conflict_ref, detached_recovery_ref, device_recovery_live_ref,
-    device_recovery_ref, local_recovery_ref_namespaces, local_sync_ref,
+    device_recovery_ref, local_recovery_ref_namespaces, local_sync_ref, mirror_tag_record_root,
     remote_conflict_proposal_resolution_ref, remote_conflict_ref, remote_device_ref,
     remote_epoch_ref, remote_registration_ref, sync_profile_key, DEFAULT_REMOTE_LIVE_REF,
-    LOCAL_FORGE_DESCRIPTOR_MIRROR_REF, LOCAL_RECOVERY_REF_NAMESPACES,
+    LOCAL_FORGE_DESCRIPTOR_MIRROR_REF, LOCAL_MIRROR_TAG_SOURCE_ROOT, LOCAL_RECOVERY_REF_NAMESPACES,
     LOCAL_REGISTRATION_MIRROR_ROOT, LOCAL_VULCAN_REF_ROOT, REMOTE_CONFLICT_BRANCH_ROOT,
     REMOTE_DEVICE_BRANCH_ROOT, REMOTE_EPOCH_BRANCH_ROOT, REMOTE_FORGE_DESCRIPTOR_REF,
     REMOTE_REGISTRATION_BRANCH_ROOT, VULCAN_REF_NAMESPACE_VERSION,
@@ -69,10 +69,10 @@ pub use sync::{
     GitBranchPushOutcome, GitBranchSync, GitBranchSyncAction, GitConflictClass,
     GitConflictClassification, GitConflictProjection, GitConflictRefs, GitConflictScope,
     GitDeviceBackup, GitDeviceBackupOutcome, GitMirrorConfigIssue, GitMirrorConfigProblem,
-    GitMirrorOutcome, GitMirrorPush, GitSyncAction, GitSyncBackend, GitSyncConflict,
-    GitSyncDeviceId, GitSyncDeviceIdKind, GitSyncError, GitSyncObserver, GitSyncObserverError,
-    GitSyncOptions, GitSyncOutcome, GitSyncPause, GitSyncPauseReason, GitSyncPhase,
-    GitSyncProgress, GitSyncRefs, GitSyncReport, IgnoreGitSyncProgress, SyncCancellationToken,
-    VaultWriteGate,
+    GitMirrorOutcome, GitMirrorPush, GitMirrorRefPush, GitMirrorTags, GitSyncAction,
+    GitSyncBackend, GitSyncConflict, GitSyncDeviceId, GitSyncDeviceIdKind, GitSyncError,
+    GitSyncObserver, GitSyncObserverError, GitSyncOptions, GitSyncOutcome, GitSyncPause,
+    GitSyncPauseReason, GitSyncPhase, GitSyncProgress, GitSyncRefs, GitSyncReport,
+    IgnoreGitSyncProgress, SyncCancellationToken, VaultWriteGate,
 };
 pub use tree_ignore::{tree_ignores, worktree_ignores, OBSIDIAN_DEVICE_FILES};

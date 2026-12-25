@@ -2002,16 +2002,15 @@ fn print_registered_sync_report(
                 eprintln!("warning: {}: {warning}", item.wiki_id);
             }
             if let Some(branch) = sync.sync.branch.as_ref() {
-                for mirror in branch.mirrors.iter().filter(|mirror| {
-                    !mirror.outcome.is_current()
-                        && mirror.outcome != vulcan_app::sync::GitMirrorOutcome::Planned
-                }) {
-                    eprintln!(
-                        "warning: {}: mirror {} was not updated: {}",
-                        item.wiki_id,
-                        mirror.remote,
-                        mirror.detail.as_deref().unwrap_or("no detail")
-                    );
+                for mirror in &branch.mirrors {
+                    if let Some((_, detail)) = mirror.problem() {
+                        eprintln!(
+                            "warning: {}: mirror {} was not updated: {}",
+                            item.wiki_id,
+                            mirror.remote,
+                            detail.unwrap_or("no detail")
+                        );
+                    }
                 }
             }
             if let Some(hint) = device_files_hint(&sync.device_files, Some(item.wiki_id.as_str())) {
@@ -2260,32 +2259,66 @@ fn branch_lane_message(branch: &GitBranchSync) -> Option<String> {
     }
 }
 
-/// One line per mirror that moved or failed; mirrors already current stay
-/// quiet.
+/// One line per mirror part (the branch, the device backup, the tags) that
+/// moved or failed; parts already current stay quiet.
 fn mirror_messages(branch: &GitBranchSync) -> Vec<String> {
+    use vulcan_app::sync::GitMirrorOutcome;
     let name = branch
         .branch
         .as_str()
         .strip_prefix("refs/heads/")
         .unwrap_or(branch.branch.as_str());
-    branch
-        .mirrors
-        .iter()
-        .filter_map(|mirror| match mirror.outcome {
-            vulcan_app::sync::GitMirrorOutcome::UpToDate => None,
-            vulcan_app::sync::GitMirrorOutcome::Pushed => {
-                Some(format!("Mirrored branch {name} to {}.", mirror.remote))
+    let mut messages = Vec::new();
+    for mirror in &branch.mirrors {
+        let remote = &mirror.remote;
+        let not_updated = |detail: Option<&str>| {
+            format!(
+                "Mirror {remote} was not updated: {}.",
+                detail.unwrap_or("no detail")
+            )
+        };
+        messages.extend(match mirror.outcome {
+            GitMirrorOutcome::UpToDate => None,
+            GitMirrorOutcome::Pushed => Some(format!("Mirrored branch {name} to {remote}.")),
+            GitMirrorOutcome::Planned => Some(format!("Would mirror branch {name} to {remote}.")),
+            _ => Some(not_updated(mirror.detail.as_deref())),
+        });
+        if let Some(backup) = &mirror.device_backup {
+            messages.extend(match backup.outcome {
+                GitMirrorOutcome::UpToDate => None,
+                GitMirrorOutcome::Pushed => {
+                    Some(format!("Mirrored the device backup to {remote}."))
+                }
+                GitMirrorOutcome::Planned => {
+                    Some(format!("Would mirror the device backup to {remote}."))
+                }
+                _ => Some(not_updated(backup.detail.as_deref())),
+            });
+        }
+        if let Some(tags) = &mirror.tags {
+            let count = |count: usize| {
+                if count == 1 {
+                    "1 tag".to_string()
+                } else {
+                    format!("{count} tags")
+                }
+            };
+            if !tags.pushed.is_empty() {
+                messages.push(if tags.outcome == GitMirrorOutcome::Planned {
+                    format!("Would mirror {} to {remote}.", count(tags.pushed.len()))
+                } else {
+                    format!("Mirrored {} to {remote}.", count(tags.pushed.len()))
+                });
             }
-            vulcan_app::sync::GitMirrorOutcome::Planned => {
-                Some(format!("Would mirror branch {name} to {}.", mirror.remote))
+            if matches!(
+                tags.outcome,
+                GitMirrorOutcome::Failed | GitMirrorOutcome::Rejected
+            ) {
+                messages.push(not_updated(tags.detail.as_deref()));
             }
-            _ => Some(format!(
-                "Mirror {} was not updated: {}.",
-                mirror.remote,
-                mirror.detail.as_deref().unwrap_or("no detail")
-            )),
-        })
-        .collect()
+        }
+    }
+    messages
 }
 
 /// Renders a branch publication success or failure. A lane that did not need
@@ -2447,6 +2480,8 @@ mod sync_report_tests {
                 outcome,
                 commit: None,
                 detail: detail.map(str::to_string),
+                device_backup: None,
+                tags: None,
             };
         pushed.mirrors = vec![
             mirror("backup", vulcan_app::sync::GitMirrorOutcome::Pushed, None),
@@ -2468,6 +2503,30 @@ mod sync_report_tests {
                 "Mirrored branch main to backup.".to_string(),
                 "Mirror gone was not updated: unreachable.".to_string(),
                 "Would mirror branch main to later.".to_string(),
+            ]
+        );
+
+        let mut extras = mirror("backup", vulcan_app::sync::GitMirrorOutcome::UpToDate, None);
+        extras.device_backup = Some(vulcan_app::sync::GitMirrorRefPush {
+            reference: GitRefName::parse("refs/heads/__vulcan-sync/devices/p/d").expect("ref"),
+            outcome: vulcan_app::sync::GitMirrorOutcome::Pushed,
+            commit: None,
+            detail: None,
+        });
+        extras.tags = Some(vulcan_app::sync::GitMirrorTags {
+            outcome: vulcan_app::sync::GitMirrorOutcome::Rejected,
+            pushed: vec!["v2".to_string(), "v4".to_string()],
+            refused: vec!["v3".to_string()],
+            detail: Some("`backup` holds `v3` at other objects".to_string()),
+        });
+        assert!(extras.problem().is_some());
+        pushed.mirrors = vec![extras];
+        assert_eq!(
+            mirror_messages(&pushed),
+            [
+                "Mirrored the device backup to backup.".to_string(),
+                "Mirrored 2 tags to backup.".to_string(),
+                "Mirror backup was not updated: `backup` holds `v3` at other objects.".to_string(),
             ]
         );
     }

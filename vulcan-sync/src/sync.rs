@@ -1,12 +1,13 @@
 use crate::{
-    local_sync_ref, remote_device_ref, sync_profile_key, BranchAdvanceOutcome, BranchPullConfig,
-    FastForwardOutcome, GitBranchUpstream, GitCaptureRequest, GitEngine, GitEngineError,
-    GitInstallation, GitOid, GitPlatformPreflight, GitPlatformProfile, GitPushResult, GitRefName,
-    GitReference, GitRemote, GitRepository, GitRepositoryRequirements, GitSafetyState,
-    MergeBranchOutcome, MergeFileKind, MergeResolution, PullFastForward, PullRebase, RebaseOutcome,
-    SyncAction, SyncBackend, SyncCapabilities, SyncCapability, SyncContext, SyncError,
-    SyncErrorCategory, SyncOperation, SyncOperationMode, SyncOutcome, SyncPlan, SyncProgress,
-    SyncReport, SyncState, SyncStatus, DEFAULT_REMOTE_LIVE_REF, GIT_PLATFORM_PREFLIGHT_VERSION,
+    local_sync_ref, mirror_tag_record_root, remote_device_ref, sync_profile_key,
+    BranchAdvanceOutcome, BranchPullConfig, FastForwardOutcome, GitBranchUpstream,
+    GitCaptureRequest, GitEngine, GitEngineError, GitInstallation, GitOid, GitPlatformPreflight,
+    GitPlatformProfile, GitPushResult, GitRefName, GitReference, GitRemote, GitRepository,
+    GitRepositoryRequirements, GitSafetyState, MergeBranchOutcome, MergeFileKind, MergeResolution,
+    PullFastForward, PullRebase, RebaseOutcome, SyncAction, SyncBackend, SyncCapabilities,
+    SyncCapability, SyncContext, SyncError, SyncErrorCategory, SyncOperation, SyncOperationMode,
+    SyncOutcome, SyncPlan, SyncProgress, SyncReport, SyncState, SyncStatus,
+    DEFAULT_REMOTE_LIVE_REF, GIT_PLATFORM_PREFLIGHT_VERSION, LOCAL_MIRROR_TAG_SOURCE_ROOT,
     REMOTE_REGISTRATION_BRANCH_ROOT, SYNC_CONTRACT_VERSION, VULCAN_REF_NAMESPACE_VERSION,
 };
 use serde::{Deserialize, Serialize};
@@ -108,6 +109,7 @@ fn device_base32_index(byte: u8) -> Option<u8> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // Independent switches, one per config key.
 pub struct GitSyncOptions {
     pub remote: GitRemote,
     pub max_retries: usize,
@@ -125,6 +127,12 @@ pub struct GitSyncOptions {
     /// Remotes that receive the branch tip the primary remote has, after
     /// each healthy cycle, by fast-forward only.
     pub mirrors: Vec<GitRemote>,
+    /// Whether mirrors also receive this device's backup ref, as the primary
+    /// has it after the cycle, by fast-forward only.
+    pub mirror_device_backup: bool,
+    /// Whether mirrors also receive the primary remote's tags (never
+    /// `checkpoint/*`), created where missing and never moved.
+    pub mirror_tags: bool,
     /// The branch (`refs/heads/...`) the branch lane may act on, from
     /// `[git] branch`. While another branch or a detached `HEAD` is checked
     /// out, the lane pauses instead of pulling or pushing; it never switches
@@ -210,6 +218,8 @@ impl Default for GitSyncOptions {
             platform: GitPlatformProfile::native(),
             branch_push: true,
             mirrors: Vec::new(),
+            mirror_device_backup: false,
+            mirror_tags: false,
             branch_pull: BranchPullPolicy::Git,
             publish_device_backup: true,
             branch: None,
@@ -585,6 +595,84 @@ pub struct GitMirrorPush {
     /// The branch tip the mirror was brought to, or should have been.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commit: Option<GitOid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// This device's backup ref, with `sync.mirror_device_backup` once the
+    /// primary holds a backup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_backup: Option<GitMirrorRefPush>,
+    /// The primary's tags, with `sync.mirror_tags`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tags: Option<GitMirrorTags>,
+}
+
+impl GitMirrorPush {
+    /// The first part of this mirror that failed or was refused (the
+    /// branch, then the device backup, then the tags), with its detail.
+    #[must_use]
+    pub fn problem(&self) -> Option<(GitMirrorOutcome, Option<&str>)> {
+        let failing = |outcome: GitMirrorOutcome| {
+            matches!(
+                outcome,
+                GitMirrorOutcome::Failed | GitMirrorOutcome::Rejected
+            )
+        };
+        if failing(self.outcome) {
+            return Some((self.outcome, self.detail.as_deref()));
+        }
+        if let Some(backup) = self
+            .device_backup
+            .as_ref()
+            .filter(|backup| failing(backup.outcome))
+        {
+            return Some((backup.outcome, backup.detail.as_deref()));
+        }
+        self.tags
+            .as_ref()
+            .filter(|tags| failing(tags.outcome))
+            .map(|tags| (tags.outcome, tags.detail.as_deref()))
+    }
+
+    /// Whether the mirror holds, as far as this clone knows, everything it
+    /// should: the branch tip, the device backup, and the tags.
+    #[must_use]
+    pub fn is_current(&self) -> bool {
+        self.outcome.is_current()
+            && self
+                .device_backup
+                .as_ref()
+                .is_none_or(|backup| backup.outcome.is_current())
+            && self
+                .tags
+                .as_ref()
+                .is_none_or(|tags| tags.outcome.is_current())
+    }
+}
+
+/// One further ref a mirror receives, such as the device backup.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GitMirrorRefPush {
+    pub reference: GitRefName,
+    pub outcome: GitMirrorOutcome,
+    /// The commit the ref was brought to, or should have been.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<GitOid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// What a mirror did with the primary's tags. `outcome` is the worst of
+/// them: `failed`, then `rejected`, then `pushed` (or `planned`), then
+/// `up_to_date`. Tags the mirror already has are not listed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GitMirrorTags {
+    pub outcome: GitMirrorOutcome,
+    /// Tags created on the mirror, or in a dry run that would be.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pushed: Vec<String>,
+    /// Tags the mirror holds at another object; a tag is never moved.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub refused: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }
@@ -2363,8 +2451,9 @@ fn push_branch_lane(
 }
 
 /// Previews mirrors from local refs only: a mirror whose recorded tip
-/// differs from the upstream tracking ref would be pushed. Contacts no
-/// mirror, so its own state may differ.
+/// differs from the upstream tracking ref would be pushed, and so would a
+/// device backup or tags whose record differs from what the primary was
+/// last seen to hold. Contacts no mirror, so its own state may differ.
 fn preview_mirrors(
     engine: &dyn GitEngine,
     options: &GitSyncOptions,
@@ -2374,6 +2463,12 @@ fn preview_mirrors(
         return Ok(());
     }
     let repository = report.repository.clone();
+    let backup = if options.mirror_device_backup && options.publish_device_backup {
+        engine.read_ref(&repository, &report.refs.device_tracking)?
+    } else {
+        None
+    };
+    let device_ref = report.refs.device.clone();
     let Some(lane) = report.branch.as_mut() else {
         return Ok(());
     };
@@ -2391,36 +2486,132 @@ fn preview_mirrors(
         .as_str()
         .strip_prefix("refs/heads/")
         .unwrap_or(merge_ref.as_str());
+    let source_tags = if options.mirror_tags {
+        Some(primary_tags(engine, &repository)?)
+    } else {
+        None
+    };
     for mirror in &options.mirrors {
         let mut entry = GitMirrorPush {
             remote: mirror.clone(),
             outcome: GitMirrorOutcome::Planned,
             commit: Some(tip.clone()),
             detail: None,
+            device_backup: None,
+            tags: None,
         };
         if mirror == &primary {
             entry.outcome = GitMirrorOutcome::Failed;
             entry.detail = Some(format!(
                 "`{mirror}` is the branch's own upstream remote, not a mirror"
             ));
+            lane.mirrors.push(entry);
+            continue;
+        }
+        let seen = GitRefName::parse(format!("refs/remotes/{mirror}/{branch}"))?;
+        if engine.read_ref(&repository, &seen)?.as_ref() == Some(&tip) {
+            entry.outcome = GitMirrorOutcome::UpToDate;
         } else {
-            let seen = GitRefName::parse(format!("refs/remotes/{mirror}/{branch}"))?;
-            if engine.read_ref(&repository, &seen)?.as_ref() == Some(&tip) {
-                entry.outcome = GitMirrorOutcome::UpToDate;
-            } else {
-                entry.detail = Some(format!("would push `{branch}` to `{mirror}`"));
-            }
+            entry.detail = Some(format!("would push `{branch}` to `{mirror}`"));
+        }
+        if let Some(backup) = &backup {
+            let seen = mirror_record_ref(mirror, &device_ref)?;
+            let current = engine.read_ref(&repository, &seen)?.as_ref() == Some(backup);
+            entry.device_backup = Some(GitMirrorRefPush {
+                reference: device_ref.clone(),
+                outcome: if current {
+                    GitMirrorOutcome::UpToDate
+                } else {
+                    GitMirrorOutcome::Planned
+                },
+                commit: Some(backup.clone()),
+                detail: None,
+            });
+        }
+        if let Some(source_tags) = &source_tags {
+            let missing = tags_to_mirror(engine, &repository, mirror, source_tags)?;
+            entry.tags = Some(GitMirrorTags {
+                outcome: if missing.is_empty() {
+                    GitMirrorOutcome::UpToDate
+                } else {
+                    GitMirrorOutcome::Planned
+                },
+                pushed: missing.into_iter().map(|(name, _)| name).collect(),
+                refused: Vec::new(),
+                detail: None,
+            });
         }
         lane.mirrors.push(entry);
     }
     Ok(())
 }
 
+/// The local record of what this clone last brought `mirror`'s copy of a
+/// primary branch-namespace ref to, as a remote-tracking ref would name it:
+/// `refs/heads/<x>` is recorded in `refs/remotes/<mirror>/<x>`.
+fn mirror_record_ref(
+    mirror: &GitRemote,
+    reference: &GitRefName,
+) -> Result<GitRefName, GitSyncError> {
+    let name = reference
+        .as_str()
+        .strip_prefix("refs/heads/")
+        .unwrap_or(reference.as_str());
+    Ok(GitRefName::parse(format!("refs/remotes/{mirror}/{name}"))?)
+}
+
+/// The primary's tags as last fetched, by name, without `checkpoint/*`:
+/// checkpoint tags never go to a mirror.
+fn primary_tags(
+    engine: &dyn GitEngine,
+    repository: &GitRepository,
+) -> Result<Vec<(String, GitOid)>, GitSyncError> {
+    let root = GitRefName::parse(LOCAL_MIRROR_TAG_SOURCE_ROOT)?;
+    let prefix = format!("{LOCAL_MIRROR_TAG_SOURCE_ROOT}/");
+    Ok(engine
+        .list_refs(repository, &root)?
+        .into_iter()
+        .filter_map(|reference| {
+            let name = reference.name.as_str().strip_prefix(&prefix)?.to_string();
+            (!name.starts_with("checkpoint/")).then_some((name, reference.target))
+        })
+        .collect())
+}
+
+/// The primary tags this clone has not yet brought `mirror` to.
+fn tags_to_mirror(
+    engine: &dyn GitEngine,
+    repository: &GitRepository,
+    mirror: &GitRemote,
+    source: &[(String, GitOid)],
+) -> Result<Vec<(String, GitOid)>, GitSyncError> {
+    let root = mirror_tag_record_root(mirror)?;
+    let prefix = format!("{}/", root.as_str());
+    let recorded = engine
+        .list_refs(repository, &root)?
+        .into_iter()
+        .filter_map(|reference| {
+            let name = reference.name.as_str().strip_prefix(&prefix)?.to_string();
+            Some((name, reference.target))
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    Ok(source
+        .iter()
+        .filter(|(name, oid)| recorded.get(name) != Some(oid))
+        .cloned()
+        .collect())
+}
+
+/// The most tags one push names, keeping the command line bounded.
+const MIRROR_TAG_PUSH_BATCH: usize = 200;
+
 /// Brings each mirror remote's copy of the branch to the tip the primary
 /// remote has: the pushed head, or else the upstream tracking ref. Never
 /// unpushed commits, and never by force. A mirror that this clone already
 /// brought to that tip, by its `refs/remotes/<mirror>/<branch>` ref, costs no
-/// round trip. Mirror failures are reported, never fatal to the cycle.
+/// round trip. With `mirror_device_backup` and `mirror_tags`, the device
+/// backup the primary holds and the primary's tags follow on the same
+/// terms. Mirror failures are reported, never fatal to the cycle.
 fn push_mirrors(
     engine: &dyn GitEngine,
     options: &GitSyncOptions,
@@ -2431,6 +2622,11 @@ fn push_mirrors(
     }
     let repository = report.repository.clone();
     let head_before = report.head_before.clone();
+    let backup = report
+        .device_backup
+        .as_ref()
+        .filter(|_| options.mirror_device_backup)
+        .map(|backup| (backup.reference.clone(), backup.published_revision.clone()));
     let Some(lane) = report.branch.as_mut() else {
         return Ok(());
     };
@@ -2453,6 +2649,11 @@ fn push_mirrors(
         .as_str()
         .strip_prefix("refs/heads/")
         .unwrap_or(merge_ref.as_str());
+    // The primary's tags are fetched once per cycle, and only when some
+    // mirror can receive them.
+    let source_tags = (options.mirror_tags
+        && options.mirrors.iter().any(|mirror| mirror != &primary))
+    .then(|| fetch_primary_tags(engine, &repository, &primary));
     let lane = report.branch.as_mut().expect("branch lane");
     for mirror in &options.mirrors {
         let mut entry = GitMirrorPush {
@@ -2460,6 +2661,8 @@ fn push_mirrors(
             outcome: GitMirrorOutcome::Failed,
             commit: Some(tip.clone()),
             detail: None,
+            device_backup: None,
+            tags: None,
         };
         if mirror == &primary {
             entry.detail = Some(format!(
@@ -2472,37 +2675,212 @@ fn push_mirrors(
         let mirrored = engine.read_ref(&repository, &seen)?;
         if mirrored.as_ref() == Some(&tip) {
             entry.outcome = GitMirrorOutcome::UpToDate;
-            lane.mirrors.push(entry);
-            continue;
-        }
-        // The push uploads the LFS objects of every commit new to the
-        // mirror; a checkout only downloads those of the commits it lands on.
-        if let Err(error) = engine.fetch_lfs_objects(&repository, &primary, &tip, mirrored.as_ref())
-        {
-            entry.detail = Some(format!(
-                "cannot fetch the Git LFS objects `{mirror}` needs from `{primary}`: {error}"
-            ));
-            lane.mirrors.push(entry);
-            continue;
-        }
-        match engine.push_fast_forward(&repository, mirror, &tip, &merge_ref) {
-            Ok(GitPushResult::Updated) => {
-                engine.update_ref(&repository, &seen, &tip)?;
-                entry.outcome = GitMirrorOutcome::Pushed;
-            }
-            Ok(GitPushResult::Rejected) => {
-                entry.outcome = GitMirrorOutcome::Rejected;
+        } else {
+            push_mirror_ref(
+                engine,
+                &repository,
+                &primary,
+                mirror,
+                &tip,
+                &merge_ref,
+                &seen,
+                &mut entry.outcome,
+                &mut entry.detail,
+            )?;
+            if entry.outcome == GitMirrorOutcome::Rejected {
                 entry.detail = Some(format!(
                     "`{mirror}` has commits on `{branch}` that `{primary}` lacks; mirrors are never force-pushed"
                 ));
             }
-            Err(error) => {
-                entry.detail = Some(format!("failed to push `{branch}` to `{mirror}`: {error}"));
+        }
+        // An unreachable mirror fails once, not once per ref.
+        if entry.outcome != GitMirrorOutcome::Failed {
+            if let Some((reference, commit)) = &backup {
+                entry.device_backup = Some(push_mirror_device_backup(
+                    engine,
+                    &repository,
+                    &primary,
+                    mirror,
+                    reference,
+                    commit,
+                )?);
+            }
+            if let Some(source_tags) = &source_tags {
+                entry.tags = Some(match source_tags {
+                    Ok(source_tags) => push_mirror_tags(engine, &repository, mirror, source_tags)?,
+                    Err(error) => GitMirrorTags {
+                        outcome: GitMirrorOutcome::Failed,
+                        pushed: Vec::new(),
+                        refused: Vec::new(),
+                        detail: Some(error.clone()),
+                    },
+                });
             }
         }
         lane.mirrors.push(entry);
     }
     Ok(())
+}
+
+/// Fetches the primary's tags into the device-local source namespace and
+/// lists the ones mirrors may receive; an error is a mirror's tag detail.
+fn fetch_primary_tags(
+    engine: &dyn GitEngine,
+    repository: &GitRepository,
+    primary: &GitRemote,
+) -> Result<Vec<(String, GitOid)>, String> {
+    let root =
+        GitRefName::parse(LOCAL_MIRROR_TAG_SOURCE_ROOT).map_err(|error| error.to_string())?;
+    engine
+        .fetch_tags(repository, primary, &root)
+        .map_err(|error| format!("cannot fetch the tags of `{primary}`: {error}"))?;
+    primary_tags(engine, repository).map_err(|error| error.to_string())
+}
+
+/// Fast-forwards one ref on `mirror` to `tip`, after fetching from the
+/// primary the Git LFS objects the commits new to the mirror need, and
+/// records it in `seen` once pushed. Sets the outcome and, on failure, the
+/// detail; a rejection's wording is the caller's.
+#[allow(clippy::too_many_arguments)]
+fn push_mirror_ref(
+    engine: &dyn GitEngine,
+    repository: &GitRepository,
+    primary: &GitRemote,
+    mirror: &GitRemote,
+    tip: &GitOid,
+    reference: &GitRefName,
+    seen: &GitRefName,
+    outcome: &mut GitMirrorOutcome,
+    detail: &mut Option<String>,
+) -> Result<(), GitSyncError> {
+    let mirrored = engine.read_ref(repository, seen)?;
+    // The push uploads the LFS objects of every commit new to the
+    // mirror; a checkout only downloads those of the commits it lands on.
+    if let Err(error) = engine.fetch_lfs_objects(repository, primary, tip, mirrored.as_ref()) {
+        *outcome = GitMirrorOutcome::Failed;
+        *detail = Some(format!(
+            "cannot fetch the Git LFS objects `{mirror}` needs from `{primary}`: {error}"
+        ));
+        return Ok(());
+    }
+    match engine.push_fast_forward(repository, mirror, tip, reference) {
+        Ok(GitPushResult::Updated) => {
+            engine.update_ref(repository, seen, tip)?;
+            *outcome = GitMirrorOutcome::Pushed;
+        }
+        Ok(GitPushResult::Rejected) => *outcome = GitMirrorOutcome::Rejected,
+        Err(error) => {
+            *outcome = GitMirrorOutcome::Failed;
+            *detail = Some(format!(
+                "failed to push `{reference}` to `{mirror}`: {error}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Brings `mirror`'s copy of this device's backup ref to the commit the
+/// primary holds, by fast-forward only.
+fn push_mirror_device_backup(
+    engine: &dyn GitEngine,
+    repository: &GitRepository,
+    primary: &GitRemote,
+    mirror: &GitRemote,
+    reference: &GitRefName,
+    commit: &GitOid,
+) -> Result<GitMirrorRefPush, GitSyncError> {
+    let seen = mirror_record_ref(mirror, reference)?;
+    let mut entry = GitMirrorRefPush {
+        reference: reference.clone(),
+        outcome: GitMirrorOutcome::UpToDate,
+        commit: Some(commit.clone()),
+        detail: None,
+    };
+    if engine.read_ref(repository, &seen)?.as_ref() == Some(commit) {
+        return Ok(entry);
+    }
+    push_mirror_ref(
+        engine,
+        repository,
+        primary,
+        mirror,
+        commit,
+        reference,
+        &seen,
+        &mut entry.outcome,
+        &mut entry.detail,
+    )?;
+    if entry.outcome == GitMirrorOutcome::Rejected {
+        entry.detail = Some(format!(
+            "`{mirror}` holds a device backup that `{primary}`'s does not contain; mirrors are never force-pushed"
+        ));
+    }
+    Ok(entry)
+}
+
+/// Creates on `mirror` the primary's tags this clone has not brought it
+/// yet. A tag the mirror holds at another object is refused, never moved.
+fn push_mirror_tags(
+    engine: &dyn GitEngine,
+    repository: &GitRepository,
+    mirror: &GitRemote,
+    source: &[(String, GitOid)],
+) -> Result<GitMirrorTags, GitSyncError> {
+    let mut tags = GitMirrorTags {
+        outcome: GitMirrorOutcome::UpToDate,
+        pushed: Vec::new(),
+        refused: Vec::new(),
+        detail: None,
+    };
+    let missing = tags_to_mirror(engine, repository, mirror, source)?;
+    let record_root = mirror_tag_record_root(mirror)?;
+    let mut failures = Vec::new();
+    for batch in missing.chunks(MIRROR_TAG_PUSH_BATCH) {
+        let updates = batch
+            .iter()
+            .map(|(name, oid)| Ok((oid.clone(), GitRefName::parse(format!("refs/tags/{name}"))?)))
+            .collect::<Result<Vec<_>, GitEngineError>>()?;
+        let outcomes = match engine.push_refs_fast_forward(repository, mirror, &updates) {
+            Ok(outcomes) => outcomes,
+            Err(error) => {
+                failures.push(format!("failed to push tags to `{mirror}`: {error}"));
+                break;
+            }
+        };
+        for ((name, oid), outcome) in batch.iter().zip(outcomes) {
+            match outcome {
+                Ok(GitPushResult::Updated) => {
+                    let record = GitRefName::parse(format!("{}/{name}", record_root.as_str()))?;
+                    engine.update_ref(repository, &record, oid)?;
+                    tags.pushed.push(name.clone());
+                }
+                Ok(GitPushResult::Rejected) => tags.refused.push(name.clone()),
+                Err(summary) => failures.push(format!("tag `{name}`: {summary}")),
+            }
+        }
+    }
+    tags.outcome = if !failures.is_empty() {
+        GitMirrorOutcome::Failed
+    } else if !tags.refused.is_empty() {
+        GitMirrorOutcome::Rejected
+    } else if !tags.pushed.is_empty() {
+        GitMirrorOutcome::Pushed
+    } else {
+        GitMirrorOutcome::UpToDate
+    };
+    if !failures.is_empty() {
+        tags.detail = Some(failures.join("; "));
+    } else if !tags.refused.is_empty() {
+        tags.detail = Some(format!(
+            "`{mirror}` holds {} at other objects; tags are never moved on a mirror",
+            tags.refused
+                .iter()
+                .map(|name| format!("`{name}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    Ok(tags)
 }
 
 /// One committed-history-only attempt: capture the worktree for this device's
@@ -4656,6 +5034,242 @@ mod tests {
             "a mirror is never forced"
         );
         assert_ne!(remote_main(&writer, &remote), stray_tip);
+    }
+
+    fn ls_remote(writer: &Path, target: &Path, pattern: &str) -> Vec<(String, String)> {
+        git_stdout(
+            writer,
+            &[
+                "ls-remote",
+                "--refs",
+                target.to_str().expect("path"),
+                pattern,
+            ],
+        )
+        .lines()
+        .filter_map(|line| {
+            let (oid, name) = line.split_once('\t')?;
+            Some((name.to_string(), oid.to_string()))
+        })
+        .collect()
+    }
+
+    fn mirror_entry(report: &GitSyncReport) -> &GitMirrorPush {
+        &report.branch.as_ref().expect("branch lane report").mirrors[0]
+    }
+
+    #[test]
+    fn mirrors_receive_the_device_backup_only_when_asked() {
+        let (temporary, remote, writer) = setup_tracked_branch();
+        let mirror = add_mirror(&temporary, &writer);
+        let engine = GitCliEngine::default();
+        let device_refs =
+            |target: &Path| ls_remote(&writer, target, "refs/heads/__vulcan-sync/devices/*");
+
+        // Off by default: only the branch goes to the mirror.
+        let report = sync_git_once(&engine, &writer, &mirror_options(&["backup"])).expect("sync");
+        assert!(mirror_entry(&report).device_backup.is_none());
+        assert_eq!(device_refs(&remote).len(), 1, "the primary holds a backup");
+        assert!(device_refs(&mirror).is_empty());
+
+        let options = GitSyncOptions {
+            mirror_device_backup: true,
+            ..mirror_options(&["backup"])
+        };
+        let report = sync_git_once(&engine, &writer, &options).expect("mirroring sync");
+        let backup = mirror_entry(&report).device_backup.clone().expect("backup");
+        assert_eq!(backup.outcome, GitMirrorOutcome::Pushed);
+        assert_eq!(device_refs(&mirror), device_refs(&remote));
+
+        // An uncommitted edit moves the backup; the mirror follows it.
+        fs::write(writer.join("Draft.md"), "draft\n").expect("draft");
+        let report = sync_git_once(&engine, &writer, &options).expect("draft sync");
+        assert_eq!(
+            mirror_entry(&report)
+                .device_backup
+                .as_ref()
+                .map(|b| b.outcome),
+            Some(GitMirrorOutcome::Pushed)
+        );
+        assert_eq!(device_refs(&mirror), device_refs(&remote));
+
+        // A dry run judges from local refs; an unchanged cycle sends nothing.
+        let report = sync_git_once(
+            &engine,
+            &writer,
+            &GitSyncOptions {
+                dry_run: true,
+                ..options.clone()
+            },
+        )
+        .expect("preview");
+        assert_eq!(
+            mirror_entry(&report)
+                .device_backup
+                .as_ref()
+                .map(|b| b.outcome),
+            Some(GitMirrorOutcome::UpToDate)
+        );
+        run_git(
+            &writer,
+            &["remote", "set-url", "backup", "/nonexistent/mirror.git"],
+        );
+        let report = sync_git_once(&engine, &writer, &options).expect("unchanged sync");
+        assert!(mirror_entry(&report).is_current());
+
+        // Without publishing a backup there is none to mirror.
+        let report = sync_git_once(
+            &engine,
+            &writer,
+            &GitSyncOptions {
+                publish_device_backup: false,
+                ..options
+            },
+        )
+        .expect("unpublished sync");
+        assert!(mirror_entry(&report).device_backup.is_none());
+    }
+
+    #[test]
+    fn mirrors_receive_only_the_tags_the_primary_has() {
+        let (temporary, remote, writer) = setup_tracked_branch();
+        let mirror = add_mirror(&temporary, &writer);
+        let engine = GitCliEngine::default();
+        // A user's fetch.pruneTags must not cost the local snapshot tags.
+        run_git(&writer, &["config", "fetch.prune", "true"]);
+        run_git(&writer, &["config", "fetch.pruneTags", "true"]);
+        let remote_path = remote.to_str().expect("remote");
+        run_git(
+            &writer,
+            &["tag", "--annotate", "--message", "release", "v1"],
+        );
+        run_git(&writer, &["tag", "checkpoint/before"]);
+        run_git(
+            &writer,
+            &["push", "--quiet", remote_path, "v1", "checkpoint/before"],
+        );
+        // Local only, as a Git snapshot is.
+        run_git(
+            &writer,
+            &["tag", "--annotate", "--message", "snapshot", "weekly"],
+        );
+        let options = GitSyncOptions {
+            mirror_tags: true,
+            ..mirror_options(&["backup"])
+        };
+
+        // Off by default.
+        let report = sync_git_once(&engine, &writer, &mirror_options(&["backup"])).expect("sync");
+        assert!(mirror_entry(&report).tags.is_none());
+        assert!(ls_remote(&writer, &mirror, "refs/tags/*").is_empty());
+
+        let report = sync_git_once(&engine, &writer, &options).expect("tag sync");
+        let tags = mirror_entry(&report).tags.clone().expect("tags");
+        assert_eq!(tags.outcome, GitMirrorOutcome::Pushed);
+        assert_eq!(tags.pushed, ["v1"]);
+        let primary_v1 = ls_remote(&writer, &remote, "refs/tags/v1");
+        assert_eq!(ls_remote(&writer, &mirror, "refs/tags/*"), primary_v1);
+        assert_eq!(
+            git_stdout(&writer, &["tag", "--list", "weekly"]),
+            "weekly",
+            "the local snapshot tag survives"
+        );
+
+        // Unchanged: up to date without contacting the mirror.
+        run_git(
+            &writer,
+            &["remote", "set-url", "backup", "/nonexistent/mirror.git"],
+        );
+        let report = sync_git_once(&engine, &writer, &options).expect("unchanged sync");
+        assert_eq!(
+            mirror_entry(&report).tags.as_ref().map(|tags| tags.outcome),
+            Some(GitMirrorOutcome::UpToDate)
+        );
+        run_git(
+            &writer,
+            &[
+                "remote",
+                "set-url",
+                "backup",
+                mirror.to_str().expect("mirror"),
+            ],
+        );
+
+        // A tag the mirror holds at another object is refused, never moved;
+        // the others still arrive, and a dry run shows what is pending.
+        let other = temporary.path().join("tagger");
+        run_git(
+            temporary.path(),
+            &[
+                "clone",
+                "--quiet",
+                "-b",
+                "main",
+                remote_path,
+                other.to_str().expect("clone"),
+            ],
+        );
+        run_git(&other, &["config", "user.name", "Vulcan Test"]);
+        run_git(&other, &["config", "user.email", "vulcan@example.invalid"]);
+        fs::write(other.join("Other.md"), "other\n").expect("other note");
+        commit_all(&other, "other");
+        run_git(&other, &["tag", "v2"]);
+        run_git(&other, &["tag", "v3"]);
+        run_git(&other, &["push", "--quiet", "origin", "main", "v2", "v3"]);
+        run_git(&other, &["tag", "--force", "v3", "HEAD~1"]);
+        run_git(
+            &other,
+            &["push", "--quiet", mirror.to_str().expect("mirror"), "v3"],
+        );
+        let report = sync_git_once(&engine, &writer, &options).expect("conflicting sync");
+        let tags = mirror_entry(&report).tags.clone().expect("tags");
+        assert_eq!(tags.outcome, GitMirrorOutcome::Rejected, "{tags:?}");
+        assert_eq!(tags.pushed, ["v2"]);
+        assert_eq!(tags.refused, ["v3"]);
+        assert!(!mirror_entry(&report).is_current());
+        assert_ne!(
+            ls_remote(&writer, &mirror, "refs/tags/v3"),
+            ls_remote(&writer, &remote, "refs/tags/v3"),
+            "a mirror's tag is never moved"
+        );
+        let report = sync_git_once(
+            &engine,
+            &writer,
+            &GitSyncOptions {
+                dry_run: true,
+                ..options.clone()
+            },
+        )
+        .expect("preview");
+        let tags = mirror_entry(&report).tags.clone().expect("tags");
+        assert_eq!(tags.outcome, GitMirrorOutcome::Planned);
+        assert_eq!(tags.pushed, ["v3"]);
+        assert!(ls_remote(&writer, &mirror, "refs/tags/checkpoint/*").is_empty());
+        assert!(ls_remote(&writer, &mirror, "refs/tags/weekly").is_empty());
+    }
+
+    #[test]
+    fn an_unreachable_mirror_fails_once_for_all_its_refs() {
+        let (temporary, _remote, writer) = setup_tracked_branch();
+        add_mirror(&temporary, &writer);
+        run_git(
+            &writer,
+            &["remote", "set-url", "backup", "/nonexistent/mirror.git"],
+        );
+        let engine = GitCliEngine::default();
+        let options = GitSyncOptions {
+            mirror_device_backup: true,
+            mirror_tags: true,
+            ..mirror_options(&["backup"])
+        };
+        let report = sync_git_once(&engine, &writer, &options).expect("sync");
+        let entry = mirror_entry(&report);
+        assert_eq!(entry.outcome, GitMirrorOutcome::Failed);
+        assert!(entry.device_backup.is_none() && entry.tags.is_none());
+        assert_eq!(
+            entry.problem().map(|(outcome, _)| outcome),
+            Some(GitMirrorOutcome::Failed)
+        );
     }
 
     #[test]

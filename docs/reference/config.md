@@ -2057,6 +2057,12 @@ How Git sync integrates and publishes the checked-out branch, the device backup,
 - `sync.branch_push` — type: `boolean`; target: `shared|local|device`; unset by default; example: `true`
   Edit `sync.branch_push` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Example: `vulcan config set sync.branch_push <value>`
+- `sync.mirror_device_backup` — type: `boolean`; target: `shared|local|device`; unset by default; example: `false`
+  Also push this device's backup ref to every mirror, as the primary remote holds it after the cycle: fast-forward only, never forced. Needs `sync.publish_device_backup`; off by default, so uncommitted text reaches no mirror.
+  Example: `vulcan config set sync.mirror_device_backup <value>`
+- `sync.mirror_tags` — type: `boolean`; target: `shared|local|device`; unset by default; example: `false`
+  Also create on every mirror the tags the primary remote has, fetched into a private namespace each cycle. A tag the mirror holds at another object is refused, never moved, and tags are never deleted. Local-only tags, such as Git snapshots, and `checkpoint/*` tags are never mirrored. Off by default.
+  Example: `vulcan config set sync.mirror_tags <value>`
 - `sync.mirrors` — type: `array`; target: `shared|local|device`; unset by default; example: `[0 items]`
   Git remotes of this clone (`git remote add <name> <url>`) that receive the branch tip the primary remote has after each healthy cycle: fast-forward only, never forced, and never commits the primary lacks. A failing mirror is reported without failing the cycle. Set it in the local config, since remote names belong to each clone.
   Example: `vulcan config set sync.mirrors <value>`

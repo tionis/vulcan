@@ -5717,6 +5717,28 @@ fn sync_mirrors_default_empty_and_the_local_layer_replaces_the_shared_list() {
 }
 
 #[test]
+fn sync_mirror_extras_default_off_and_the_local_layer_overrides() {
+    let temporary = TempDir::new().expect("temporary directory");
+    let paths = VaultPaths::new(temporary.path());
+    fs::create_dir(paths.vulcan_dir()).expect("Vulcan directory");
+    let loaded = load_vault_config(&paths).config.sync;
+    assert!(!loaded.mirror_device_backup && !loaded.mirror_tags);
+
+    fs::write(
+        paths.config_file(),
+        "[sync]\nmirror_device_backup = true\nmirror_tags = true\n",
+    )
+    .expect("shared config");
+    let loaded = load_vault_config(&paths);
+    assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+    assert!(loaded.config.sync.mirror_device_backup && loaded.config.sync.mirror_tags);
+
+    fs::write(paths.local_config_file(), "[sync]\nmirror_tags = false\n").expect("local config");
+    let loaded = load_vault_config(&paths).config.sync;
+    assert!(loaded.mirror_device_backup && !loaded.mirror_tags);
+}
+
+#[test]
 fn removed_sync_worktree_modes_and_their_keys_are_reported_and_ignored() {
     let temporary = TempDir::new().expect("temporary directory");
     let paths = VaultPaths::new(temporary.path());

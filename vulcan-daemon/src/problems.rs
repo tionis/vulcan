@@ -638,7 +638,8 @@ impl ProblemTracker {
                             .iter()
                             .find(|mirror| mirror.remote.as_str() == name)
                     })
-                    .map(|mirror| mirror.outcome)
+                    .and_then(vulcan_sync::GitMirrorPush::problem)
+                    .map(|(outcome, _)| outcome)
                 {
                     self.problems[position].mirror_outcome = Some(outcome);
                 }
@@ -1302,21 +1303,19 @@ fn lane_causes(
     }
     for mirror in lane.map_or(&[][..], |lane| lane.mirrors.as_slice()) {
         let name = mirror.remote.as_str();
-        if misconfigured.contains_key(name)
-            || !matches!(
-                mirror.outcome,
-                GitMirrorOutcome::Failed | GitMirrorOutcome::Rejected
-            )
-        {
+        // The branch, the device backup, or the tags: any part that failed
+        // or was refused keeps the mirror behind.
+        let Some((_, detail)) = mirror.problem() else {
+            continue;
+        };
+        if misconfigured.contains_key(name) {
             continue;
         }
         failing.push(Failing {
             cause: Cause::Mirror(name.to_string()),
             class: ProblemClass::Persisting,
             stopped: false,
-            sample: mirror
-                .detail
-                .as_deref()
+            sample: detail
                 .map(|detail| vulcan_app::sync_failures::summarize_error(detail, Some(&job.vault))),
         });
     }
@@ -1373,7 +1372,7 @@ fn resolves(
                 || lane.is_some_and(|lane| {
                     lane.mirrors
                         .iter()
-                        .any(|mirror| mirror.remote.as_str() == name && mirror.outcome.is_current())
+                        .any(|mirror| mirror.remote.as_str() == name && mirror.is_current())
                 })
                 || mirrors.is_some_and(|check| {
                     !check
@@ -1567,6 +1566,8 @@ mod tests {
             outcome,
             commit: None,
             detail: Some("failed to push".to_string()),
+            device_backup: None,
+            tags: None,
         }
     }
 
@@ -2007,6 +2008,79 @@ mod tests {
         );
         assert_eq!(upgraded.len(), 1);
         assert_eq!(upgraded[0].alert.notice.class, Some(ProblemClass::NeedsYou));
+    }
+
+    #[test]
+    fn a_mirror_whose_tags_or_backup_fail_stays_behind_until_they_arrive() {
+        let mut tracker = fresh();
+        let mut refused = mirror("backup", GitMirrorOutcome::UpToDate);
+        refused.tags = Some(vulcan_sync::GitMirrorTags {
+            outcome: GitMirrorOutcome::Rejected,
+            pushed: Vec::new(),
+            refused: vec!["v3".to_string()],
+            detail: Some("`backup` holds `v3` at other objects".to_string()),
+        });
+        let mut behind = lane(GitBranchSyncAction::UpToDate);
+        behind.mirrors = vec![refused];
+        let configured = mirror_check(&["backup"], &[]);
+        let mut notices = Vec::new();
+        for minute in [0, 30] {
+            for notice in tracker.observe_job(
+                &succeeded(&format!("m{minute}")),
+                Some(&behind),
+                false,
+                Some(&configured),
+                minute * MIN,
+            ) {
+                tracker.commit(&notice, minute * MIN);
+                notices.push(notice);
+            }
+        }
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert_eq!(
+            notices[0].alert.notice.mirror_outcome,
+            Some(GitMirrorOutcome::Rejected)
+        );
+
+        // The branch alone being current does not fix it; the backup
+        // failing keeps it open; everything current does.
+        let mut backup_failing = mirror("backup", GitMirrorOutcome::UpToDate);
+        backup_failing.device_backup = Some(vulcan_sync::GitMirrorRefPush {
+            reference: vulcan_sync::GitRefName::parse("refs/heads/__vulcan-sync/devices/p/d")
+                .expect("ref"),
+            outcome: GitMirrorOutcome::Failed,
+            commit: None,
+            detail: Some("unreachable".to_string()),
+        });
+        let mut still = lane(GitBranchSyncAction::UpToDate);
+        still.mirrors = vec![backup_failing];
+        assert!(tracker
+            .observe_job(
+                &succeeded("s"),
+                Some(&still),
+                false,
+                Some(&configured),
+                31 * MIN
+            )
+            .is_empty());
+        let mut current = lane(GitBranchSyncAction::UpToDate);
+        let mut whole = mirror("backup", GitMirrorOutcome::UpToDate);
+        whole.tags = Some(vulcan_sync::GitMirrorTags {
+            outcome: GitMirrorOutcome::Pushed,
+            pushed: vec!["v3".to_string()],
+            refused: Vec::new(),
+            detail: None,
+        });
+        current.mirrors = vec![whole];
+        let fixed = tracker.observe_job(
+            &succeeded("c"),
+            Some(&current),
+            false,
+            Some(&configured),
+            32 * MIN,
+        );
+        assert_eq!(fixed.len(), 1);
+        assert_eq!(fixed[0].kind, NoticeKind::Fixed);
     }
 
     #[test]
@@ -2724,7 +2798,7 @@ mod tests {
             opened[0]
                 .alert
                 .desktop_title()
-                .ends_with("has commits of its own"),
+                .ends_with("has commits or tags of its own"),
             "{}",
             opened[0].alert.desktop_title()
         );

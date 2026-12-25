@@ -519,6 +519,29 @@ pub trait GitEngine: Send + Sync {
         destination: &GitRefName,
     ) -> Result<GitPushResult, GitEngineError>;
 
+    /// Fetches every tag of `remote` into `destination/<name>`, replacing
+    /// and pruning that namespace so it lists exactly the remote's tags. No
+    /// other ref moves; local tags are never touched or pruned.
+    fn fetch_tags(
+        &self,
+        repository: &GitRepository,
+        remote: &GitRemote,
+        destination: &GitRefName,
+    ) -> Result<(), GitEngineError>;
+
+    /// Creates or fast-forwards several refs on `remote` in one push,
+    /// without lease or force; hooks run. Outcomes follow the input order: a
+    /// ref the remote holds at another object (an existing tag, a branch
+    /// that is no ancestor) is `Rejected`, one refused for another reason is
+    /// an `Err` with Git's summary. A push that failed as a whole (transport,
+    /// authentication) is the outer error.
+    fn push_refs_fast_forward(
+        &self,
+        repository: &GitRepository,
+        remote: &GitRemote,
+        updates: &[(GitOid, GitRefName)],
+    ) -> Result<Vec<Result<GitPushResult, String>>, GitEngineError>;
+
     /// Deletes several remote refs, each only while it still names its
     /// expected commit. The CLI engine sends one push; the outcomes follow
     /// the input order, and a ref already gone may be reported as `Stale`.
@@ -4155,6 +4178,92 @@ impl GitEngine for GitCliEngine {
             return Ok(GitPushResult::Rejected);
         }
         Err(command_failed("push a branch to a mirror remote", &output))
+    }
+
+    fn fetch_tags(
+        &self,
+        repository: &GitRepository,
+        remote: &GitRemote,
+        destination: &GitRefName,
+    ) -> Result<(), GitEngineError> {
+        // `--no-prune-tags` keeps a configured fetch.pruneTags from deleting
+        // local tags (snapshots) the remote lacks; `--prune` then prunes the
+        // destination namespace only.
+        let refspec = format!(
+            "+refs/tags/*:{}/*",
+            destination.as_str().trim_end_matches('/')
+        );
+        let mut command = self.repository_command(repository);
+        command
+            .args([
+                "fetch",
+                "--progress",
+                "--no-tags",
+                "--prune",
+                "--no-prune-tags",
+                "--force",
+                "--refmap=",
+                "--",
+            ])
+            .arg(remote.as_str())
+            .arg(refspec);
+        ensure_success("fetch the tags of a remote", self.execute(command)?)?;
+        Ok(())
+    }
+
+    fn push_refs_fast_forward(
+        &self,
+        repository: &GitRepository,
+        remote: &GitRemote,
+        updates: &[(GitOid, GitRefName)],
+    ) -> Result<Vec<Result<GitPushResult, String>>, GitEngineError> {
+        if updates.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut command = self.repository_command(repository);
+        command
+            .args(["push", "--progress", "--porcelain", "--"])
+            .arg(remote.as_str());
+        for (source, destination) in updates {
+            command.arg(format!("{}:{}", source.as_str(), destination.as_str()));
+        }
+        let output = self.execute(command)?;
+        // Porcelain reports one `<flag>\t<from>:<to>\t<summary>` line per
+        // ref: `*` new, ` ` fast-forward, `=` up to date, `!` refused.
+        let stdout = bounded_lossy(&output.stdout);
+        let reported = stdout
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split('\t');
+                let flag = fields.next()?.chars().next()?;
+                let target = fields.next()?.rsplit_once(':')?.1;
+                let summary = fields.next().unwrap_or_default().trim();
+                let outcome = match flag {
+                    ' ' | '*' | '=' | '+' => Ok(GitPushResult::Updated),
+                    '!' if summary.contains("already exists")
+                        || summary.contains("non-fast-forward")
+                        || summary.contains("fetch first") =>
+                    {
+                        Ok(GitPushResult::Rejected)
+                    }
+                    '!' => Err(summary.to_string()),
+                    _ => return None,
+                };
+                Some((target.to_string(), outcome))
+            })
+            .collect::<BTreeMap<_, _>>();
+        if reported.is_empty() {
+            return Err(command_failed("push refs to a mirror remote", &output));
+        }
+        Ok(updates
+            .iter()
+            .map(|(_, destination)| {
+                reported
+                    .get(destination.as_str())
+                    .cloned()
+                    .unwrap_or_else(|| Err("Git did not report this ref".to_string()))
+            })
+            .collect())
     }
 
     fn delete_remote_refs(

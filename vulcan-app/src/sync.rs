@@ -13,12 +13,12 @@ use vulcan_sync::GitEngine;
 pub use vulcan_sync::{
     GitBranchSync, GitBranchSyncAction, GitCloneRequest, GitDetachedRecoveryReport,
     GitDetachedRecoveryRequest, GitDeviceBackup, GitDeviceBackupOutcome, GitInstallation,
-    GitMirrorOutcome, GitMirrorPush, GitObjectFormat, GitPlatformPolicy, GitPlatformPreflight,
-    GitPlatformProfile, GitRefName, GitRemote, GitRepository, GitRepositoryLayout,
-    GitRepositoryRequirements, GitSyncAction, GitSyncConflict, GitSyncDeviceId, GitSyncObserver,
-    GitSyncObserverError, GitSyncOptions, GitSyncOutcome, GitSyncPause, GitSyncPauseReason,
-    GitSyncPhase, GitSyncProgress, GitSyncRefs, GitSyncReport, GitUnattendedRepositoryState,
-    SyncCancellationToken, SyncJobState,
+    GitMirrorOutcome, GitMirrorPush, GitMirrorRefPush, GitMirrorTags, GitObjectFormat,
+    GitPlatformPolicy, GitPlatformPreflight, GitPlatformProfile, GitRefName, GitRemote,
+    GitRepository, GitRepositoryLayout, GitRepositoryRequirements, GitSyncAction, GitSyncConflict,
+    GitSyncDeviceId, GitSyncObserver, GitSyncObserverError, GitSyncOptions, GitSyncOutcome,
+    GitSyncPause, GitSyncPauseReason, GitSyncPhase, GitSyncProgress, GitSyncRefs, GitSyncReport,
+    GitUnattendedRepositoryState, SyncCancellationToken, SyncJobState,
 };
 
 /// Controls whether a finite file synchronization cycle composes Markdown
@@ -522,12 +522,33 @@ fn doctor_mirrors(paths: &VaultPaths, options: &GitSyncOptions, report: &mut Syn
         .map(GitRemote::as_str)
         .collect::<Vec<_>>()
         .join(", ");
+    if options.mirror_device_backup && !options.publish_device_backup {
+        doctor_check(
+            report,
+            "git.mirror_device_backup",
+            SyncDoctorSeverity::Warning,
+            "sync.mirror_device_backup is set, but sync.publish_device_backup is not, so there is no device backup to mirror".to_string(),
+        );
+    }
     if missing.is_empty() && !primary {
+        let extras = [
+            (options.mirror_device_backup && options.publish_device_backup)
+                .then_some("the device backup"),
+            options.mirror_tags.then_some("the primary's tags"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+        let extras = if extras.is_empty() {
+            String::new()
+        } else {
+            format!(" (with {})", extras.join(" and "))
+        };
         doctor_check(
             report,
             "git.mirrors",
             SyncDoctorSeverity::Pass,
-            format!("mirror remotes are configured: {names}"),
+            format!("mirror remotes are configured: {names}{extras}"),
         );
         return;
     }
@@ -2073,6 +2094,8 @@ pub fn configured_git_sync_options(
             );
         }
     }
+    effective.mirror_device_backup |= config.sync.mirror_device_backup;
+    effective.mirror_tags |= config.sync.mirror_tags;
     if effective.mirrors.is_empty() {
         effective.mirrors = config
             .sync
@@ -2686,6 +2709,37 @@ mod tests {
         );
         let present = check(&mirrors(&["backup"])).expect("mirror check");
         assert_eq!(present.severity, SyncDoctorSeverity::Pass);
+        let extras = check(&GitSyncOptions {
+            mirror_tags: true,
+            mirror_device_backup: true,
+            ..mirrors(&["backup"])
+        })
+        .expect("mirror check");
+        assert!(
+            extras
+                .message
+                .ends_with("(with the device backup and the primary's tags)"),
+            "{}",
+            extras.message
+        );
+        let mut report = initial_doctor_report(
+            &paths,
+            &GitSyncOptions::default(),
+            GitPlatformProfile::native(),
+        );
+        doctor_mirrors(
+            &paths,
+            &GitSyncOptions {
+                mirror_device_backup: true,
+                publish_device_backup: false,
+                ..mirrors(&["backup"])
+            },
+            &mut report,
+        );
+        assert!(report.checks.iter().any(|check| {
+            check.code == "git.mirror_device_backup"
+                && check.severity == SyncDoctorSeverity::Warning
+        }));
 
         let primary = check(&mirrors(&["origin"])).expect("mirror check");
         assert_eq!(primary.severity, SyncDoctorSeverity::Error);
@@ -2780,6 +2834,16 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["backup"]
         );
+        assert!(!configured.mirror_device_backup && !configured.mirror_tags);
+
+        fs::write(
+            temporary.path().join(".vulcan/config.local.toml"),
+            "[sync]\nmirrors = [\"backup\"]\nmirror_device_backup = true\nmirror_tags = true\n",
+        )
+        .expect("local config");
+        let configured = configured_git_sync_options(&paths, &GitSyncOptions::default())
+            .expect("configured options");
+        assert!(configured.mirror_device_backup && configured.mirror_tags);
 
         fs::write(
             temporary.path().join(".vulcan/config.local.toml"),

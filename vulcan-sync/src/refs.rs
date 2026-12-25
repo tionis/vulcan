@@ -15,6 +15,9 @@ pub const REMOTE_FORGE_DESCRIPTOR_REF: &str = "refs/heads/__vulcan-sync/forge";
 pub const LOCAL_FORGE_DESCRIPTOR_MIRROR_REF: &str = "refs/vulcan/forge";
 pub const REMOTE_CONFLICT_BRANCH_ROOT: &str = "refs/heads/__vulcan-sync/conflicts";
 pub const LOCAL_VULCAN_REF_ROOT: &str = "refs/vulcan";
+/// Device-local copy of the primary remote's tags, the only tags a mirror
+/// receives; never published.
+pub const LOCAL_MIRROR_TAG_SOURCE_ROOT: &str = "refs/vulcan/mirror-source/tags";
 
 pub const LOCAL_RECOVERY_REF_NAMESPACES: &[&str] = &[
     "refs/vulcan/sync/",
@@ -37,6 +40,12 @@ pub fn sync_profile_key(remote: &GitRemote, live_ref: &GitRefName) -> String {
 
 pub fn local_sync_ref(profile: &str, role: &str) -> Result<GitRefName, GitEngineError> {
     local_ref(&["sync", profile, role, "live"])
+}
+
+/// Where this clone records the tags it brought `mirror` to, one ref per
+/// tag beneath this root.
+pub fn mirror_tag_record_root(mirror: &GitRemote) -> Result<GitRefName, GitEngineError> {
+    local_ref(&["mirrors", mirror.as_str(), "tags"])
 }
 
 pub fn remote_epoch_ref(profile: &str, epoch_id: &str) -> Result<GitRefName, GitEngineError> {

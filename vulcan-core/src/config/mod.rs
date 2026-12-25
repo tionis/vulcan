@@ -311,6 +311,7 @@ pub struct GitConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)] // Independent config keys.
 pub struct SyncConfig {
     #[serde(
         default = "defaults::default_true",
@@ -345,6 +346,15 @@ pub struct SyncConfig {
     /// layer's list replaces the shared one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mirrors: Vec<String>,
+    /// Whether mirrors also receive this device's backup ref as the primary
+    /// holds it (needs `publish_device_backup`). Off by default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mirror_device_backup: bool,
+    /// Whether mirrors also receive the primary remote's tags, created where
+    /// missing and never moved. Local-only tags, such as Git snapshots, and
+    /// `checkpoint/*` tags are never mirrored. Off by default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mirror_tags: bool,
 }
 
 pub const DEFAULT_SYNC_POLL_MIN_SECONDS: u64 = 15;
@@ -382,6 +392,8 @@ impl Default for SyncConfig {
             poll_min_seconds: DEFAULT_SYNC_POLL_MIN_SECONDS,
             poll_max_seconds: DEFAULT_SYNC_POLL_MAX_SECONDS,
             mirrors: Vec::new(),
+            mirror_device_backup: false,
+            mirror_tags: false,
         }
     }
 }
@@ -6427,6 +6439,12 @@ fn apply_vulcan_overrides(config: &mut VaultConfig, overrides: PartialVulcanConf
         }
         if let Some(mirrors) = sync.mirrors {
             config.sync.mirrors = mirrors;
+        }
+        if let Some(mirror) = sync.mirror_device_backup {
+            config.sync.mirror_device_backup = mirror;
+        }
+        if let Some(mirror) = sync.mirror_tags {
+            config.sync.mirror_tags = mirror;
         }
     }
     if let Some(customjs) = overrides.customjs {

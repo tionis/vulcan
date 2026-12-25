@@ -91,7 +91,7 @@ Classification uses typed fields, never message text. Fields to add are marked *
 | Branch deferred by overlapping edits | `needs-you` after 30 min (as today) | `branch-deferred` | lane `Deferred` |
 | Shared device identity (3 foreign bridges in a run) | `needs-you` | `shared-identity` | as today |
 | Mirror listed but no such remote, or mirror is the primary | `needs-you` | `mirror-config:<name>` | **new**: the local check doctor's `git.mirrors` already does, run every cycle (also when the cycle failed or paused and mirrors were skipped), reported in a **new** `mirror_config` list on the branch lane beside `mirrors`, so the four `GitMirrorOutcome` values stay as they are |
-| Mirror fails (`Failed`) or refuses (`Rejected`: it has commits of its own, never forced) | `persisting`, with the mirror's own 30-minute threshold (as today) instead of `transient_minutes` | `mirror:<name>` | `GitMirrorOutcome`; the wording for `Rejected` says to reconcile the mirror by hand |
+| Mirror fails (`Failed`) or refuses (`Rejected`: it has commits or a tag of its own, never forced), for the branch, the mirrored device backup, or the mirrored tags | `persisting`, with the mirror's own 30-minute threshold (as today) instead of `transient_minutes` | `mirror:<name>` | `GitMirrorOutcome` of the first failing part (`GitMirrorPush::problem`); the wording for `Rejected` says to reconcile the mirror by hand |
 
 `failure:<category>` is classified each cycle. If a problem's latest failure is non-retryable,
 it is `needs-you`, and an upgrade from `persisting` notifies at once.
@@ -340,8 +340,10 @@ outage on a laptop is not news, but every other cause eventually is.
   when the lane ran, else the daemon's own check; a remote is missing only when Git lists the
   remotes without it, and the problem notifies after two cycles. A `mirror:<name>` problem
   resolves when `mirror-config:<name>` appears for the same name.
-- `mirror:<name>` notices carry `mirror_outcome`; a `rejected` mirror (commits of its own) reads
-  "has commits of its own" and is told to be reconciled by hand.
+- `mirror:<name>` notices carry `mirror_outcome`; a `rejected` mirror (commits or a tag of its own)
+  reads "has commits or tags of its own" and is told to be reconciled by hand. The problem stays
+  open until every part the mirror receives (the branch, and with `sync.mirror_device_backup` and
+  `sync.mirror_tags` the device backup and the tags) is current.
 - The fixed notice of a problem that never stopped sync (a mirror, a mirror configuration, a
   shared identity) reads "<what>, resolved (after …)" instead of "syncing again".
 - With `network_mode = "ignore"`, network problems are not reminded, and startup retires

@@ -340,6 +340,8 @@ pub(super) struct PartialSyncConfig {
     pub(super) poll_min_seconds: Option<u64>,
     pub(super) poll_max_seconds: Option<u64>,
     pub(super) mirrors: Option<Vec<String>>,
+    pub(super) mirror_device_backup: Option<bool>,
+    pub(super) mirror_tags: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Default)]

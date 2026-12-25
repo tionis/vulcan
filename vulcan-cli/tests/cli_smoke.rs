@@ -20062,6 +20062,8 @@ fn init_agent_files_writes_agents_template_and_default_skills() {
         .expect("installed sync skill");
     assert!(sync_skill.contains("`health.state`"));
     assert!(sync_skill.contains("vulcan sync run --group <name> --queue"));
+    assert!(sync_skill.contains("sync.mirror_tags = true"));
+    assert!(sync_skill.contains("branch.mirrors[].device_backup"));
     assert!(permission_skill.contains("vulcan schedule trust enable|accept|disable"));
     assert!(permission_skill.contains("never from shared `.vulcan/config.toml`"));
     assert!(permission_skill.contains("an offline old device keeps running it until it syncs"));

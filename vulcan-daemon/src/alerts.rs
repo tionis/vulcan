@@ -88,7 +88,7 @@ pub struct SyncNoticeFields {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reminder: Option<u32>,
     /// What the mirror's last push did, on a `mirror:<name>` notice:
-    /// `rejected` (it has commits of its own) or `failed`.
+    /// `rejected` (it has commits or a tag of its own) or `failed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mirror_outcome: Option<vulcan_sync::GitMirrorOutcome>,
 }
@@ -415,7 +415,7 @@ impl SyncAlert {
         }
         if self.reason == Some(SyncAlertReason::MirrorBehind) {
             return format!(
-                "Wiki `{wiki}`: a mirror remote has not received the branch for over {minutes} minutes; the primary remote is unaffected. Run `vulcan sync run {wiki}` to see each mirror's error; a mirror with commits of its own is never force-pushed.",
+                "Wiki `{wiki}`: a mirror remote has not received what the primary remote has for over {minutes} minutes; the primary remote is unaffected. Run `vulcan sync run {wiki}` to see each mirror's error; a mirror with commits of its own is never force-pushed.",
                 wiki = self.wiki_id,
                 minutes = MIRROR_BEHIND_ALERT.as_secs() / 60
             );

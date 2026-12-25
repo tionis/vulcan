@@ -312,6 +312,13 @@ left on a remote by older versions are ignored harmlessly.
   lane's `mirror_config` every cycle and notifies at once; add the remote or remove the name. In a Git LFS clone, sync first fetches from the primary the LFS
   objects the mirror's new commits need; a `failed` detail starting "cannot fetch the Git LFS
   objects" means the primary lacks them or is unreachable, not that the mirror refused the push.
+- Two opt-in local-config switches extend mirroring: `sync.mirror_device_backup = true` (needs
+  `sync.publish_device_backup`) also fast-forwards this device's backup ref on each mirror, reported
+  in `branch.mirrors[].device_backup`, and `sync.mirror_tags = true` creates on each mirror the tags
+  the primary has, reported in `branch.mirrors[].tags` (`pushed`, `refused`). A refused tag means
+  the mirror holds that tag at another commit; it is never moved, so reconcile it by hand. Snapshot
+  and `checkpoint/*` tags never reach a mirror; do not push them by hand to work around that, since
+  whether snapshots may leave the device is undecided.
 - Caveats: `rebase.autostash` is neutralized (automation never stashes implicitly); a
   `commit.gpgsign` setup needs a working agent or unattended merges fail loudly; triangular push
   remotes (`branch.<name>.pushremote`, `remote.pushdefault`) are not honored — the pull upstream
