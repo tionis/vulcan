@@ -127,13 +127,13 @@ pub fn handle_web_api_retained(
         return manage::handle(paths, &guard, request.method, route, request.body);
     }
     let query = Query::parse(request.query);
-    // Files and history are reads of one file under the profile, which a
-    // site does not narrow.
+    // Files, history and pending changes are reads under the profile,
+    // which a site does not narrow.
     if let Some(file) = route.strip_prefix("files/") {
         return attachment(paths, &guard, file);
     }
     let cache = renders.map(RetainedRenders::site_cache);
-    let site = if route == "history" {
+    let site = if route == "history" || route.starts_with("history/") || route == "pending" {
         SiteReader::for_site(
             paths,
             &guard,
@@ -225,7 +225,18 @@ impl Reader<'_> {
             "search/titles" => search::titles(self)?,
             "graph" => graph(self, query)?,
             "properties" => properties(paths, self.site.listing()?.as_ref(), query.get("key"))?,
-            "history" => history(paths, guard, required("path")?, query)?,
+            "history" => history::history(paths, guard, required("path")?, query)?,
+            "history/version" => {
+                history::version(paths, guard, required("path")?, required("commit")?)?
+            }
+            "history/diff" => history::diff(
+                paths,
+                guard,
+                required("path")?,
+                required("from")?,
+                query.get("to"),
+            )?,
+            "pending" => history::pending(paths, guard, query.get("path"))?,
             "work" => {
                 let filter = work::WorkFilter {
                     project: query.get("project").map(ToOwned::to_owned),
@@ -775,68 +786,6 @@ fn properties(
     }
 }
 
-/// How many commits a note's history lists by default, and at most.
-const HISTORY_DEFAULT_LIMIT: usize = 20;
-const HISTORY_MAX_LIMIT: usize = 100;
-
-/// The recent commits that changed a readable note, newest first. Empty,
-/// with the reason in `unavailable`, when the vault is not in a Git
-/// repository or the profile has no Git access (as the MCP `git_log`
-/// requires).
-fn history(
-    paths: &VaultPaths,
-    guard: &ProfilePermissionGuard,
-    path: &str,
-    query: &Query,
-) -> Result<Value, McpMethodError> {
-    let limit = match query.get("limit") {
-        Some(limit) => limit
-            .parse::<usize>()
-            .ok()
-            .filter(|limit| (1..=HISTORY_MAX_LIMIT).contains(limit))
-            .ok_or_else(|| {
-                McpMethodError::invalid_argument(
-                    format!("`limit` is a number from 1 to {HISTORY_MAX_LIMIT}"),
-                    Some("limit".to_string()),
-                )
-            })?,
-        None => HISTORY_DEFAULT_LIMIT,
-    };
-    let path = mcp_read_tools::note_info(
-        paths,
-        guard,
-        &McpNoteInfoArgs {
-            note: path.to_string(),
-        },
-    )?
-    .path;
-    let unavailable = if guard.check_git().is_err() {
-        Some("git_not_permitted")
-    } else if !vulcan_core::is_git_repo(paths.vault_root()) {
-        Some("not_a_repository")
-    } else {
-        None
-    };
-    let entries = match unavailable {
-        Some(_) => Vec::new(),
-        None => vulcan_core::git_log(paths.vault_root(), &path, limit)
-            .map_err(|error| McpMethodError::tool(error.to_string()))?,
-    };
-    let entries = entries
-        .into_iter()
-        .map(|entry| {
-            json!({
-                "commit": entry.commit,
-                "short": entry.commit.chars().take(12).collect::<String>(),
-                "author": entry.author_name,
-                "committed_at": entry.committed_at,
-                "summary": entry.summary,
-            })
-        })
-        .collect::<Vec<_>>();
-    Ok(json!({ "path": path, "entries": entries, "unavailable": unavailable }))
-}
-
 /// How far from `around` a local graph reaches by default, and at most.
 const GRAPH_DEFAULT_DEPTH: usize = 1;
 const GRAPH_MAX_DEPTH: usize = 3;
@@ -1079,6 +1028,7 @@ impl Query {
 
 mod canvas;
 mod excalidraw;
+mod history;
 pub mod live;
 mod manage;
 mod search;
@@ -1090,6 +1040,8 @@ pub mod work;
 mod canvas_tests;
 #[cfg(test)]
 mod excalidraw_tests;
+#[cfg(test)]
+mod history_tests;
 #[cfg(test)]
 mod manage_tests;
 #[cfg(test)]

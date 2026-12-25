@@ -2158,6 +2158,112 @@ data: {"paths":[{"path":"Public/Open.md","change":"modified"}],"generation":1}"#
         assert!(!vault.join("Public/New.md").exists());
     }
 
+    /// A person reads history and restores a version through their own
+    /// profile: hidden notes and the hidden side of a commit stay hidden,
+    /// and a restore is a same-origin JSON POST within the ceiling.
+    #[cfg(feature = "oauth")]
+    #[test]
+    fn people_read_history_and_restore_through_their_own_profile() {
+        let temporary = tempfile::tempdir().unwrap();
+        let listener = operator_listener(temporary.path());
+        let vault = temporary.path().join("vault");
+        reader_vault(&vault, "editor");
+        let config = vault.join(".vulcan/config.toml");
+        let mut text = std::fs::read_to_string(&config).unwrap();
+        text.push_str(
+            "\n[permissions.profiles.editor]\nread = { allow = [\"folder:Public/**\"] }\n\
+             write = { allow = [\"folder:Public/**\"] }\ngit = \"allow\"\n\
+             cpu_limit_ms = 5000\nmemory_limit_mb = 64\nstack_limit_kb = 256\n",
+        );
+        std::fs::write(&config, text).unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&vault)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_string()
+        };
+        git(&["-c", "init.defaultBranch=main", "init", "-q"]);
+        git(&["config", "user.name", "Vulcan Test"]);
+        git(&["config", "user.email", "vulcan@example.com"]);
+        std::fs::write(vault.join(".gitignore"), ".vulcan/\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "Start"]);
+        let first = git(&["rev-parse", "HEAD"]);
+        std::fs::write(vault.join("Public/Open.md"), "# Open\n\nChanged.\n").unwrap();
+        std::fs::write(vault.join("Private/Secret.md"), "# Secret\n\nMoved on.\n").unwrap();
+        git(&["commit", "-q", "-am", "Touch Private/Secret too"]);
+        vulcan_core::scan_vault(&VaultPaths::new(&vault), vulcan_core::ScanMode::Full).unwrap();
+        let driver = McpHttpDriver {
+            inner: &listener,
+            hosted: None,
+            core_factory: factory,
+            indieauth_exchange: web_exchange,
+        };
+        let cookie = web_session(&driver);
+
+        let (status, timeline) = app_get(
+            &driver,
+            Some(&cookie),
+            "personal/history?path=Public/Open.md",
+        );
+        assert_eq!(status, 200, "{timeline}");
+        assert_eq!(timeline["entries"][0]["redacted"], true);
+        assert!(!timeline.to_string().contains("Secret"), "{timeline}");
+        let (status, _) = app_get(
+            &driver,
+            Some(&cookie),
+            &format!("personal/history/version?path=Private/Secret.md&commit={first}"),
+        );
+        assert_eq!(status, 404);
+
+        let session = format!("vulcan_web_session={cookie}");
+        let own = [
+            ("cookie", session.as_str()),
+            ("origin", "https://mcp.example.test"),
+        ];
+        let foreign = [
+            ("cookie", session.as_str()),
+            ("origin", "https://evil.example"),
+        ];
+        let restore = json!({"path": "Public/Open.md", "commit": first});
+        let (status, refused) = app_post(&driver, &foreign, "personal/notes/restore", &restore);
+        assert_eq!(status, 403, "{refused}");
+        let (status, refused) = app_post(
+            &driver,
+            &own,
+            "personal/notes/restore",
+            &json!({"path": "Private/Secret.md", "commit": first}),
+        );
+        assert_eq!(status, 404, "a hidden note is missing: {refused}");
+        assert_eq!(
+            std::fs::read_to_string(vault.join("Public/Open.md")).unwrap(),
+            "# Open\n\nChanged.\n"
+        );
+        let (status, restored) = app_post(&driver, &own, "personal/notes/restore", &restore);
+        assert_eq!(status, 200, "{restored}");
+        assert_eq!(
+            std::fs::read_to_string(vault.join("Public/Open.md")).unwrap(),
+            "# Open\n\nSee [[Private/Secret]].\n"
+        );
+
+        // A profile beyond the remote's ceiling (`writer`) restores nothing.
+        let mut text = std::fs::read_to_string(&config).unwrap();
+        text = text.replace("profile = \"editor\"", "profile = \"unrestricted\"");
+        std::fs::write(&config, text).unwrap();
+        std::fs::write(vault.join("Public/Open.md"), "# Open\n\nAgain.\n").unwrap();
+        let (status, refused) = app_post(&driver, &own, "personal/notes/restore", &restore);
+        assert_eq!(status, 403, "{refused}");
+        assert!(refused.to_string().contains("exceeds"), "{refused}");
+        assert_eq!(
+            std::fs::read_to_string(vault.join("Public/Open.md")).unwrap(),
+            "# Open\n\nAgain.\n"
+        );
+    }
+
     /// A loopback listener without a token admits any local caller, so a
     /// change must still come from its own origin as JSON.
     #[test]

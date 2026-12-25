@@ -1,6 +1,6 @@
 use crate::config::{GitConfig, GitScope};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::error::Error;
 use std::fmt::{Display, Formatter};
 use std::fs::{self, OpenOptions};
@@ -826,6 +826,140 @@ pub fn git_diff_revisions(
         }
         command.arg("--").arg(&file_path);
     })
+}
+
+/// One commit in a file's history, followed across renames.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GitFileVersion {
+    #[serde(flatten)]
+    pub entry: GitLogEntry,
+    /// The file's vault-relative path in this commit, which differs from
+    /// the path asked for before a rename.
+    pub path: String,
+    /// Whether the commit deleted the file at `path`.
+    pub deleted: bool,
+}
+
+/// The commits that changed vault-relative `file_path`, newest first,
+/// following renames: `skip` newest ones left out, at most `limit` (all
+/// when `None`).
+pub fn git_file_versions(
+    vault_root: &Path,
+    file_path: &str,
+    skip: usize,
+    limit: Option<usize>,
+) -> Result<Vec<GitFileVersion>, GitError> {
+    ensure_git_repo(vault_root)?;
+    let file_path = validate_git_path(file_path)?;
+    let stdout = run_git_capture(vault_root, |command| {
+        command.args([
+            "-c",
+            "core.quotePath=false",
+            "log",
+            "--follow",
+            "--relative",
+            "--name-status",
+            "--date=iso-strict",
+            "--pretty=format:%x1e%H%x1f%an%x1f%ae%x1f%ad%x1f%s",
+        ]);
+        // `--skip` counts commits before `--follow` filters them, `-n`
+        // after: skip here.
+        if let Some(limit) = limit {
+            command.arg(format!("-n{}", skip.saturating_add(limit.max(1))));
+        }
+        command.arg("--").arg(&file_path);
+    })?;
+    Ok(stdout
+        .split('\u{1e}')
+        .filter_map(|record| {
+            let mut lines = record.lines().filter(|line| !line.trim().is_empty());
+            let entry = parse_git_log_line(lines.next()?)?;
+            // `--follow` names only the followed file: `M\tpath`, or
+            // `R100\told\tnew` at a rename.
+            let status = lines
+                .next()
+                .map(|line| line.split('\t').collect::<Vec<_>>());
+            let (path, deleted) = match status.as_deref() {
+                Some([kind, .., path]) => (normalize_git_path(path), kind.starts_with('D')),
+                _ => (file_path.clone(), false),
+            };
+            Some(GitFileVersion {
+                entry,
+                path,
+                deleted,
+            })
+        })
+        .skip(skip)
+        .collect())
+}
+
+/// The files one commit changed, as far as the vault can name them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct GitCommitFiles {
+    /// Vault-relative paths, both sides of a rename included.
+    pub paths: Vec<String>,
+    /// Whether the commit also changed files outside the vault's folder.
+    pub outside: bool,
+}
+
+/// The files each of `commits` changed (merges list none), keyed by full
+/// commit ID.
+pub fn git_commit_files(
+    vault_root: &Path,
+    commits: &[String],
+) -> Result<HashMap<String, GitCommitFiles>, GitError> {
+    ensure_git_repo(vault_root)?;
+    if commits.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let commits = commits
+        .iter()
+        .map(|commit| validate_revision(commit))
+        .collect::<Result<Vec<_>, _>>()?;
+    let prefix = run_git_capture(vault_root, |command| {
+        command.args(["rev-parse", "--show-prefix"]);
+    })?;
+    let prefix = prefix.trim();
+    let stdout = run_git_capture(vault_root, |command| {
+        command.args([
+            "-c",
+            "core.quotePath=false",
+            "log",
+            "--no-walk=unsorted",
+            "--no-renames",
+            "--name-only",
+            "--format=%x1e%H",
+        ]);
+        command.args(&commits).arg("--");
+    })?;
+    let mut by_commit = HashMap::new();
+    for record in stdout.split('\u{1e}') {
+        let mut lines = record.lines().filter(|line| !line.is_empty());
+        let Some(commit) = lines.next() else {
+            continue;
+        };
+        let mut files = GitCommitFiles::default();
+        for line in lines {
+            match line.strip_prefix(prefix) {
+                Some(path) => files.paths.push(path.to_string()),
+                None => files.outside = true,
+            }
+        }
+        by_commit.insert(commit.trim().to_string(), files);
+    }
+    Ok(by_commit)
+}
+
+/// The commit `HEAD` names, or `None` on a branch without commits.
+pub fn git_head_commit(vault_root: &Path) -> Result<Option<String>, GitError> {
+    ensure_git_repo(vault_root)?;
+    let output = run_git_output(vault_root, |command| {
+        command.args(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+    })?;
+    if !output.status.success() {
+        return Ok(None);
+    }
+    Ok(Some(String::from_utf8(output.stdout)?.trim().to_string()))
 }
 
 /// The lines one commit removed from and added to one file.
@@ -2297,6 +2431,61 @@ mod tests {
         }
         assert!(git_show_file_at(root, "../outside.md", &first).is_err());
         assert!(git_show_file_at(root, ".vulcan/config.toml", &first).is_err());
+    }
+
+    #[test]
+    fn a_files_versions_follow_renames_and_name_every_file_a_commit_changed() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let repo = temp_dir.path();
+        let root = repo.join("vault");
+        fs::create_dir_all(&root).expect("vault");
+        init_git_repo(repo);
+        assert_eq!(git_head_commit(&root).unwrap(), None);
+        fs::write(root.join("Old.md"), "first\n").expect("first");
+        fs::write(repo.join("outside.txt"), "x\n").expect("outside");
+        commit_all(repo, "First");
+        run_git_ok(&root, &["mv", "Old.md", "Näme.md"]);
+        fs::write(root.join("Other.md"), "other\n").expect("other");
+        commit_all(repo, "Rename");
+        fs::write(root.join("Näme.md"), "second\n").expect("second");
+        commit_all(repo, "Second");
+        let head = git_head_commit(&root).unwrap().expect("head");
+
+        let versions = git_file_versions(&root, "Näme.md", 0, None).unwrap();
+        let summary = versions
+            .iter()
+            .map(|version| (version.entry.summary.as_str(), version.path.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            summary,
+            [
+                ("Second", "Näme.md"),
+                ("Rename", "Näme.md"),
+                ("First", "Old.md")
+            ]
+        );
+        assert_eq!(versions[0].entry.commit, head);
+        assert!(versions.iter().all(|version| !version.deleted));
+        fs::write(root.join("Other.md"), "changed\n").expect("unrelated");
+        commit_all(repo, "Unrelated");
+        let page = git_file_versions(&root, "Näme.md", 1, Some(1)).unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].entry.summary, "Rename");
+        let rest = git_file_versions(&root, "Näme.md", 2, None).unwrap();
+        assert_eq!(rest.len(), 1);
+        assert_eq!(rest[0].entry.summary, "First");
+
+        let commits = versions
+            .iter()
+            .map(|version| version.entry.commit.clone())
+            .collect::<Vec<_>>();
+        let files = git_commit_files(&root, &commits).unwrap();
+        assert_eq!(files[&commits[0]].paths, ["Näme.md"]);
+        assert!(!files[&commits[0]].outside);
+        assert_eq!(files[&commits[1]].paths, ["Näme.md", "Old.md", "Other.md"]);
+        assert_eq!(files[&commits[2]].paths, ["Old.md"]);
+        assert!(files[&commits[2]].outside);
+        assert!(git_commit_files(&root, &["HEAD".to_string()]).is_err());
     }
 
     #[test]

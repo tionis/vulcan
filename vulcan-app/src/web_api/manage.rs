@@ -1,7 +1,7 @@
-//! The web app's note management (`docs/specs/web-app.md` §8, roadmap
-//! 14.2): creating, moving, deleting notes and capturing into the inbox,
-//! each a JSON `POST` that takes `dry_run`, plus the template list the
-//! create form offers.
+//! The web app's note management (`docs/specs/web-app.md` §8, roadmaps
+//! 14.2 and 14.3): creating, moving, deleting and restoring notes and
+//! capturing into the inbox, each a JSON `POST` that takes `dry_run`, plus
+//! the template list the create form offers.
 //!
 //! Every write goes through the reader's profile: a note outside its read
 //! paths answers exactly as a missing one (404 `not_found`), and one it may
@@ -19,7 +19,9 @@ use vulcan_core::{PermissionGuard as _, ProfilePermissionGuard, VaultPaths, Verb
 
 use super::WebApiResponse;
 use crate::commit::AutoCommitPolicy;
-use crate::mcp_protocol::{McpMethodError, McpNoteCreateArgs, McpNoteDeleteArgs, McpNoteMoveArgs};
+use crate::mcp_protocol::{
+    McpMethodError, McpNoteCreateArgs, McpNoteDeleteArgs, McpNoteMoveArgs, McpNoteSetArgs,
+};
 
 /// Whether `route` (with `method`) is one of the routes here.
 pub(super) fn handles(method: &str, route: &str) -> bool {
@@ -28,7 +30,7 @@ pub(super) fn handles(method: &str, route: &str) -> bool {
         ("GET", "templates")
             | (
                 "POST",
-                "notes/create" | "notes/move" | "notes/delete" | "inbox"
+                "notes/create" | "notes/move" | "notes/delete" | "notes/restore" | "inbox"
             )
     )
 }
@@ -48,6 +50,7 @@ pub(super) fn handle(
                 "notes/create" => arguments(body).and_then(|args| create(paths, guard, args)),
                 "notes/move" => arguments(body).and_then(|args| move_note(paths, guard, &args)),
                 "notes/delete" => arguments(body).and_then(|args| delete(paths, guard, args)),
+                "notes/restore" => arguments(body).and_then(|args| restore(paths, guard, args)),
                 "inbox" => arguments(body).and_then(|args| inbox(paths, guard, &args)),
                 _ => Err(refuse(404, "not_found", "no such route")),
             },
@@ -132,7 +135,7 @@ fn note_path(input: &str) -> Result<String, Refused> {
 
 /// The indexed note at `input` that the reader may read, or
 /// [`absent`].
-fn readable_note(
+pub(super) fn readable_note(
     paths: &VaultPaths,
     guard: &ProfilePermissionGuard,
     input: &str,
@@ -325,6 +328,55 @@ fn delete(paths: &VaultPaths, guard: &ProfilePermissionGuard, args: DeleteArgs) 
     )
     .map_err(|error| failed(&error))?;
     serde_json::to_value(report).map_err(|error| refuse(500, "failed", error.to_string()))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RestoreArgs {
+    path: String,
+    commit: String,
+    #[serde(default)]
+    dry_run: bool,
+    #[serde(default)]
+    expected_hash: Option<String>,
+}
+
+/// `POST notes/restore`: `{path, commit, dry_run?, expected_hash?}`, the
+/// note's content set back to its version at `commit` (a commit its
+/// history lists) through `note_set`: `{path, commit, ...}` as `note_set`
+/// reports it, whose dry run says whether the note `would_change`. Needs
+/// write access and the Git permission; sent with the content hash read,
+/// a note changed since is not overwritten (409).
+fn restore(paths: &VaultPaths, guard: &ProfilePermissionGuard, args: RestoreArgs) -> Answer {
+    let path = readable_note(paths, guard, &args.path)?;
+    guard.check_write_path(&path).map_err(denied)?;
+    super::history::require_git(paths, guard)?;
+    let version = super::history::find_version(paths, guard, &path, &args.commit)?;
+    let Some(content) = super::history::content_at(paths, &version)? else {
+        return Err(refuse(
+            400,
+            "invalid_argument",
+            "the note was deleted in that commit; restore an earlier version",
+        ));
+    };
+    let profile = guard.selection().name.clone();
+    let mut report = crate::mcp_notes::note_set(
+        paths,
+        guard,
+        &profile,
+        McpNoteSetArgs {
+            note: path,
+            content,
+            preserve_frontmatter: false,
+            check: false,
+            expected_hash: args.expected_hash,
+            dry_run: args.dry_run,
+            no_commit: false,
+        },
+    )
+    .map_err(|error| failed(&error))?;
+    report["commit"] = json!(version.entry.commit);
+    Ok(report)
 }
 
 #[derive(Debug, Deserialize)]

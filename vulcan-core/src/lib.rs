@@ -256,14 +256,14 @@ pub use dynamic_content::{
 pub use folder_notes::{FolderNotePlacement, FolderNotesConfig};
 pub use git::{
     auto_commit, batch_commit_candidates, batch_commit_patches, commit_batch_groups,
-    configured_branch_mismatch, git_blame, git_commit, git_commit_with, git_diff,
-    git_diff_revisions, git_line_changes_since, git_log, git_recent_log, git_repository_layout,
-    git_show_file_at, git_snapshot, git_status, is_git_repo, render_auto_commit_message,
-    AutoCommitReport, BatchCommitCandidates, BatchCommitGroup, BatchCommitOutcome,
-    BatchCommitRecord, CommitWriter, GitBlameLine, GitCommitReport, GitCommitRequest, GitError,
-    GitLineChange, GitLogEntry, GitRepositoryLayout, GitSnapshotError, GitSnapshotKind,
-    GitSnapshotReport, GitSnapshotRequest, GitStatusReport, DEFAULT_COMMIT_PROFILE,
-    LOCAL_COMMIT_GRANT,
+    configured_branch_mismatch, git_blame, git_commit, git_commit_files, git_commit_with, git_diff,
+    git_diff_revisions, git_file_versions, git_head_commit, git_line_changes_since, git_log,
+    git_recent_log, git_repository_layout, git_show_file_at, git_snapshot, git_status, is_git_repo,
+    render_auto_commit_message, AutoCommitReport, BatchCommitCandidates, BatchCommitGroup,
+    BatchCommitOutcome, BatchCommitRecord, CommitWriter, GitBlameLine, GitCommitFiles,
+    GitCommitReport, GitCommitRequest, GitError, GitFileVersion, GitLineChange, GitLogEntry,
+    GitRepositoryLayout, GitSnapshotError, GitSnapshotKind, GitSnapshotReport, GitSnapshotRequest,
+    GitStatusReport, DEFAULT_COMMIT_PROFILE, LOCAL_COMMIT_GRANT,
 };
 pub use graph::{
     export_graph, export_graph_with_filter, list_canvas_paths, list_note_identities,
