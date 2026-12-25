@@ -388,7 +388,10 @@ impl NoteStoreSnapshot<'_> {
             }
             Arc::new(RetainedScope {
                 clock: self.clock.clone(),
-                index: Arc::new(IdentityIndex::new(readable.identities)),
+                index: Arc::new(
+                    IdentityIndex::new(readable.identities)
+                        .with_spaces(&self.config, self.database().connection()),
+                ),
                 versions,
                 sources: readable.readable_sources.map(Arc::new),
                 records: Mutex::new(None),
@@ -492,7 +495,10 @@ impl NoteStoreSnapshot<'_> {
             .collect();
         Ok(Some(RetainedScope {
             clock: self.clock.clone(),
-            index: Arc::new(IdentityIndex::new(identities)),
+            index: Arc::new(
+                IdentityIndex::new(identities)
+                    .with_spaces(&self.config, self.database().connection()),
+            ),
             versions,
             sources,
             records: Mutex::new(None),

@@ -294,3 +294,42 @@ fn indexed_resolution_agrees_with_the_scan() {
         }
     }
 }
+
+#[test]
+fn indexed_lookups_resolve_links_in_silverbullet_spaces_by_silverbullet_rules() {
+    use crate::properties::{load_indexed_note_lookup, NoteIndexReadScope};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for (path, text) in [
+        (
+            ".vulcan/config.toml",
+            "[silverbullet]\nspaces = [\"Space\"]\n",
+        ),
+        ("Space/Notes.md", "root\n"),
+        ("Space/docs/Notes.md", "near\n"),
+        ("Space/Anchors.md", "Pete $top\n"),
+        ("Other/Notes.md", "other\n"),
+        ("Other/docs/Notes.md", "other near\n"),
+    ] {
+        let target = root.join(path);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(target, text).unwrap();
+    }
+    let paths = crate::VaultPaths::new(root);
+    crate::scan_vault(&paths, crate::ScanMode::Full).unwrap();
+    let lookup = load_indexed_note_lookup(&paths, NoteIndexReadScope::Filter(None)).unwrap();
+    // The exact path from the space root wins in a space, and anchors
+    // resolve; elsewhere the nearest note does.
+    assert_eq!(
+        lookup.resolve_path("Space/docs/Page.md", "Notes"),
+        Some("Space/Notes.md")
+    );
+    assert_eq!(
+        lookup.resolve_path("Space/docs/Page.md", "$top"),
+        Some("Space/Anchors.md")
+    );
+    assert_eq!(
+        lookup.resolve_path("Other/docs/Page.md", "Notes"),
+        Some("Other/docs/Notes.md")
+    );
+}

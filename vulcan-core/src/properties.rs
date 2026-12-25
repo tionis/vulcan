@@ -1686,8 +1686,10 @@ pub(crate) fn load_indexed_note_lookup_within<'a>(
         filter,
         readable_sources,
     } = readable;
-    Ok(crate::note_lookup::IndexedNoteLookup::new(
-        identities,
+    let index = crate::note_lookup::IdentityIndex::new(identities)
+        .with_spaces(&config, database.connection());
+    Ok(crate::note_lookup::IndexedNoteLookup::from_index(
+        Arc::new(index),
         Box::new(move |wanted: Option<&[&str]>| {
             Ok(load_stored_notes(
                 stored_database.connection(),

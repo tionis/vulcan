@@ -95,6 +95,7 @@ impl SpaceLinkResolution {
     }
 }
 
+#[derive(Debug)]
 struct ScopeIndex {
     scope: SpaceScope,
     index: SpaceIndex,
@@ -105,6 +106,7 @@ struct ScopeIndex {
 }
 
 /// The documents and anchors of every SilverBullet scope of a vault.
+#[derive(Debug)]
 pub struct SpaceLinks {
     scopes: SpaceScopes,
     indexes: Vec<ScopeIndex>,

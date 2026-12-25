@@ -234,6 +234,9 @@ pub struct IdentityIndex {
     by_basename: HashMap<String, Vec<usize>>,
     /// Identities by alias, in path order.
     by_alias: HashMap<String, Vec<usize>>,
+    /// SilverBullet resolution for sources in `[silverbullet]` space
+    /// folders; see [`Self::with_spaces`].
+    space: Option<crate::silverbullet::SpaceLinks>,
 }
 
 impl IdentityIndex {
@@ -269,7 +272,63 @@ impl IdentityIndex {
             by_key,
             by_basename,
             by_alias,
+            space: None,
         }
+    }
+
+    /// Resolves links written in notes inside `[silverbullet]` space folders
+    /// the way SilverBullet does, over these identities and the anchors the
+    /// cache stores. Unchanged for a vault without space folders, or when
+    /// the anchors cannot be read.
+    #[must_use]
+    pub fn with_spaces(
+        mut self,
+        config: &crate::VaultConfig,
+        connection: &rusqlite::Connection,
+    ) -> Self {
+        if !crate::silverbullet::SpaceScopes::configured(config) {
+            return self;
+        }
+        let documents = self
+            .identities
+            .iter()
+            .map(|identity| crate::resolver::ResolverDocument {
+                id: identity.path.clone(),
+                path: identity.path.clone(),
+                filename: identity.file_name.clone(),
+                aliases: Vec::new(),
+            })
+            .collect::<Vec<_>>();
+        self.space = crate::silverbullet::space_links_from_cache(connection, config, &documents)
+            .ok()
+            .flatten();
+        self
+    }
+
+    /// Whether links written in `source_path` follow SilverBullet's rules.
+    fn in_space(&self, source_path: &str) -> bool {
+        self.space
+            .as_ref()
+            .is_some_and(|space| space.covers(source_path))
+    }
+
+    /// SilverBullet's answer for a link written in a space note: the path
+    /// of the note it reaches, if any.
+    fn resolve_in_space(&self, source_path: &str, target: &str) -> Option<&str> {
+        let space = self.space.as_ref()?;
+        let raw_text = format!("[[{target}]]");
+        let resolution = space.resolve(&crate::silverbullet::SpaceLinkInput {
+            source_path,
+            link_kind: crate::parser::LinkKind::Wikilink,
+            raw_text: &raw_text,
+            target: Some(target),
+            heading: None,
+            block: None,
+        })?;
+        resolution
+            .resolved_vault_path()
+            .and_then(|path| self.by_path.get_key_value(path))
+            .map(|(path, _)| path.as_str())
     }
 
     /// The identities of `lookup`'s notes, keyed as
@@ -298,6 +357,9 @@ impl IdentityIndex {
     /// alias. Same result, without a scan of every identity.
     #[must_use]
     pub fn resolve(&self, source_path: &str, target: &str) -> Option<&str> {
+        if self.in_space(source_path) {
+            return self.resolve_in_space(source_path, target);
+        }
         let target = target.trim();
         let target_no_ext = target.trim_end_matches(".md");
         let target_basename = target_no_ext.rsplit('/').next().unwrap_or(target_no_ext);
