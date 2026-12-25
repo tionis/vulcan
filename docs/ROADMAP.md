@@ -7860,7 +7860,7 @@ vulcan canvas refs <path>             # list all file references and their resol
 - [x] `vulcan canvas validate <path>`: structural validation — ID uniqueness, edge reference integrity, required fields, overlapping nodes warning (2026-12-24)
 - [x] `vulcan canvas refs <path>`: file references with resolution status (found/missing), useful for vault maintenance (2026-12-24)
 - [x] `--output json` support on all subcommands (2026-12-24)
-- [ ] Browse TUI (not done; left for later, 2026-12-24): `.canvas` files appear in the note list; pressing Enter on a canvas shows a text summary (node list, edge list) rather than opening in `$EDITOR` (JSON editing is awkward). `o` opens in `$EDITOR` for raw editing.
+- [x] Browse TUI: `.canvas` files appear in the note list; pressing Enter on a canvas shows a text summary (node list, edge list) rather than opening in `$EDITOR` (JSON editing is awkward). `o` opens in `$EDITOR` for raw editing. (2026-12-25): the summary is the canvas's rendered preview (`vulcan_app::browse::canvas_preview_markdown`: nodes in z-order with their group, file nodes as followable links, missing files marked, edges with labels), shown as soon as a canvas is selected, so `Enter` leaves it in place with a hint; `Ctrl-V` shows the JSON, and links to canvases in note previews open them.
 
 ### 18.5 WebUI canvas rendering (read-only)
 

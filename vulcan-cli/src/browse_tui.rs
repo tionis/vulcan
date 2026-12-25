@@ -36,9 +36,9 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::{Duration, SystemTime};
 use vulcan_app::browse::{
-    doctor_vault, evaluate_base_file_with_guard, git_log, is_git_repo, list_kanban_boards,
-    list_note_identities, list_tagged_note_identities, list_tags, load_kanban_board,
-    move_note_with_profile, query_notes, refresh_browse_cache,
+    canvas_preview_markdown, doctor_vault, evaluate_base_file_with_guard, git_log, is_git_repo,
+    list_canvas_identities, list_kanban_boards, list_note_identities, list_tagged_note_identities,
+    list_tags, load_kanban_board, move_note_with_profile, query_notes, refresh_browse_cache,
 };
 use vulcan_app::scan::refresh_cache_incrementally;
 use vulcan_core::paths::{normalize_relative_input_path, RelativePathOptions};
@@ -116,8 +116,17 @@ fn load_notes(
     authority: &BrowseAuthority,
 ) -> Result<Vec<NoteIdentity>, String> {
     let mut notes = list_note_identities(paths).map_err(|error| error.to_string())?;
+    // Canvases are listed among the notes; selecting one previews it.
+    notes.extend(list_canvas_identities(paths).map_err(|error| error.to_string())?);
     notes.retain(|note| authority.can_read(&note.path));
+    notes.sort_by(|left, right| left.path.cmp(&right.path));
     Ok(notes)
+}
+
+fn is_canvas_path(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("canvas"))
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1365,6 +1374,15 @@ impl BrowseState {
         if key.modifiers.is_empty()
             && key.code == KeyCode::Char('o')
             && self.query().is_empty()
+            && self.selected_path().is_some_and(is_canvas_path)
+        {
+            self.clear_status();
+            return self.edit_selected_path();
+        }
+
+        if key.modifiers.is_empty()
+            && key.code == KeyCode::Char('o')
+            && self.query().is_empty()
             && self.selected_note_is_kanban_board()
         {
             self.clear_status();
@@ -1425,6 +1443,16 @@ impl BrowseState {
                 self.clear_status();
                 self.mode = BrowseMode::Fuzzy;
                 self.refresh_rendered_preview_if_needed();
+                BrowseAction::Continue
+            }
+            // A canvas's JSON is awkward to edit: its summary is the preview.
+            KeyCode::Enter
+                if self.mode != BrowseMode::Calendar
+                    && self.selected_path().is_some_and(is_canvas_path) =>
+            {
+                self.set_status(
+                    "Canvas: its nodes and edges are in the preview; Tab selects a file, o edits the JSON.",
+                );
                 BrowseAction::Continue
             }
             KeyCode::Enter => self.edit_selected_path(),
@@ -1937,6 +1965,13 @@ impl BrowseState {
                 "*No matching note selected.*".to_string()
             }
             Some(path) => match fs::read_to_string(self.paths.vault_root().join(path)) {
+                // A canvas previews as a summary of its nodes and edges.
+                Ok(source) if is_canvas_path(path) => {
+                    self.rendered_preview.source = source;
+                    canvas_preview_markdown(&self.paths, path).unwrap_or_else(|error| {
+                        format!("> [!danger] Could not read {path}\n> {error}")
+                    })
+                }
                 Ok(source) => {
                     self.rendered_preview.source.clone_from(&source);
                     if let Some(markdown) = self.evaluated_previews.get(path, &source) {
@@ -2410,11 +2445,26 @@ impl BrowseState {
             &note,
             self.authority.read_filter(),
         );
+        // Canvases are listed, not resolved as notes: by path or file name.
+        let canvas = || {
+            let lower = note.to_ascii_lowercase();
+            self.all_notes
+                .iter()
+                .filter(|entry| is_canvas_path(&entry.path))
+                .find(|entry| {
+                    entry.path.to_ascii_lowercase() == lower
+                        || format!("{}.canvas", entry.filename).to_ascii_lowercase() == lower
+                })
+                .map(|entry| entry.path.clone())
+        };
         match resolved {
             Ok(reference) if self.authority.can_read(&reference.path) => {
                 self.open_note_in_browse(&reference.path);
             }
-            _ => self.set_status(format!("No readable note matches `{note}`.")),
+            _ => match canvas() {
+                Some(path) => self.open_note_in_browse(&path),
+                None => self.set_status(format!("No readable note matches `{note}`.")),
+            },
         }
     }
 
@@ -2557,10 +2607,10 @@ impl BrowseState {
             "Keys: Enter move, Esc cancel, Backspace edit destination".to_string()
         } else {
             match self.mode {
-                BrowseMode::Fuzzy => "Keys: type to filter, Up/Down move, Enter/Ctrl-E edit, Ctrl-V source/rendered, PgUp/PgDn scroll preview, Tab/Shift-Tab select link or image, Enter follow link or view image, o open Kanban board when query is empty, Ctrl-N new, Ctrl-R move, Ctrl-B backlinks, Ctrl-O links, Ctrl-D doctor, Ctrl-G git, Ctrl-F full-text, Ctrl-T tags, Ctrl-P props, Ctrl-Y calendar, Esc quit".to_string(),
+                BrowseMode::Fuzzy => "Keys: type to filter, Up/Down move, Enter/Ctrl-E edit, Ctrl-V source/rendered, PgUp/PgDn scroll preview, Tab/Shift-Tab select link or image, Enter follow link or view image, o open Kanban board or edit a canvas's JSON when query is empty, Ctrl-N new, Ctrl-R move, Ctrl-B backlinks, Ctrl-O links, Ctrl-D doctor, Ctrl-G git, Ctrl-F full-text, Ctrl-T tags, Ctrl-P props, Ctrl-Y calendar, Esc quit".to_string(),
                 BrowseMode::FullText => "Keys: type to search, Backspace edit query, Up/Down move, Enter edit, Ctrl-V rendered note, Ctrl-E explain, Ctrl-S sort, Alt-C case, Ctrl-B backlinks, Ctrl-O links, Ctrl-D doctor, Ctrl-G git, Ctrl-Y calendar, / fuzzy, Esc quit".to_string(),
-                BrowseMode::Tag => "Keys: type to filter tags, Backspace edit query, Up/Down move, Enter/Ctrl-E edit, Ctrl-V source/rendered, PgUp/PgDn scroll preview, Tab/Shift-Tab select link or image, Enter follow link or view image, o open Kanban board when query is empty, Ctrl-B backlinks, Ctrl-O links, Ctrl-D doctor, Ctrl-G git, Ctrl-Y calendar, / fuzzy, Esc quit".to_string(),
-                BrowseMode::Property => "Keys: type a predicate, Backspace edit query, Up/Down move, Enter/Ctrl-E edit, Ctrl-V source/rendered, PgUp/PgDn scroll preview, Tab/Shift-Tab select link or image, Enter follow link or view image, o open Kanban board when query is empty, Ctrl-B backlinks, Ctrl-O links, Ctrl-D doctor, Ctrl-G git, Ctrl-Y calendar, / fuzzy, Esc quit".to_string(),
+                BrowseMode::Tag => "Keys: type to filter tags, Backspace edit query, Up/Down move, Enter/Ctrl-E edit, Ctrl-V source/rendered, PgUp/PgDn scroll preview, Tab/Shift-Tab select link or image, Enter follow link or view image, o open Kanban board or edit a canvas's JSON when query is empty, Ctrl-B backlinks, Ctrl-O links, Ctrl-D doctor, Ctrl-G git, Ctrl-Y calendar, / fuzzy, Esc quit".to_string(),
+                BrowseMode::Property => "Keys: type a predicate, Backspace edit query, Up/Down move, Enter/Ctrl-E edit, Ctrl-V source/rendered, PgUp/PgDn scroll preview, Tab/Shift-Tab select link or image, Enter follow link or view image, o open Kanban board or edit a canvas's JSON when query is empty, Ctrl-B backlinks, Ctrl-O links, Ctrl-D doctor, Ctrl-G git, Ctrl-Y calendar, / fuzzy, Esc quit".to_string(),
                 BrowseMode::Calendar => "Keys: arrows move day, PageUp/PageDown or [/] change month, Home/End jump month, t today, Enter edit or create daily note, type YYYY-MM or YYYY-MM-DD to jump, / fuzzy, Esc quit".to_string(),
             }
         }
@@ -4833,6 +4883,67 @@ mod tests {
             fs::read_to_string(temp_dir.path().join("Home.md")).expect("home should be readable");
         assert!(!home.contains("[[Projects/Alpha]]"));
         assert!(home.contains("[[Alpha]]"));
+    }
+
+    #[test]
+    fn canvases_are_listed_and_previewed_as_their_nodes_and_edges() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let root = temp_dir.path();
+        let paths = VaultPaths::new(root);
+        write_note(root, "Home.md", "The board: [[Plan.canvas]]\n");
+        write_note(root, "Alpha.md", "# Alpha\n\n## Goals\n");
+        write_note(
+            root,
+            "Boards/Plan.canvas",
+            r##"{"nodes":[
+                {"id":"t","type":"text","text":"Quokkas","x":0,"y":0,"width":100,"height":50},
+                {"id":"a","type":"file","file":"Alpha.md","subpath":"#Goals","x":200,"y":0,"width":100,"height":50}
+            ],"edges":[{"id":"e","fromNode":"t","toNode":"a","label":"informs"}]}"##,
+        );
+        scan_fixture(&paths);
+        let authority = BrowseAuthority::default_for(&paths);
+        let notes = load_notes(&paths, &authority).unwrap();
+        assert_eq!(
+            notes
+                .iter()
+                .map(|note| note.path.as_str())
+                .collect::<Vec<_>>(),
+            ["Alpha.md", "Boards/Plan.canvas", "Home.md"]
+        );
+        let mut state =
+            BrowseState::new_with_authority(paths, notes, authority).expect("state should build");
+
+        // A link to the canvas opens it in browse.
+        state.picker.select_path("Home.md");
+        state.refresh_rendered_preview_if_needed();
+        state.settle_rendered_preview();
+        let _ = state.preview_lines();
+        state.handle_key(key(KeyCode::Tab));
+        state.handle_key(key(KeyCode::Enter));
+        assert_eq!(state.selected_path(), Some("Boards/Plan.canvas"));
+        let preview = preview_text(&state.preview_lines());
+        assert!(preview.contains("Quokkas"), "{preview}");
+        assert!(preview.contains("informs"), "{preview}");
+
+        // Enter keeps the summary instead of opening the JSON; o edits it.
+        assert_eq!(
+            state.handle_key(key(KeyCode::Enter)),
+            BrowseAction::Continue
+        );
+        assert!(state.status.starts_with("Canvas:"), "{}", state.status);
+        assert_eq!(
+            state.handle_key(key(KeyCode::Char('o'))),
+            BrowseAction::Edit("Boards/Plan.canvas".to_string())
+        );
+
+        // Ctrl-V shows the JSON; a file node's link opens its note.
+        state.handle_key(ctrl('v'));
+        assert!(preview_text(&state.preview_lines()).contains("\"nodes\""));
+        state.handle_key(ctrl('v'));
+        let _ = state.preview_lines();
+        state.handle_key(key(KeyCode::Tab));
+        state.handle_key(key(KeyCode::Enter));
+        assert_eq!(state.selected_path(), Some("Alpha.md"));
     }
 
     /// A restricted profile browses only what it can read: lists, search,

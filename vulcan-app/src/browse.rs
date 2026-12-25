@@ -136,6 +136,107 @@ pub fn list_note_identities(paths: &VaultPaths) -> Result<Vec<NoteIdentity>, App
     core_list_note_identities(paths).map_err(AppError::operation)
 }
 
+/// The indexed JSON canvases as browse entries, by path: a canvas's file
+/// name is its name without `.canvas`, and it has no aliases. Excalidraw
+/// drawings are left out (a `.excalidraw.md` drawing is a note already).
+pub fn list_canvas_identities(paths: &VaultPaths) -> Result<Vec<NoteIdentity>, AppError> {
+    let _read_guard = vulcan_core::ordinary_write::acquire_consistent_ordinary_read(paths)
+        .map_err(|error| AppError::operation_with_code(error.code, error.message))?;
+    Ok(vulcan_core::canvas_query::list_canvases(paths, None)
+        .map_err(AppError::operation)?
+        .into_iter()
+        .filter(|canvas| canvas.kind == vulcan_core::canvas_query::CanvasKind::Canvas)
+        .map(|canvas| NoteIdentity {
+            filename: canvas_title(&canvas.path).to_string(),
+            path: canvas.path,
+            aliases: Vec::new(),
+        })
+        .collect())
+}
+
+/// A canvas's name: its file name without `.canvas`.
+fn canvas_title(path: &str) -> &str {
+    let name = path.rsplit_once('/').map_or(path, |(_, name)| name);
+    name.len()
+        .checked_sub(".canvas".len())
+        .filter(|end| name.is_char_boundary(*end) && name[*end..].eq_ignore_ascii_case(".canvas"))
+        .map_or(name, |end| &name[..end])
+}
+
+/// A canvas as Markdown for a text preview, from the index: its nodes in
+/// z-order (file nodes as links to what they show, missing files marked)
+/// and its edges with their labels. An invalid canvas shows why.
+pub fn canvas_preview_markdown(paths: &VaultPaths, path: &str) -> Result<String, AppError> {
+    use std::fmt::Write as _;
+    let canvas =
+        vulcan_core::canvas_query::load_indexed_canvas(paths, path).map_err(AppError::operation)?;
+    let mut markdown = format!("# {}\n\n", canvas_title(&canvas.path));
+    if let Some(error) = canvas.error.as_deref() {
+        let _ = writeln!(markdown, "> [!danger] Invalid canvas\n> {error}");
+        return Ok(markdown);
+    }
+    let _ = write!(
+        markdown,
+        "*Canvas: {} nodes, {} edges.*\n\n## Nodes\n\n",
+        canvas.nodes.len(),
+        canvas.edges.len()
+    );
+    let missing = canvas
+        .refs
+        .iter()
+        .filter(|reference| reference.status != "found")
+        .map(|reference| reference.node_id.as_str())
+        .collect::<BTreeSet<_>>();
+    let label_of = |id: &str| {
+        canvas
+            .nodes
+            .iter()
+            .find(|node| node.id == id)
+            .map_or_else(|| id.to_string(), |node| node.preview.clone())
+    };
+    if canvas.nodes.is_empty() {
+        markdown.push_str("*No nodes.*\n");
+    }
+    for node in &canvas.nodes {
+        let content = match (node.node_type.as_str(), node.content.as_deref()) {
+            ("file", Some(file)) if missing.contains(node.id.as_str()) => {
+                format!("{file} (missing)")
+            }
+            ("file", Some(file)) => {
+                format!("[[{file}{}]]", node.subpath.as_deref().unwrap_or(""))
+            }
+            ("link", Some(url)) => format!("<{url}>"),
+            _ => node.preview.clone(),
+        };
+        let _ = write!(markdown, "- **{}** {content}", node.node_type);
+        if let Some(group) = node.group.as_deref() {
+            let _ = write!(markdown, " *(in {})*", label_of(group));
+        }
+        markdown.push('\n');
+    }
+    if !canvas.edges.is_empty() {
+        markdown.push_str("\n## Edges\n\n");
+    }
+    for edge in &canvas.edges {
+        let arrow = match (edge.from_end.as_str(), edge.to_end.as_str()) {
+            ("arrow", "arrow") => "↔",
+            ("arrow", _) => "←",
+            (_, "arrow") => "→",
+            _ => "—",
+        };
+        let _ = write!(
+            markdown,
+            "- {} {arrow} {}",
+            edge.from_preview, edge.to_preview
+        );
+        if let Some(label) = edge.label.as_deref() {
+            let _ = write!(markdown, ": *{label}*");
+        }
+        markdown.push('\n');
+    }
+    Ok(markdown)
+}
+
 pub fn search_vault(paths: &VaultPaths, query: &SearchQuery) -> Result<SearchReport, AppError> {
     core_search_vault(paths, query).map_err(AppError::operation)
 }
@@ -1259,6 +1360,65 @@ mod tests {
             fs::set_permissions(&journal_path, fs::Permissions::from_mode(0o600))
                 .expect("owner-only journal");
         }
+    }
+
+    #[test]
+    fn canvases_list_and_preview_as_markdown() {
+        let (dir, paths) = test_paths();
+        fs::write(dir.path().join("Alpha.md"), "# Alpha\n\n## Goals\n").unwrap();
+        fs::create_dir_all(dir.path().join("Boards")).unwrap();
+        fs::write(
+            dir.path().join("Boards/Plan.canvas"),
+            r##"{"nodes":[
+                {"id":"g","type":"group","x":0,"y":0,"width":500,"height":300,"label":"Research"},
+                {"id":"t","type":"text","text":"Quokkas","x":10,"y":10,"width":100,"height":50},
+                {"id":"a","type":"file","file":"Alpha.md","subpath":"#Goals","x":200,"y":10,"width":100,"height":50},
+                {"id":"m","type":"file","file":"Gone.md","x":900,"y":0,"width":100,"height":50},
+                {"id":"l","type":"link","url":"https://jsoncanvas.org","x":900,"y":100,"width":100,"height":50}
+            ],"edges":[
+                {"id":"e","fromNode":"t","toNode":"a","label":"informs"},
+                {"id":"f","fromNode":"a","toNode":"m","toEnd":"none"}
+            ]}"##,
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("Sketch.excalidraw"),
+            r#"{"type":"excalidraw","version":2,"elements":[]}"#,
+        )
+        .unwrap();
+        scan_vault(&paths, ScanMode::Full).unwrap();
+
+        // The drawing is listed by `canvas list`, not among browse's canvases.
+        assert_eq!(
+            vulcan_core::canvas_query::list_canvases(&paths, None)
+                .unwrap()
+                .len(),
+            2
+        );
+        let canvases = super::list_canvas_identities(&paths).expect("canvases");
+        assert_eq!(canvases.len(), 1);
+        assert_eq!(canvases[0].path, "Boards/Plan.canvas");
+        assert_eq!(canvases[0].filename, "Plan");
+        assert_eq!(
+            super::canvas_preview_markdown(&paths, "Boards/Plan.canvas").expect("preview"),
+            "# Plan\n\n*Canvas: 5 nodes, 2 edges.*\n\n## Nodes\n\n\
+             - **group** Research\n\
+             - **text** Quokkas *(in Research)*\n\
+             - **file** [[Alpha.md#Goals]] *(in Research)*\n\
+             - **file** Gone.md (missing)\n\
+             - **link** <https://jsoncanvas.org>\n\
+             \n## Edges\n\n\
+             - Quokkas → Alpha.md: *informs*\n\
+             - Alpha.md — Gone.md\n"
+        );
+
+        fs::write(dir.path().join("Boards/Plan.canvas"), "{").unwrap();
+        scan_vault(&paths, ScanMode::Incremental).unwrap();
+        let invalid = super::canvas_preview_markdown(&paths, "Boards/Plan.canvas").unwrap();
+        assert!(
+            invalid.starts_with("# Plan\n\n> [!danger] Invalid canvas\n"),
+            "{invalid}"
+        );
     }
 
     #[test]
