@@ -19794,16 +19794,16 @@ fn init_agent_files_writes_agents_template_and_default_skills() {
     assert!(task_management.contains("task create/update/convert/archive workflows"));
     assert!(task_management.contains("commit through the validated journal"));
     assert!(task_management.contains("source rewrite and new task are one journaled change"));
-    assert!(task_management.contains("Guarded task commands refuse a pending journal"));
-    assert!(task_management.contains("authorized repair workflow"));
-    assert!(task_management.contains("archive moves reject a changed source"));
+    assert!(task_management.contains("a source edited or a target created since planning"));
+    assert!(task_management.contains("An ordinary archive, automatic ones included, is all or"));
+    assert!(task_management.contains("The archived task keeps its index identity"));
+    assert!(task_management.contains("`rewrite_rolled_back`"));
     assert!(task_management.contains("--permissions"));
     assert!(task_management.contains("mdbase.yaml"));
     assert!(task_management.contains("vulcan repair ordinary-write status"));
     assert!(task_management.contains("Direct CLI and MCP task show, query, list, view"));
     assert!(task_management
         .contains("Ordinary task edits that use the shared note-write boundary also refuse"));
-    assert!(task_management.contains("exact transaction ID and review token"));
     assert!(task_management.contains("do not bypass it with a direct Markdown edit"));
     assert!(task_management.contains("serialized with other Vulcan vault writes"));
     assert!(task_management.contains("reread the task and its source note"));
@@ -20043,6 +20043,7 @@ fn init_agent_files_writes_agents_template_and_default_skills() {
     assert!(mcp_skill.contains("After status expires, inspect the vault"));
     assert!(mcp_skill.contains("startup recovers an interrupted ordinary TaskNotes"));
     assert!(mcp_skill.contains("or archive move before accepting requests"));
+    assert!(mcp_skill.contains("`error.reason` is `rewrite_stale`"));
     assert!(mcp_skill.contains("vulcan repair ordinary-write status"));
     assert!(mcp_skill.contains("live stdio or HTTP MCP request"));
     assert!(mcp_skill.contains("exact transaction ID and review token"));

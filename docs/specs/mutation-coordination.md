@@ -85,18 +85,21 @@ cross-process protection.
 
 Ordinary Markdown fallbacks for MCP-facing task create, complete, and reschedule now reuse the
 stale-checked note write lock after managed-mdbase routing. This covers the same direct CLI calls;
-multi-file task conversion and other task side effects still require a separate coordinated
-transaction audit.
-Single-note TaskNotes conversion also uses that lock and rejects a source changed after planning;
-purely ordinary line-to-note conversion is still a multi-file transaction gap.
-When either conversion endpoint is an mdbase record, the ordinary source and managed target now
-share one validated journal batch; the purely ordinary two-file case remains open.
-The purely ordinary case now holds one vault lock across a stale-source check, exclusive target
-creation, and source rewrite. It rolls back its unchanged new target if the source write fails,
-but a process crash between writes still requires repair; no durable ordinary batch journal exists.
-Ordinary TaskNotes archive moves now stale-check the source and exclusively create the rendered
-destination under one vault lock before removing the original. They reject a late destination
-collision but are not yet crash-atomic; a crash may leave both files present.
+multi-file conversion and archive moves are journaled as described below, and other task side
+effects still require a separate coordinated transaction audit.
+Single-note TaskNotes conversion also uses that lock and rejects a source changed after planning.
+When either line-to-note conversion endpoint is an mdbase record, the ordinary source and managed
+target share one validated journal batch. Since 2026-12-25 a purely ordinary line-to-note
+conversion and an ordinary TaskNotes archive move (the task at its archive path, its removed
+source, and every note whose links into the task change) are each one change on the rewrite
+journal, the one moves and refactors use: under the vault lock, a note edited or a target created
+since planning refuses the change with nothing written (`rewrite_stale`), a failed write restores
+what was written (`rewrite_rolled_back`), and a crash part-way is rolled back by the next scan,
+task mutation, refactor, or named MCP startup. Rollback restores a file only while it still holds
+the bytes the change wrote. An archive move records the source and destination as a rename hint,
+so the task keeps its document identity. Task mutations roll back an interrupted change before
+planning; a pending ordinary write batch left by an older Vulcan is still finished by unguarded
+task commands and scans, and refused by guarded ones.
 Ordinary TaskNotes add uses the same lock and exclusive create to reject a late destination collision.
 Task metadata updates to ordinary notes, including pomodoro state stored in daily notes, check the
 original source bytes under that lock; creating a missing periodic note refuses a late collision.
