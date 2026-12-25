@@ -1,5 +1,38 @@
 use rusqlite::Transaction;
 
+/// SilverBullet semantics for notes in `[silverbullet]` space folders: the
+/// `$anchor` declarations and ATX headers each such note offers references
+/// (`silverbullet_targets`), and each link's reference as SilverBullet
+/// parses and resolves it (`silverbullet_refs`), with the space path it
+/// reached. Both stay empty in vaults without space folders.
+pub fn apply_schema_v46(transaction: &Transaction<'_>) -> Result<(), rusqlite::Error> {
+    transaction.execute_batch(
+        "CREATE TABLE silverbullet_targets (
+            document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+            kind TEXT NOT NULL,
+            name TEXT NOT NULL,
+            host TEXT,
+            byte_offset INTEGER NOT NULL,
+            line INTEGER NOT NULL,
+            PRIMARY KEY (document_id, kind, byte_offset)
+         ) WITHOUT ROWID;
+         CREATE INDEX idx_silverbullet_targets_name ON silverbullet_targets(kind, name);
+         CREATE TABLE silverbullet_refs (
+            link_id TEXT PRIMARY KEY REFERENCES links(id) ON DELETE CASCADE,
+            source_document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+            space_folder TEXT NOT NULL,
+            reference TEXT NOT NULL,
+            path TEXT,
+            meta INTEGER NOT NULL DEFAULT 0,
+            detail_kind TEXT,
+            detail TEXT,
+            resolved_path TEXT,
+            ambiguous INTEGER NOT NULL DEFAULT 0
+         ) WITHOUT ROWID;
+         CREATE INDEX idx_silverbullet_refs_source ON silverbullet_refs(source_document_id);",
+    )
+}
+
 /// The lines of each note that contain `%%`, the only lines that can hold
 /// generated-navigation markers, so moves and plans find the notes with
 /// Waypoint or Landmark markers (whatever their configured spelling) without
@@ -1484,6 +1517,17 @@ pub fn clear_cache_tables(transaction: &Transaction<'_>) -> Result<(), rusqlite:
     )?;
     if link_keys {
         transaction.execute("DELETE FROM link_resolution_keys", [])?;
+    }
+    // Introduced in v46, after the links they reference.
+    for table in ["silverbullet_refs", "silverbullet_targets"] {
+        let exists: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+            [table],
+            |row| row.get(0),
+        )?;
+        if exists {
+            transaction.execute(&format!("DELETE FROM {table}"), [])?;
+        }
     }
     for table_name in TABLES_TO_CLEAR {
         let statement = format!("DELETE FROM {table_name}");

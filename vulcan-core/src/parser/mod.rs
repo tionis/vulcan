@@ -48,7 +48,28 @@ pub fn strip_comments(source: &str) -> std::borrow::Cow<'_, str> {
 
 #[must_use]
 pub fn parse_document(source: &str, config: &VaultConfig) -> ParsedDocument {
-    parse_document_internal(source, config, true)
+    parse_document_internal(source, config, true, MarkdownDialect::Obsidian)
+}
+
+/// The Markdown dialect a note is written in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MarkdownDialect {
+    #[default]
+    Obsidian,
+    /// A note in a `[silverbullet]` space folder. SilverBullet has no TeX
+    /// math: `$` starts anchors (`$name`, `[[$name]]`) and directives
+    /// (`${…}`), so `$…$` is plain text.
+    SilverBullet,
+}
+
+/// [`parse_document`] for a note written in `dialect`.
+#[must_use]
+pub fn parse_document_in_dialect(
+    source: &str,
+    config: &VaultConfig,
+    dialect: MarkdownDialect,
+) -> ParsedDocument {
+    parse_document_internal(source, config, true, dialect)
 }
 
 #[must_use]
@@ -57,7 +78,7 @@ pub(crate) fn parse_document_fragment(
     config: &VaultConfig,
     base_offset: usize,
 ) -> ParsedDocument {
-    let mut parsed = parse_document_internal(source, config, false);
+    let mut parsed = parse_document_internal(source, config, false, MarkdownDialect::Obsidian);
     parsed.inline_fields.clear();
     parsed.list_items.clear();
     parsed.tasks.clear();
@@ -76,6 +97,7 @@ fn parse_document_internal(
     source: &str,
     config: &VaultConfig,
     include_metadata_blocks: bool,
+    dialect: MarkdownDialect,
 ) -> ParsedDocument {
     if source.len() > crate::resource_limits::MAX_DOCUMENT_INPUT_BYTES {
         return ParsedDocument {
@@ -90,11 +112,14 @@ fn parse_document_internal(
             ..ParsedDocument::default()
         };
     }
-    let options = if include_metadata_blocks {
+    let mut options = if include_metadata_blocks {
         parser_options()
     } else {
         fragment_parser_options()
     };
+    if dialect == MarkdownDialect::SilverBullet {
+        options.remove(pulldown_cmark::Options::ENABLE_MATH);
+    }
     let comment_regions = scan_comment_regions(source, options);
     let parser = Parser::new_ext(source, options).into_offset_iter();
     let mut parsed = process_events(

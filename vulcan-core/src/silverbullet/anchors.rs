@@ -67,14 +67,23 @@ pub struct AnchorDefinition {
     pub line: usize,
 }
 
+/// An ATX header a `Page#header` reference can name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HeaderTarget {
+    /// The text SilverBullet compares: the line after the opening `#` run,
+    /// leading and trailing whitespace dropped (a closing `#` run stays).
+    pub text: String,
+    pub byte_offset: usize,
+    /// The 1-based line of the header.
+    pub line: usize,
+}
+
 /// The anchors and headers a page offers SilverBullet references.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PageTargets {
     pub anchors: Vec<AnchorDefinition>,
-    /// ATX header texts as SilverBullet compares them: the line after the
-    /// opening `#` run, leading and trailing whitespace dropped (a closing
-    /// `#` run stays). Setext headers are not header targets upstream.
-    pub headers: Vec<String>,
+    /// ATX headers; setext headers are not header targets upstream.
+    pub headers: Vec<HeaderTarget>,
 }
 
 impl PageTargets {
@@ -83,7 +92,9 @@ impl PageTargets {
     #[must_use]
     pub fn has_header(&self, header: &str) -> bool {
         let wanted = header.trim_matches(is_js_whitespace);
-        self.headers.iter().any(|candidate| candidate == wanted)
+        self.headers
+            .iter()
+            .any(|candidate| candidate.text == wanted)
     }
 
     #[must_use]
@@ -141,8 +152,12 @@ pub fn page_targets(source: &str) -> PageTargets {
             }
             Event::End(pulldown_cmark::TagEnd::MetadataBlock(_)) => metadata = None,
             Event::Start(Tag::Heading { .. }) => {
-                if let Some(header) = atx_header_text(&source[range]) {
-                    targets.headers.push(header);
+                if let Some(text) = atx_header_text(&source[range.clone()]) {
+                    targets.headers.push(HeaderTarget {
+                        text,
+                        byte_offset: range.start,
+                        line: line_of(source, range.start),
+                    });
                 }
             }
             Event::Text(text) => {
@@ -420,7 +435,12 @@ A $100 dollar bill (digit-leading is not an anchor).
     fn header_targets_are_atx_and_exact() {
         let targets =
             page_targets("# First  \n\nSetext\n======\n\n## Second $sec #\n\n    # code\n");
-        assert_eq!(targets.headers, ["First", "Second $sec #"]);
+        let headers = targets
+            .headers
+            .iter()
+            .map(|header| (header.text.as_str(), header.line))
+            .collect::<Vec<_>>();
+        assert_eq!(headers, [("First", 1), ("Second $sec #", 6)]);
         assert!(targets.has_header(" First "));
         assert!(!targets.has_header("first"));
         assert!(!targets.has_header("Setext"));

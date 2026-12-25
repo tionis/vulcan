@@ -30,7 +30,8 @@ pub mod resolve;
 pub mod scope;
 
 pub use anchors::{
-    is_valid_anchor_name, page_targets, position_in_page, AnchorDefinition, AnchorHost, PageTargets,
+    is_valid_anchor_name, page_targets, position_in_page, AnchorDefinition, AnchorHost,
+    HeaderTarget, PageTargets,
 };
 pub use links::{
     compare_with_obsidian, is_wiki_syntax, DisagreementKind, LinkDisagreement, SpaceDocument,

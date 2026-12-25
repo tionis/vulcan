@@ -333,11 +333,11 @@ pub use oauth::{
     OAuthError,
 };
 pub use parser::{
-    fragment_parser_options, parse_document, strip_comments, ChunkText, InlineNumeralsMode,
-    LinkKind, MetaBindSourceKind, OriginContext, ParseDiagnostic, ParseDiagnosticKind,
-    ParsedDocument, RawBlockRef, RawDataviewBlock, RawHeading, RawInlineExpression, RawInlineField,
-    RawInlineNumerals, RawLink, RawListItem, RawMetaBindField, RawNumeralsBlock, RawTag, RawTask,
-    RawTaskField, RawTasksBlock,
+    fragment_parser_options, parse_document, parse_document_in_dialect, strip_comments, ChunkText,
+    InlineNumeralsMode, LinkKind, MarkdownDialect, MetaBindSourceKind, OriginContext,
+    ParseDiagnostic, ParseDiagnosticKind, ParsedDocument, RawBlockRef, RawDataviewBlock,
+    RawHeading, RawInlineExpression, RawInlineField, RawInlineNumerals, RawLink, RawListItem,
+    RawMetaBindField, RawNumeralsBlock, RawTag, RawTask, RawTaskField, RawTasksBlock,
 };
 pub use paths::{
     ensure_vulcan_dir, initialize_vulcan_dir, trusted_vaults_file, user_config_dir, user_data_dir,
@@ -482,4 +482,4 @@ pub fn current_time_override_ms() -> Option<i64> {
 
 pub const PARSER_VERSION: u32 = 23;
 pub const EXTRACTION_VERSION: u32 = 1;
-pub const SCHEMA_VERSION: u32 = 45;
+pub const SCHEMA_VERSION: u32 = 46;

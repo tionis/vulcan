@@ -243,6 +243,11 @@ impl MigrationRegistry {
                 "store the lines of each note that contain %%",
                 schema::apply_schema_v45,
             ),
+            Migration::new(
+                46,
+                "store SilverBullet anchors, headers, and references",
+                schema::apply_schema_v46,
+            ),
         ])
     }
 
@@ -990,6 +995,37 @@ mod tests {
             .unwrap();
         assert_eq!(count(&connection, "excalidraw_drawings"), 0);
         assert_eq!(count(&connection, "excalidraw_elements"), 0);
+    }
+
+    #[test]
+    fn silverbullet_tables_follow_their_document() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        connection
+            .pragma_update(None, "foreign_keys", "ON")
+            .unwrap();
+        MigrationRegistry::schema_v1()
+            .migrate(&mut connection)
+            .unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO documents (id, path, filename, extension, content_hash,
+                     raw_frontmatter, file_size, file_mtime, parser_version, indexed_at)
+                 VALUES ('d1', 'Space/A.md', 'A', 'md', X'01', NULL, 2, 3, 1, '1');
+                 INSERT INTO links (id, source_document_id, raw_text, link_kind, display_text,
+                     target_path_candidate, target_heading, target_block, resolved_target_id,
+                     origin_context, byte_offset)
+                 VALUES ('l1', 'd1', '[[$top]]', 'wikilink', NULL, '$top', NULL, NULL, NULL,
+                     'body', 0);
+                 INSERT INTO silverbullet_targets (document_id, kind, name, host, byte_offset, line)
+                 VALUES ('d1', 'anchor', 'top', 'inline', 4, 1);
+                 INSERT INTO silverbullet_refs (link_id, source_document_id, space_folder,
+                     reference, path, meta, detail_kind, detail, resolved_path, ambiguous)
+                 VALUES ('l1', 'd1', 'Space', '$top', '', 0, 'anchor', 'top', 'A.md', 0);
+                 DELETE FROM documents WHERE id = 'd1';",
+            )
+            .unwrap();
+        assert_eq!(count(&connection, "silverbullet_targets"), 0);
+        assert_eq!(count(&connection, "silverbullet_refs"), 0);
     }
 
     fn count(connection: &Connection, table: &str) -> i64 {

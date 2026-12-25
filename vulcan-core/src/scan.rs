@@ -2,7 +2,7 @@ use crate::cache::{drop_fts_triggers, rebuild_fts_index, restore_fts_triggers, C
 use crate::canvas::CanvasNode;
 use crate::extraction::extract_attachment_chunks;
 use crate::ordinary_write::{recover_ordinary_write_batch_unlocked, OrdinaryWriteError};
-use crate::parser::{parse_document, LinkKind, OriginContext, ParseDiagnosticKind, ParsedDocument};
+use crate::parser::{LinkKind, OriginContext, ParseDiagnosticKind, ParsedDocument};
 use crate::periodic::match_periodic_note_path;
 use crate::properties::{
     apply_property_catalog_deltas, extract_indexed_properties, indexed_inline_property_value,
@@ -269,7 +269,12 @@ struct PreparedNoteContent {
 
 impl PreparedNoteContent {
     fn new(file: &DiscoveredFile, source: String, config: &crate::VaultConfig) -> Self {
-        let parsed = parse_document(&source, config);
+        let dialect = if silverbullet_note_version(&file.relative_path, config).is_some() {
+            crate::parser::MarkdownDialect::SilverBullet
+        } else {
+            crate::parser::MarkdownDialect::Obsidian
+        };
+        let parsed = crate::parser::parse_document_in_dialect(&source, config, dialect);
         let drawing =
             crate::excalidraw::is_drawing_note(&file.relative_path, parsed.frontmatter.as_ref())
                 .then(|| {
@@ -703,6 +708,7 @@ where
                         },
                     );
                     resolve_all_links(transaction, config.link_resolution)?;
+                    resolve_silverbullet_links(transaction, &config, true)?;
                     rebuild_fts_index(transaction)?;
                     restore_fts_triggers(transaction)?;
                     // Durable link decisions join the same commit, so a reader
@@ -816,6 +822,11 @@ where
                         }
                         resolve_changed_links(transaction, config.link_resolution, &documents)?;
                     }
+                    resolve_silverbullet_links(
+                        transaction,
+                        &config,
+                        result.requires_link_resolution,
+                    )?;
                     if result.requires_fts_rebuild {
                         rebuild_fts_index(transaction)?;
                         restore_fts_triggers(transaction)?;
@@ -922,7 +933,7 @@ pub fn prove_note_store_fresh(paths: &VaultPaths) -> Result<NoteStoreFreshness, 
         if fingerprint.as_deref() != Some(current.as_slice()) {
             return stale("a file changed");
         }
-        if *version != document_index_version(file.kind, &config) {
+        if *version != document_index_version(file.kind, &file.relative_path, &config) {
             return stale("indexing rules changed");
         }
     }
@@ -1085,7 +1096,7 @@ fn prepare_incremental_file(
     config: &crate::VaultConfig,
     cached: Option<&CachedDocument>,
 ) -> Result<IncrementalPrepResult, ScanError> {
-    let current_version = document_index_version(file.kind, config);
+    let current_version = document_index_version(file.kind, &file.relative_path, config);
 
     if let Some(cached) = cached {
         // Determine hash: reuse cached if mtime+size unchanged, otherwise read+hash.
@@ -1272,16 +1283,18 @@ fn apply_incremental_scan(
 
     // Phase 1: Classify files into "unchanged" (skip) vs "needs work".
     // Precompute version hashes to avoid recomputing per file.
-    let note_version = document_index_version(DocumentKind::Note, config);
-    let attachment_version = document_index_version(DocumentKind::Attachment, config);
-    let base_version = document_index_version(DocumentKind::Base, config);
-    let canvas_version = document_index_version(DocumentKind::Canvas, config);
-    let drawing_version = document_index_version(DocumentKind::Excalidraw, config);
+    let attachment_version = document_index_version(DocumentKind::Attachment, "", config);
+    let base_version = document_index_version(DocumentKind::Base, "", config);
+    let canvas_version = document_index_version(DocumentKind::Canvas, "", config);
+    let drawing_version = document_index_version(DocumentKind::Excalidraw, "", config);
 
     let mut work_items: Vec<IncrementalWorkItem<'_>> = Vec::new();
     for file in discovered {
         let expected_version = match file.kind {
-            DocumentKind::Note => note_version,
+            // Notes in SilverBullet space folders carry their own version.
+            DocumentKind::Note => {
+                document_index_version(DocumentKind::Note, &file.relative_path, config)
+            }
             DocumentKind::Attachment => attachment_version,
             DocumentKind::Base => base_version,
             DocumentKind::Canvas => canvas_version,
@@ -1424,7 +1437,8 @@ fn apply_incremental_scan(
                     derived,
                     is_new,
                 } => {
-                    let current_version = document_index_version(item.file.kind, config);
+                    let current_version =
+                        document_index_version(item.file.kind, &item.file.relative_path, config);
                     let mut aliases_changed_here = false;
                     insert_or_update_document(
                         transaction,
@@ -2172,7 +2186,7 @@ fn apply_prepared_full_scan_document(
             | PreparedDerivedContent::Drawing(_)
             | PreparedDerivedContent::None => None,
         },
-        document_index_version(prepared.file.kind, config),
+        document_index_version(prepared.file.kind, &prepared.file.relative_path, config),
     )?;
     match &prepared.derived {
         PreparedDerivedContent::Note(note) => {
@@ -2253,6 +2267,8 @@ fn delete_document(transaction: &Transaction<'_>, id: &str) -> Result<(), rusqli
     Ok(())
 }
 
+// One insert per derived table.
+#[allow(clippy::too_many_lines)]
 fn replace_derived_rows(
     transaction: &Transaction<'_>,
     document_id: &str,
@@ -2361,6 +2377,55 @@ fn replace_derived_rows(
     insert_tasks_blocks(transaction, document_id, &parsed.tasks_blocks)?;
     insert_inline_expressions(transaction, document_id, &parsed.inline_expressions)?;
     insert_percent_comment_lines(transaction, document_id, &note.source)?;
+    insert_silverbullet_targets(
+        transaction,
+        document_id,
+        document_path,
+        &note.source,
+        config,
+    )?;
+    Ok(())
+}
+
+/// The `$anchor` declarations and ATX headers of a note in a SilverBullet
+/// space folder; nothing for other notes.
+fn insert_silverbullet_targets(
+    transaction: &Transaction<'_>,
+    document_id: &str,
+    document_path: &str,
+    source: &str,
+    config: &crate::VaultConfig,
+) -> Result<(), ScanError> {
+    if silverbullet_note_version(document_path, config).is_none() {
+        return Ok(());
+    }
+    let targets = crate::silverbullet::page_targets(source);
+    let mut statement = transaction.prepare_cached(
+        "INSERT OR IGNORE INTO silverbullet_targets
+             (document_id, kind, name, host, byte_offset, line)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    )?;
+    let number = |value: usize| i64::try_from(value).unwrap_or(i64::MAX);
+    for anchor in &targets.anchors {
+        statement.execute(params![
+            document_id,
+            "anchor",
+            anchor.name,
+            anchor.host.as_str(),
+            number(anchor.byte_offset),
+            number(anchor.line),
+        ])?;
+    }
+    for header in &targets.headers {
+        statement.execute(params![
+            document_id,
+            "header",
+            header.text,
+            Option::<&str>::None,
+            number(header.byte_offset),
+            number(header.line),
+        ])?;
+    }
     Ok(())
 }
 
@@ -4093,6 +4158,8 @@ fn clear_derived_rows(
         "DELETE FROM inline_expressions WHERE document_id = ?1",
         "DELETE FROM headings WHERE document_id = ?1",
         "DELETE FROM block_refs WHERE document_id = ?1",
+        "DELETE FROM silverbullet_refs WHERE source_document_id = ?1",
+        "DELETE FROM silverbullet_targets WHERE document_id = ?1",
         "DELETE FROM links WHERE source_document_id = ?1",
         "DELETE FROM aliases WHERE document_id = ?1",
         "DELETE FROM tags WHERE document_id = ?1",
@@ -4169,6 +4236,331 @@ fn resolve_all_links(
     }
 
     Ok(())
+}
+
+const META_SILVERBULLET_SCOPES: &str = "silverbullet_scopes";
+
+struct SilverBulletLinkRow {
+    id: String,
+    source_document_id: String,
+    source_path: String,
+    raw_text: String,
+    target: Option<String>,
+    heading: Option<String>,
+    block: Option<String>,
+    link_kind: LinkKind,
+    byte_offset: i64,
+}
+
+/// Resolves the links of notes in SilverBullet space folders the way
+/// SilverBullet does, replacing what the ordinary pass stored for them,
+/// and records each link's parsed reference and how SilverBullet and
+/// Obsidian resolution disagree. Runs after the ordinary pass when links
+/// were re-resolved (`changed`) or the scopes changed; a vault without
+/// space folders only reads one `meta` row.
+fn resolve_silverbullet_links(
+    transaction: &Transaction<'_>,
+    config: &crate::VaultConfig,
+    changed: bool,
+) -> Result<(), ScanError> {
+    use crate::silverbullet::{SpaceLinkInput, SpaceScopes};
+
+    let scopes = SpaceScopes::from_config(config);
+    let fingerprint = scopes.fingerprint();
+    let stored: Option<String> = transaction
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            [META_SILVERBULLET_SCOPES],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let unchanged_scopes = stored.as_deref().unwrap_or_default() == fingerprint;
+    if unchanged_scopes && (scopes.is_empty() || !changed) {
+        return Ok(());
+    }
+    transaction.execute("DELETE FROM silverbullet_refs", [])?;
+    transaction.execute(
+        "DELETE FROM diagnostics WHERE kind = 'silverbullet_link'",
+        [],
+    )?;
+    transaction.execute(
+        "INSERT INTO meta(key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![META_SILVERBULLET_SCOPES, fingerprint],
+    )?;
+    if scopes.is_empty() {
+        return Ok(());
+    }
+
+    let documents = load_resolver_documents(transaction)?;
+    let space = build_space_links(transaction, scopes, &documents)?;
+    let obsidian = ResolverIndex::build(&documents);
+    let links = load_silverbullet_links(transaction, space.scopes())?;
+    let mut writer = SilverBulletLinkWriter::new(transaction, &documents)?;
+    for link in &links {
+        let input = SpaceLinkInput {
+            source_path: &link.source_path,
+            link_kind: link.link_kind,
+            raw_text: &link.raw_text,
+            target: link.target.as_deref(),
+            heading: link.heading.as_deref(),
+            block: link.block.as_deref(),
+        };
+        let Some(resolution) = space.resolve(&input) else {
+            continue;
+        };
+        let obsidian_id = obsidian
+            .resolve(
+                &ResolverLink {
+                    source_document_id: link.source_document_id.clone(),
+                    source_path: link.source_path.clone(),
+                    target_path_candidate: link.target.clone(),
+                    link_kind: link.link_kind,
+                },
+                config.link_resolution,
+            )
+            .resolved_target_id;
+        writer.write(link, &resolution, obsidian_id.as_deref())?;
+    }
+    Ok(())
+}
+
+/// Every document, and the anchors notes in space folders declare.
+fn build_space_links(
+    transaction: &Transaction<'_>,
+    scopes: crate::silverbullet::SpaceScopes,
+    documents: &[ResolverDocument],
+) -> Result<crate::silverbullet::SpaceLinks, ScanError> {
+    let mut statement = transaction.prepare(
+        "SELECT d.path, t.name FROM silverbullet_targets t
+         JOIN documents d ON d.id = t.document_id
+         WHERE t.kind = 'anchor'",
+    )?;
+    let anchors = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(crate::silverbullet::SpaceLinks::build(
+        scopes,
+        documents
+            .iter()
+            .map(|document| crate::silverbullet::SpaceDocument {
+                id: &document.id,
+                path: &document.path,
+            }),
+        anchors
+            .iter()
+            .map(|(path, name)| (path.as_str(), name.as_str())),
+    ))
+}
+
+/// The links of notes inside `scopes`.
+fn load_silverbullet_links(
+    transaction: &Transaction<'_>,
+    scopes: &crate::silverbullet::SpaceScopes,
+) -> Result<Vec<SilverBulletLinkRow>, ScanError> {
+    let mut statement = transaction.prepare(
+        "SELECT l.id, l.source_document_id, s.path, l.raw_text, l.target_path_candidate,
+             l.target_heading, l.target_block, l.link_kind, l.byte_offset
+         FROM links l
+         JOIN documents s ON s.id = l.source_document_id
+         ORDER BY s.path, l.byte_offset",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok(SilverBulletLinkRow {
+            id: row.get(0)?,
+            source_document_id: row.get(1)?,
+            source_path: row.get(2)?,
+            raw_text: row.get(3)?,
+            target: row.get(4)?,
+            heading: row.get(5)?,
+            block: row.get(6)?,
+            link_kind: parse_link_kind(&row.get::<_, String>(7)?),
+            byte_offset: row.get(8)?,
+        })
+    })?;
+    let mut links = Vec::new();
+    for row in rows {
+        let row = row?;
+        if scopes.scope_of(&row.source_path).is_some() {
+            links.push(row);
+        }
+    }
+    Ok(links)
+}
+
+/// Stores SilverBullet resolutions: the resolved target, the parsed
+/// reference, unresolved and ambiguous links, and disagreements.
+struct SilverBulletLinkWriter<'t, 'd> {
+    clear_diagnostics: rusqlite::CachedStatement<'t>,
+    update_link: rusqlite::CachedStatement<'t>,
+    insert_ref: rusqlite::CachedStatement<'t>,
+    insert_diagnostic: rusqlite::CachedStatement<'t>,
+    timestamp: String,
+    cleared: HashSet<String>,
+    path_by_id: HashMap<&'d str, &'d str>,
+    id_by_path: HashMap<&'d str, &'d str>,
+}
+
+impl<'t, 'd> SilverBulletLinkWriter<'t, 'd> {
+    fn new(
+        transaction: &'t Transaction<'_>,
+        documents: &'d [ResolverDocument],
+    ) -> Result<Self, ScanError> {
+        Ok(Self {
+            clear_diagnostics: transaction.prepare_cached(
+                "DELETE FROM diagnostics WHERE document_id = ?1 AND kind = 'unresolved_link'",
+            )?,
+            update_link: transaction
+                .prepare_cached("UPDATE links SET resolved_target_id = ?2 WHERE id = ?1")?,
+            insert_ref: transaction.prepare_cached(
+                "INSERT INTO silverbullet_refs (link_id, source_document_id, space_folder,
+                     reference, path, meta, detail_kind, detail, resolved_path, ambiguous)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            )?,
+            insert_diagnostic: transaction.prepare_cached(
+                "INSERT INTO diagnostics (id, document_id, kind, message, detail, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?,
+            timestamp: current_timestamp()?,
+            cleared: HashSet::new(),
+            path_by_id: documents
+                .iter()
+                .map(|document| (document.id.as_str(), document.path.as_str()))
+                .collect(),
+            id_by_path: documents
+                .iter()
+                .map(|document| (document.path.as_str(), document.id.as_str()))
+                .collect(),
+        })
+    }
+
+    fn write(
+        &mut self,
+        link: &SilverBulletLinkRow,
+        resolution: &crate::silverbullet::SpaceLinkResolution,
+        obsidian_id: Option<&str>,
+    ) -> Result<(), ScanError> {
+        use crate::silverbullet::{compare_with_obsidian, RefDetail, SpaceTarget};
+
+        // The ordinary pass's problems for this note give way to these.
+        if self.cleared.insert(link.source_document_id.clone()) {
+            self.clear_diagnostics.execute([&link.source_document_id])?;
+        }
+        self.update_link
+            .execute(params![link.id, resolution.resolved_id()])?;
+        let reference = resolution.reference.as_ref();
+        let (detail_kind, detail) = match reference.and_then(|reference| reference.detail.as_ref())
+        {
+            Some(RefDetail::Header(header)) => (Some("header"), Some(header.clone())),
+            Some(RefDetail::Anchor(name)) => (Some("anchor"), Some(name.clone())),
+            Some(RefDetail::Position(offset)) => (Some("position"), Some(offset.to_string())),
+            Some(RefDetail::LineColumn { line, column }) => {
+                (Some("line-column"), Some(format!("{line}:{column}")))
+            }
+            None => (None, None),
+        };
+        let (resolved_path, candidates) = match &resolution.target {
+            SpaceTarget::Resolved {
+                space_path,
+                candidates,
+                ..
+            } => (Some(space_path.as_str()), candidates.as_slice()),
+            _ => (None, &[][..]),
+        };
+        self.insert_ref.execute(params![
+            link.id,
+            link.source_document_id,
+            resolution.scope_folder,
+            resolution.reference_text,
+            reference.map(|reference| reference.path.as_str()),
+            resolution.is_meta(),
+            detail_kind,
+            detail,
+            resolved_path,
+            candidates.len() > 1,
+        ])?;
+
+        let target = link.target.as_deref().unwrap_or("(self)");
+        match &resolution.target {
+            // Meta links name SilverBullet's own `Library/` pages, which
+            // Vulcan does not hold.
+            SpaceTarget::Missing { .. } if !resolution.is_meta() => {
+                let anchor = match reference {
+                    Some(reference) if reference.path.is_empty() => match &reference.detail {
+                        Some(RefDetail::Anchor(name)) => Some(name.as_str()),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let message = match anchor {
+                    Some(name) => format!("No `${name}` anchor in the SilverBullet space"),
+                    None => format!("Unresolved link target: {target}"),
+                };
+                let detail = json!({
+                    "reason": "unresolved",
+                    "target": link.target,
+                    "byte_offset": link.byte_offset,
+                    "semantics": "silverbullet",
+                    "anchor": anchor,
+                });
+                self.diagnostic(link, "unresolved_link", &message, &detail)?;
+            }
+            SpaceTarget::Resolved {
+                vault_path,
+                candidates,
+                ..
+            } if candidates.len() > 1 => {
+                let matches = candidates
+                    .iter()
+                    .filter_map(|path| self.id_by_path.get(path.as_str()).copied())
+                    .collect::<Vec<_>>();
+                let detail = json!({
+                    "reason": "ambiguous",
+                    "target": link.target,
+                    "matches": matches,
+                    "byte_offset": link.byte_offset,
+                    "semantics": "silverbullet",
+                });
+                let message =
+                    format!("Ambiguous link target: {target} (SilverBullet follows {vault_path})");
+                self.diagnostic(link, "unresolved_link", &message, &detail)?;
+            }
+            _ => {}
+        }
+
+        let obsidian_path = obsidian_id.and_then(|id| self.path_by_id.get(id).copied());
+        if let Some(disagreement) = compare_with_obsidian(resolution, obsidian_path) {
+            let mut detail = serde_json::to_value(&disagreement)
+                .map_err(|error| ScanError::Io(std::io::Error::other(error)))?;
+            detail["reason"] = json!(disagreement.kind.as_str());
+            detail["target"] = json!(link.target);
+            detail["raw_text"] = json!(link.raw_text);
+            detail["byte_offset"] = json!(link.byte_offset);
+            let message = disagreement.message(&link.raw_text);
+            self.diagnostic(link, "silverbullet_link", &message, &detail)?;
+        }
+        Ok(())
+    }
+
+    fn diagnostic(
+        &mut self,
+        link: &SilverBulletLinkRow,
+        kind: &str,
+        message: &str,
+        detail: &Value,
+    ) -> Result<(), ScanError> {
+        self.insert_diagnostic.execute(params![
+            Ulid::new().to_string(),
+            link.source_document_id,
+            kind,
+            message,
+            detail.to_string(),
+            &self.timestamp,
+        ])?;
+        Ok(())
+    }
 }
 
 /// Resolve only links originating from the given document IDs.
@@ -4440,10 +4832,11 @@ fn current_timestamp() -> Result<String, ScanError> {
         .to_string())
 }
 
-fn document_index_version(kind: DocumentKind, config: &crate::VaultConfig) -> u32 {
+fn document_index_version(kind: DocumentKind, path: &str, config: &crate::VaultConfig) -> u32 {
     match kind {
         DocumentKind::Attachment => attachment_index_version(config),
-        DocumentKind::Note | DocumentKind::Base => PARSER_VERSION,
+        DocumentKind::Note => silverbullet_note_version(path, config).unwrap_or(PARSER_VERSION),
+        DocumentKind::Base => PARSER_VERSION,
         // Distinct from every parser version, so canvases indexed as
         // attachments before are re-read; the parser's version is mixed in,
         // as it reads the links in text nodes.
@@ -4454,6 +4847,33 @@ fn document_index_version(kind: DocumentKind, config: &crate::VaultConfig) -> u3
         // notes follow PARSER_VERSION.
         DocumentKind::Excalidraw => 0x4558_0000 | crate::excalidraw::EXCALIDRAW_INDEX_VERSION,
     }
+}
+
+/// Whether `[silverbullet]` declares any space folder.
+fn silverbullet_configured(config: &crate::VaultConfig) -> bool {
+    !config.silverbullet.spaces.is_empty() || config.silverbullet.routes
+}
+
+/// The index version of a note inside a SilverBullet space folder, which
+/// also stores its anchors and headers: distinct from every parser version
+/// and from other scopes, so a note is reindexed when it enters, leaves, or
+/// moves between scopes. `None` outside every scope.
+fn silverbullet_note_version(path: &str, config: &crate::VaultConfig) -> Option<u32> {
+    if !silverbullet_configured(config) {
+        return None;
+    }
+    let scopes = crate::silverbullet::SpaceScopes::from_config(config);
+    let scope = scopes.scope_of(path)?;
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&PARSER_VERSION.to_le_bytes());
+    hasher.update(scope.folder.as_bytes());
+    hasher.update(&[0]);
+    hasher.update(scope.space_folder.as_bytes());
+    let digest = hasher.finalize();
+    let bytes: [u8; 4] = digest.as_bytes()[..4]
+        .try_into()
+        .expect("digest should contain four bytes");
+    Some(0x5342_0000 | (u32::from_le_bytes(bytes) & 0xffff))
 }
 
 fn attachment_index_version(config: &crate::VaultConfig) -> u32 {
@@ -8296,5 +8716,275 @@ docs/
                 fs::copy(entry.path(), target).expect("file should be copied");
             }
         }
+    }
+
+    fn silverbullet_vault(temp_dir: &TempDir) -> VaultPaths {
+        let vault_root = temp_dir.path().join("vault");
+        let write = |path: &str, contents: &str| {
+            let path = vault_root.join(path);
+            fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+            fs::write(path, contents).expect("file");
+        };
+        write(
+            ".vulcan/config.toml",
+            "[silverbullet]\nspaces = [\"Space\"]\n",
+        );
+        write("Space/Notes.md", "# Notes\n\nTop $top\n");
+        write("Space/docs/api/Notes.md", "# API notes\n");
+        write(
+            "Space/docs/api/Auth.md",
+            "[[Notes]] [[notes]] [[Notes@L2C1]] [[Notes#Notes]] [[$top]] [[$gone]] \
+             [[Outside]] [[^Library/Std]] [[x@y]]\n",
+        );
+        write("Outside.md", "[[Notes]] [[Notes@L2C1]]\n");
+        VaultPaths::new(&vault_root)
+    }
+
+    fn diagnostic_details(connection: &Connection, kind: &str) -> Vec<(String, Value)> {
+        let mut statement = connection
+            .prepare(
+                "SELECT d.message, d.detail FROM diagnostics d
+                 JOIN documents s ON s.id = d.document_id
+                 WHERE d.kind = ?1 ORDER BY s.path, d.message",
+            )
+            .expect("statement should prepare");
+        statement
+            .query_map([kind], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .expect("query should succeed")
+            .map(|row| {
+                let (message, detail) = row.expect("row");
+                (message, serde_json::from_str(&detail).expect("detail json"))
+            })
+            .collect()
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn silverbullet_space_folders_resolve_with_silverbullet_rules() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let paths = silverbullet_vault(&temp_dir);
+        scan_vault(&paths, ScanMode::Full).expect("full scan should succeed");
+        let database = CacheDatabase::open(&paths).expect("database should open");
+        let connection = database.connection();
+        let auth = "Space/docs/api/Auth.md";
+        let root = "Space/Notes.md";
+        let near = "Space/docs/api/Notes.md";
+        let link = |source: &str, raw: &str, target: Option<&str>| {
+            (
+                source.to_string(),
+                raw.to_string(),
+                target.map(str::to_string),
+            )
+        };
+        assert_eq!(
+            resolved_links(connection),
+            [
+                link("Outside.md", "[[Notes]]", Some(root)),
+                link("Outside.md", "[[Notes@L2C1]]", None),
+                link(auth, "[[Notes]]", Some(root)),
+                link(auth, "[[notes]]", Some(near)),
+                link(auth, "[[Notes@L2C1]]", Some(root)),
+                link(auth, "[[Notes#Notes]]", Some(root)),
+                link(auth, "[[$top]]", Some(root)),
+                link(auth, "[[$gone]]", None),
+                link(auth, "[[Outside]]", None),
+                link(auth, "[[^Library/Std]]", None),
+                link(auth, "[[x@y]]", None),
+            ]
+        );
+
+        let refs = {
+            let mut statement = connection
+                .prepare(
+                    "SELECT r.reference, r.path, r.meta, r.detail_kind, r.detail,
+                         r.resolved_path, r.ambiguous
+                     FROM silverbullet_refs r JOIN links l ON l.id = r.link_id
+                     ORDER BY l.byte_offset",
+                )
+                .expect("statement should prepare");
+            statement
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, bool>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                        row.get::<_, Option<String>>(4)?,
+                        row.get::<_, Option<String>>(5)?,
+                        row.get::<_, bool>(6)?,
+                    ))
+                })
+                .expect("query should succeed")
+                .map(|row| row.expect("row"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(refs.len(), 9, "{refs:?}");
+        let some = |value: &str| Some(value.to_string());
+        assert_eq!(
+            refs[2],
+            (
+                "Notes@L2C1".to_string(),
+                some("Notes.md"),
+                false,
+                some("line-column"),
+                some("2:1"),
+                some("Notes.md"),
+                false
+            )
+        );
+        assert_eq!(refs[1].5, some("docs/api/Notes.md"));
+        assert!(refs[1].6, "case variant is ambiguous");
+        assert_eq!(
+            (refs[4].3.clone(), refs[4].4.clone()),
+            (some("anchor"), some("top"))
+        );
+        assert!(refs[7].2, "caret link is a meta link");
+        assert_eq!(refs[8].1, None, "SilverBullet reads [[x@y]] as text");
+
+        let targets = {
+            let mut statement = connection
+                .prepare(
+                    "SELECT d.path, t.kind, t.name, t.line FROM silverbullet_targets t
+                     JOIN documents d ON d.id = t.document_id ORDER BY d.path, t.byte_offset",
+                )
+                .expect("statement should prepare");
+            statement
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, i64>(3)?,
+                    ))
+                })
+                .expect("query should succeed")
+                .map(|row| row.expect("row"))
+                .collect::<Vec<_>>()
+        };
+        let target = |path: &str, kind: &str, name: &str, line| {
+            (path.to_string(), kind.to_string(), name.to_string(), line)
+        };
+        assert_eq!(
+            targets,
+            [
+                target(root, "header", "Notes", 1),
+                target(root, "anchor", "top", 3),
+                target(near, "header", "API notes", 1),
+            ]
+        );
+
+        let unresolved = diagnostic_details(connection, "unresolved_link")
+            .into_iter()
+            .map(|(message, detail)| (message, detail["reason"].as_str().map(str::to_string)))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            unresolved,
+            [
+                (
+                    "Unresolved link target: Notes@L2C1".to_string(),
+                    some("unresolved")
+                ),
+                (
+                    format!("Ambiguous link target: notes (SilverBullet follows {near})"),
+                    some("ambiguous")
+                ),
+                (
+                    "No `$gone` anchor in the SilverBullet space".to_string(),
+                    some("unresolved")
+                ),
+                (
+                    "Unresolved link target: Outside".to_string(),
+                    some("unresolved")
+                ),
+            ]
+        );
+        let disagreements = diagnostic_details(connection, "silverbullet_link")
+            .into_iter()
+            .map(|(_, detail)| {
+                (
+                    detail["raw_text"].as_str().unwrap_or_default().to_string(),
+                    detail["reason"].as_str().unwrap_or_default().to_string(),
+                )
+            })
+            .collect::<BTreeSet<_>>();
+        let disagreement = |raw: &str, kind: &str| (raw.to_string(), kind.to_string());
+        assert_eq!(
+            disagreements,
+            BTreeSet::from([
+                disagreement("[[Notes]]", "different-target"),
+                disagreement("[[notes]]", "silverbullet-ambiguous"),
+                disagreement("[[Notes@L2C1]]", "silverbullet-only"),
+                disagreement("[[Notes#Notes]]", "different-target"),
+                disagreement("[[$top]]", "silverbullet-only"),
+                disagreement("[[Outside]]", "obsidian-only"),
+                disagreement("[[x@y]]", "silverbullet-text"),
+            ])
+        );
+        drop(database);
+
+        // An incremental scan with no changes keeps everything.
+        scan_vault(&paths, ScanMode::Incremental).expect("incremental scan should succeed");
+        let database = CacheDatabase::open(&paths).expect("database should open");
+        assert_eq!(
+            diagnostic_count_by_kind(database.connection(), "silverbullet_link"),
+            7
+        );
+        drop(database);
+
+        // Switching the mode off returns the notes to Obsidian semantics.
+        fs::write(paths.config_file(), "").expect("config");
+        scan_vault(&paths, ScanMode::Incremental).expect("incremental scan should succeed");
+        let database = CacheDatabase::open(&paths).expect("database should open");
+        let connection = database.connection();
+        for table in ["silverbullet_refs", "silverbullet_targets"] {
+            let count: i64 = connection
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .expect("count");
+            assert_eq!(count, 0, "{table}");
+        }
+        assert_eq!(diagnostic_count_by_kind(connection, "silverbullet_link"), 0);
+        let links = resolved_links(connection);
+        assert!(
+            links.contains(&link(auth, "[[Notes]]", Some(near))),
+            "{links:?}"
+        );
+        assert!(links.contains(&link(auth, "[[Notes@L2C1]]", None)));
+        // Obsidian reads `$top]] [[$` as math, so the two anchor links merge.
+        assert!(
+            !links.iter().any(|(_, raw, _)| raw == "[[$top]]"),
+            "{links:?}"
+        );
+    }
+
+    #[test]
+    fn silverbullet_full_and_incremental_scans_agree() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let paths = silverbullet_vault(&temp_dir);
+        fs::write(paths.config_file(), "").expect("config");
+        scan_vault(&paths, ScanMode::Full).expect("full scan should succeed");
+        fs::write(
+            paths.config_file(),
+            "[silverbullet]\nspaces = [\"Space\"]\n",
+        )
+        .expect("config");
+        scan_vault(&paths, ScanMode::Incremental).expect("incremental scan should succeed");
+        let database = CacheDatabase::open(&paths).expect("database should open");
+        let incremental = (
+            resolved_links(database.connection()),
+            diagnostic_details(database.connection(), "silverbullet_link").len(),
+        );
+        drop(database);
+        scan_vault(&paths, ScanMode::Full).expect("full scan should succeed");
+        let database = CacheDatabase::open(&paths).expect("database should open");
+        let full = (
+            resolved_links(database.connection()),
+            diagnostic_details(database.connection(), "silverbullet_link").len(),
+        );
+        assert_eq!(incremental, full);
+        assert_eq!(full.1, 7);
     }
 }
