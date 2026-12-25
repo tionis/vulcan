@@ -197,6 +197,18 @@ impl McpToolErrorCode {
                 Self::Conflict,
                 Some("Read it again and retry with the new content_hash."),
             )
+        } else if let Some(reason) = rewrite_journal_reason(message) {
+            if reason == "rewrite_stale" {
+                (
+                    Self::Conflict,
+                    Some("A note changed after the change was planned and nothing was written: read it again and retry."),
+                )
+            } else {
+                (
+                    Self::Failed,
+                    Some("A write failed and the notes already written were restored: nothing changed."),
+                )
+            }
         } else if lower.contains("cache is missing") || lower.contains("run `vulcan scan`") {
             (
                 Self::IndexMissing,
@@ -211,6 +223,20 @@ impl McpToolErrorCode {
         } else {
             (Self::Failed, None)
         }
+    }
+}
+
+/// The app error code of a rewrite-journal failure (a journaled move,
+/// refactor, task conversion, or task archive), recognised by the wording of
+/// [`vulcan_core::rewrite_journal::RewriteJournalError`], since tool errors
+/// reach MCP as messages.
+fn rewrite_journal_reason(message: &str) -> Option<&'static str> {
+    if message.contains("changed while the change was being prepared") {
+        Some("rewrite_stale")
+    } else if message.contains("partial changes were rolled back") {
+        Some("rewrite_rolled_back")
+    } else {
+        None
     }
 }
 
@@ -235,6 +261,9 @@ pub fn tool_error_structured(message: &str, structured: Option<Value>) -> Value 
     let mut error = serde_json::json!({ "code": code.as_str(), "message": message });
     if let Some(hint) = hint {
         error["hint"] = Value::String(hint.to_string());
+    }
+    if let Some(reason) = rewrite_journal_reason(&message) {
+        error["reason"] = Value::String(reason.to_string());
     }
     body["error"] = error;
     body
@@ -1279,5 +1308,28 @@ mod tests {
         let coded = tool_error_structured("bad", structured);
         assert_eq!(coded["error"]["code"], "invalid_argument");
         assert_eq!(coded["error"]["parameter"], "limit");
+    }
+
+    #[test]
+    fn rewrite_journal_failures_keep_their_app_codes_as_the_reason() {
+        use vulcan_core::rewrite_journal::RewriteJournalError;
+        let stale = tool_error_structured(
+            &RewriteJournalError::ConcurrentModification("Inbox.md".to_string()).to_string(),
+            None,
+        );
+        assert_eq!(stale["error"]["code"], "conflict");
+        assert_eq!(stale["error"]["reason"], "rewrite_stale");
+        let rolled_back = tool_error_structured(
+            &RewriteJournalError::RolledBack {
+                cause: std::io::Error::other("disk full"),
+            }
+            .to_string(),
+            None,
+        );
+        assert_eq!(rolled_back["error"]["code"], "failed");
+        assert_eq!(rolled_back["error"]["reason"], "rewrite_rolled_back");
+        assert!(tool_error_structured("note not found: Nope", None)["error"]
+            .get("reason")
+            .is_none());
     }
 }
