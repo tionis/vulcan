@@ -727,6 +727,21 @@ impl EpochIndex {
             .retain(|_, ended| now_ms.saturating_sub(ended.at_ms) < ENDED_RETENTION_MS);
     }
 
+    /// Moves the epoch at `from` to `to` (a note moved, design §9.4); an
+    /// epoch left at `to` (its note deleted outside Vulcan while parked)
+    /// ends, its text having reached the file it had. `false` when no epoch
+    /// lives at `from`.
+    pub fn rekey(&mut self, from: &str, to: &str, now_ms: u64) -> bool {
+        let Some(entry) = self.paths.remove(from) else {
+            return false;
+        };
+        if let Some(displaced) = self.paths.get(to).map(|entry| entry.epoch.clone()) {
+            self.end(&displaced, to, true, now_ms);
+        }
+        self.paths.insert(to.to_string(), entry);
+        true
+    }
+
     /// Where `epoch` lives now, if it has a log.
     #[must_use]
     pub fn find(&self, epoch: &str) -> Option<(&str, &IndexEntry)> {
@@ -1080,6 +1095,18 @@ mod tests {
         let read = read_log(&path).unwrap();
         assert!(!read.torn);
         assert_eq!(read.records.last(), Some(&Record::Run { client: 11 }));
+    }
+
+    #[test]
+    fn rekeying_moves_an_epoch_and_ends_one_left_at_the_destination() {
+        let mut index = EpochIndex::default();
+        assert!(!index.rekey("A.md", "B.md", 1));
+        index.set("A.md", "E1", EpochState::Live, 1);
+        index.set("B.md", "E0", EpochState::Parked, 1);
+        assert!(index.rekey("A.md", "B.md", 2));
+        assert!(!index.paths.contains_key("A.md"));
+        assert_eq!(index.paths["B.md"].epoch, "E1");
+        assert_eq!(index.flushed("E0"), Some(true));
     }
 
     #[test]

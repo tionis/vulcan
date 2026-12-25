@@ -179,6 +179,8 @@ pub(super) struct Client {
     pub(super) closing: Option<(CloseReason, bool)>,
     /// The last `hello`'s `flushed`.
     pub(super) flushed: Option<bool>,
+    /// The last `hello`'s path.
+    pub(super) path: Option<String>,
     /// Every frame kind received, in order (for ordering checks).
     pub(super) log: Vec<String>,
     pub(super) presence: usize,
@@ -202,6 +204,7 @@ impl Client {
             statuses: Vec::new(),
             closing: None,
             flushed: None,
+            path: None,
             log: Vec::new(),
             presence: 0,
         }
@@ -235,10 +238,12 @@ impl Client {
                 settled,
                 reason,
                 flushed,
+                path,
                 ..
             }) => {
                 self.log.push("hello".into());
                 self.flushed = flushed;
+                self.path = Some(path);
                 let first = self.settled.is_none();
                 self.epoch = Some(epoch);
                 self.settled = Some(settled);
@@ -1153,6 +1158,95 @@ fn a_note_deleted_outside_vulcan_stops_flushing_and_turns_editors_read_only() {
     harness.advance(10_000);
     assert_eq!(harness.writes(), 0);
     assert_eq!(harness.host.text(), "a\nb\n", "the text is kept");
+}
+
+#[test]
+fn winding_down_closes_everyone_and_flushes_with_commit_at_once() {
+    let settings = CollabSettings {
+        quiet: Duration::from_secs(20),
+        ..CollabSettings::default()
+    };
+    let mut harness = Harness::with_settings("a\n", settings);
+    let alice = harness.join("alice", 101);
+    harness.type_text(alice, "b\n");
+    assert!(!harness.host.settled());
+    let outputs = harness
+        .host
+        .wind_down(CloseReason::Shutdown, true, harness.now);
+    harness.take(outputs);
+    harness.pump();
+    assert_eq!(
+        harness.client(alice).closing,
+        Some((CloseReason::Shutdown, true))
+    );
+    assert_eq!(harness.host.connection_count(), 0);
+    assert_eq!(harness.writes(), 1, "no quiet period, no grace");
+    assert_eq!(harness.file.state().after, [true], "and it commits");
+    assert_eq!(harness.file.text(), "a\nb\n");
+    assert!(harness.host.settled());
+    assert!(harness.host.winding_down());
+}
+
+#[test]
+fn a_paused_document_neither_flushes_nor_sees_its_file_go() {
+    let mut harness = Harness::new("a\n");
+    let alice = harness.join("alice", 101);
+    harness.host.pause();
+    harness.type_text(alice, "b\n");
+    harness.file.state().bytes = None;
+    harness.advance(5000);
+    assert_eq!(harness.host.blocked(), None, "a move is not an orphan");
+    assert_eq!(harness.writes(), 0, "nothing is written mid-move");
+    // The move failed after all: the file is back and detection resumes.
+    harness.file.outside_write("a\n");
+    let outputs = harness.host.resume(harness.now);
+    harness.take(outputs);
+    harness.pump();
+    harness.advance(2500);
+    assert_eq!(harness.file.text(), "a\nb\n");
+    harness.assert_converged();
+}
+
+#[test]
+fn a_rekeyed_document_follows_its_note_and_rechecks_its_connections() {
+    let mut harness = Harness::new("a\n");
+    let alice = harness.join("alice", 101);
+    let guest = harness.join("guest", 102);
+    harness.type_text(alice, "b\n");
+    let outputs = harness.host.flush_now(harness.now);
+    harness.take(outputs);
+    harness.pump();
+    assert_eq!(harness.file.text(), "a\nb\n");
+    harness.host.pause();
+    // The move writes the note at its new path, rewriting a link inside it.
+    let moved = FakeFile::new("a\nb\n[[New]]\n");
+    harness.file.state().bytes = None;
+    harness.authority.set("human:guest", Access::None);
+    let outputs = harness
+        .host
+        .rekey(
+            "New.md",
+            Arc::clone(&moved) as Arc<dyn NoteFile>,
+            harness.now,
+        )
+        .unwrap();
+    harness.take(outputs);
+    harness.pump();
+    assert_eq!(harness.host.path(), "New.md");
+    assert_eq!(harness.client(alice).path.as_deref(), Some("New.md"));
+    assert_eq!(
+        harness.client(guest).closing,
+        Some((CloseReason::Deleted, false)),
+        "the new path never reaches a connection that may not read it"
+    );
+    assert_ne!(harness.client(guest).path.as_deref(), Some("New.md"));
+    assert_eq!(harness.host.blocked(), None);
+    // The rewrite inside the note arrived as an outside write.
+    assert_eq!(harness.host.text(), "a\nb\n[[New]]\n");
+    assert_eq!(harness.client(alice).content(), "a\nb\n[[New]]\n");
+    harness.type_text(alice, "c\n");
+    harness.advance(2500);
+    assert_eq!(moved.text(), "a\nb\n[[New]]\nc\n");
 }
 
 #[test]

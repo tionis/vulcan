@@ -412,6 +412,12 @@ pub struct CollabHost {
     /// The encoded document reached its cap: flush, then move everyone to a
     /// fresh epoch (design §6.4).
     rolling: bool,
+    /// The document is being given up (shutdown, a stop or delete request):
+    /// it flushes and commits at once and may park without waiting.
+    winding_down: bool,
+    /// A move is under way: no outside-write detection and no flushes until
+    /// [`CollabHost::rekey`] or [`CollabHost::resume`].
+    paused: bool,
 }
 
 /// How a document parked.
@@ -536,6 +542,8 @@ impl CollabHost {
             idle_since: Some(now),
             unflushed_since: None,
             rolling: false,
+            winding_down: false,
+            paused: false,
         }
     }
 
@@ -547,14 +555,140 @@ impl CollabHost {
         self.on_file_event(now)
     }
 
+    /// Gives the document up (design §6.7, §7, §9.4): closes every
+    /// connection with `reason` and flushes and commits at once, without
+    /// the last-leave grace. Once [`Self::settled`], it may park at once.
+    pub fn wind_down(&mut self, reason: CloseReason, retry: bool, now: Instant) -> Vec<Output> {
+        let mut out = Vec::new();
+        let ids: Vec<ConnId> = self.connections.keys().copied().collect();
+        for conn in ids {
+            self.close(conn, reason, retry, now, &mut out);
+        }
+        self.winding_down = true;
+        self.edit_left_at = Some(now);
+        self.schedule_flush(now, &mut out);
+        self.sync_log(now, true, &mut out);
+        self.finish(now, &mut out);
+        out
+    }
+
+    /// Whether the file holds the document's text and nothing waits to be
+    /// written or committed.
+    #[must_use]
+    pub fn settled(&self) -> bool {
+        !self.is_dirty() && !self.flush_in_flight() && !self.uncommitted
+    }
+
+    /// Whether the document is winding down.
+    #[must_use]
+    pub fn winding_down(&self) -> bool {
+        self.winding_down
+    }
+
+    /// Flushes now if there is anything to write (a move asked, design
+    /// §9.4), without waiting for the quiet period.
+    pub fn flush_now(&mut self, now: Instant) -> Vec<Output> {
+        let mut out = Vec::new();
+        if self.is_dirty() {
+            self.retry_now = true;
+        }
+        self.schedule_flush(now, &mut out);
+        self.sync_log(now, false, &mut out);
+        self.finish(now, &mut out);
+        out
+    }
+
+    /// Stops outside-write detection and flushes while a move runs.
+    pub fn pause(&mut self) {
+        self.paused = true;
+    }
+
+    /// Resumes after [`Self::pause`] at the same path (the move failed or
+    /// never came): the file is looked at once.
+    pub fn resume(&mut self, now: Instant) -> Vec<Output> {
+        self.paused = false;
+        self.on_file_event(now)
+    }
+
+    /// The note moved to `path` (design §9.4): the document follows it,
+    /// the index entry moves, every connection is rechecked for the new
+    /// path (one that may not read it is closed as if the note were gone,
+    /// so the new path never reaches it) and told the new path, and
+    /// detection resumes, taking the move's own rewrite of links inside the
+    /// note as an outside write.
+    ///
+    /// # Errors
+    ///
+    /// When the index cannot be written; the host stays at its old path.
+    pub fn rekey(
+        &mut self,
+        path: &str,
+        file: Arc<dyn NoteFile>,
+        now: Instant,
+    ) -> Result<Vec<Output>, AppError> {
+        if let Some(store) = &self.store {
+            let old = self.path.clone();
+            store.update_index(|index| {
+                index.rekey(&old, path, now_unix_ms());
+            })?;
+        }
+        self.path = path.to_string();
+        self.file = file;
+        self.last_stat = None;
+        let mut out = Vec::new();
+        let ids: Vec<ConnId> = self.connections.keys().copied().collect();
+        for conn in ids {
+            let access =
+                self.authority
+                    .access(&self.connections[&conn].principal, path, self.text());
+            let mode = match (access, self.read_only()) {
+                (Access::Gone | Access::None, _) => {
+                    self.close(conn, CloseReason::Deleted, false, now, &mut out);
+                    continue;
+                }
+                (Access::Write, None) => Mode::Edit,
+                _ => Mode::Read,
+            };
+            let reason = self.read_only().map(str::to_string);
+            let connection = self.connections.get_mut(&conn).expect("listed above");
+            connection.mode = mode;
+            connection.reason = reason;
+            let connection = &self.connections[&conn];
+            out.push(Output::Send {
+                to: conn,
+                frame: self.hello(connection),
+            });
+        }
+        if self.edit_connections() == 0 {
+            self.edit_left_at.get_or_insert(now);
+        }
+        self.paused = false;
+        self.detect(now, true, &mut out);
+        self.schedule_flush(now, &mut out);
+        self.sync_log(now, false, &mut out);
+        self.finish(now, &mut out);
+        Ok(out)
+    }
+
+    /// Who is connected, for presence on `/app/live`: each connection's
+    /// principal and mode.
+    #[must_use]
+    pub fn people(&self) -> Vec<(Principal, Mode)> {
+        self.connections
+            .values()
+            .map(|connection| (connection.principal.clone(), connection.mode))
+            .collect()
+    }
+
     /// Whether the document may park now: nobody connected for
     /// `park_after`, everything flushed and committed (design §6.4).
     #[must_use]
     pub fn parkable(&self, now: Instant) -> bool {
         self.connections.is_empty()
-            && self
-                .idle_since
-                .is_some_and(|at| now.saturating_duration_since(at) >= self.settings.park_after)
+            && (self.winding_down
+                || self.idle_since.is_some_and(|at| {
+                    now.saturating_duration_since(at) >= self.settings.park_after
+                }))
             && !self.is_dirty()
             && !self.flush_in_flight()
             && !self.uncommitted
@@ -1495,7 +1629,7 @@ impl CollabHost {
     /// `stat_every`, a hash when it changed and unconditionally every
     /// `hash_every`, or at once when `force`d. Paused while a flush runs.
     fn detect(&mut self, now: Instant, force: bool, out: &mut Vec<Output>) {
-        if self.flush_in_flight() || self.blocked.is_some() {
+        if self.flush_in_flight() || self.blocked.is_some() || self.paused {
             return;
         }
         let stat_due = now.saturating_duration_since(self.last_stat_at) >= self.settings.stat_every;
@@ -1608,7 +1742,7 @@ impl CollabHost {
 
     /// Starts a flush when one is due (design §6.2).
     fn schedule_flush(&mut self, now: Instant, out: &mut Vec<Output>) {
-        if self.flush_in_flight() || self.blocked.is_some() {
+        if self.flush_in_flight() || self.blocked.is_some() || self.paused {
             return;
         }
         if self.retry_at.is_some_and(|at| now < at) {
@@ -1620,9 +1754,10 @@ impl CollabHost {
         }
         let timings = &self.settings;
         let leaving = self.edit_connections() == 0
-            && self
-                .edit_left_at
-                .is_some_and(|at| now.saturating_duration_since(at) >= timings.leave_grace);
+            && (self.winding_down
+                || self
+                    .edit_left_at
+                    .is_some_and(|at| now.saturating_duration_since(at) >= timings.leave_grace));
         let dirty = self.is_dirty();
         if !dirty {
             if leaving && self.uncommitted {
