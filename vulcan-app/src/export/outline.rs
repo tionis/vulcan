@@ -115,12 +115,16 @@ pub fn load_outline_link_transform(
             "custom Outline link transform paths must end in `.js`",
         ));
     }
-    let source = secure_read_to_string(paths.vault_root(), relative_path).map_err(|error| {
-        AppError::operation(format!(
-            "failed to read custom Outline link transform `{}`: {error}",
-            relative_path.display()
-        ))
-    })?;
+    let source =
+        vulcan_core::pinned_files::read_script(&paths.vault_root().join(relative_path), || {
+            secure_read_to_string(paths.vault_root(), relative_path)
+        })
+        .map_err(|error| {
+            AppError::operation(format!(
+                "failed to read custom Outline link transform `{}`: {error}",
+                relative_path.display()
+            ))
+        })?;
     Ok(OutlineLinkTransform {
         path: relative_path.to_string_lossy().replace('\\', "/"),
         content_hash: blake3::hash(source.as_bytes()).to_hex().to_string(),

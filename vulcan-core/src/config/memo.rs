@@ -91,6 +91,11 @@ pub(super) fn load_cached(
     vault_root: &Path,
     load: impl FnOnce() -> super::ConfigLoadResult,
 ) -> super::ConfigLoadResult {
+    if crate::pinned_files::is_active() {
+        // A trusted run reads pinned files; neither reuse a load of the
+        // working tree nor remember one of the snapshot.
+        return load();
+    }
     let key = Key {
         vault_root: vault_root.to_path_buf(),
         device_file: super::device::daemon_config_file(),

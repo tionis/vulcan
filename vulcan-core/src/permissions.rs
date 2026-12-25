@@ -698,12 +698,12 @@ struct PolicyHookSnapshot {
 
 impl PolicyHookSnapshot {
     fn capture(path: PathBuf) -> Result<Self, std::io::Error> {
-        let source = fs::read_to_string(&path)?;
+        let source = read_policy_hook(&path)?;
         Ok(Self { path, source })
     }
 
     fn is_current(&self) -> Result<bool, std::io::Error> {
-        Ok(fs::read_to_string(&self.path)? == self.source)
+        Ok(read_policy_hook(&self.path)? == self.source)
     }
 }
 
@@ -816,7 +816,7 @@ impl ProfilePermissionGuard {
         let hook_source = if let Some(snapshot) = &self.policy_snapshot {
             snapshot.source.as_str()
         } else {
-            fresh_source = fs::read_to_string(&hook_path).map_err(|error| {
+            fresh_source = read_policy_hook(&hook_path).map_err(|error| {
                 PermissionError::PolicyHookFailed {
                     profile: self.profile_name().to_string(),
                     action,
@@ -1712,6 +1712,12 @@ fn tag_matches(expected: &str, candidate: &str) -> bool {
     let expected = expected.trim_start_matches('#');
     let candidate = candidate.trim_start_matches('#');
     candidate == expected || candidate.starts_with(&format!("{expected}/"))
+}
+
+/// A policy hook's source; under a trusted run, the signed snapshot's bytes
+/// (see [`crate::pinned_files`]).
+fn read_policy_hook(path: &Path) -> Result<String, std::io::Error> {
+    crate::pinned_files::read_script(path, || fs::read_to_string(path))
 }
 
 fn resolve_policy_hook_path(vault_root: &Path, hook_path: &Path) -> PathBuf {

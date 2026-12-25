@@ -117,6 +117,7 @@ pub mod paths;
 pub mod periodic;
 pub mod permissions;
 pub mod pim;
+pub mod pinned_files;
 pub mod plan;
 pub(crate) mod predicate;
 pub mod properties;

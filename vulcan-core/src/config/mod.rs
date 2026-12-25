@@ -5142,12 +5142,9 @@ fn load_vulcan_overrides(
     diagnostics: &mut Vec<ConfigDiagnostic>,
 ) -> Option<PartialVulcanConfig> {
     memo::consulted(path);
-    if !path.exists() {
-        return None;
-    }
-
-    match fs::read_to_string(path) {
-        Ok(contents) => match parse_partial_vulcan_config(&contents) {
+    match crate::pinned_files::read_config(path) {
+        Ok(None) => None,
+        Ok(Some(contents)) => match parse_partial_vulcan_config(&contents) {
             Ok((config, ignored)) => match validate_partial_vulcan_config(&config) {
                 Ok(()) => {
                     for key in ignored {
