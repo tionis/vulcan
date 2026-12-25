@@ -1,4 +1,7 @@
 use super::*;
+use crate::config::LinkResolutionMode;
+use crate::parser::LinkKind;
+use crate::resolver::{ResolverDocument, ResolverIndex, ResolverLink};
 use serde_json::json;
 use std::cell::RefCell;
 
@@ -187,11 +190,27 @@ fn explicit_relative_targets_resolve_against_the_source_folder() {
     assert_eq!(resolve("a/b/Debt.md", "../../../People/Sven"), None);
 }
 
+/// What the link index resolves `target` written in `source` to.
+fn link_index_resolves(links: &ResolverIndex, source: &str, target: &str) -> Option<String> {
+    links
+        .resolve(
+            &ResolverLink {
+                source_document_id: String::new(),
+                source_path: source.to_string(),
+                target_path_candidate: Some(target.trim().to_string()),
+                link_kind: LinkKind::Wikilink,
+            },
+            LinkResolutionMode::Shortest,
+        )
+        .resolved_target_id
+}
+
 /// The indexed resolver picks what the scanning one does for every target
 /// and source folder: duplicate basenames, aliases that are other notes'
 /// basenames, folder-qualified and relative targets, `.md` and other
-/// extensions.
+/// extensions; and both pick what the link index does.
 #[test]
+#[allow(clippy::too_many_lines)]
 fn indexed_resolution_agrees_with_the_scan() {
     let identity = |path: &str, aliases: &[&str]| {
         let file = path.rsplit('/').next().unwrap();
@@ -222,6 +241,17 @@ fn indexed_resolution_agrees_with_the_scan() {
     identities.sort_by(|left, right| left.path.cmp(&right.path));
     assign_lookup_keys(&mut identities);
     let index = IdentityIndex::new(identities.clone());
+    let links = ResolverIndex::build(
+        &identities
+            .iter()
+            .map(|identity| ResolverDocument {
+                id: identity.path.clone(),
+                path: identity.path.clone(),
+                filename: identity.file_name.clone(),
+                aliases: identity.aliases.clone(),
+            })
+            .collect::<Vec<_>>(),
+    );
     let targets = [
         "a",
         "a.md",
@@ -256,6 +286,10 @@ fn indexed_resolution_agrees_with_the_scan() {
         " a ",
         "solo",
         "/x/a.md",
+        "X/A",
+        "HUB/Topic",
+        "alpha",
+        "Y/A.md",
     ];
     let sources = [
         "root.md",
@@ -277,12 +311,6 @@ fn indexed_resolution_agrees_with_the_scan() {
                         aliases: &identity.aliases,
                     })
                 },
-                |key| {
-                    identities
-                        .iter()
-                        .find(|identity| identity.key == key)
-                        .map(|identity| identity.path.as_str())
-                },
                 source,
                 target,
             );
@@ -291,6 +319,8 @@ fn indexed_resolution_agrees_with_the_scan() {
                 scanned,
                 "{target:?} from {source:?}"
             );
+            let indexed = link_index_resolves(&links, source, target);
+            assert_eq!(scanned, indexed.as_deref(), "{target:?} from {source:?}");
         }
     }
 }

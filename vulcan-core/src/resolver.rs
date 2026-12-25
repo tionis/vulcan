@@ -276,6 +276,32 @@ impl NameTarget {
     }
 }
 
+impl NameTarget {
+    /// The path of the single best match among `(path, filename, aliases)`
+    /// candidates; `None` when none matches or the best are tied, as the
+    /// link index finds the link ambiguous.
+    pub fn best<'a>(
+        &self,
+        candidates: impl IntoIterator<Item = (&'a str, &'a str, &'a [String])>,
+    ) -> Option<&'a str> {
+        let mut scored = candidates
+            .into_iter()
+            .filter_map(|(path, filename, aliases)| {
+                self.score(path, filename, aliases)
+                    .map(|score| (score, path))
+            })
+            .collect::<Vec<_>>();
+        scored.sort_unstable();
+        scored.dedup();
+        match scored.as_slice() {
+            [(best, path), rest @ ..] if rest.first().is_none_or(|(next, _)| next > best) => {
+                Some(path)
+            }
+            _ => None,
+        }
+    }
+}
+
 /// The resolution among scored `(score, path, id)` candidates: the single
 /// best, else the tied best listed by path, which unlike ids is the same in
 /// every cache. A document scored more than once counts once.
@@ -629,6 +655,14 @@ fn normalize_joined_path(base_dir: &str, target: &str) -> String {
     let mut joined = PathBuf::from(base_dir);
     joined.push(target);
     normalize_path(&joined.to_string_lossy())
+}
+
+/// A link target as the link index looks it up among vault paths, which it
+/// compares with and without `.md`: `.` and `..` segments folded and
+/// percent-escapes decoded.
+#[must_use]
+pub(crate) fn exact_link_path(target: &str) -> String {
+    normalize_path(target)
 }
 
 fn normalize_path(path: &str) -> String {
