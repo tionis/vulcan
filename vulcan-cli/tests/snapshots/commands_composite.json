@@ -22415,7 +22415,7 @@
       },
       {
         "about": "Inspect the vault for broken or suspicious state",
-        "after_help": "Checks performed:\n  - Unresolved, ambiguous, and vault-escaping links (wikilinks, Markdown links, embeds)\n  - Links to missing headings or block ids, and malformed subpaths\n  - Notes missing from the cache that exist on disk\n  - Cache entries for notes no longer on disk\n  - Frontmatter parse errors and malformed YAML\n\nNotes:\n  `--fix` applies only deterministic repairs (cache pruning, rescan of missing notes).\n  Ambiguous issues such as broken links are reported but never auto-repaired;\n  link issues list suggested repairs to apply with `note patch` or `refactor`.\n  Use `--fail-on-issues` in CI pipelines to gate on vault health.\n\nExamples:\n  vulcan doctor\n  vulcan doctor --fix\n  vulcan doctor --dry-run --fix\n  vulcan doctor --fail-on-issues\n  vulcan --output json doctor",
+        "after_help": "Checks performed:\n  - Unresolved, ambiguous, and vault-escaping links (wikilinks, Markdown links, embeds)\n  - Links to missing headings or block ids, and malformed subpaths\n  - Notes missing from the cache that exist on disk\n  - Cache entries for notes no longer on disk\n  - Frontmatter parse errors and malformed YAML\n\nNotes:\n  `--fix` applies only deterministic repairs (cache pruning, rescan of missing notes).\n  Ambiguous issues such as broken links are reported but never auto-repaired;\n  link issues list suggested repairs to apply with `note patch` or `refactor`.\n  `--group-by folder|file|target` groups link issues the way Obsidian's Broken Links\n  plugin does (JSON: `link_groups`). `--path` narrows every section to a note or\n  folder; `--code` and `--target` keep only link issues. Link codes: unresolved-link,\n  outside-vault-link, ambiguous-link, missing-heading, missing-block,\n  malformed-subpath, broken-embed, broken-canvas-ref. Filters apply before\n  `--fail-on-issues`.\n  Use `--fail-on-issues` in CI pipelines to gate on vault health.\n\nExamples:\n  vulcan doctor\n  vulcan doctor --fix\n  vulcan doctor --dry-run --fix\n  vulcan doctor --fail-on-issues\n  vulcan doctor --group-by folder\n  vulcan doctor --code missing-heading --code missing-block --path Projects\n  vulcan doctor --target \"Old Note\" --group-by file\n  vulcan --output json doctor",
         "name": "doctor",
         "options": [
           {
@@ -22458,6 +22458,54 @@
             "short": null,
             "value_names": [
               "FAIL_ON_ISSUES"
+            ]
+          },
+          {
+            "help": "Group link issues by the folder or file holding them, or by their target",
+            "id": "group_by",
+            "long": "group-by",
+            "possible_values": [
+              "folder",
+              "file",
+              "target"
+            ],
+            "required": false,
+            "short": null,
+            "value_names": [
+              "GROUP_BY"
+            ]
+          },
+          {
+            "help": "Keep only link issues with this code (repeatable); other sections are left out",
+            "id": "codes",
+            "long": "code",
+            "possible_values": [],
+            "required": false,
+            "short": null,
+            "value_names": [
+              "CODE"
+            ]
+          },
+          {
+            "help": "Keep only issues in this note or folder, in every section",
+            "id": "path",
+            "long": "path",
+            "possible_values": [],
+            "required": false,
+            "short": null,
+            "value_names": [
+              "PREFIX"
+            ]
+          },
+          {
+            "help": "Keep only link issues pointing at this target (case-insensitive); other sections are left out",
+            "id": "target",
+            "long": "target",
+            "possible_values": [],
+            "required": false,
+            "short": null,
+            "value_names": [
+              "TARGET"
             ]
           }
         ],

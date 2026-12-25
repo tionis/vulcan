@@ -433,30 +433,30 @@ pub use cli::{
     ConfigLocalCommand, ConfigPermissionsCommand, ConfigPermissionsProfileCommand, ConfigTargetArg,
     ContactCommand, CustomJsCommand, DaemonAgentKindArg, DaemonCommand, DaemonCompanionCommand,
     DaemonConfigCommand, DaemonWebhookFormatArg, DailyCommand, DataviewCommand, DataviewJsArg,
-    DescribeFormatArg, DeviceConfigCommand, EpubTocStyle, ExchangeCommand, ExportArgs,
-    ExportCommand, ExportEvaluateArgs, ExportFormat, ExportProfileCommand, ExportProfileFormatArg,
-    ExportProfileRuleCommand, ExportQueryArgs, ExportTransformArgs, FolderNotePlacementArg,
-    GitChangesetCommand, GitCommand, GraphCommand, GraphExportFormat, HedgedocCommand,
-    IndexCommand, InitArgs, IntegrationBindingCommand, IntegrationCommand, KanbanCommand,
-    LoginModeArg, McpCommand, McpConnectionsCommand, McpRemoteCommand, McpRequestFilters,
-    McpRequestsCommand, McpTransportArg, MdbaseCommand, MdbaseWriteRepairCommand, MetabindCommand,
-    NavigationCommand, NavigationFormatArg, NoteAppendPeriodicArg, NoteCheckboxState, NoteCommand,
-    NoteGetMode, NumeralsCommand, OrdinaryWriteRepairCommand, OutlineBlockReferencePolicyArg,
-    OutlineCollectionPermissionArg, OutlineCollectionsCommand, OutlineCommand,
-    OutlineExcludedTargetPolicyArg, OutlinePullConflictOperationArg, OutputFormat,
-    PeriodicOpenArgs, PeriodicSubcommand, PinTargetArg, PluginCommand, PluginEventArg,
-    PluginSandboxArg, PropertySortArg, PublishCommand, PullCommand, QueryEngineArg, QueryFormatArg,
-    RefactorCommand, RefreshMode, RenderArgs, RenderMode, RepairCommand, SavedCommand,
-    SavedCreateCommand, ScheduleCommand, SearchBackendArg, SearchMode, SearchSortArg, SiteCommand,
-    SkillCommand, SuggestCommand, SuggestLinkStatusArg, SyncCommand, SyncDeviceCommand,
-    SyncForgeCommand, SyncScheduleCommand, SyncSelectionArgs, SyncTargetArgs, SyncTransportCommand,
-    TagSortArg, TasksCommand, TasksListSourceArg, TasksPomodoroCommand, TasksReminderCommand,
-    TasksTrackCommand, TasksTrackSummaryPeriodArg, TasksViewCommand, TemplateEngineArg,
-    TemplateRenderArgs, TemplateSubcommand, TermuxNetworkArg, TextBundleCommand, ToolCommand,
-    ToolInitTemplateArg, TransportPolicyArg, TrustCommand, UpdateChannelArg, UpdateChannelArgs,
-    UpdateCommand, UpdateNetworkArg, UpdatePolicyArgs, UpdateScheduleCommand, VaultCommand,
-    VectorQueueCommand, VectorsCommand, WbCommand, WebCommand, WebFetchMode, WikiPackageCommand,
-    WikiSourceLocatorsArg,
+    DescribeFormatArg, DeviceConfigCommand, DoctorFilterArgs, DoctorGroupBy, EpubTocStyle,
+    ExchangeCommand, ExportArgs, ExportCommand, ExportEvaluateArgs, ExportFormat,
+    ExportProfileCommand, ExportProfileFormatArg, ExportProfileRuleCommand, ExportQueryArgs,
+    ExportTransformArgs, FolderNotePlacementArg, GitChangesetCommand, GitCommand, GraphCommand,
+    GraphExportFormat, HedgedocCommand, IndexCommand, InitArgs, IntegrationBindingCommand,
+    IntegrationCommand, KanbanCommand, LoginModeArg, McpCommand, McpConnectionsCommand,
+    McpRemoteCommand, McpRequestFilters, McpRequestsCommand, McpTransportArg, MdbaseCommand,
+    MdbaseWriteRepairCommand, MetabindCommand, NavigationCommand, NavigationFormatArg,
+    NoteAppendPeriodicArg, NoteCheckboxState, NoteCommand, NoteGetMode, NumeralsCommand,
+    OrdinaryWriteRepairCommand, OutlineBlockReferencePolicyArg, OutlineCollectionPermissionArg,
+    OutlineCollectionsCommand, OutlineCommand, OutlineExcludedTargetPolicyArg,
+    OutlinePullConflictOperationArg, OutputFormat, PeriodicOpenArgs, PeriodicSubcommand,
+    PinTargetArg, PluginCommand, PluginEventArg, PluginSandboxArg, PropertySortArg, PublishCommand,
+    PullCommand, QueryEngineArg, QueryFormatArg, RefactorCommand, RefreshMode, RenderArgs,
+    RenderMode, RepairCommand, SavedCommand, SavedCreateCommand, ScheduleCommand, SearchBackendArg,
+    SearchMode, SearchSortArg, SiteCommand, SkillCommand, SuggestCommand, SuggestLinkStatusArg,
+    SyncCommand, SyncDeviceCommand, SyncForgeCommand, SyncScheduleCommand, SyncSelectionArgs,
+    SyncTargetArgs, SyncTransportCommand, TagSortArg, TasksCommand, TasksListSourceArg,
+    TasksPomodoroCommand, TasksReminderCommand, TasksTrackCommand, TasksTrackSummaryPeriodArg,
+    TasksViewCommand, TemplateEngineArg, TemplateRenderArgs, TemplateSubcommand, TermuxNetworkArg,
+    TextBundleCommand, ToolCommand, ToolInitTemplateArg, TransportPolicyArg, TrustCommand,
+    UpdateChannelArg, UpdateChannelArgs, UpdateCommand, UpdateNetworkArg, UpdatePolicyArgs,
+    UpdateScheduleCommand, VaultCommand, VectorQueueCommand, VectorsCommand, WbCommand, WebCommand,
+    WebFetchMode, WikiPackageCommand, WikiSourceLocatorsArg,
 };
 use vulcan_core::Verbosity;
 
@@ -5472,6 +5472,7 @@ fn dispatch(cli: &Cli) -> Result<(), CliError> {
             fix,
             dry_run,
             fail_on_issues,
+            ref filter,
         } => {
             if fix {
                 let report = doctor_fix(&paths, dry_run).map_err(CliError::operation)?;
@@ -5504,6 +5505,7 @@ fn dispatch(cli: &Cli) -> Result<(), CliError> {
                         vulcan_app::navigation::navigation_doctor_issues(&paths)
                             .map_err(CliError::operation)?,
                     );
+                let report = apply_doctor_filter_args(report, filter)?;
                 print_doctor_report(cli.output, &paths, &report)?;
                 if fail_on_issues && doctor_summary_has_issues(&report.summary) {
                     return Err(CliError::issues("doctor found issues"));
@@ -9131,11 +9133,15 @@ fn print_doctor_report(
                 return Ok(());
             }
 
-            print_link_section("Unresolved links", &report.unresolved_links);
-            print_link_section("Ambiguous link targets", &report.ambiguous_links);
-            print_link_section("Broken heading and block links", &report.broken_subpaths);
-            print_link_section("Broken embeds", &report.broken_embeds);
-            print_link_section("Broken canvas references", &report.broken_canvas_refs);
+            if let Some(groups) = &report.link_groups {
+                print_link_groups(groups);
+            } else {
+                print_link_section("Unresolved links", &report.unresolved_links);
+                print_link_section("Ambiguous link targets", &report.ambiguous_links);
+                print_link_section("Broken heading and block links", &report.broken_subpaths);
+                print_link_section("Broken embeds", &report.broken_embeds);
+                print_link_section("Broken canvas references", &report.broken_canvas_refs);
+            }
             print_diagnostic_section("Parse failures", &report.parse_failures);
             print_diagnostic_section("Type mismatches", &report.type_mismatches);
             print_diagnostic_section("Unsupported syntax", &report.unsupported_syntax);
@@ -10781,6 +10787,77 @@ fn current_home_dir() -> Option<PathBuf> {
             home.push(path);
             Some(home)
         })
+}
+
+/// Apply `vulcan doctor`'s `--code`, `--path`, `--target`, and
+/// `--group-by` to a report.
+fn apply_doctor_filter_args(
+    report: DoctorReport,
+    args: &DoctorFilterArgs,
+) -> Result<DoctorReport, CliError> {
+    let filter = vulcan_core::DoctorFilter {
+        codes: args.codes.clone(),
+        path: args.path.clone(),
+        target: args.target.clone(),
+    };
+    let unknown = filter.unknown_codes();
+    if !unknown.is_empty() {
+        return Err(CliError::operation(format!(
+            "unknown link code {}; known codes: {}",
+            unknown.join(", "),
+            vulcan_core::DOCTOR_LINK_CODES.join(", ")
+        )));
+    }
+    let report = report.filtered(&filter);
+    Ok(match args.group_by {
+        Some(group_by) => report.with_link_groups(match group_by {
+            DoctorGroupBy::Folder => vulcan_core::DoctorLinkGroupBy::Folder,
+            DoctorGroupBy::File => vulcan_core::DoctorLinkGroupBy::File,
+            DoctorGroupBy::Target => vulcan_core::DoctorLinkGroupBy::Target,
+        }),
+        None => report,
+    })
+}
+
+/// Link issues grouped by folder, file, or target: one heading per group,
+/// each issue with its note, line, and code.
+fn print_link_groups(groups: &vulcan_core::DoctorLinkGroups) {
+    if groups.groups.is_empty() {
+        return;
+    }
+    println!();
+    println!("Link issues by {}:", groups.group_by.as_str());
+    for group in &groups.groups {
+        let key = if group.key.is_empty() {
+            "<none>"
+        } else {
+            group.key.as_str()
+        };
+        println!("{key} ({}):", group.count);
+        for grouped in &group.issues {
+            let issue = &grouped.issue;
+            let path = issue.document_path.as_deref().unwrap_or("<unknown>");
+            let location = match issue.line {
+                Some(line) => format!("{path}:{line}"),
+                None => path.to_string(),
+            };
+            let code = issue.code.as_deref().unwrap_or(grouped.section);
+            if groups.group_by == vulcan_core::DoctorLinkGroupBy::Target {
+                println!("- {location}: {} [{code}]", issue.message);
+            } else {
+                let target = vulcan_core::link_target_key(issue);
+                println!("- {location}: {target} ({}) [{code}]", issue.message);
+            }
+            for suggestion in &issue.suggestions {
+                match suggestion.replacement.as_deref() {
+                    Some(replacement) => {
+                        println!("  suggestion: {} → {replacement}", suggestion.description);
+                    }
+                    None => println!("  suggestion: {}", suggestion.description),
+                }
+            }
+        }
+    }
 }
 
 fn print_link_section(title: &str, issues: &[DoctorLinkIssue]) {

@@ -171,6 +171,7 @@ fn parses_defaults_for_doctor_command() {
             fix: false,
             dry_run: false,
             fail_on_issues: false,
+            filter: DoctorFilterArgs::default(),
         }
     );
 }
@@ -5367,6 +5368,7 @@ fn parses_links_and_backlinks_commands() {
             fix: true,
             dry_run: true,
             fail_on_issues: false,
+            filter: DoctorFilterArgs::default(),
         }
     );
     assert_eq!(
@@ -5375,6 +5377,7 @@ fn parses_links_and_backlinks_commands() {
             fix: false,
             dry_run: false,
             fail_on_issues: true,
+            filter: DoctorFilterArgs::default(),
         }
     );
     assert_eq!(

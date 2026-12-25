@@ -14,6 +14,12 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::error::Error;
 use std::fmt::{Display, Formatter};
 
+mod links;
+pub use links::{
+    link_target_key, DoctorFilter, DoctorGroupedLinkIssue, DoctorLinkGroup, DoctorLinkGroupBy,
+    DoctorLinkGroups, DOCTOR_LINK_CODES,
+};
+
 #[derive(Debug)]
 pub enum DoctorError {
     Init(crate::InitError),
@@ -126,6 +132,10 @@ pub struct DoctorReport {
     /// (`docs/specs/hub-attention.md` §6.1). Doctor never writes the slug.
     #[serde(default, skip_serializing_if = "DoctorTaskIdentity::is_empty")]
     pub task_identity: DoctorTaskIdentity,
+    /// The link issues grouped by folder, file, or target, when asked for
+    /// (`vulcan doctor --group-by`). The sections above still list them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_groups: Option<DoctorLinkGroups>,
 }
 
 /// What `vulcan doctor` reports about task-note identity: information only.
@@ -233,7 +243,7 @@ pub struct DoctorLinkIssue {
     pub line: Option<usize>,
     /// The stable code of the problem (`unresolved-link`, `ambiguous-link`,
     /// `outside-vault-link`, `missing-heading`, `missing-block`,
-    /// `malformed-subpath`), when known.
+    /// `malformed-subpath`, `broken-embed`, `broken-canvas-ref`), when known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
     /// The link's bytes in its note, when known.
@@ -830,6 +840,7 @@ impl DoctorReport {
             bindings: Vec::new(),
             task_identity: DoctorTaskIdentity::default(),
             navigation: Vec::new(),
+            link_groups: None,
         }
     }
 }
@@ -994,6 +1005,7 @@ fn load_broken_embeds(connection: &Connection) -> Result<Vec<DoctorLinkIssue>, D
                 .ok()
                 .and_then(|offset| usize::try_from(offset).ok()),
             line: None,
+            code: Some("broken-embed".to_string()),
             ..Default::default()
         })
     })?;

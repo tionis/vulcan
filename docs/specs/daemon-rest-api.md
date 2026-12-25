@@ -138,7 +138,9 @@ indexed, under the registration's profile. Their responses are the CLI's JSON re
   provider's endpoint. A daemon built without the `vectors` feature answers these routes with 501.
 - `GET /{id}/doctor`: the vault's diagnostics, as `vulcan doctor` reports them, never repairs. The
   report names every note it flags, so a profile that does not read every note, or that has a policy
-  hook, is refused with 403.
+  hook, is refused with 403. Optional `group_by=folder|file|target`, `code` (comma-separated link
+  codes), `path`, and `target` filter and group link issues as `vulcan doctor`'s flags do; an
+  unknown code is a 400.
 
 - `GET /{id}/calendar/agenda?from=YYYY-MM-DD&to=YYYY-MM-DD`: the events of the calendar sources the profile may read, as `vulcan calendar agenda --output json` reports them (default: today plus 7 days in the vault's reminder timezone, at most 366 days).
 - `GET /{id}/contacts/person?path=<note>&from=&to=`: for the companion's person panel, the contacts matching a readable note (by its `email`, `emails`, or `mail` property, else its name) and their events in the window (default 30 days).

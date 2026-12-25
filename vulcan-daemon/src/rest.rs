@@ -904,14 +904,53 @@ fn require_unrestricted_read(guard: &ProfilePermissionGuard) -> Result<(), RestE
     }
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DoctorQuery {
+    group_by: Option<vulcan_core::DoctorLinkGroupBy>,
+    /// Comma-separated link codes, as repeated `--code` flags.
+    code: Option<String>,
+    path: Option<String>,
+    target: Option<String>,
+}
+
 /// `GET /{id}/doctor`: the vault's diagnostics, as `vulcan doctor` reports
-/// them; it never repairs anything. The report names every note it flags,
-/// so it needs a profile that reads every note without a policy hook.
+/// them; it never repairs anything. `group_by`, `code`, `path`, and
+/// `target` filter and group link issues as the CLI flags do. The report
+/// names every note it flags, so it needs a profile that reads every note
+/// without a policy hook.
 async fn doctor(
     State(state): State<CompanionHttpState>,
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
+    query: Result<Query<DoctorQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Result<Json<Value>, RestError> {
+    let Query(query) =
+        query.map_err(|error| RestError::new(StatusCode::BAD_REQUEST, error.body_text()))?;
+    let filter = vulcan_core::DoctorFilter {
+        codes: query
+            .code
+            .iter()
+            .flat_map(|codes| codes.split(','))
+            .map(str::trim)
+            .filter(|code| !code.is_empty())
+            .map(str::to_string)
+            .collect(),
+        path: query.path,
+        target: query.target,
+    };
+    let unknown = filter.unknown_codes();
+    if !unknown.is_empty() {
+        return Err(RestError::new(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "unknown link code {}; known codes: {}",
+                unknown.join(", "),
+                vulcan_core::DOCTOR_LINK_CODES.join(", ")
+            ),
+        ));
+    }
+    let group_by = query.group_by;
     read_vault(&state, &principal, &id, move |vault, guard| {
         if !guard.read_filter().path_permission().is_unrestricted() || guard.has_policy_hook() {
             return Err(RestError::new(
@@ -919,8 +958,13 @@ async fn doctor(
                 "the vault's diagnostics name every note they flag, so they need a permission profile that reads every note",
             ));
         }
-        vulcan_app::browse::doctor_vault(&vault.paths)
-            .map_err(|error| RestError::from_message(error.to_string()))
+        let report = vulcan_app::browse::doctor_vault(&vault.paths)
+            .map_err(|error| RestError::from_message(error.to_string()))?
+            .filtered(&filter);
+        Ok(match group_by {
+            Some(group_by) => report.with_link_groups(group_by),
+            None => report,
+        })
     })
     .await
 }
@@ -1318,8 +1362,13 @@ fn native_route_documents(path_parameter: &Value) -> Vec<(&'static str, &'static
         ),
         (
             "/{id}/doctor",
-            "Vault diagnostics, as `vulcan doctor` reports them (needs a profile that reads every note)",
-            vec![],
+            "Vault diagnostics, as `vulcan doctor` reports them (needs a profile that reads every note); `code` takes comma-separated link codes",
+            vec![
+                json!({"name": "group_by", "in": "query", "required": false, "schema": {"type": "string", "enum": ["folder", "file", "target"]}}),
+                json!({"name": "code", "in": "query", "required": false, "schema": {"type": "string"}}),
+                json!({"name": "path", "in": "query", "required": false, "schema": {"type": "string"}}),
+                json!({"name": "target", "in": "query", "required": false, "schema": {"type": "string"}}),
+            ],
         ),
         ("/{id}/graph/stats", "Graph analytics", vec![]),
         ("/{id}/graph/hubs", "The most connected notes", vec![]),
@@ -2025,6 +2074,25 @@ mod tests {
         assert_eq!(capabilities["rest"]["openapi"], "/openapi.json");
         let (_, openapi) = get(&served, &device, "/openapi.json").await;
         assert!(openapi["paths"]["/{id}/doctor"]["get"].is_object());
+
+        // Filters and grouping follow `vulcan doctor --code --group-by`.
+        let (status, grouped) = get(
+            &served,
+            &device,
+            "/notes/doctor?code=unresolved-link,missing-heading&group_by=target",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{grouped}");
+        assert_eq!(grouped["link_groups"]["group_by"], "target");
+        assert!(grouped["link_groups"]["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|group| group["key"] == "Nowhere"
+                && group["issues"][0]["section"] == "unresolved_links"));
+        assert_eq!(grouped["summary"]["orphan_notes"], 0, "{grouped}");
+        let (status, refused) = get(&served, &device, "/notes/doctor?code=nope").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
     }
 
     #[tokio::test(flavor = "multi_thread")]

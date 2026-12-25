@@ -1160,6 +1160,12 @@ Notes:
   `--fix` applies only deterministic repairs (cache pruning, rescan of missing notes).
   Ambiguous issues such as broken links are reported but never auto-repaired;
   link issues list suggested repairs to apply with `note patch` or `refactor`.
+  `--group-by folder|file|target` groups link issues the way Obsidian's Broken Links
+  plugin does (JSON: `link_groups`). `--path` narrows every section to a note or
+  folder; `--code` and `--target` keep only link issues. Link codes: unresolved-link,
+  outside-vault-link, ambiguous-link, missing-heading, missing-block,
+  malformed-subpath, broken-embed, broken-canvas-ref. Filters apply before
+  `--fail-on-issues`.
   Use `--fail-on-issues` in CI pipelines to gate on vault health.
 
 Examples:
@@ -1167,6 +1173,9 @@ Examples:
   vulcan doctor --fix
   vulcan doctor --dry-run --fix
   vulcan doctor --fail-on-issues
+  vulcan doctor --group-by folder
+  vulcan doctor --code missing-heading --code missing-block --path Projects
+  vulcan doctor --target \"Old Note\" --group-by file
   vulcan --output json doctor";
 
 const VECTORS_COMMAND_AFTER_HELP: &str = "\
@@ -9714,6 +9723,46 @@ pub enum NoteCommand {
     },
 }
 
+/// `vulcan doctor`'s Broken Links-style views over link issues.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args)]
+pub struct DoctorFilterArgs {
+    #[arg(
+        long,
+        value_enum,
+        conflicts_with = "fix",
+        help = "Group link issues by the folder or file holding them, or by their target"
+    )]
+    pub group_by: Option<DoctorGroupBy>,
+    #[arg(
+        long = "code",
+        value_name = "CODE",
+        conflicts_with = "fix",
+        help = "Keep only link issues with this code (repeatable); other sections are left out"
+    )]
+    pub codes: Vec<String>,
+    #[arg(
+        long,
+        value_name = "PREFIX",
+        conflicts_with = "fix",
+        help = "Keep only issues in this note or folder, in every section"
+    )]
+    pub path: Option<String>,
+    #[arg(
+        long,
+        value_name = "TARGET",
+        conflicts_with = "fix",
+        help = "Keep only link issues pointing at this target (case-insensitive); other sections are left out"
+    )]
+    pub target: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum DoctorGroupBy {
+    Folder,
+    File,
+    Target,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Default)]
 pub enum NoteGetMode {
     #[default]
@@ -10477,6 +10526,8 @@ pub enum Command {
             help = "Return exit code 2 when the final doctor summary still reports issues"
         )]
         fail_on_issues: bool,
+        #[command(flatten)]
+        filter: DoctorFilterArgs,
     },
     #[command(
         about = "Set a frontmatter property on notes selected by query filters",

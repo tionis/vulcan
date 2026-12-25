@@ -19881,6 +19881,14 @@ fn init_agent_files_writes_agents_template_and_default_skills() {
     assert!(diagnostics_skill.contains("`broken_subpaths`"));
     assert!(diagnostics_skill.contains("`missing-heading`"));
     assert!(diagnostics_skill.contains("refactor rename-heading"));
+    assert!(diagnostics_skill.contains("--code missing-heading --group-by target"));
+    Command::cargo_bin("vulcan")
+        .expect("binary")
+        .args(["doctor", "--help"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("--group-by"))
+        .stdout(predicate::str::contains("--code"));
     Command::cargo_bin("vulcan")
         .expect("binary")
         .args(["refactor", "rename-heading", "--help"])
@@ -22376,6 +22384,124 @@ fn doctor_json_output_reports_clean_basic_vault() {
     assert_eq!(json["summary"]["parse_failures"], 0);
     assert_eq!(json["summary"]["missing_index_rows"], 0);
     assert_eq!(json["summary"]["orphan_notes"], 0);
+}
+
+#[test]
+fn doctor_groups_and_filters_link_issues() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path().join("vault");
+    fs::create_dir_all(vault_root.join("Projects/Deep")).expect("folders");
+    fs::write(vault_root.join("Target.md"), "# Status\n").expect("target");
+    fs::write(
+        vault_root.join("Home.md"),
+        "[[Ghost]] [[Target#Nope]] [[Target]]\n",
+    )
+    .expect("home");
+    fs::write(
+        vault_root.join("Projects/Plan.md"),
+        "[[ghost]] [[Target#Gone]]\n",
+    )
+    .expect("plan");
+    fs::write(vault_root.join("Projects/Deep/Notes.md"), "[[Elsewhere]]\n").expect("notes");
+    run_scan(&vault_root);
+    let root = vault_root.to_str().expect("utf-8 path");
+    let doctor = |args: &[&str]| {
+        let mut command = Command::cargo_bin("vulcan").expect("binary should build");
+        let assert = command
+            .args(["--root", root, "--output", "json", "doctor"])
+            .args(args)
+            .assert()
+            .success();
+        parse_stdout_json(&assert)
+    };
+    let keys = |json: &Value| {
+        json["link_groups"]["groups"]
+            .as_array()
+            .expect("groups")
+            .iter()
+            .map(|group| {
+                (
+                    group["key"].as_str().unwrap().to_string(),
+                    group["count"].as_u64().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let by_folder = doctor(&["--group-by", "folder"]);
+    assert_eq!(by_folder["link_groups"]["group_by"], "folder");
+    assert_eq!(
+        keys(&by_folder),
+        [
+            ("/".to_string(), 2),
+            ("Projects".to_string(), 2),
+            ("Projects/Deep".to_string(), 1)
+        ]
+    );
+    let by_target = doctor(&["--group-by", "target"]);
+    assert_eq!(by_target["link_groups"]["groups"][1]["key"], "Ghost");
+    assert_eq!(by_target["link_groups"]["groups"][1]["count"], 2);
+
+    let headings = doctor(&[
+        "--code",
+        "missing-heading",
+        "--path",
+        "Projects",
+        "--group-by",
+        "file",
+    ]);
+    assert_eq!(keys(&headings), [("Projects/Plan.md".to_string(), 1)]);
+    assert_eq!(headings["summary"]["unresolved_links"], 0);
+    assert_eq!(headings["summary"]["broken_subpaths"], 1);
+    assert_eq!(
+        headings["link_groups"]["groups"][0]["issues"][0]["section"],
+        "broken_subpaths"
+    );
+    let ghosts = doctor(&["--target", "ghost"]);
+    assert_eq!(ghosts["summary"]["unresolved_links"], 2);
+    assert!(ghosts.get("link_groups").is_none());
+    assert_eq!(ghosts["summary"]["orphan_notes"], 0);
+
+    let mut command = Command::cargo_bin("vulcan").expect("binary should build");
+    command
+        .args([
+            "--root",
+            root,
+            "doctor",
+            "--code",
+            "missing-heading",
+            "--fail-on-issues",
+        ])
+        .assert()
+        .code(2);
+    let mut command = Command::cargo_bin("vulcan").expect("binary should build");
+    command
+        .args([
+            "--root",
+            root,
+            "doctor",
+            "--path",
+            "Nowhere",
+            "--fail-on-issues",
+        ])
+        .assert()
+        .success();
+    let mut command = Command::cargo_bin("vulcan").expect("binary should build");
+    command
+        .args(["--root", root, "doctor", "--code", "nope"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("unknown link code nope"));
+    let mut command = Command::cargo_bin("vulcan").expect("binary should build");
+    command
+        .args(["--root", root, "doctor", "--group-by", "folder"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Link issues by folder:"))
+        .stdout(predicate::str::contains("Projects (2):"))
+        .stdout(predicate::str::contains(
+            "- Projects/Plan.md:1: Target (Broken heading link",
+        ));
 }
 
 #[test]

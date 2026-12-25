@@ -231,9 +231,10 @@ pub use decomposition::{
     DecompositionSubpathTarget, SourceByteSpan,
 };
 pub use doctor::{
-    diagnostic_candidate_documents, doctor_fix, doctor_vault, DoctorAudienceIssue, DoctorByteRange,
-    DoctorDiagnosticIssue, DoctorError, DoctorFixAction, DoctorFixReport, DoctorLinkIssue,
-    DoctorReport, DoctorSummary, DoctorTaskIdentity,
+    diagnostic_candidate_documents, doctor_fix, doctor_vault, link_target_key, DoctorAudienceIssue,
+    DoctorByteRange, DoctorDiagnosticIssue, DoctorError, DoctorFilter, DoctorFixAction,
+    DoctorFixReport, DoctorGroupedLinkIssue, DoctorLinkGroup, DoctorLinkGroupBy, DoctorLinkGroups,
+    DoctorLinkIssue, DoctorReport, DoctorSummary, DoctorTaskIdentity, DOCTOR_LINK_CODES,
 };
 pub use dql::{
     evaluate_dql, evaluate_dql_with_filter, evaluate_dql_with_guard, evaluate_parsed_dql,
