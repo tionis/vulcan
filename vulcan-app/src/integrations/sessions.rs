@@ -8,6 +8,13 @@
 //! `vulcan hedgedoc stop` leaves a stop request the session notices on its
 //! next tick, wherever it runs (a terminal, the daemon, or an editor's
 //! language server).
+//!
+//! A web co-editing claim (`connector = "app"`) answers one more request,
+//! `flush_rekey` ([`request_flush_rekey`]): a move or delete asks the holder
+//! to flush and follow the note to its new path, or give it up, before the
+//! move or delete runs (`docs/design/web-coediting.md` §7, §9.4). The holder
+//! also keeps the number of open editors beside its record ([`editors`]),
+//! for previews in any process.
 
 use crate::state_lock::{StateLock, STATE_LOCKED};
 use crate::AppError;
@@ -54,11 +61,80 @@ pub struct SessionClaim {
     stop: PathBuf,
 }
 
+/// A move or delete asking the holder of a co-edited note to flush and
+/// follow the note to `to`, or with `to: None` to give it up.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RekeyRequest {
+    pub id: String,
+    pub to: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct RekeyReply {
+    id: String,
+    error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct RekeyDone {
+    id: String,
+    ok: bool,
+}
+
+fn with_extension(record: &Path, extension: &str) -> PathBuf {
+    record.with_extension(extension)
+}
+
+fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
 impl SessionClaim {
     /// Whether a stop request ([`request_stop`]) asked this session to end.
     #[must_use]
     pub fn stop_requested(&self) -> bool {
         self.stop.exists()
+    }
+
+    /// A `flush_rekey` request ([`request_flush_rekey`]) not yet answered.
+    #[must_use]
+    pub fn rekey_requested(&self) -> Option<RekeyRequest> {
+        let request: RekeyRequest = read_json(&with_extension(&self.record, "rekey"))?;
+        let answered = read_json::<RekeyReply>(&with_extension(&self.record, "rekey-reply"))
+            .is_some_and(|reply| reply.id == request.id);
+        (!answered).then_some(request)
+    }
+
+    /// Answers request `id`: `Ok` once the note is flushed and, for a move,
+    /// the destination claimed (the requester then moves and reports with
+    /// [`RekeyTicket::finish`]); `Err` refuses the move or delete.
+    ///
+    /// # Errors
+    ///
+    /// When the reply cannot be written.
+    pub fn answer_rekey(&self, id: &str, result: Result<(), String>) -> Result<(), AppError> {
+        let reply = RekeyReply {
+            id: id.to_string(),
+            error: result.err(),
+        };
+        let bytes = serde_json::to_vec(&reply).map_err(AppError::operation)?;
+        crate::durable_file::replace(&with_extension(&self.record, "rekey-reply"), &bytes)
+    }
+
+    /// Whether the move of request `id` happened, once the requester said.
+    #[must_use]
+    pub fn rekey_done(&self, id: &str) -> Option<bool> {
+        read_json::<RekeyDone>(&with_extension(&self.record, "rekey-done"))
+            .filter(|done| done.id == id)
+            .map(|done| done.ok)
+    }
+
+    /// Records how many editors have the note open, for previews.
+    pub fn set_editors(&self, count: usize) {
+        let _ = crate::durable_file::replace(
+            &with_extension(&self.record, "editors"),
+            count.to_string().as_bytes(),
+        );
     }
 }
 
@@ -66,6 +142,9 @@ impl Drop for SessionClaim {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.record);
         let _ = std::fs::remove_file(&self.stop);
+        for extension in ["rekey", "rekey-reply", "rekey-done", "editors"] {
+            let _ = std::fs::remove_file(with_extension(&self.record, extension));
+        }
     }
 }
 
@@ -204,6 +283,105 @@ pub fn request_stop(paths: &VaultPaths, path: &str, wait: Duration) -> Result<bo
     Ok(!is_held(paths, path))
 }
 
+/// How many editors have `path` open in a web co-editing session, in any
+/// process on this device; `0` when no co-editing claim holds it.
+#[must_use]
+pub fn editors(paths: &VaultPaths, path: &str) -> usize {
+    let Some(record) = holder(paths, path).filter(|record| record.connector == APP_CONNECTOR)
+    else {
+        return 0;
+    };
+    let Ok(file) = session_file(paths, &record.path, "editors") else {
+        return 0;
+    };
+    std::fs::read_to_string(file)
+        .ok()
+        .and_then(|count| count.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// A move or delete the holder of a co-edited note made ready for: report
+/// how it went with [`Self::finish`].
+#[derive(Debug)]
+pub struct RekeyTicket {
+    done: PathBuf,
+    id: String,
+}
+
+impl RekeyTicket {
+    /// Tells the holder whether the move happened: it follows the note to
+    /// the destination, or stays where it was.
+    pub fn finish(self, ok: bool) {
+        let done = RekeyDone { id: self.id, ok };
+        if let Ok(bytes) = serde_json::to_vec(&done) {
+            let _ = crate::durable_file::replace(&self.done, &bytes);
+        }
+    }
+}
+
+/// Asks the web co-editing session holding `path` (design §9.4) to flush
+/// and follow the note to `to`, or with `to: None` to flush and give the
+/// note up, and waits up to `wait` for it to be ready. `Ok(None)` when no
+/// co-editing session holds the note (another connector's session is not
+/// asked) or, for a delete, once the holder let go; `Ok(Some(ticket))` for
+/// a move, which the caller reports with [`RekeyTicket::finish`].
+///
+/// # Errors
+///
+/// `live_session_busy` when the holder refused or did not answer in time;
+/// I/O errors.
+pub fn request_flush_rekey(
+    paths: &VaultPaths,
+    path: &str,
+    to: Option<&str>,
+    wait: Duration,
+) -> Result<Option<RekeyTicket>, AppError> {
+    if holder(paths, path).is_none_or(|record| record.connector != APP_CONNECTOR) {
+        return Ok(None);
+    }
+    let request = RekeyRequest {
+        id: ulid::Ulid::new().to_string(),
+        to: to.map(str::to_string),
+    };
+    let reply_path = session_file(paths, path, "rekey-reply")?;
+    let done = session_file(paths, path, "rekey-done")?;
+    let _ = std::fs::remove_file(&done);
+    let bytes = serde_json::to_vec(&request).map_err(AppError::operation)?;
+    crate::durable_file::replace(&session_file(paths, path, "rekey")?, &bytes)?;
+    let deadline = Instant::now() + wait;
+    loop {
+        if let Some(reply) =
+            read_json::<RekeyReply>(&reply_path).filter(|reply| reply.id == request.id)
+        {
+            return match reply.error {
+                Some(error) => Err(AppError::operation_with_code("live_session_busy", error)),
+                None if to.is_none() => {
+                    // A delete is ready once the holder let go of the note.
+                    while is_held(paths, path) && Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Ok(None)
+                }
+                None => Ok(Some(RekeyTicket {
+                    done,
+                    id: request.id,
+                })),
+            };
+        }
+        if !is_held(paths, path) {
+            // The holder let go (a delete's answer, or it stopped).
+            return Ok(None);
+        }
+        if Instant::now() >= deadline {
+            return Err(AppError::operation_with_code(
+                "live_session_busy",
+                format!("the editors of `{path}` did not get ready in time; try again"),
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -287,5 +465,102 @@ mod tests {
         assert_eq!(holder(&paths, "Plan.md").unwrap().connector, "hedgedoc");
         drop(share);
         assert!(claim_app(&paths, "Plan.md", "daemon").is_ok());
+    }
+
+    #[test]
+    fn a_flush_rekey_request_is_answered_and_its_outcome_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = VaultPaths::new(dir.path());
+        std::fs::create_dir_all(paths.vulcan_dir()).unwrap();
+        // Nobody holds the note: nothing to ask.
+        assert!(
+            request_flush_rekey(&paths, "Plan.md", Some("New.md"), Duration::ZERO)
+                .unwrap()
+                .is_none()
+        );
+        // A HedgeDoc share is not asked either.
+        let share = claim(&paths, &record("Plan.md")).unwrap();
+        assert!(
+            request_flush_rekey(&paths, "Plan.md", Some("New.md"), Duration::ZERO)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(editors(&paths, "Plan.md"), 0);
+        drop(share);
+
+        let app = claim_app(&paths, "Plan.md", "daemon").unwrap();
+        app.set_editors(2);
+        assert_eq!(editors(&paths, "Plan.md"), 2);
+        assert!(app.rekey_requested().is_none());
+        let holder_paths = paths.clone();
+        let requester = std::thread::spawn(move || {
+            request_flush_rekey(
+                &holder_paths,
+                "Plan.md",
+                Some("New.md"),
+                Duration::from_secs(10),
+            )
+        });
+        let request = loop {
+            if let Some(request) = app.rekey_requested() {
+                break request;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(request.to.as_deref(), Some("New.md"));
+        assert_eq!(app.rekey_done(&request.id), None);
+        app.answer_rekey(&request.id, Ok(())).unwrap();
+        assert!(app.rekey_requested().is_none(), "answered");
+        let ticket = requester
+            .join()
+            .unwrap()
+            .unwrap()
+            .expect("a move gets a ticket");
+        ticket.finish(true);
+        assert_eq!(app.rekey_done(&request.id), Some(true));
+
+        // A refusal and a holder that never answers are busy.
+        let holder_paths = paths.clone();
+        let requester = std::thread::spawn(move || {
+            request_flush_rekey(&holder_paths, "Plan.md", None, Duration::from_secs(10))
+        });
+        let request = loop {
+            if let Some(request) = app.rekey_requested() {
+                break request;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        app.answer_rekey(&request.id, Err("unflushed".into()))
+            .unwrap();
+        assert_eq!(
+            requester.join().unwrap().unwrap_err().code(),
+            Some("live_session_busy")
+        );
+        assert_eq!(
+            request_flush_rekey(&paths, "Plan.md", None, Duration::from_millis(50))
+                .unwrap_err()
+                .code(),
+            Some("live_session_busy")
+        );
+
+        // A delete is ready once the holder lets go.
+        let holder_paths = paths.clone();
+        let requester = std::thread::spawn(move || {
+            request_flush_rekey(&holder_paths, "Plan.md", None, Duration::from_secs(10))
+        });
+        while app.rekey_requested().is_none() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(app);
+        assert!(requester.join().unwrap().unwrap().is_none());
+        assert_eq!(editors(&paths, "Plan.md"), 0);
+        let leftovers: Vec<_> =
+            std::fs::read_dir(crate::device_state::path(&paths, &sessions_relative()).unwrap())
+                .unwrap()
+                .flatten()
+                .map(|entry| entry.file_name())
+                .filter(|name| !name.to_string_lossy().ends_with(".lock"))
+                .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
     }
 }
