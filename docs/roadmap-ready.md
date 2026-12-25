@@ -42,6 +42,8 @@ design review first; pin Yjs and CodeMirror versions; better after R1 has the wr
 
 ### R3. Web app milestone 2: history and diff (M)
 
+**Done (2026-12-25):** see ROADMAP 14.3.
+
 A full per-note history timeline (extending `web_api::history`), side-by-side diff between commits,
 a diff of pending changes, and restore through the note-write workflow. Boxes: 14.3 (all four).
 Independent of R2; restore shares R1's write authority plumbing.

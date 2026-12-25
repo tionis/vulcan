@@ -66,7 +66,8 @@ Under the listener's endpoint (`<endpoint>`, e.g. `https://grimoire.example/mcp`
 Client routes carry the vault, so a link names what it shows on a remote serving several:
 `/app/<vault>/` (home note), `/app/<vault>/n/<note path>`, `/app/<vault>/search?q=`,
 `/app/<vault>/graph`, `/app/<vault>/tags/<tag>`, `/app/<vault>/hub/…`, and for note management
-`/app/<vault>/new` and `/app/<vault>/m/<note path>` (§7).
+`/app/<vault>/new` and `/app/<vault>/m/<note path>`, and for history `/app/<vault>/h/<note path>`
+and `/app/<vault>/changes` (§7).
 
 Wiki routes also carry the site they show (`?site=<name>`, left out for the vault's default
 site; [wiki-shell.md](wiki-shell.md) §2.4). A site only scopes navigation: note routes keep vault
@@ -283,6 +284,15 @@ read and which moves only to the destination previewed, and the delete, previewe
 the links it leaves broken and sent with the content hash read, so a note changed since is not
 deleted. A refusal shows the server's reason in place.
 
+History and diff (built): a note's **History** link (`/app/<vault>/h/<path>`, also "All" by the
+side column's recent history) shows its uncommitted change as a side-by-side diff, the timeline
+of commits that changed it page by page (followed across renames, a withheld message shown as
+hidden), each commit's changes, a compare form for any two versions or a version and the file
+now, and restore, previewed first and sent with the content hash read. `/app/<vault>/changes`
+lists the readable files with uncommitted changes, each note linking to its history. The app
+works out the diff from the two sides the server sends (`web/src/lib/diff.ts`: Myers over
+lines, unchanged runs folded to three lines around a change).
+
 **Milestone 3 (wiki mode and admin):** public read mode with an explicit public profile, theming
 (per-vault tokens, logo, header and footer), server-rendered first paint for links shared outside,
 daemon administration (vaults, tokens, health).
@@ -430,11 +440,34 @@ a policy hook), else computed per request.
   `GET app/api/<vault>/properties` (every key with its note count and observed types) and
   `GET app/api/<vault>/properties?key=` (that key's values, most common first, each with its
   notes; every list item counts as a value), all counted over the readable notes only.
-- `GET app/api/<vault>/history?path=&limit=`: the commits that changed the note, newest first
-  (`{commit, short, author, committed_at, summary}`, 20 by default and at most 100, without
-  addresses). Empty, with `unavailable` saying why (`not_a_repository`, `git_not_permitted`),
-  when the vault is not in a Git repository or the profile has no Git access, which the MCP
-  `git_log` tool also requires.
+- `GET app/api/<vault>/history?path=&limit=&skip=`: a page of the commits that changed the note,
+  newest first, followed across renames (`{path, entries, next, pending, unavailable}`; each entry
+  `{commit, short, author, committed_at, summary, redacted, path, deleted, files}`, 20 by default
+  and at most 100, without addresses; `path` is the note's path in that commit, `files` the
+  readable files the commit changed, `next` the `skip` of the next page or `null`, `pending`
+  whether the note has uncommitted changes). Empty, with `unavailable` saying why
+  (`not_a_repository`, `git_not_permitted`), when the vault is not in a Git repository or the
+  profile has no Git access, which the MCP `git_log` tool also requires. See below for what
+  history leaves out.
+- `GET app/api/<vault>/history/version?path=&commit=`: `{note, version}`, the commit as the
+  timeline lists it with the note's `content` there (`null` where the commit deleted it).
+  `commit` is 4 to 64 hexadecimal digits naming a commit of the note's own history; any other
+  commit is 404.
+- `GET app/api/<vault>/history/diff?path=&from=&to=`: `{note, from, to}`, the two sides of a
+  diff from commit `from` to commit `to`, or to the working tree without `to` (`commit: null`),
+  each with `content`; the app diffs them, so a rename between them diffs content, not paths.
+- `GET app/api/<vault>/pending`: `{files: [{path, untracked, exists}], unavailable}`, the
+  readable files with uncommitted changes. With `path`, that note's change: `{note, pending,
+  from, to}`, `from` the note at `HEAD` (`null` where it is new) and `to` the working tree.
+
+History (roadmap 14.3, `vulcan_app::web_api::history`) never shows more than the profile reads.
+A note outside the read paths answers exactly as a missing one (the same 404 and message). A
+timeline follows a note across renames only while its path there is readable: before a move from
+a hidden path it ends, and those versions are 404. A commit that also changed files the reader
+may not read, or files outside the vault's folder, lists only the readable files and has
+`summary: null` and `redacted: true`, since its message may name the others. Hidden files are
+neither listed nor counted among pending changes. Versions, diffs and a note's pending change
+need the Git permission (403 without it, 409 `unavailable` outside a repository).
 - `GET app/api/<vault>/files/<path>`: an attachment. Raster images, audio, video and PDF are
   served inline with their media type; everything else (HTML, SVG, unknown kinds) is a download
   of `application/octet-stream`, and every file carries `nosniff` and a sandboxing CSP, so no
@@ -465,6 +498,11 @@ the index refresh, auto-commit), so a change shows in the next read and on the l
 - `POST app/api/<vault>/notes/delete`: `{path, dry_run?, expected_hash?}`, as `note_delete`
   (`{path, dry_run, deleted, backlink_count, backlinks}`): needs write access and `destructive`;
   `backlinks` are the links the delete leaves broken, counted over the notes the reader may read.
+- `POST app/api/<vault>/notes/restore`: `{path, commit, dry_run?, expected_hash?}` (roadmap
+  14.3), the note set back to its version at `commit` (as `history/version` finds it) through
+  `note_set`, answering what `note_set` does plus `commit`; the dry run says whether the note
+  `would_change` and gives its `content_hash`. Needs write access and the Git permission; a
+  version where the commit deleted the note is 400.
 - `POST app/api/<vault>/inbox`: `{text, dry_run?}`, a quick capture into the configured inbox
   note, as `vulcan inbox`: `{path, appended}`, or `{path, dry_run, would_create}`; needs write
   access to the inbox note.
@@ -502,7 +540,8 @@ into the app, and sign-in, sign-out and the JSON API stay under `<endpoint>/hub/
 - **Rust:** the API and live stream through the HTTP driver with a signed-in person, including
   read-path filtering of every endpoint and of `vault.changed`; the management routes' authority
   (the person's write paths, refactor and destructive grants, the remote's ceiling, same-origin
-  changes, hidden notes answering as missing); the embedded-assets fallback.
+  changes, hidden notes answering as missing), restore through a person's profile, and history's
+redaction of hidden files and renames from hidden paths; the embedded-assets fallback.
 - **Web:** Vitest for stores and the live-event cache; component tests for the views.
 - **End to end:** Playwright (`web/e2e/`, `npm run e2e`) against `vulcan mcp --transport http`
   on a loopback port over the fixture vault `web/e2e/fixtures/` (`e2e/serve.mjs` copies and
@@ -513,6 +552,8 @@ into the app, and sign-in, sign-out and the JSON API stay under `<endpoint>/hub/
   enhancements, folder pages, skip link, scroll restoration, phone switch and drawer focus, and
   404 page, note management (`e2e/manage.spec.ts`: create from a template, move after the
   rewrite preview, delete after the broken-link preview, inbox capture, a foreign origin refused),
+  history (`e2e/history.spec.ts`, over the fixture vault `serve.mjs` makes a Git repository: the
+  pending diff, the timeline, a commit's changes, restore, the changes page),
   run axe (WCAG 2.1 A and AA; also with the drawer open, on the 404 page and with a
   callout expanded) and take screenshots at 390, 900 and 1400 px in light and dark, and fail on any console error
   (a CSP violation included). A second project, `signin` (`e2e/signin.spec.ts`), runs against a

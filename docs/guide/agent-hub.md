@@ -44,7 +44,10 @@ description = "Eric's hub dev agent: hand it coding, repository, CI and wiki wor
   from every view. Where its write paths allow, they also create notes (with a template), move or
   rename them (which needs the refactor grant and write access to every note whose links the move
   rewrites) and delete them (which needs `destructive`), each previewed first, and capture into
-  the inbox, from the app's **New** page and a note's **Move or delete** link. The same profile
+  the inbox, from the app's **New** page and a note's **Move or delete** link. With Git access they
+  also see a note's history (a timeline, side-by-side diffs, uncommitted changes) and restore a
+  version where they may write; a commit that also changed notes they cannot read shows without
+  its message. The same profile
   bounds what they do in the hub, on the web, in Telegram,
   through notification webhooks and with `vulcan hub --as-human`: the topics and addresses its
   `hub` field allows, and path subscriptions within its read paths. Where a transport has a

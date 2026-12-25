@@ -7118,10 +7118,16 @@ Hub S4–S6 are on hold (Eric, 2026-12-19) until a design study of the hub settl
 
 **Triage 2026-12-25:** ready, milestone 2: R3 in `docs/roadmap-ready.md`; the per-note recent history exists (`NoteView.svelte`, `web_api::history`).
 
-- [ ] Git diff viewer for pending uncommitted changes
-- [ ] File history timeline (uses `/history` API from Phase 11)
-- [ ] Side-by-side diff between versions
-- [ ] Restore previous version
+**Status (2026-12-25):** done. The routes are `vulcan_app::web_api::history` and `POST notes/restore` in `manage` (`docs/specs/web-app.md` §8), the views `HistoryView.svelte` (`/app/<vault>/h/<path>`) and `ChangesView.svelte` (`/app/<vault>/changes`). History never shows more than the profile reads: a hidden note answers as a missing one, a timeline ends where the note's path was hidden, and a commit that also changed hidden files lists only the readable ones without its message. Tested in `web_api/history_tests.rs`, through the HTTP driver (`people_read_history_and_restore_through_their_own_profile`), in component tests and in `web/e2e/history.spec.ts`.
+
+- [x] Git diff viewer for pending uncommitted changes
+  - Done (2026-12-25): `GET pending` (the readable changed files, or one note's change against `HEAD`); the history page's side-by-side "Uncommitted changes" and the vault's changes page.
+- [x] File history timeline (uses `/history` API from Phase 11)
+  - Done (2026-12-25): `GET history` pages with `skip`/`next`, follows renames (`git_file_versions`) and lists each commit's readable files; the history page's timeline, linked from the note and its side column.
+- [x] Side-by-side diff between versions
+  - Done (2026-12-25): `GET history/diff` and `history/version` answer both sides; the app diffs them (`web/src/lib/diff.ts`) in `DiffTable.svelte`, per commit or for any two versions or a version and the file now.
+- [x] Restore previous version
+  - Done (2026-12-25): `POST notes/restore` through `note_set` (write paths, the remote's ceiling, same-origin JSON, `dry_run`, `expected_hash`); previewed on the history page and sent with the hash read.
 
 ### 14.4 Activity feed
 
