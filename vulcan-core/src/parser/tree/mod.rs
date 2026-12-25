@@ -11,6 +11,7 @@
 
 mod build;
 mod obsidian;
+mod rows;
 mod splice;
 #[cfg(test)]
 mod tests;
@@ -18,6 +19,7 @@ mod tests;
 use std::ops::Range;
 
 pub use pulldown_cmark::Alignment;
+pub use rows::TreeRows;
 
 /// A parsed note.
 #[derive(Debug, Clone, Default, PartialEq)]
