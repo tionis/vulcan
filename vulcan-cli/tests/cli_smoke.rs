@@ -43678,9 +43678,11 @@ fn schedule_trust_commands_enable_report_block_and_disable_trusted_commit() {
         .status()
         .expect("git init")
         .success());
-    let admin =
-        ssh_key::PrivateKey::random(&mut ssh_key::rand_core::OsRng, ssh_key::Algorithm::Ed25519)
-            .expect("key");
+    let admin = ssh_key::PrivateKey::random(
+        &mut ssh_key::rand_core::UnwrapErr(ssh_key::getrandom::SysRng),
+        ssh_key::Algorithm::Ed25519,
+    )
+    .expect("key");
     let signed = commit_signed(&vault, Some(&admin));
     let signers = temporary.path().join("execution-signers");
     fs::write(

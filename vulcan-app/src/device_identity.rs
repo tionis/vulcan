@@ -429,11 +429,11 @@ impl DeviceIdentityStore {
 
         match adopted {
             None => {
-                let private =
-                    PrivateKey::random(&mut ssh_key::rand_core::OsRng, Algorithm::Ed25519)
-                        .map_err(|_| {
-                            AppError::operation("could not generate a device identity key")
-                        })?;
+                let private = PrivateKey::random(
+                    &mut ssh_key::rand_core::UnwrapErr(ssh_key::getrandom::SysRng),
+                    Algorithm::Ed25519,
+                )
+                .map_err(|_| AppError::operation("could not generate a device identity key"))?;
                 let mut public = private.public_key().clone();
                 public.set_comment("");
                 let public_text = public
@@ -1199,11 +1199,14 @@ mod tests {
     }
 
     fn generate_private_text() -> String {
-        PrivateKey::random(&mut ssh_key::rand_core::OsRng, Algorithm::Ed25519)
-            .expect("key generation")
-            .to_openssh(LineEnding::LF)
-            .expect("private key encoding")
-            .to_string()
+        PrivateKey::random(
+            &mut ssh_key::rand_core::UnwrapErr(ssh_key::getrandom::SysRng),
+            Algorithm::Ed25519,
+        )
+        .expect("key generation")
+        .to_openssh(LineEnding::LF)
+        .expect("private key encoding")
+        .to_string()
     }
 
     #[test]
@@ -1278,7 +1281,7 @@ mod tests {
         let public_text = store.public_key().expect("public key");
         let public = PublicKey::from_openssh(&public_text).expect("SSH public parser");
         assert_eq!(public.algorithm(), Algorithm::Ed25519);
-        assert_eq!(public.comment(), "");
+        assert_eq!(public.comment().as_ref() as &str, "");
         assert!(id.starts_with("vdev1_"));
         assert_eq!(id.len(), 58);
         assert!(report.identity.fingerprint.unwrap().starts_with("SHA256:"));
@@ -1483,8 +1486,11 @@ mod tests {
         set_private_mode(&store.directory.join(PUBLIC_KEY_FILE));
         assert_eq!(store.inspect().status, DeviceIdentityStatus::Invalid);
 
-        let unrelated = PrivateKey::random(&mut ssh_key::rand_core::OsRng, Algorithm::Ed25519)
-            .expect("unrelated key");
+        let unrelated = PrivateKey::random(
+            &mut ssh_key::rand_core::UnwrapErr(ssh_key::getrandom::SysRng),
+            Algorithm::Ed25519,
+        )
+        .expect("unrelated key");
         let unrelated_public = canonical_public_key(unrelated.public_key()).expect("public text");
         fs::write(store.directory.join(PUBLIC_KEY_FILE), unrelated_public)
             .expect("mismatched public file");
@@ -1534,10 +1540,13 @@ mod tests {
         let temporary = tempdir().expect("tempdir");
         let store = DeviceIdentityStore::at(temporary.path().join("collision"));
         let initialized = store.initialize(false).expect("initialize");
-        let other_public = PrivateKey::random(&mut ssh_key::rand_core::OsRng, Algorithm::Ed25519)
-            .expect("other key")
-            .public_key()
-            .clone();
+        let other_public = PrivateKey::random(
+            &mut ssh_key::rand_core::UnwrapErr(ssh_key::getrandom::SysRng),
+            Algorithm::Ed25519,
+        )
+        .expect("other key")
+        .public_key()
+        .clone();
         let other = build_identity(&canonical_public_key(&other_public).expect("public text"))
             .expect("other identity");
         assert!(store.publish_manifest(&other).is_err());

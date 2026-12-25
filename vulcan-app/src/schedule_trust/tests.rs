@@ -15,7 +15,11 @@ fn continuation(signature: &str) -> String {
 const ADMIN: &str = "admin";
 
 fn key() -> PrivateKey {
-    PrivateKey::random(&mut ssh_key::rand_core::OsRng, Algorithm::Ed25519).expect("key")
+    PrivateKey::random(
+        &mut ssh_key::rand_core::UnwrapErr(ssh_key::getrandom::SysRng),
+        Algorithm::Ed25519,
+    )
+    .expect("key")
 }
 
 fn public_line(principal: &str, key: &PrivateKey) -> String {

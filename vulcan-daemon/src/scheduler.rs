@@ -1371,7 +1371,7 @@ mod tests {
         run_git(&fixture.vault, &["init", "-q", "-b", "main"], None);
         std::fs::write(fixture.vault.join(".gitignore"), ".vulcan/cache.db*\n").unwrap();
         let admin = ssh_key::PrivateKey::random(
-            &mut ssh_key::rand_core::OsRng,
+            &mut ssh_key::rand_core::UnwrapErr(ssh_key::getrandom::SysRng),
             ssh_key::Algorithm::Ed25519,
         )
         .unwrap();
