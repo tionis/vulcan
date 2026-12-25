@@ -32,6 +32,9 @@ ignore = true
 [bans]
 multiple-versions = "allow"
 wildcards = "deny"
+# Path-only dev-dependencies on private crates (vulcan-test-support) are
+# stripped on publish, so they need no version.
+allow-wildcard-paths = true
 highlight = "simplest-path"
 
 [sources]
