@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt::{Display, Formatter};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex, Weak};
+use std::sync::{mpsc, Arc, Condvar, Mutex, Weak};
 use std::thread::Thread;
 use std::time::{Duration, Instant};
 
@@ -214,6 +214,9 @@ pub struct VaultObservationHub {
 struct HubInner {
     consumers: Mutex<BTreeMap<ObservationConsumerId, ConsumerEntry>>,
     next_generation: AtomicU64,
+    /// Whether the vault's observer is watching (or has stopped trying).
+    watching: Mutex<bool>,
+    watching_changed: Condvar,
 }
 
 #[derive(Debug)]
@@ -261,12 +264,52 @@ impl Default for VaultObservationHub {
             inner: Arc::new(HubInner {
                 consumers: Mutex::new(BTreeMap::new()),
                 next_generation: AtomicU64::new(1),
+                watching: Mutex::new(false),
+                watching_changed: Condvar::new(),
             }),
         }
     }
 }
 
 impl VaultObservationHub {
+    /// Records that the vault's observer watches the file system, or that it
+    /// stopped trying, so no change made from now on goes unreported by it.
+    pub fn mark_watching(&self) {
+        let mut watching = self
+            .inner
+            .watching
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *watching = true;
+        self.inner.watching_changed.notify_all();
+    }
+
+    /// Waits until [`Self::mark_watching`] ran, `stop` holds, or `within`
+    /// passed. Returns whether the observer is watching.
+    pub fn wait_until_watching(&self, within: Duration, stop: impl Fn() -> bool) -> bool {
+        let deadline = Instant::now() + within;
+        let mut watching = self
+            .inner
+            .watching
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while !*watching && !stop() {
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            // Short slices, so that `stop` is noticed.
+            let slice = (deadline - now).min(Duration::from_millis(100));
+            watching = self
+                .inner
+                .watching_changed
+                .wait_timeout(watching, slice)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
+        *watching
+    }
+
     pub fn subscribe(
         &self,
         id: ObservationConsumerId,
@@ -509,6 +552,28 @@ fn validate_event_bounds(paths: &BTreeSet<String>) -> Result<(), ObservationErro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn consumers_can_wait_for_the_observer_to_watch() {
+        let hub = VaultObservationHub::default();
+        assert!(!hub.wait_until_watching(Duration::from_millis(50), || false));
+        let started = Instant::now();
+        assert!(!hub.wait_until_watching(Duration::from_secs(60), || true));
+        assert!(started.elapsed() < vulcan_test_support::patient(Duration::from_secs(10)));
+        let observer = {
+            let hub = hub.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(50));
+                hub.mark_watching();
+            })
+        };
+        assert!(hub.wait_until_watching(
+            vulcan_test_support::patient(Duration::from_secs(30)),
+            || false
+        ));
+        observer.join().unwrap();
+        assert!(hub.wait_until_watching(Duration::ZERO, || false));
+    }
 
     fn policy(kind: ObservationConsumerKind, capacity: usize) -> ObservationConsumerPolicy {
         ObservationConsumerPolicy {

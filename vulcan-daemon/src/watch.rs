@@ -228,6 +228,7 @@ where
                 })
                 .map_err(|error| error.to_string())
         },
+        || {},
         |metadata, _barriers| {
             // Barriers concern the index; a batch of only barriers is no change.
             if metadata.event_count == 0
@@ -418,6 +419,7 @@ where
         || stop.is_cancelled(),
         true,
         marker_transaction,
+        || hub.mark_watching(),
         |metadata, barriers| {
             sequence = sequence.saturating_add(1);
             hub.publish(&ObservationEvent::FilesystemHint(FilesystemHint {
@@ -438,18 +440,23 @@ where
     )
 }
 
-fn observe_vault_batches<S, M, B>(
+/// `on_watching` runs once the watchers are registered: from then on no
+/// change goes unreported.
+#[allow(clippy::too_many_arguments)]
+fn observe_vault_batches<S, M, W, B>(
     path: &Path,
     branch_refs: Option<&GitRepository>,
     options: &DaemonWatchOptions,
     should_stop: S,
     wakeable: bool,
     marker_transaction: M,
+    on_watching: W,
     mut on_batch: B,
 ) -> Result<(), DaemonWatchError>
 where
     S: Fn() -> bool,
     M: Fn() -> Result<Option<String>, String>,
+    W: FnOnce(),
     B: FnMut(SyncWatchMetadata, BTreeSet<u64>) -> Result<(), DaemonWatchError>,
 {
     validate_options(options)?;
@@ -466,6 +473,7 @@ where
     let branch_refs = branch_refs.as_ref();
     let _ref_watcher = branch_refs.and_then(|repository| register_ref_watcher(repository, &sender));
     drop(sender);
+    on_watching();
 
     let paths = VaultPaths::new(path);
     let debounce = Duration::from_millis(options.debounce_ms);

@@ -31,6 +31,14 @@ use vulcan_core::{load_vault_config, VaultPaths};
 use vulcan_sync::{GitCliEngine, GitEngine, SyncJobTrigger};
 
 const RUNTIME_STOP_POLL: Duration = Duration::from_millis(50);
+/// How long a vault's first scan waits for its observer to start watching
+/// before it scans anyway.
+const OBSERVER_START_WAIT: Duration = Duration::from_secs(60);
+
+/// Tests delay the observer of the vault at this path, as a loaded runner does.
+#[cfg(test)]
+static OBSERVER_START_DELAY: std::sync::Mutex<Option<(PathBuf, Duration)>> =
+    std::sync::Mutex::new(None);
 /// The first delay before restarting a consumer that exited.
 const CONSUMER_RESTART_MIN: Duration = Duration::from_secs(1);
 /// The longest delay between restarts of a consumer that keeps exiting; a
@@ -663,10 +671,20 @@ fn spawn_watcher(
     let thread_hub = hub.clone();
     let marker_store = state_store.clone();
     let observer = thread::spawn(move || {
+        #[cfg(test)]
+        if let Some(delay) = OBSERVER_START_DELAY
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|(path, _)| *path == thread_registration.path)
+            .map(|(_, delay)| *delay)
+        {
+            thread::sleep(delay);
+        }
         let repository = GitCliEngine::default()
             .discover_repository(&thread_registration.path)
             .ok();
-        observe_vault_with_stop(
+        let observed = observe_vault_with_stop(
             &thread_registration.path,
             &options,
             &thread_hub,
@@ -683,7 +701,10 @@ fn spawn_watcher(
                 })
             },
             &thread_stop,
-        )
+        );
+        // An observer that could not watch must not hold the index back.
+        thread_hub.mark_watching();
+        observed
     });
     let index = registration
         .capabilities()
@@ -803,6 +824,12 @@ fn spawn_index_consumer(
     let thread_stop = Arc::clone(&stop);
     let thread_hub = hub.clone();
     let handle = thread::spawn(move || {
+        // The first scan waits for the observer: a scan completed before it
+        // watches would let a change, or a barrier marker, written right
+        // after that scan go unreported. On a loaded runner the observer
+        // starts late (it asks Git about the repository first), and a REST
+        // or routed read then timed out on its barrier.
+        thread_hub.wait_until_watching(OBSERVER_START_WAIT, || thread_stop.is_cancelled());
         consume_index_observations_with_stop(
             &registration.path,
             &thread_hub,
@@ -1168,6 +1195,39 @@ mod tests {
         stop_watcher(knowledge_watcher);
         assert!(knowledge_path.join(".vulcan/cache.db").exists());
         assert!(!files_path.join(".vulcan").exists());
+    }
+
+    #[test]
+    fn the_first_scan_waits_until_changes_after_it_are_observed() {
+        let temporary = tempdir().unwrap();
+        let vault = temporary.path().join("late");
+        std::fs::create_dir(&vault).unwrap();
+        std::fs::write(vault.join("Home.md"), "# Home\n").unwrap();
+        let mut late = registration("late", false, Some("none"));
+        late.path = vault.clone();
+        *OBSERVER_START_DELAY.lock().unwrap() = Some((vault.clone(), Duration::from_millis(500)));
+        let supervisor = Arc::new(SyncSupervisor::at(temporary.path().join("jobs.json")).unwrap());
+        let state_store = SyncStateStore::at(temporary.path().join("state"));
+        let watcher = spawn_watcher(
+            late,
+            &test_consumers(&supervisor, &state_store, &RoutedReadRegistry::default()),
+        )
+        .unwrap();
+        let tracker = Arc::clone(&watcher.index.as_ref().unwrap().tracker);
+        tracker
+            .wait_for_generation(1, vulcan_test_support::patient(Duration::from_secs(10)))
+            .unwrap();
+        // A change and a barrier right after the first scan, as a client
+        // that waited for the daemon to start makes them, are observed.
+        std::fs::write(vault.join("Later.md"), "# Later\n").unwrap();
+        let barrier = crate::scan_runtime::request_index_barrier(
+            &vault,
+            &tracker,
+            vulcan_test_support::patient(Duration::from_secs(10)),
+        );
+        *OBSERVER_START_DELAY.lock().unwrap() = None;
+        stop_watcher(watcher);
+        barrier.expect("the barrier after the first scan is reached");
     }
 
     #[test]
