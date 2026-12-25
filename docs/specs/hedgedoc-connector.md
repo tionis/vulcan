@@ -173,6 +173,15 @@ changes on either side against what the session left both holding. An editor buf
 saving therefore leaves only HedgeDoc changed, and the route pulls it rather than pushing the
 older file back.
 
+A conformance run against a real HedgeDoc 1 server, `vulcan-cli/tests/hedgedoc_conformance.rs`,
+runs when `VULCAN_HEDGEDOC_CONFORMANCE` holds the URL of a server that lets guests create and
+edit notes: it creates a note through `POST /new`, pulls it into a mirror route, pushes vault
+edits through the realtime protocol (checked through `GET /<id>/download`), merges edits from a
+second vault on other lines, and stops on edits to the same line without writing.
+`scripts/hedgedoc-conformance.sh` starts a pinned, checksum-verified release tarball with SQLite
+and runs it; the `hedgedoc-conformance` CI job does so for 1.10.4, the oldest release supported,
+and 1.12.3 (2026-12-25).
+
 ## Decisions
 
 - Live sessions start automatically only in an editor (decided 2026-12-02): opening a note bound to

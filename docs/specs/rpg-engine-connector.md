@@ -288,3 +288,9 @@ conflicts, modes, and files) and the HTTP client against a canned TCP server. An
 conformance test runs against rpg-engine's `sync:seed` (`VULCAN_RPGENGINE_SEED` holding the
 seed's JSON line): it pulls, then creates, updates, provokes a 412, replaces, and uploads a
 file.
+
+The conformance tests stay opt-in rather than running in CI: rpg-engine lives in Eric's private
+repository on forge.tionis.dev, which GitHub Actions cannot check out without a deploy credential,
+and its `sync:seed` needs the server's Node.js toolchain and database. Running them in CI would
+take a read-only deploy token for that repository as an Actions secret, or a published
+rpg-engine server image.

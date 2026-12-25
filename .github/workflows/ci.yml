@@ -91,6 +91,36 @@ jobs:
           shellcheck scripts/silverbullet-conformance.sh
           scripts/silverbullet-conformance.sh
 
+  hedgedoc-conformance:
+    strategy:
+      fail-fast: false
+      matrix:
+        hedgedoc: ["1.10.4", "1.12.3"]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30
+        with:
+          toolchain: 1.100.0
+
+      - name: Cache cargo registry
+        uses: Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae # v2
+        with:
+          key: hedgedoc-conformance
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22"
+
+      - name: Routes against a pinned HedgeDoc server
+        env:
+          HEDGEDOC_VERSION: ${{ matrix.hedgedoc }}
+        run: |
+          shellcheck scripts/hedgedoc-conformance.sh
+          scripts/hedgedoc-conformance.sh
+
   release-tooling:
     strategy:
       fail-fast: false
