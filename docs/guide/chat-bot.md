@@ -198,6 +198,42 @@ by default). A reminder that was already due when its task was created, such as 
 reminder on a task created at noon and scheduled for today, is not sent. Reminders are added when a task is created,
 so existing tasks keep theirs. Inline tasks use `⏰` instead (see above).
 
+### Calendar and birthday reminders
+
+Calendar and contact sources (webcal, CalDAV, CardDAV routes; see
+[Information hub](information-hub.md#reference-source)) can remind through the bot as well. This is
+off by default, since phones already ring for their own alarms; turn it on per source:
+
+```toml
+[integrations.routes.personal.reminders]
+mode = "rules"               # "none" (default), "alarms", "rules"
+rules = [
+  { before = "15m", kinds = ["timed"] },
+  { at = "08:00", kinds = ["all_day"] },
+]
+recipients = ["eric"]        # hub_human names or Telegram ids; empty means every user with --reminders
+
+[integrations.routes.people.reminders]   # a CardDAV address book
+mode = "rules"
+rules = [{ at = "08:00", kinds = ["birthday"] }]
+```
+
+- `alarms` mirrors the events' own `DISPLAY` and `AUDIO` alarms (up to a week ahead) and skips
+  alarms a client already dismissed (`ACKNOWLEDGED`).
+- `rules` reminds `before` an item starts (the duration syntax of `snooze_options`) or `at` a local
+  time on its day, for the `kinds` listed (`timed`, `all_day`, `birthday`; every kind of the source
+  when unset). `task` is accepted for CalDAV task lists, which do not remind yet.
+- A user receives a source's reminders only when their profile may read the source
+  (`sources.read`), and only from the daemon on the route's `owner_device`, so two devices never
+  both remind.
+
+The messages carry the event's title, source and location (only the title with
+`privacy = "title_only"`) and its time, and have no buttons. Each is sent once: a refresh that
+renames an event does not resend it; when an event moves or is cancelled after its reminder was
+sent, the message says "Moved to …" or "No longer in the calendar", and the moved event is reminded
+again at its new time. Reminders that were already due when a source was first loaded (or fully
+resynced) are not sent.
+
 ## Replying with a time
 
 Reply to one of the bot's messages with a time to act on it:

@@ -434,7 +434,7 @@ rules = [
   { before = "15m", kinds = ["timed"] },
   { at = "08:00", kinds = ["all_day", "birthday"] },
 ]
-recipients = ["eric"]        # bot users; empty or unset means every user with reminders on
+recipients = ["eric"]        # bot users by hub_human or Telegram id; empty or unset means every user with reminders on
 
 [integrations.routes.shopping]
 connector = "caldav"
@@ -546,12 +546,35 @@ sources = { read = "all", write = ["personal", "shopping"], operations = { perso
 
 ### Reminders
 
-- The planner in `vulcan-app/src/chat/reminders.rs` gains source reminders over the next 48
-  hours, recomputed on each change event and on the bot's existing planning schedule. Ledger keys
-  are `pim:<source>:<uid>:<recurrence-id or start>:<rule index>` so replanning never sends
-  twice; a moved event gets a new key and the old one is dropped unsent.
+- Implemented (2026-12-25). `vulcan-app/src/pim/reminders.rs` plans a source's reminders from
+  its replica; `chat::reminders::add_source_reminders` adds them to a bot user's reminder plan,
+  which the Telegram bot builds every minute and reuses while its inputs hold. The inputs include
+  the generation of every source with reminders on, so a refresh that changed a source, by the
+  watcher, a read or the CLI, replans at the next check: comparing generations replaces a separate
+  change-event subscription and catches refreshes in other processes.
+- The window is the bot's `catch_up_window` before now to 48 hours after it. Only enabled sources
+  the user's profile may read (`sources.read`), that this device owns (`ensure_route_owner`), and
+  whose `recipients` name the user (its `hub_human` or Telegram id; empty means everyone with
+  reminders on) are planned.
+- Ledger keys are `pim:<source>:<uid>:<start>:<rule>` (`rule<i>` for rules, `alarm<i>` for
+  alarms; the start is the instant, or the date for all-day items and birthdays), so replanning
+  never sends twice and a moved occurrence gets a new key: unsent, the old one is dropped; sent,
+  its message is edited ("Moved to …" when the item key `pim:<source>:<uid>:<recurrence-id>` is
+  still planned, else "No longer in the calendar"). Sent entries that fall out of the window are
+  retired without editing; entries of a source whose replica could not be read are left alone.
+- Baselines: a refresh with a baseline delta records `baseline_unix_seconds` in the replica.
+  Reminders that came due before it are planned (so a sent message is not resolved by a resync)
+  but marked silent and recorded as expired, never sent. A first load therefore plans everything
+  upcoming and sends nothing already due.
 - `mode = "alarms"` plans one reminder per `DISPLAY` or `AUDIO` VALARM with a relative or
-  absolute trigger, and ignores alarms with `ACKNOWLEDGED` set.
+  absolute trigger (nominal days follow the vault zone's calendar), up to 7 days before the
+  occurrence, and ignores alarms with `ACKNOWLEDGED` set.
+- Rules apply to `timed` and `all_day` events and to contact `birthday`s (`at` on the day, or
+  `before` its midnight; a 29 February birthday counts on 28 February in other years). `task`
+  validates for CalDAV routes but plans nothing until task-list sources (15.11.8) are projected.
+- Messages: `📅 <title>` (or `🎂 <name>'s birthday (<age>)`), then the source and location under
+  `bot.reminders.privacy = "full"`, then the item's start; no buttons. Path-based
+  `privacy_overrides` do not apply to sources.
 
 ### Write journal
 

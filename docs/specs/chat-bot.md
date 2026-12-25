@@ -294,6 +294,16 @@ occurrence. Vulcan never writes IDs only to make reminders work.
   timezone, with buttons `Done`, then one per snooze option (`Snooze 1h`, `Tomorrow`). Buttons are
   offered only when the user's profile may write the task's note.
 
+### Calendar and contact sources
+
+Sources with `[integrations.routes.<name>.reminders]` add their reminders to the same plan and
+ledger, on the route's owner device, for users their `recipients` name and whose profile may read
+the source; their reused plans also depend on each such source's generation. Their occurrence ids
+are `pim:<source>:<uid>:<start>:<rule>`, their messages start with `📅` or `🎂` and have no
+buttons, and a moved or removed event resolves its message with "Moved to <time>." or "No longer in
+the calendar: cancelled or removed." The contract is in
+[Calendars and contacts](calendars-and-contacts.md#reminders) (Implementation notes).
+
 ### Resolution
 
 Every cycle compares open ledger entries with the latest plan. An entry whose occurrence is no
