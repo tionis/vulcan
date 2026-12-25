@@ -308,3 +308,120 @@ fn hooks_need_a_trusted_vault_and_never_run_inside_trusted_runs() {
         .iter()
         .all(|plugin| plugin.last_failure.is_none()));
 }
+
+/// Serves the canned responses in order, one per connection.
+#[cfg(feature = "web")]
+fn feed_server(bodies: Vec<String>) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for body in bodies {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut request = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => request.extend_from_slice(&chunk[..read]),
+                }
+            }
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/calendar\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    format!("http://{address}/team.ics")
+}
+
+/// Real refreshes, end to end through `refresh_route` (as the source watcher,
+/// refreshes on read and `calendar refresh` run them): the first load is a
+/// baseline and sets nothing off but opted-in hooks, a later change reaches
+/// the hub, and a route owned by another device refreshes silently. The
+/// generations live views poll move either way.
+#[cfg(feature = "web")]
+#[test]
+fn real_refreshes_set_off_side_effects_only_for_news_on_the_owner_device() {
+    use crate::pim::sources::refresh_route;
+    let _trust = crate::trust::IsolatedTrust::new();
+    let (_temporary, paths) = vault();
+    crate::trust::add_trust(paths.vault_root()).unwrap();
+    let event = |uid: &str, summary: &str| {
+        format!("BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTART:20261201T090000Z\r\nSUMMARY:{summary}\r\nEND:VEVENT\r\n")
+    };
+    let feed = |events: &[String]| {
+        format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{}END:VCALENDAR\r\n",
+            events.concat()
+        )
+    };
+    let first = feed(&[event("a", "One")]);
+    let second = feed(&[event("a", "One moved"), event("b", "Two")]);
+    let url = feed_server(vec![first.clone(), second.clone(), first, second]);
+    fs::write(
+        paths.vulcan_dir().join("config.toml"),
+        CONFIG.replace(
+            "url = \"https://calendar.example/team.ics\"",
+            &format!("connector = \"webcal\"\nurl = \"{url}\""),
+        ),
+    )
+    .unwrap();
+    subscribe_to_team(&paths);
+    let config = load_vault_config(&paths).config;
+    let env = |_: &str| None;
+    let generations = || {
+        let guard = vulcan_core::ProfilePermissionGuard::new(
+            &paths,
+            vulcan_core::resolve_permission_profile(&paths, None).unwrap(),
+        );
+        crate::pim::source_generations(&paths, &config, &guard)
+            .unwrap()
+            .into_iter()
+            .map(|source| (source.source, source.generation))
+            .collect::<Vec<_>>()
+    };
+
+    // The first load: a baseline. No hub record; only the opted-in hook.
+    let baseline = refresh_route(&paths, &config, "team", &env).unwrap();
+    assert!(baseline.delta.baseline);
+    let fan_out = baseline.fan_out.expect("opted-in hooks still hear it");
+    assert!(!fan_out.hub_recorded);
+    let ran: Vec<&str> = fan_out
+        .hooks
+        .iter()
+        .map(|hook| hook.plugin.as_str())
+        .collect();
+    assert_eq!(ran, ["baseline"]);
+    assert!(source_events(&paths).is_empty());
+
+    // A real change is news: the hub records it.
+    let change = refresh_route(&paths, &config, "team", &env).unwrap();
+    assert!(!change.delta.baseline);
+    assert!(change.fan_out.expect("the change fans out").hub_recorded);
+    let recorded = source_events(&paths);
+    assert_eq!(recorded.len(), 1);
+    assert_eq!((recorded[0].added, recorded[0].changed), (1, 1));
+
+    // Another device owns `elsewhere`: its replica refreshes, nothing fires.
+    for _ in 0..2 {
+        let report = refresh_route(&paths, &config, "elsewhere", &env).unwrap();
+        assert_eq!(report.fan_out, None);
+    }
+    assert_eq!(source_events(&paths).len(), 1);
+    assert!(list_plugins(&paths)
+        .iter()
+        .filter(|plugin| plugin.name != "watcher")
+        .all(|plugin| plugin.last_failure.is_none()));
+
+    // Live views see every refresh through the generations.
+    assert_eq!(
+        generations(),
+        [("elsewhere".to_string(), 2), ("team".to_string(), 2)]
+    );
+}
