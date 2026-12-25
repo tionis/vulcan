@@ -680,6 +680,8 @@ fn unsigned_changes_to_any_bound_route_input_block_the_route_job() {
     let config = |find: &'static str, replace: &'static str| {
         move |fx: &Fixture| {
             edit_file(fx, ".vulcan/config.toml", |text| {
+                // `git reset --hard` checks files out with CRLF on Windows.
+                let text = text.replace("\r\n", "\n");
                 assert!(text.contains(find), "{find}");
                 text.replace(find, replace)
             });
@@ -784,6 +786,8 @@ fn signed_files_serve_only_the_signed_commit() {
             .read(&fx.vault.join(relative))
             .map(|read| read.map(|bytes| String::from_utf8(bytes).expect("utf-8")))
     };
+    // Only the Unix symlink check below reads at the tip.
+    #[cfg(unix)]
     let tip = git(&fx.repo, &["rev-parse", "HEAD"]);
     let files = SignedFiles::open(&fx.repository(), &fx.vault, &signed, true).expect("open");
     assert_eq!(
