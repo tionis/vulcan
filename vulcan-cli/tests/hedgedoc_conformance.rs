@@ -104,6 +104,16 @@ fn run(temp: &Path, root: &Path) -> (bool, serde_json::Value) {
     (output.status.success(), report)
 }
 
+/// The HedgeDoc part of a route run report. `integration run` prints one
+/// `RouteRunReport` per route with the per-step report under `hedgedoc`; an
+/// early stop may print the bare step report, so fall back to the top level.
+fn hedgedoc(report: &serde_json::Value) -> &serde_json::Value {
+    match &report["hedgedoc"] {
+        serde_json::Value::Null => report,
+        inner => inner,
+    }
+}
+
 #[test]
 fn a_real_hedgedoc_server_round_trips_through_a_mirror_route() {
     let Some(base) = server_url() else {
@@ -119,7 +129,7 @@ fn a_real_hedgedoc_server_round_trips_through_a_mirror_route() {
     fs::write(first.join("Pads/Plan.md"), note("")).unwrap();
     let (ok, report) = run(temp.path(), &first);
     assert!(ok, "{report}");
-    assert_eq!(report["actions"][0]["kind"], "pull", "{report}");
+    assert_eq!(hedgedoc(&report)["actions"][0]["kind"], "pull", "{report}");
     assert_eq!(
         fs::read_to_string(first.join("Pads/Plan.md")).unwrap(),
         note("# Plan\n\nfrom HedgeDoc\n")
@@ -134,7 +144,7 @@ fn a_real_hedgedoc_server_round_trips_through_a_mirror_route() {
     .unwrap();
     let (ok, report) = run(temp.path(), &first);
     assert!(ok, "{report}");
-    assert_eq!(report["actions"][0]["kind"], "push", "{report}");
+    assert_eq!(hedgedoc(&report)["actions"][0]["kind"], "push", "{report}");
     assert_eq!(
         note_text(&url),
         "# Plan\n\nfrom the vault, mit Umlauten: äöü\n"
@@ -142,7 +152,7 @@ fn a_real_hedgedoc_server_round_trips_through_a_mirror_route() {
     let (ok, report) = run(temp.path(), &first);
     assert!(ok, "{report}");
     assert!(
-        report["actions"]
+        hedgedoc(&report)["actions"]
             .as_array()
             .is_none_or(|actions| actions.iter().all(|action| action["kind"] != "push")),
         "a repeat run writes nothing: {report}"
@@ -186,6 +196,6 @@ fn a_real_hedgedoc_server_round_trips_through_a_mirror_route() {
     .unwrap();
     let (ok, report) = run(temp.path(), &second);
     assert!(!ok, "both sides changed the last line: {report}");
-    assert_eq!(report["conflicts"], 1, "{report}");
+    assert_eq!(hedgedoc(&report)["conflicts"], 1, "{report}");
     assert_eq!(note_text(&url), edited, "a conflict writes nothing");
 }

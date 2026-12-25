@@ -886,6 +886,13 @@ local_root = "Pads"
 fn route_runs_auto_commit_only_when_the_vault_opts_in() {
     let vault = Vault::new();
     git(&vault.root, &["init", "--quiet", "-b", "main"]);
+    // Vulcan's auto-commit runs git itself, so the repository needs an
+    // identity on CI runners that have no global one.
+    git(&vault.root, &["config", "user.name", "Tester"]);
+    git(
+        &vault.root,
+        &["config", "user.email", "tester@example.invalid"],
+    );
     let garden = space(&[("Garden/Roses.md", "# Roses\n")]);
     let space_url = spawn_silverbullet_space(Arc::clone(&garden));
     let config = |auto_commit: bool| {
