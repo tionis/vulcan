@@ -611,36 +611,53 @@ impl NavigationExportProjection {
     /// The text to publish for the note at `path` read as `content`, and
     /// whether it differs from `content`.
     pub fn project(&self, path: &str, content: String) -> Result<(String, bool), AppError> {
-        let Some(plan) = self.plans.get(path) else {
+        let Some((plan, state)) = self.outdated(path, &content) else {
             return Ok((content, false));
         };
-        // A note changed since the plans were made is published as read.
-        if self.texts.get(path) != Some(&content) {
-            return Ok((content, false));
-        }
-        match (self.policy, &plan.status) {
-            (NavigationExportPolicy::Source, _) | (_, NavigationStatus::Current) => {
-                Ok((content, false))
-            }
-            (NavigationExportPolicy::RequireCurrent, status) => {
-                Err(AppError::operation_with_code(
-                    "navigation_not_current",
-                    format!(
-                        "`{path}` has a {} generated {} region; run `vulcan navigation reconcile` or set `[navigation] export = \"regenerate\"`",
-                        match status {
-                            NavigationStatus::Stale => "stale",
-                            NavigationStatus::Pending => "pending",
-                            _ => "malformed",
-                        },
-                        plan.kind.as_str()
-                    ),
-                ))
-            }
-            (NavigationExportPolicy::Regenerate, _) => match &plan.updated_text {
+        match self.policy {
+            NavigationExportPolicy::Source | NavigationExportPolicy::Warn => Ok((content, false)),
+            NavigationExportPolicy::RequireCurrent => Err(AppError::operation_with_code(
+                "navigation_not_current",
+                format!(
+                    "`{path}` has a {state} generated {} region; run `vulcan navigation reconcile` or set `[navigation] export = \"regenerate\"`",
+                    plan.kind.as_str()
+                ),
+            )),
+            NavigationExportPolicy::Regenerate => match &plan.updated_text {
                 Some(updated) => Ok((updated.clone(), true)),
                 None => Ok((content, false)),
             },
         }
+    }
+
+    /// With `export = "warn"`, the warning for the note at `path` read as
+    /// `content` when its generated region is not current.
+    #[must_use]
+    pub fn warning(&self, path: &str, content: &str) -> Option<String> {
+        if self.policy != NavigationExportPolicy::Warn {
+            return None;
+        }
+        let (plan, state) = self.outdated(path, content)?;
+        Some(format!(
+            "`{path}` has a {state} generated {} region and is published as stored; run `vulcan navigation reconcile`",
+            plan.kind.as_str()
+        ))
+    }
+
+    /// The plan of a note whose region is not current, and how it is not.
+    /// A note changed since the plans were made is published as read.
+    fn outdated(&self, path: &str, content: &str) -> Option<(&NoteNavigationPlan, &'static str)> {
+        let plan = self.plans.get(path)?;
+        if self.texts.get(path).map(String::as_str) != Some(content) {
+            return None;
+        }
+        let state = match plan.status {
+            NavigationStatus::Current => return None,
+            NavigationStatus::Stale => "stale",
+            NavigationStatus::Pending => "pending",
+            NavigationStatus::Invalid => "malformed",
+        };
+        Some((plan, state))
     }
 }
 
@@ -862,6 +879,26 @@ mod tests {
             .to_string()
             .contains("stale generated waypoint region"));
         assert!(strict.project("A/A.md", CURRENT.to_string()).is_ok());
+        assert_eq!(strict.warning("A/A.md", stale), None);
+
+        fs::write(
+            temp.path().join(".vulcan/config.toml"),
+            "[navigation]\nexport = \"warn\"\n",
+        )
+        .expect("config");
+        let warn = NavigationExportProjection::load(&paths).expect("warn");
+        assert_eq!(
+            warn.project("A/A.md", stale.to_string()).expect("project"),
+            (stale.to_string(), false)
+        );
+        let warning = warn.warning("A/A.md", stale).expect("warning");
+        assert!(
+            warning.contains("stale generated waypoint region and is published as stored"),
+            "{warning}"
+        );
+        assert_eq!(warn.warning("B/b.md", "b"), None);
+        // A note changed since the plans were made is published as read.
+        assert_eq!(warn.warning("A/A.md", CURRENT), None);
     }
 
     #[test]

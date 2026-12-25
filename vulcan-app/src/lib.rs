@@ -158,6 +158,7 @@ pub mod trust;
 pub mod update;
 pub mod vault_enroll;
 pub mod vault_layout;
+pub mod warnings;
 #[cfg(feature = "web")]
 pub mod web;
 pub mod web_api;

@@ -411,6 +411,10 @@ fn load_projected_exported_notes(
         .map(|note| {
             let content = fs::read_to_string(paths.vault_root().join(&note.document_path))
                 .map_err(AppError::operation)?;
+            // Exports have no report to carry warnings.
+            if let Some(warning) = projection.warning(&note.document_path, &content) {
+                crate::warnings::warn(&warning);
+            }
             let (content, changed) = projection.project(&note.document_path, content)?;
             projected |= changed;
             Ok(ExportedNoteDocument {

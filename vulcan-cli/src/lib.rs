@@ -4749,6 +4749,9 @@ fn execute_automation_run(
 }
 
 pub fn run() -> Result<(), CliError> {
+    // Warnings that workflow reports cannot carry go to stderr, which keeps
+    // JSON output and the stdio MCP and LSP channels clean.
+    vulcan_app::warnings::set_warning_sink(|message| eprintln!("warning: {message}"));
     run_from(std::env::args_os())
 }
 

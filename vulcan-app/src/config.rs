@@ -2569,7 +2569,7 @@ fn config_path_description(path: &str) -> String {
         "navigation.exclude" => "Regular expressions; files and folders whose vault path matches one are left out of generated trees.".to_string(),
         "navigation.indent" => "Indent nested entries with tabs or spaces.".to_string(),
         "navigation.indent_width" => "Spaces per level when `indent = \"spaces\"`.".to_string(),
-        "navigation.export" => "What exports, site builds, and publications do with generated regions: publish them as stored (`source`), refuse stale ones (`require_current`), or publish regenerated regions without writing the source (`regenerate`).".to_string(),
+        "navigation.export" => "What exports, site builds, and publications do with generated regions: publish them as stored (`source`), refuse stale ones (`require_current`), publish them as stored with a warning for each stale one (`warn`), or publish regenerated regions without writing the source (`regenerate`).".to_string(),
         "navigation.on_change" => "When moves leave generated regions stale: `report` them, or `reconcile` them in the same operation (the daemon reconciles after file changes only with `reconcile`).".to_string(),
         _ if path.starts_with("periodic.") => {
             "Periodic note folder, filename format, template, cadence, and schedule heading.".to_string()

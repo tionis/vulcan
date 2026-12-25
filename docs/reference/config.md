@@ -1657,8 +1657,8 @@ Waypoint and landmark markers and how generated folder-note tables of contents a
 - `navigation.exclude` — type: `array`; target: `shared|local|device`; default: `[0 items]`
   Regular expressions; files and folders whose vault path matches one are left out of generated trees.
   Example: `vulcan config set navigation.exclude <value>`
-- `navigation.export` — type: `enum`; target: `shared|local|device`; default: `source`; values: `source`, `require_current`, `regenerate`
-  What exports, site builds, and publications do with generated regions: publish them as stored (`source`), refuse stale ones (`require_current`), or publish regenerated regions without writing the source (`regenerate`).
+- `navigation.export` — type: `enum`; target: `shared|local|device`; default: `source`; values: `source`, `require_current`, `warn`, `regenerate`
+  What exports, site builds, and publications do with generated regions: publish them as stored (`source`), refuse stale ones (`require_current`), publish them as stored with a warning for each stale one (`warn`), or publish regenerated regions without writing the source (`regenerate`).
   Example: `vulcan config set navigation.export <value>`
 - `navigation.folders_first` — type: `boolean`; target: `shared|local|device`; default: `true`
   List subfolders before the notes of a folder.

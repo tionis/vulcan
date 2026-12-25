@@ -377,6 +377,24 @@ fn export_policy_publishes_regenerated_regions_or_refuses_stale_ones() {
         "{stderr}"
     );
     assert_eq!(read(vault, "Projects/Projects.md"), stored);
+
+    write(
+        vault,
+        ".vulcan/config.toml",
+        "[navigation]\nexport = \"warn\"\n",
+    );
+    let warned = vulcan(vault)
+        .args(["export", "json", query])
+        .assert()
+        .success();
+    let stdout = String::from_utf8_lossy(&warned.get_output().stdout).to_string();
+    let stderr = String::from_utf8_lossy(&warned.get_output().stderr).to_string();
+    assert!(!stdout.contains("[[Plan 3]]"), "{stdout}");
+    assert!(
+        stderr.contains("warning: `Projects/Projects.md` has a stale generated waypoint region"),
+        "{stderr}"
+    );
+    assert_eq!(read(vault, "Projects/Projects.md"), stored);
 }
 
 #[test]
