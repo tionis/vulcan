@@ -4069,11 +4069,11 @@
         ]
       },
       {
-        "about": "Inspect JSON Canvas files: summaries, nodes, edges, file references, validation",
+        "about": "Inspect JSON Canvas files and Excalidraw drawings: summaries, nodes, edges, file references, validation",
         "name": "canvas",
         "options": [
           {
-            "help": "Canvas to summarize (path, path without .canvas, or unique name)",
+            "help": "Canvas or drawing to summarize (path, path without its extension, or unique name)",
             "id": "path",
             "long": null,
             "possible_values": [],
@@ -4086,17 +4086,17 @@
         ],
         "subcommands": [
           {
-            "about": "List indexed canvases with node and edge counts",
+            "about": "List indexed canvases and Excalidraw drawings with node, edge, or element counts",
             "name": "list",
             "options": [],
             "subcommands": []
           },
           {
-            "about": "Summarize one canvas: nodes by type, edges, file references, and groups",
+            "about": "Summarize one canvas (nodes by type, edges, file references, groups) or drawing (elements by type, file references, text)",
             "name": "show",
             "options": [
               {
-                "help": "Canvas path, path without .canvas, or unique name",
+                "help": "Canvas or drawing: path, path without its extension, or unique name",
                 "id": "path",
                 "long": null,
                 "possible_values": [],
@@ -4110,11 +4110,11 @@
             "subcommands": []
           },
           {
-            "about": "List one canvas's nodes with type, position, group, and a preview",
+            "about": "List one canvas's nodes or one drawing's elements with type, position, and a preview",
             "name": "nodes",
             "options": [
               {
-                "help": "Canvas path, path without .canvas, or unique name",
+                "help": "Canvas or drawing: path, path without its extension, or unique name",
                 "id": "path",
                 "long": null,
                 "possible_values": [],
@@ -4132,7 +4132,7 @@
             "name": "edges",
             "options": [
               {
-                "help": "Canvas path, path without .canvas, or unique name",
+                "help": "Canvas or drawing: path, path without its extension, or unique name",
                 "id": "path",
                 "long": null,
                 "possible_values": [],
@@ -4146,11 +4146,11 @@
             "subcommands": []
           },
           {
-            "about": "Check a canvas file as written: structure, overlapping nodes, missing files",
+            "about": "Check a canvas or drawing file as written: structure, overlapping nodes, missing files",
             "name": "validate",
             "options": [
               {
-                "help": "Canvas path, path without .canvas, or unique name",
+                "help": "Canvas or drawing: path, path without its extension, or unique name",
                 "id": "path",
                 "long": null,
                 "possible_values": [],
@@ -4164,11 +4164,11 @@
             "subcommands": []
           },
           {
-            "about": "List the vault files one canvas names and whether they exist",
+            "about": "List the vault files one canvas or drawing names and whether they exist",
             "name": "refs",
             "options": [
               {
-                "help": "Canvas path, path without .canvas, or unique name",
+                "help": "Canvas or drawing: path, path without its extension, or unique name",
                 "id": "path",
                 "long": null,
                 "possible_values": [],

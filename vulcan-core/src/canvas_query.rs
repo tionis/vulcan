@@ -1,13 +1,16 @@
-//! Reading indexed canvases: listing them, their nodes, edges, and file
-//! references from the cache, and checking one canvas file as written.
+//! Reading indexed canvases and Excalidraw drawings: listing them, their
+//! nodes, edges, elements, and file references from the cache, and
+//! checking one file as written.
 //!
 //! The cache holds what the last scan read (`canvas_nodes`,
-//! `canvas_edges`, and `canvas_file_ref` links); [`validate_canvas`]
-//! reads the file itself, so it also judges a canvas changed since.
+//! `canvas_edges`, and `canvas_file_ref` links; `excalidraw_drawings`,
+//! `excalidraw_elements`, and the drawings' links); [`validate_canvas`]
+//! and [`validate_drawing`] read the file itself, so they also judge one
+//! changed since.
 
 use crate::canvas::{parse_canvas, CanvasNode};
 use crate::{CacheDatabase, PermissionFilter, VaultPaths};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -23,6 +26,12 @@ pub enum CanvasQueryError {
         reference: String,
         matches: Vec<String>,
     },
+    /// The reference names a drawing where a canvas is needed, or the
+    /// other way round.
+    WrongKind {
+        path: String,
+        expected: CanvasKind,
+    },
     Io(std::io::Error),
     Sqlite(rusqlite::Error),
 }
@@ -31,12 +40,20 @@ impl fmt::Display for CanvasQueryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::CacheMissing => write!(f, "the cache is missing; run `vulcan scan` first"),
-            Self::NotFound(reference) => write!(f, "no indexed canvas matches `{reference}`"),
+            Self::NotFound(reference) => {
+                write!(f, "no indexed canvas or drawing matches `{reference}`")
+            }
             Self::Ambiguous { reference, matches } => write!(
                 f,
-                "`{reference}` matches several canvases: {}",
+                "`{reference}` matches several canvases or drawings: {}",
                 matches.join(", ")
             ),
+            Self::WrongKind { path, expected } => match expected {
+                CanvasKind::Canvas => write!(f, "{path} is an Excalidraw drawing, not a canvas"),
+                CanvasKind::Excalidraw => {
+                    write!(f, "{path} is a canvas, not an Excalidraw drawing")
+                }
+            },
             Self::Io(error) => write!(f, "{error}"),
             Self::Sqlite(error) => write!(f, "{error}"),
         }
@@ -57,11 +74,37 @@ impl From<crate::cache::CacheError> for CanvasQueryError {
     }
 }
 
-/// One canvas in [`list_canvases`].
+/// Which kind of visual document a path is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CanvasKind {
+    /// A JSON Canvas file (`.canvas`).
+    Canvas,
+    /// An Excalidraw drawing (`.excalidraw`, or a `.excalidraw.md` note).
+    Excalidraw,
+}
+
+impl CanvasKind {
+    /// The kind of an indexed path: `.canvas` files are canvases, and the
+    /// other paths the cache knows as visual documents are drawings.
+    #[must_use]
+    pub fn of_path(path: &str) -> Self {
+        if path.to_ascii_lowercase().ends_with(".canvas") {
+            Self::Canvas
+        } else {
+            Self::Excalidraw
+        }
+    }
+}
+
+/// One canvas or drawing in [`list_canvases`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CanvasListItem {
     pub path: String,
+    pub kind: CanvasKind,
+    /// A canvas's nodes, or a drawing's elements.
     pub nodes: usize,
+    /// A canvas's edges, or a drawing's arrows bound at both ends.
     pub edges: usize,
     /// File references whose file is not in the vault.
     pub broken_refs: usize,
@@ -171,10 +214,79 @@ pub struct CanvasSummary {
     pub groups: Vec<CanvasGroupSummary>,
 }
 
-/// One problem [`validate_canvas`] found. `code` is stable.
+/// One indexed element of a drawing.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DrawingElementRecord {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub element_type: String,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    /// A text element's text, or a frame's name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// The shape a text element labels.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub container: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+    /// The vault file an image shows, as its note links it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame: Option<String>,
+    /// The elements an arrow starts and ends at.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end: Option<String>,
+    /// `text`, `link`, or `file` on one line, shortened.
+    pub preview: String,
+}
+
+/// A drawing as indexed: its elements and the vault files they name.
+/// References are [`CanvasRefRecord`]s whose `node_id` is the element and
+/// whose `field` is `file` (an image) or `link` (an element link).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct IndexedDrawing {
+    pub path: String,
+    /// `excalidraw`, `json`, or `compressed-json`, when it was read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    pub valid: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub elements: Vec<DrawingElementRecord>,
+    pub refs: Vec<CanvasRefRecord>,
+}
+
+/// `vulcan canvas <drawing>`: element counts, references, and text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DrawingSummary {
+    pub path: String,
+    pub kind: CanvasKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    pub valid: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Element counts by type.
+    pub element_counts: BTreeMap<String, usize>,
+    pub refs_found: usize,
+    pub refs_missing: usize,
+    pub refs: Vec<CanvasRefRecord>,
+    /// Previews of the text elements and frame names, in scene order.
+    pub text: Vec<String>,
+}
+
+/// One problem [`validate_canvas`] or [`validate_drawing`] found. `code`
+/// is stable.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CanvasIssue {
-    /// `invalid_canvas`, `overlapping_nodes`, or `broken_canvas_ref`.
+    /// `invalid_canvas`, `overlapping_nodes`, `broken_canvas_ref`, or
+    /// `invalid_drawing`.
     pub code: &'static str,
     pub message: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -198,7 +310,8 @@ fn open_cache(paths: &VaultPaths) -> Result<CacheDatabase, CanvasQueryError> {
     Ok(CacheDatabase::open(paths)?)
 }
 
-/// Every indexed canvas the filter lets the reader see, by path.
+/// Every indexed canvas and drawing the filter lets the reader see, by
+/// path.
 ///
 /// # Errors
 ///
@@ -221,67 +334,142 @@ pub fn list_canvases(
     let rows = statement.query_map([], |row| {
         Ok(CanvasListItem {
             path: row.get(0)?,
+            kind: CanvasKind::Canvas,
             nodes: count(row.get(1)?),
             edges: count(row.get(2)?),
             broken_refs: count(row.get(3)?),
             valid: row.get(4)?,
         })
     })?;
-    let mut canvases = Vec::new();
-    for row in rows {
-        let item = row?;
-        if filter.is_none_or(|filter| filter.is_allowed(&item.path)) {
-            canvases.push(item);
-        }
+    let mut canvases = rows.collect::<Result<Vec<_>, _>>()?;
+    let mut statement = database.connection().prepare(
+        "SELECT documents.id, documents.path,
+             (SELECT COUNT(*) FROM excalidraw_elements WHERE drawing_document_id = documents.id),
+             (SELECT COUNT(*) FROM excalidraw_elements WHERE drawing_document_id = documents.id
+                 AND element_type = 'arrow' AND start_id IS NOT NULL AND end_id IS NOT NULL),
+             excalidraw_drawings.error IS NULL
+         FROM excalidraw_drawings JOIN documents ON documents.id = excalidraw_drawings.document_id",
+    )?;
+    let drawings = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                CanvasListItem {
+                    path: row.get(1)?,
+                    kind: CanvasKind::Excalidraw,
+                    nodes: count(row.get(2)?),
+                    edges: count(row.get(3)?),
+                    broken_refs: 0,
+                    valid: row.get(4)?,
+                },
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (id, mut item) in drawings {
+        let elements = load_elements(database.connection(), &id)?;
+        item.broken_refs = load_drawing_refs(database.connection(), &id, &elements)?
+            .iter()
+            .filter(|reference| reference.status == "missing")
+            .count();
+        canvases.push(item);
     }
+    canvases.retain(|item| filter.is_none_or(|filter| filter.is_allowed(&item.path)));
+    canvases.sort_by(|left, right| left.path.cmp(&right.path));
     Ok(canvases)
 }
 
-/// The indexed canvas `reference` names: its path, the path without
-/// `.canvas`, or a file name that only one canvas has.
+/// The indexed canvas or drawing `reference` names: its path, the path
+/// without `.canvas`, `.excalidraw`, `.excalidraw.md`, or `.md`, or a file
+/// name that only one of them has.
 ///
 /// # Errors
 ///
-/// When the cache is missing, or no canvas or several match.
+/// When the cache is missing, or nothing or several match.
 pub fn resolve_canvas_path(
     paths: &VaultPaths,
     reference: &str,
 ) -> Result<String, CanvasQueryError> {
     let database = open_cache(paths)?;
-    resolve_in(database.connection(), reference).map(|(_, path)| path)
+    resolve_in(database.connection(), reference, None).map(|(_, path)| path)
 }
+
+/// Suffixes a reference may leave off, longest first.
+const SUFFIXES: &[&str] = &[".excalidraw.md", ".excalidraw", ".canvas", ".md"];
+
+/// The visual documents: canvases and drawings.
+const VISUAL_DOCUMENTS: &str = "(documents.extension = 'canvas' OR documents.id IN
+    (SELECT document_id FROM excalidraw_drawings))";
 
 fn resolve_in(
     connection: &Connection,
     reference: &str,
+    expected: Option<CanvasKind>,
 ) -> Result<(String, String), CanvasQueryError> {
+    let found = find_in(connection, reference)?;
+    match expected {
+        Some(expected) if CanvasKind::of_path(&found.1) != expected => {
+            Err(CanvasQueryError::WrongKind {
+                path: found.1,
+                expected,
+            })
+        }
+        _ => Ok(found),
+    }
+}
+
+fn find_in(connection: &Connection, reference: &str) -> Result<(String, String), CanvasQueryError> {
     let reference = reference.trim_start_matches("./");
-    let with_extension = if reference.to_ascii_lowercase().ends_with(".canvas") {
-        reference.to_string()
-    } else {
-        format!("{reference}.canvas")
-    };
+    let lowercase = reference.to_ascii_lowercase();
+    let suffix = SUFFIXES
+        .iter()
+        .find(|suffix| lowercase.ends_with(*suffix))
+        .copied();
+    let stem = suffix.map_or(reference, |suffix| {
+        &reference[..reference.len() - suffix.len()]
+    });
     let exact = connection
         .query_row(
-            "SELECT id, path FROM documents WHERE extension = 'canvas' AND path IN (?1, ?2)",
-            params![reference, with_extension],
+            &format!("SELECT id, path FROM documents WHERE path = ?1 AND {VISUAL_DOCUMENTS}"),
+            [reference],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
     if let Some(found) = exact {
         return Ok(found);
     }
-    let name = with_extension
-        .rsplit_once('/')
-        .map_or(with_extension.as_str(), |(_, name)| name);
-    let stem = &name[..name.len() - ".canvas".len()];
-    let mut statement = connection.prepare(
-        "SELECT id, path FROM documents WHERE extension = 'canvas' AND filename = ?1
-         ORDER BY path",
-    )?;
-    let matches = statement
-        .query_map([stem], |row| Ok((row.get(0)?, row.get(1)?)))?
+    let candidates = SUFFIXES
+        .iter()
+        .map(|suffix| format!("{stem}{suffix}"))
+        .collect::<Vec<_>>();
+    let mut statement = connection.prepare(&format!(
+        "SELECT id, path FROM documents WHERE path IN (?1, ?2, ?3, ?4) AND {VISUAL_DOCUMENTS}
+         ORDER BY path"
+    ))?;
+    let mut matches = statement
+        .query_map(params_from_iter(&candidates), |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
         .collect::<Result<Vec<(String, String)>, _>>()?;
+    if matches.is_empty() {
+        let name = stem.rsplit_once('/').map_or(stem, |(_, name)| name);
+        let mut statement = connection.prepare(&format!(
+            "SELECT id, path FROM documents WHERE filename IN (?1, ?2) AND {VISUAL_DOCUMENTS}
+             ORDER BY path"
+        ))?;
+        matches = statement
+            .query_map(params![name, format!("{name}.excalidraw")], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
+            .collect::<Result<Vec<(String, String)>, _>>()?;
+        // A name written with its suffix names that kind only (a drawing
+        // note's `.excalidraw.md` counts as `.excalidraw`).
+        if let Some(suffix) = suffix {
+            matches.retain(|(_, path)| {
+                let path = path.to_ascii_lowercase();
+                path.ends_with(suffix) || path.ends_with(&format!("{suffix}.md"))
+            });
+        }
+    }
     match matches.len() {
         1 => Ok(matches.into_iter().next().expect("one match")),
         0 => Err(CanvasQueryError::NotFound(reference.to_string())),
@@ -303,7 +491,7 @@ pub fn load_indexed_canvas(
 ) -> Result<IndexedCanvas, CanvasQueryError> {
     let database = open_cache(paths)?;
     let connection = database.connection();
-    let (id, path) = resolve_in(connection, reference)?;
+    let (id, path) = resolve_in(connection, reference, Some(CanvasKind::Canvas))?;
     let error = connection
         .query_row(
             "SELECT message FROM diagnostics WHERE document_id = ?1 AND kind = 'parse_error'",
@@ -495,7 +683,8 @@ pub fn validate_canvas(
     let path = if paths.vault_root().join(reference).is_file() {
         reference.trim_start_matches("./").to_string()
     } else {
-        resolve_canvas_path(paths, reference)?
+        let database = open_cache(paths)?;
+        resolve_in(database.connection(), reference, Some(CanvasKind::Canvas))?.1
     };
     let source =
         std::fs::read_to_string(paths.vault_root().join(&path)).map_err(CanvasQueryError::Io)?;
@@ -549,6 +738,229 @@ pub fn validate_canvas(
     Ok(report)
 }
 
+/// One drawing as the last scan indexed it.
+///
+/// # Errors
+///
+/// When the cache is missing, or no drawing or several match `reference`.
+pub fn load_indexed_drawing(
+    paths: &VaultPaths,
+    reference: &str,
+) -> Result<IndexedDrawing, CanvasQueryError> {
+    let database = open_cache(paths)?;
+    let connection = database.connection();
+    let (id, path) = resolve_in(connection, reference, Some(CanvasKind::Excalidraw))?;
+    let (format, error) = connection.query_row(
+        "SELECT format, error FROM excalidraw_drawings WHERE document_id = ?1",
+        [&id],
+        |row| {
+            Ok((
+                row.get::<_, Option<String>>(0)?,
+                row.get::<_, Option<String>>(1)?,
+            ))
+        },
+    )?;
+    let elements = load_elements(connection, &id)?;
+    let refs = load_drawing_refs(connection, &id, &elements)?;
+    Ok(IndexedDrawing {
+        path,
+        format,
+        valid: error.is_none(),
+        error,
+        elements,
+        refs,
+    })
+}
+
+/// Element counts, references, and text of one indexed drawing.
+///
+/// # Errors
+///
+/// As [`load_indexed_drawing`].
+pub fn summarize_drawing(
+    paths: &VaultPaths,
+    reference: &str,
+) -> Result<DrawingSummary, CanvasQueryError> {
+    let drawing = load_indexed_drawing(paths, reference)?;
+    let mut element_counts = BTreeMap::new();
+    for element in &drawing.elements {
+        *element_counts
+            .entry(element.element_type.clone())
+            .or_default() += 1;
+    }
+    let refs_found = drawing
+        .refs
+        .iter()
+        .filter(|reference| reference.status == "found")
+        .count();
+    Ok(DrawingSummary {
+        path: drawing.path,
+        kind: CanvasKind::Excalidraw,
+        format: drawing.format,
+        valid: drawing.valid,
+        error: drawing.error,
+        element_counts,
+        refs_found,
+        refs_missing: drawing.refs.len() - refs_found,
+        refs: drawing.refs,
+        text: drawing
+            .elements
+            .iter()
+            .filter_map(|element| element.text.as_deref().map(preview))
+            .filter(|text| !text.is_empty())
+            .collect(),
+    })
+}
+
+fn load_elements(
+    connection: &Connection,
+    document_id: &str,
+) -> Result<Vec<DrawingElementRecord>, CanvasQueryError> {
+    let mut statement = connection.prepare(
+        "SELECT id, element_type, x, y, width, height, text, container_id, link, file_link,
+             frame_id, start_id, end_id
+         FROM excalidraw_elements WHERE drawing_document_id = ?1 ORDER BY position",
+    )?;
+    let rows = statement.query_map([document_id], |row| {
+        let text: Option<String> = row.get(6)?;
+        let link: Option<String> = row.get(8)?;
+        let file: Option<String> = row.get(9)?;
+        Ok(DrawingElementRecord {
+            id: row.get(0)?,
+            element_type: row.get(1)?,
+            x: row.get(2)?,
+            y: row.get(3)?,
+            width: row.get(4)?,
+            height: row.get(5)?,
+            preview: preview(
+                text.as_deref()
+                    .or(link.as_deref())
+                    .or(file.as_deref())
+                    .unwrap_or(""),
+            ),
+            text,
+            container: row.get(7)?,
+            link,
+            file,
+            frame: row.get(10)?,
+            start: row.get(11)?,
+            end: row.get(12)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// The vault target a reference's link text names (`[[Alpha#Goals]]` and
+/// `[x](Alpha.md)` name `Alpha` and `Alpha.md`), or `None` for a URL or
+/// text that is no link.
+fn link_target(text: &str) -> Option<(String, Option<String>)> {
+    let link = crate::parser::parse_document_fragment(text, &crate::VaultConfig::default(), 0)
+        .links
+        .into_iter()
+        .next()?;
+    if link.link_kind == crate::LinkKind::External {
+        return None;
+    }
+    let subpath = link
+        .target_heading
+        .map(|heading| format!("#{heading}"))
+        .or_else(|| link.target_block.map(|block| format!("#^{block}")));
+    Some((link.target_path_candidate?, subpath))
+}
+
+/// The drawing's references with where each resolved: the scan made each
+/// one a link of the drawing's document (or found the note's own link to
+/// the same target), so the document's links tell.
+fn load_drawing_refs(
+    connection: &Connection,
+    document_id: &str,
+    elements: &[DrawingElementRecord],
+) -> Result<Vec<CanvasRefRecord>, CanvasQueryError> {
+    let mut statement = connection.prepare(
+        "SELECT links.target_path_candidate, target.path
+         FROM links LEFT JOIN documents AS target ON target.id = links.resolved_target_id
+         WHERE links.source_document_id = ?1 AND links.target_path_candidate IS NOT NULL",
+    )?;
+    let mut resolved = HashMap::<String, Option<String>>::new();
+    for row in statement.query_map([document_id], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+    })? {
+        let (target, path) = row?;
+        let entry = resolved.entry(target).or_default();
+        if entry.is_none() {
+            *entry = path;
+        }
+    }
+    let mut refs = Vec::new();
+    for element in elements {
+        for (field, text) in [("file", &element.file), ("link", &element.link)] {
+            let Some((target, subpath)) = text.as_deref().and_then(link_target) else {
+                continue;
+            };
+            let resolved_path = resolved.get(&target).cloned().flatten();
+            refs.push(CanvasRefRecord {
+                node_id: element.id.clone(),
+                field,
+                target,
+                subpath,
+                status: if resolved_path.is_some() {
+                    "found"
+                } else {
+                    "missing"
+                },
+                resolved_path,
+            });
+        }
+    }
+    Ok(refs)
+}
+
+/// Checks a drawing as written: whether its scene can be read (an
+/// `invalid_drawing` error otherwise). `reference` names an indexed
+/// drawing or a `.excalidraw` or `.excalidraw.md` path in the vault.
+///
+/// # Errors
+///
+/// When the drawing cannot be found or read.
+pub fn validate_drawing(
+    paths: &VaultPaths,
+    reference: &str,
+) -> Result<CanvasValidationReport, CanvasQueryError> {
+    let path = if paths.vault_root().join(reference).is_file() {
+        reference.trim_start_matches("./").to_string()
+    } else {
+        let database = open_cache(paths)?;
+        resolve_in(
+            database.connection(),
+            reference,
+            Some(CanvasKind::Excalidraw),
+        )?
+        .1
+    };
+    let source =
+        std::fs::read_to_string(paths.vault_root().join(&path)).map_err(CanvasQueryError::Io)?;
+    let parsed = if path.to_ascii_lowercase().ends_with(".md") {
+        crate::excalidraw::parse_excalidraw_markdown(&source)
+    } else {
+        crate::excalidraw::parse_excalidraw(&source)
+    };
+    let errors = parsed
+        .err()
+        .map(|error| CanvasIssue {
+            code: "invalid_drawing",
+            message: error.to_string(),
+            nodes: Vec::new(),
+        })
+        .into_iter()
+        .collect::<Vec<_>>();
+    Ok(CanvasValidationReport {
+        path,
+        valid: errors.is_empty(),
+        errors,
+        warnings: Vec::new(),
+    })
+}
+
 fn count(value: i64) -> usize {
     usize::try_from(value).unwrap_or(0)
 }
@@ -573,10 +985,16 @@ mod tests {
     use tempfile::TempDir;
 
     fn fixture() -> (TempDir, VaultPaths) {
+        fixture_vault("canvas")
+    }
+
+    fn fixture_vault(name: &str) -> (TempDir, VaultPaths) {
         let temp = TempDir::new().unwrap();
         let root = temp.path().join("vault");
         copy_dir(
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/vaults/canvas"),
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../tests/fixtures/vaults")
+                .join(name),
             &root,
         );
         fs::create_dir_all(root.join(".vulcan")).unwrap();
@@ -607,6 +1025,7 @@ mod tests {
             vec![
                 CanvasListItem {
                     path: "Boards/Broken.canvas".to_string(),
+                    kind: CanvasKind::Canvas,
                     nodes: 0,
                     edges: 0,
                     broken_refs: 0,
@@ -614,6 +1033,7 @@ mod tests {
                 },
                 CanvasListItem {
                     path: "Boards/Plan.canvas".to_string(),
+                    kind: CanvasKind::Canvas,
                     nodes: 6,
                     edges: 2,
                     broken_refs: 1,
@@ -739,5 +1159,174 @@ mod tests {
         assert_eq!(fresh.warnings.len(), 1);
         assert_eq!(fresh.warnings[0].code, "overlapping_nodes");
         assert_eq!(fresh.warnings[0].nodes, vec!["a", "b"]);
+    }
+
+    /// The `excalidraw` fixture with the `canvas` fixture's boards beside it.
+    fn drawings() -> (TempDir, VaultPaths) {
+        let (temp, paths) = fixture_vault("excalidraw");
+        copy_dir(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/vaults/canvas/Boards"),
+            &paths.vault_root().join("Boards"),
+        );
+        scan_vault(&paths, ScanMode::Incremental).unwrap();
+        (temp, paths)
+    }
+
+    #[test]
+    fn lists_drawings_beside_canvases() {
+        let (_temp, paths) = drawings();
+        let listed = list_canvases(&paths, None)
+            .unwrap()
+            .into_iter()
+            .map(|item| {
+                (
+                    item.path,
+                    item.kind,
+                    item.nodes,
+                    item.edges,
+                    item.broken_refs,
+                    item.valid,
+                )
+            })
+            .collect::<Vec<_>>();
+        let row = |path: &str, kind, nodes, edges, broken, valid| {
+            (path.to_string(), kind, nodes, edges, broken, valid)
+        };
+        assert_eq!(
+            listed,
+            vec![
+                row("Boards/Broken.canvas", CanvasKind::Canvas, 0, 0, 0, false),
+                row("Boards/Plan.canvas", CanvasKind::Canvas, 6, 2, 1, true),
+                row(
+                    "Drawings/Broken.excalidraw",
+                    CanvasKind::Excalidraw,
+                    0,
+                    0,
+                    0,
+                    false
+                ),
+                row(
+                    "Drawings/Hidden.excalidraw.md",
+                    CanvasKind::Excalidraw,
+                    1,
+                    0,
+                    0,
+                    true
+                ),
+                row(
+                    "Drawings/Map.excalidraw.md",
+                    CanvasKind::Excalidraw,
+                    6,
+                    1,
+                    1,
+                    true
+                ),
+                row(
+                    "Drawings/Sketch.excalidraw",
+                    CanvasKind::Excalidraw,
+                    3,
+                    0,
+                    0,
+                    true
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn drawings_resolve_by_path_stem_or_name_and_keep_to_their_kind() {
+        let (_temp, paths) = drawings();
+        for (reference, path) in [
+            ("Drawings/Map.excalidraw.md", "Drawings/Map.excalidraw.md"),
+            ("Drawings/Map", "Drawings/Map.excalidraw.md"),
+            ("Map", "Drawings/Map.excalidraw.md"),
+            ("Map.excalidraw", "Drawings/Map.excalidraw.md"),
+            ("Sketch", "Drawings/Sketch.excalidraw"),
+            ("Broken.excalidraw", "Drawings/Broken.excalidraw"),
+            ("Broken.canvas", "Boards/Broken.canvas"),
+        ] {
+            assert_eq!(resolve_canvas_path(&paths, reference).unwrap(), path);
+        }
+        assert!(matches!(
+            resolve_canvas_path(&paths, "Broken"),
+            Err(CanvasQueryError::Ambiguous { matches, .. }) if matches.len() == 2
+        ));
+        // Plain notes are neither.
+        assert!(matches!(
+            resolve_canvas_path(&paths, "Projects/Alpha"),
+            Err(CanvasQueryError::NotFound(_))
+        ));
+        assert!(matches!(
+            load_indexed_canvas(&paths, "Map"),
+            Err(CanvasQueryError::WrongKind { .. })
+        ));
+        assert!(matches!(
+            load_indexed_drawing(&paths, "Plan"),
+            Err(CanvasQueryError::WrongKind { .. })
+        ));
+    }
+
+    #[test]
+    fn drawing_summaries_count_elements_and_resolve_references() {
+        let (_temp, paths) = drawings();
+        let summary = summarize_drawing(&paths, "Map").unwrap();
+        assert_eq!(summary.format.as_deref(), Some("compressed-json"));
+        assert_eq!(summary.element_counts.len(), 6);
+        assert_eq!(summary.text, vec!["Overview", "Quokka habitats"]);
+        assert_eq!((summary.refs_found, summary.refs_missing), (2, 1));
+        let refs = summary
+            .refs
+            .iter()
+            .map(|r| {
+                (
+                    r.node_id.as_str(),
+                    r.field,
+                    r.target.as_str(),
+                    r.resolved_path.as_deref(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            refs,
+            vec![
+                ("box", "link", "Alpha", Some("Projects/Alpha.md")),
+                ("pic", "file", "backdrop.png", Some("Assets/backdrop.png")),
+                ("lost", "link", "Gone", None),
+            ]
+        );
+        // URLs are not vault references.
+        let sketch = load_indexed_drawing(&paths, "Sketch").unwrap();
+        assert_eq!(sketch.refs.len(), 1);
+        assert_eq!(
+            sketch.elements[2].link.as_deref(),
+            Some("https://excalidraw.com")
+        );
+        assert_eq!(sketch.elements[0].preview, "kangaroo outline");
+        let broken = summarize_drawing(&paths, "Drawings/Broken.excalidraw").unwrap();
+        assert!(!broken.valid);
+        assert!(broken.error.unwrap().contains("elements[0]"));
+    }
+
+    #[test]
+    fn drawing_validation_reads_the_file_as_written() {
+        let (_temp, paths) = drawings();
+        assert!(validate_drawing(&paths, "Map").unwrap().valid);
+        let broken = validate_drawing(&paths, "Drawings/Broken.excalidraw").unwrap();
+        assert!(!broken.valid);
+        assert_eq!(broken.errors[0].code, "invalid_drawing");
+        fs::write(
+            paths.vault_root().join("Fresh.excalidraw.md"),
+            "---\nexcalidraw-plugin: parsed\n---\n# Text only\n",
+        )
+        .unwrap();
+        let fresh = validate_drawing(&paths, "Fresh.excalidraw.md").unwrap();
+        assert_eq!(
+            fresh.errors[0].message,
+            "no `## Drawing` json or compressed-json block"
+        );
+        assert!(matches!(
+            validate_drawing(&paths, "Plan"),
+            Err(CanvasQueryError::WrongKind { .. })
+        ));
     }
 }

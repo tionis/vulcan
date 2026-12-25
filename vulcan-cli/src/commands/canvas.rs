@@ -6,8 +6,10 @@ use crate::{
 use serde_json::Value;
 use std::fmt::Write as _;
 use vulcan_core::canvas_query::{
-    list_canvases, load_indexed_canvas, resolve_canvas_path, summarize_canvas, validate_canvas,
-    CanvasIssue, CanvasListItem, CanvasRefRecord, CanvasSummary, IndexedCanvas,
+    list_canvases, load_indexed_canvas, load_indexed_drawing, resolve_canvas_path,
+    summarize_canvas, summarize_drawing, validate_canvas, validate_drawing, CanvasIssue,
+    CanvasKind, CanvasListItem, CanvasRefRecord, CanvasSummary, DrawingSummary, IndexedCanvas,
+    IndexedDrawing,
 };
 use vulcan_core::{PermissionGuard as _, VaultPaths};
 
@@ -25,67 +27,108 @@ pub(crate) fn handle_canvas_command(
             .map_err(CliError::operation)?;
         Ok(path)
     };
+    let shown = match (command, path) {
+        (Some(CanvasCommand::Show { path }), _) => Some(path.as_str()),
+        (None, path) => path,
+        _ => None,
+    };
+    if let Some(path) = shown {
+        let path = readable(path)?;
+        if CanvasKind::of_path(&path) == CanvasKind::Excalidraw {
+            let summary = summarize_drawing(paths, &path).map_err(CliError::operation)?;
+            return print_drawing_summary(cli.output, &summary);
+        }
+        let summary = summarize_canvas(paths, &path).map_err(CliError::operation)?;
+        return print_canvas_summary(cli.output, &summary);
+    }
     match (command, path) {
-        (Some(CanvasCommand::List), _) | (None, None) => {
+        (Some(CanvasCommand::List | CanvasCommand::Show { .. }) | None, _) => {
             let filter = selected_read_permission_filter(cli, paths)?;
             let canvases = list_canvases(paths, filter.as_ref()).map_err(CliError::operation)?;
             print_canvas_list(cli.output, &canvases, list_controls)
         }
-        (Some(CanvasCommand::Show { path }), _) => {
-            let summary = summarize_canvas(paths, &readable(path)?).map_err(CliError::operation)?;
-            print_canvas_summary(cli.output, &summary)
-        }
-        (None, Some(path)) => {
-            let summary = summarize_canvas(paths, &readable(path)?).map_err(CliError::operation)?;
-            print_canvas_summary(cli.output, &summary)
-        }
         (Some(CanvasCommand::Nodes { path }), _) => {
-            let canvas =
-                load_indexed_canvas(paths, &readable(path)?).map_err(CliError::operation)?;
+            let path = readable(path)?;
+            if CanvasKind::of_path(&path) == CanvasKind::Excalidraw {
+                let drawing = load_indexed_drawing(paths, &path).map_err(CliError::operation)?;
+                return print_drawing_elements(cli.output, &drawing);
+            }
+            let canvas = load_indexed_canvas(paths, &path).map_err(CliError::operation)?;
             print_canvas_nodes(cli.output, &canvas)
         }
         (Some(CanvasCommand::Edges { path }), _) => {
-            let canvas =
-                load_indexed_canvas(paths, &readable(path)?).map_err(CliError::operation)?;
+            let path = readable(path)?;
+            if CanvasKind::of_path(&path) == CanvasKind::Excalidraw {
+                return Err(CliError::operation(format!(
+                    "{path} is an Excalidraw drawing, which has no edges; \
+                     `vulcan canvas nodes` lists its arrows with the elements they join"
+                )));
+            }
+            let canvas = load_indexed_canvas(paths, &path).map_err(CliError::operation)?;
             print_canvas_edges(cli.output, &canvas)
         }
         (Some(CanvasCommand::Refs { path }), _) => {
-            let canvas =
-                load_indexed_canvas(paths, &readable(path)?).map_err(CliError::operation)?;
-            print_canvas_refs(cli.output, &canvas)
-        }
-        (Some(CanvasCommand::Validate { path }), _) => {
-            // The file as written, indexed or not.
-            let target = if paths.vault_root().join(path).is_file() {
-                path.trim_start_matches("./").to_string()
-            } else {
-                resolve_canvas_path(paths, path).map_err(CliError::operation)?
-            };
-            selected_permission_guard(cli, paths)?
-                .check_read_path(&target)
-                .map_err(CliError::operation)?;
-            let report = validate_canvas(paths, &target).map_err(CliError::operation)?;
-            match cli.output {
-                OutputFormat::Human | OutputFormat::Markdown => {
-                    println!(
-                        "{}: {}",
-                        report.path,
-                        if report.valid { "valid" } else { "invalid" }
-                    );
-                    print_issues("Error", &report.errors);
-                    print_issues("Warning", &report.warnings);
-                }
-                OutputFormat::Json => print_json(&report)?,
+            let path = readable(path)?;
+            if CanvasKind::of_path(&path) == CanvasKind::Excalidraw {
+                let drawing = load_indexed_drawing(paths, &path).map_err(CliError::operation)?;
+                return print_refs(
+                    cli.output,
+                    &drawing.path,
+                    drawing.valid,
+                    drawing.error.as_deref(),
+                    &drawing.refs,
+                );
             }
-            if report.valid {
-                Ok(())
-            } else {
-                Err(CliError::issues(format!(
-                    "{} is not a valid canvas",
-                    report.path
-                )))
-            }
+            let canvas = load_indexed_canvas(paths, &path).map_err(CliError::operation)?;
+            print_refs(
+                cli.output,
+                &canvas.path,
+                canvas.valid,
+                canvas.error.as_deref(),
+                &canvas.refs,
+            )
         }
+        (Some(CanvasCommand::Validate { path }), _) => validate(cli, paths, path),
+    }
+}
+
+/// `vulcan canvas validate`: the file as written, indexed or not.
+fn validate(cli: &Cli, paths: &VaultPaths, path: &str) -> Result<(), CliError> {
+    let target = if paths.vault_root().join(path).is_file() {
+        path.trim_start_matches("./").to_string()
+    } else {
+        resolve_canvas_path(paths, path).map_err(CliError::operation)?
+    };
+    selected_permission_guard(cli, paths)?
+        .check_read_path(&target)
+        .map_err(CliError::operation)?;
+    let drawing = CanvasKind::of_path(&target) == CanvasKind::Excalidraw;
+    let report = if drawing {
+        validate_drawing(paths, &target)
+    } else {
+        validate_canvas(paths, &target)
+    }
+    .map_err(CliError::operation)?;
+    match cli.output {
+        OutputFormat::Human | OutputFormat::Markdown => {
+            println!(
+                "{}: {}",
+                report.path,
+                if report.valid { "valid" } else { "invalid" }
+            );
+            print_issues("Error", &report.errors);
+            print_issues("Warning", &report.warnings);
+        }
+        OutputFormat::Json => print_json(&report)?,
+    }
+    if report.valid {
+        Ok(())
+    } else {
+        Err(CliError::issues(format!(
+            "{} is not a valid {}",
+            report.path,
+            if drawing { "drawing" } else { "canvas" }
+        )))
     }
 }
 
@@ -107,10 +150,16 @@ fn print_canvas_list(
                 println!("No indexed canvases.");
             }
             for canvas in visible {
-                let mut line = format!(
-                    "- {} ({} node(s), {} edge(s))",
-                    canvas.path, canvas.nodes, canvas.edges
-                );
+                let mut line = match canvas.kind {
+                    CanvasKind::Canvas => format!(
+                        "- {} ({} node(s), {} edge(s))",
+                        canvas.path, canvas.nodes, canvas.edges
+                    ),
+                    CanvasKind::Excalidraw => format!(
+                        "- {} (excalidraw, {} element(s))",
+                        canvas.path, canvas.nodes
+                    ),
+                };
                 if canvas.broken_refs > 0 {
                     let _ = write!(line, ", {} broken reference(s)", canvas.broken_refs);
                 }
@@ -178,6 +227,93 @@ fn print_canvas_summary(output: OutputFormat, summary: &CanvasSummary) -> Result
             Ok(())
         }
         OutputFormat::Json => print_json(summary),
+    }
+}
+
+fn print_drawing_summary(output: OutputFormat, summary: &DrawingSummary) -> Result<(), CliError> {
+    match output {
+        OutputFormat::Human | OutputFormat::Markdown => {
+            println!(
+                "{} (excalidraw{})",
+                summary.path,
+                summary
+                    .format
+                    .as_ref()
+                    .map_or_else(String::new, |format| format!(", {format}"))
+            );
+            if let Some(error) = &summary.error {
+                println!("Invalid: {error}");
+                return Ok(());
+            }
+            let counts = summary
+                .element_counts
+                .iter()
+                .map(|(kind, count)| format!("{count} {kind}"))
+                .collect::<Vec<_>>();
+            println!(
+                "Elements: {}",
+                if counts.is_empty() {
+                    "none".to_string()
+                } else {
+                    counts.join(", ")
+                }
+            );
+            println!(
+                "File references: {} found, {} missing",
+                summary.refs_found, summary.refs_missing
+            );
+            for reference in &summary.refs {
+                print_ref(reference);
+            }
+            if !summary.text.is_empty() {
+                println!("Text:");
+                for text in &summary.text {
+                    println!("- {text}");
+                }
+            }
+            Ok(())
+        }
+        OutputFormat::Json => print_json(summary),
+    }
+}
+
+fn print_drawing_elements(output: OutputFormat, drawing: &IndexedDrawing) -> Result<(), CliError> {
+    match output {
+        OutputFormat::Human | OutputFormat::Markdown => {
+            if let Some(error) = &drawing.error {
+                println!("{} is invalid: {error}", drawing.path);
+            }
+            for element in &drawing.elements {
+                let mut line = format!(
+                    "- {} [{}] at ({}, {}) {}x{}",
+                    element.id,
+                    element.element_type,
+                    element.x,
+                    element.y,
+                    element.width,
+                    element.height
+                );
+                if let Some(frame) = &element.frame {
+                    let _ = write!(line, " in {frame}");
+                }
+                if let (Some(start), Some(end)) = (&element.start, &element.end) {
+                    let _ = write!(line, " {start} --> {end}");
+                }
+                if let Some(container) = &element.container {
+                    let _ = write!(line, " on {container}");
+                }
+                if !element.preview.is_empty() {
+                    let _ = write!(line, ": {}", element.preview);
+                }
+                println!("{line}");
+            }
+            Ok(())
+        }
+        OutputFormat::Json => print_json(&serde_json::json!({
+            "path": drawing.path,
+            "valid": drawing.valid,
+            "elements": drawing.elements,
+        })),
     }
 }
 
@@ -260,22 +396,30 @@ fn print_canvas_edges(output: OutputFormat, canvas: &IndexedCanvas) -> Result<()
     }
 }
 
-fn print_canvas_refs(output: OutputFormat, canvas: &IndexedCanvas) -> Result<(), CliError> {
+fn print_refs(
+    output: OutputFormat,
+    path: &str,
+    valid: bool,
+    error: Option<&str>,
+    refs: &[CanvasRefRecord],
+) -> Result<(), CliError> {
     match output {
         OutputFormat::Human | OutputFormat::Markdown => {
-            print_invalid(canvas);
-            if canvas.refs.is_empty() {
+            if let Some(error) = error {
+                println!("{path} is invalid: {error}");
+            }
+            if refs.is_empty() {
                 println!("No file references.");
             }
-            for reference in &canvas.refs {
+            for reference in refs {
                 print_ref(reference);
             }
             Ok(())
         }
         OutputFormat::Json => print_json(&serde_json::json!({
-            "path": canvas.path,
-            "valid": canvas.valid,
-            "refs": canvas.refs,
+            "path": path,
+            "valid": valid,
+            "refs": refs,
         })),
     }
 }

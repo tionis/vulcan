@@ -179,3 +179,121 @@ fn canvases_show_in_search_backlinks_and_doctor() {
         "Projects/Gone.md"
     );
 }
+
+/// The `excalidraw` fixture vault, scanned.
+fn drawing_vault() -> (TempDir, String) {
+    let temp = TempDir::new().expect("temp dir");
+    let root = temp.path().join("vault");
+    copy_dir(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/vaults/excalidraw"),
+        &root,
+    );
+    let root = root.to_str().expect("utf-8 path").to_string();
+    vulcan(&root).args(["init"]).assert().success();
+    vulcan(&root).args(["scan"]).assert().success();
+    (temp, root)
+}
+
+#[test]
+fn list_show_nodes_and_refs_cover_excalidraw_drawings() {
+    let (_temp, root) = drawing_vault();
+    let rows = json_lines(&root, &["canvas", "list"]);
+    let listed = rows
+        .iter()
+        .map(|row| {
+            format!(
+                "{} {} {} {}",
+                row["path"].as_str().unwrap_or_default(),
+                row["kind"].as_str().unwrap_or_default(),
+                row["nodes"],
+                row["valid"]
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        listed,
+        [
+            "Drawings/Broken.excalidraw excalidraw 0 false",
+            "Drawings/Hidden.excalidraw.md excalidraw 1 true",
+            "Drawings/Map.excalidraw.md excalidraw 6 true",
+            "Drawings/Sketch.excalidraw excalidraw 3 true",
+        ]
+    );
+
+    for args in [
+        &["canvas", "Map"][..],
+        &["canvas", "show", "Map.excalidraw"],
+    ] {
+        let summary = json(&root, args);
+        assert_eq!(summary["path"], "Drawings/Map.excalidraw.md");
+        assert_eq!(summary["kind"], "excalidraw");
+        assert_eq!(summary["format"], "compressed-json");
+        assert_eq!(summary["element_counts"]["image"], 1);
+        assert_eq!(summary["refs_found"], 2);
+        assert_eq!(summary["refs_missing"], 1);
+        assert_eq!(summary["text"][1], "Quokka habitats");
+    }
+
+    let nodes = json(&root, &["canvas", "nodes", "Map"]);
+    assert_eq!(nodes["elements"].as_array().map(Vec::len), Some(6));
+    assert_eq!(nodes["elements"][4]["type"], "arrow");
+    assert_eq!(nodes["elements"][4]["start"], "box");
+    assert_eq!(nodes["elements"][3]["file"], "[[backdrop.png]]");
+
+    let refs = json(&root, &["canvas", "refs", "Hidden"]);
+    assert_eq!(refs["refs"][0]["target"], "Projects/Beta");
+    assert_eq!(refs["refs"][0]["status"], "found");
+    assert_eq!(refs["refs"][0]["resolved_path"], "Projects/Beta.md");
+
+    let human = vulcan(&root)
+        .args(["canvas", "refs", "Map"])
+        .assert()
+        .success();
+    let stdout = String::from_utf8_lossy(&human.get_output().stdout).to_string();
+    assert!(stdout.contains("[missing] Gone (link `lost`)"), "{stdout}");
+
+    // Drawings have no edges; `canvas edges` says where to look.
+    let assert = vulcan(&root)
+        .args(["canvas", "edges", "Map"])
+        .assert()
+        .failure();
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr).to_string();
+    assert!(stderr.contains("canvas nodes"), "{stderr}");
+}
+
+#[test]
+fn validate_reads_drawings_and_search_finds_their_text() {
+    let (_temp, root) = drawing_vault();
+    let report = json(&root, &["canvas", "validate", "Sketch"]);
+    assert_eq!(report["valid"], true);
+    let assert = vulcan(&root)
+        .args([
+            "--output",
+            "json",
+            "canvas",
+            "validate",
+            "Drawings/Broken.excalidraw",
+        ])
+        .assert()
+        .failure();
+    let stdout = String::from_utf8_lossy(&assert.get_output().stdout);
+    let report: Value =
+        serde_json::from_str(stdout.lines().next().expect("report")).expect("JSON report");
+    assert_eq!(report["errors"][0]["code"], "invalid_drawing");
+
+    let hits = json_lines(&root, &["search", "kangaroo type:excalidraw"]);
+    assert_eq!(hits[0]["document_path"], "Drawings/Sketch.excalidraw");
+    let backlinks = json_lines(&root, &["note", "backlinks", "Projects/Beta"]);
+    let sources = backlinks
+        .iter()
+        .map(|row| row["source_path"].as_str().unwrap_or_default().to_string())
+        .collect::<Vec<_>>();
+    assert!(
+        sources.contains(&"Drawings/Sketch.excalidraw".to_string()),
+        "{sources:?}"
+    );
+    assert!(
+        sources.contains(&"Drawings/Hidden.excalidraw.md".to_string()),
+        "{sources:?}"
+    );
+}

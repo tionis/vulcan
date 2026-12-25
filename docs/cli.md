@@ -553,19 +553,22 @@ commands that write the vector index (`index`, `queue run`, `repair`, `rebuild`,
 
 ### `canvas`
 
-Inspect Obsidian JSON Canvas files (`.canvas`) as the last scan indexed them; every subcommand supports `--output json`:
+Inspect Obsidian JSON Canvas files (`.canvas`) and Excalidraw drawings (`.excalidraw` files and `.excalidraw.md` notes) as the last scan indexed them; every subcommand supports `--output json`:
 
-- `vulcan canvas`: list every canvas (same as `vulcan canvas list`).
+- `vulcan canvas`: list every canvas and drawing (same as `vulcan canvas list`).
 - `vulcan canvas <canvas>` / `vulcan canvas show <canvas>`: summary: nodes by type, edge count, file references (found or missing), and groups with the nodes directly inside them.
-- `vulcan canvas list`: every canvas with node and edge counts, broken references, and whether it parsed (JSON lines).
+- `vulcan canvas list`: every canvas and drawing with its `kind` (`canvas` or `excalidraw`), node and edge counts (a drawing's elements, and its arrows bound at both ends), broken references, and whether it parsed (JSON lines).
 - `vulcan canvas nodes <canvas>`: nodes in z-order with type, position, size, innermost group, and a one-line preview.
 - `vulcan canvas edges <canvas>`: edges with the nodes they join (and their previews), sides, ends, and labels.
 - `vulcan canvas refs <canvas>`: file nodes and group backgrounds with the vault file each names and whether it exists.
 - `vulcan canvas validate <canvas>`: reads the file as written (indexed or not): an `invalid_canvas` error fails the command; `overlapping_nodes` (groups aside) and `broken_canvas_ref` are warnings.
+- For a drawing, `vulcan canvas <drawing>` summarizes its format (`excalidraw`, `json`, or `compressed-json`), elements by type, file references, and the text of its text elements and frames; `nodes` lists its elements (type, position, size, frame, the shape a text labels, an arrow's bound ends, and a preview); `refs` lists images (`file`, through the note's `## Embedded Files`) and element links (`link`; URLs aside) with whether each resolved; `validate` fails with `invalid_drawing` when the scene cannot be read. `edges` is for canvases only.
 
-`<canvas>` is a vault path, the path without `.canvas`, or a file name only one canvas has.
+`<canvas>` is a vault path, the path without `.canvas`, `.excalidraw`, `.excalidraw.md`, or `.md`, or a file name only one canvas or drawing has (a name with its suffix, such as `Map.excalidraw`, names only that kind).
 
 Indexing stores each canvas's nodes and edges (cache tables `canvas_nodes` and `canvas_edges`). Text nodes are search chunks (`chunk_strategy = "canvas_text"`, under the canvas name and the node's group label), so `vulcan search` finds them. File nodes and group backgrounds are `canvas_file_ref` links resolved by exact vault path: canvases appear in backlinks (with the canvas name and edge labels as context) and as graph nodes, and `doctor` reports missing targets under `broken_canvas_refs`. An invalid canvas is a `parse_failures` entry. The browse TUI does not show canvases yet.
+
+Drawings are indexed in `excalidraw_drawings` and `excalidraw_elements`. A `.excalidraw.md` note (or a note with the plugin's `excalidraw-plugin` frontmatter key) stays a note; its `## Drawing` block, JSON or LZ-String compressed, is read as well. Text elements and frame names are search chunks (`excalidraw_text`) unless the note's `## Text Elements` section is visible and so searched already; element links and embedded images are ordinary links, resolved like a note's, so drawings appear in backlinks and the graph and `doctor` reports their missing targets as unresolved links. A drawing whose scene cannot be read is a `parse_failures` entry (`Invalid Excalidraw drawing: …`).
 
 ## Query and filter syntax
 

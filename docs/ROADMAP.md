@@ -7921,9 +7921,9 @@ A visual canvas editor in the web interface, completing the Obsidian canvas expe
 
 #### 18.8.2 CLI commands
 
-- [ ] `vulcan canvas list` extended: include `.excalidraw` and `.excalidraw.md` files alongside `.canvas` files (with type indicator)
-- [ ] `vulcan canvas show <path>` for Excalidraw files: element count by type (rectangle, ellipse, text, arrow, etc.), embedded file references, text content preview
-- [ ] `vulcan canvas refs <path>` for Excalidraw files: list embedded vault references and their resolution status
+- [x] `vulcan canvas list` extended: include `.excalidraw` and `.excalidraw.md` files alongside `.canvas` files (with type indicator) (2026-12-25): a `kind` field (`canvas` or `excalidraw`); a drawing's `nodes` are its elements and its `edges` its arrows bound at both ends.
+- [x] `vulcan canvas show <path>` for Excalidraw files: element count by type (rectangle, ellipse, text, arrow, etc.), embedded file references, text content preview (2026-12-25): also the stored format; `canvas nodes` lists a drawing's elements (frame, label container, arrow ends), `canvas validate` reads it as written (`invalid_drawing`), and `canvas edges` refuses a drawing. References resolve by path, the path without `.canvas`/`.excalidraw`/`.excalidraw.md`/`.md`, or a unique name.
+- [x] `vulcan canvas refs <path>` for Excalidraw files: list embedded vault references and their resolution status (2026-12-25): images (`file`) and element links (`link`, URLs aside), found or missing through the drawing's indexed links.
 
 #### 18.8.3 WebUI rendering (read-only)
 

@@ -8233,33 +8233,39 @@ pub enum NavigationCommand {
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum CanvasCommand {
-    #[command(about = "List indexed canvases with node and edge counts")]
+    #[command(
+        about = "List indexed canvases and Excalidraw drawings with node, edge, or element counts"
+    )]
     List,
-    #[command(about = "Summarize one canvas: nodes by type, edges, file references, and groups")]
+    #[command(
+        about = "Summarize one canvas (nodes by type, edges, file references, groups) or drawing (elements by type, file references, text)"
+    )]
     Show {
-        #[arg(help = "Canvas path, path without .canvas, or unique name")]
+        #[arg(help = "Canvas or drawing: path, path without its extension, or unique name")]
         path: String,
     },
-    #[command(about = "List one canvas's nodes with type, position, group, and a preview")]
+    #[command(
+        about = "List one canvas's nodes or one drawing's elements with type, position, and a preview"
+    )]
     Nodes {
-        #[arg(help = "Canvas path, path without .canvas, or unique name")]
+        #[arg(help = "Canvas or drawing: path, path without its extension, or unique name")]
         path: String,
     },
     #[command(about = "List one canvas's edges with the nodes they join and their labels")]
     Edges {
-        #[arg(help = "Canvas path, path without .canvas, or unique name")]
+        #[arg(help = "Canvas or drawing: path, path without its extension, or unique name")]
         path: String,
     },
     #[command(
-        about = "Check a canvas file as written: structure, overlapping nodes, missing files"
+        about = "Check a canvas or drawing file as written: structure, overlapping nodes, missing files"
     )]
     Validate {
-        #[arg(help = "Canvas path, path without .canvas, or unique name")]
+        #[arg(help = "Canvas or drawing: path, path without its extension, or unique name")]
         path: String,
     },
-    #[command(about = "List the vault files one canvas names and whether they exist")]
+    #[command(about = "List the vault files one canvas or drawing names and whether they exist")]
     Refs {
-        #[arg(help = "Canvas path, path without .canvas, or unique name")]
+        #[arg(help = "Canvas or drawing: path, path without its extension, or unique name")]
         path: String,
     },
 }
@@ -9995,12 +10001,14 @@ pub enum Command {
         command: NavigationCommand,
     },
     #[command(
-        about = "Inspect JSON Canvas files: summaries, nodes, edges, file references, validation",
-        long_about = "Inspect indexed JSON Canvas files (`.canvas`). With a canvas, shows its summary; without one, lists every canvas. Text nodes are searchable, and file nodes are links: canvases show in backlinks, the graph, and doctor (`broken_canvas_refs`).",
+        about = "Inspect JSON Canvas files and Excalidraw drawings: summaries, nodes, edges, file references, validation",
+        long_about = "Inspect indexed JSON Canvas files (`.canvas`) and Excalidraw drawings (`.excalidraw` files and `.excalidraw.md` notes). With one, shows its summary; without one, lists them all. Canvas text nodes and drawing text are searchable; canvas file nodes and drawing element links and images are links, so both show in backlinks, the graph, and doctor (`broken_canvas_refs` for canvases).",
         args_conflicts_with_subcommands = true
     )]
     Canvas {
-        #[arg(help = "Canvas to summarize (path, path without .canvas, or unique name)")]
+        #[arg(
+            help = "Canvas or drawing to summarize (path, path without its extension, or unique name)"
+        )]
         path: Option<String>,
         #[command(subcommand)]
         command: Option<CanvasCommand>,

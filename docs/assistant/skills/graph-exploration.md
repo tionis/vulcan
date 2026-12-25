@@ -33,6 +33,7 @@ Use this skill when note relationships matter more than raw content matching.
 - Use `graph communities` when the task is about topic clusters, orphan placement, or bridge notes at vault scale.
 - Use `suggest links` when a note feels isolated and you need a ranked review queue before creating inferred links.
 - Canvases (`.canvas`) are graph nodes: each file node is a `canvas_file_ref` link, so a note's backlinks include the canvases that show it (context names the canvas and its edge labels). Inspect a canvas with `vulcan canvas <canvas>`, `canvas nodes`, `canvas edges`, and `canvas refs`.
+- Excalidraw drawings (`.excalidraw` files and `.excalidraw.md` notes) link through their element links and embedded images as ordinary links, so they show in backlinks too. `vulcan canvas list` includes them (`kind: excalidraw`); `vulcan canvas <drawing>` summarizes elements, references, and text, `canvas nodes` lists elements, and `canvas refs` shows which referenced files exist. Search drawing text with `type:excalidraw`.
 - Combine graph inspection with `query` when topology alone is not enough.
 <!-- /vulcan:cli -->
 <!-- vulcan:mcp -->
