@@ -53,7 +53,7 @@ curl -s -H "Authorization: Bearer $TOKEN" -H "Vulcan-Protocol-Version: 1" \
 | `GET /{id}/notes?where=...&sort=...&limit=...` | `vulcan query` with property filters |
 | `GET /{id}/query?dsl=...` | `vulcan query` with the query DSL |
 | `GET /{id}/dataview/query?dql=...` | `vulcan dataview query` |
-| `GET /{id}/bases/eval?file=...` | `vulcan bases eval` |
+| `GET /{id}/bases/eval?file=...` | `vulcan bases eval`; in a worldbuilding collection rows carry their `wb` answers, with `at`, `timeline` and `players` as `--at`, `--timeline` and `--players` |
 | `GET /{id}/notes/{path}` | `vulcan note get` (supports `heading`, `section_id`, `block_ref`, `lines`, `match`, `context`, `no_frontmatter`, `raw`) |
 | `GET /{id}/info/{path}` | `vulcan note info` |
 | `GET /{id}/metabind/fields/{path}` | `vulcan metabind list` |

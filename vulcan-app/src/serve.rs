@@ -277,7 +277,12 @@ fn route_query_schema(route: ServeRouteId) -> Value {
         ServeRouteId::BasesEval => (
             json!({
                 "file": { "type": "string", "minLength": 1 },
-                "explain": boolean_query_schema()
+                "explain": boolean_query_schema(),
+                "at": { "type": "string", "minLength": 1,
+                    "description": "worldbuilding: the time of the rows' wb answers, in the reference timeline's notation or as a number" },
+                "timeline": { "type": "string", "minLength": 1,
+                    "description": "worldbuilding: the reference timeline" },
+                "players": boolean_query_schema()
             }),
             json!(["file"]),
         ),
@@ -700,8 +705,28 @@ pub fn route_request_with_sessions(
                 return ServeResponse::error(400, "missing required query parameter: file");
             };
             let explain = parse_optional_bool(&request.query, "explain").unwrap_or(false);
-            match evaluate_base_file_in(sessions.notes, paths, file, &permissions, explain) {
+            let wb = crate::worldbuilding::WbBasesOptions {
+                at: first_param(&request.query, "at").map(str::to_string),
+                timeline: first_param(&request.query, "timeline").map(str::to_string),
+                players: parse_optional_bool(&request.query, "players").unwrap_or(false),
+            };
+            let asked = wb != crate::worldbuilding::WbBasesOptions::default();
+            // In a worldbuilding collection rows carry their `wb` answers
+            // (spec 11.2), as `vulcan bases eval` gives them.
+            let result = if asked || crate::worldbuilding::is_worldbuilding_vault(paths) {
+                crate::worldbuilding::evaluate_base_file_with_wb(
+                    paths,
+                    file,
+                    &permissions,
+                    explain,
+                    &wb,
+                )
+            } else {
+                evaluate_base_file_in(sessions.notes, paths, file, &permissions, explain)
+            };
+            match result {
                 Ok(report) => ServeResponse::ok(json!({ "ok": true, "result": report })),
+                Err(error) if asked => ServeResponse::error(400, error.to_string()),
                 Err(error) => ServeResponse::error(500, error.to_string()),
             }
         }
@@ -855,6 +880,7 @@ mod tests {
         ServeHealthState, ServeRequest, ServeResponse, ServeRouteOptions, ServeSessions,
     };
     use crate::AppError;
+    use serde_json::Value;
     use std::collections::HashMap;
     use std::fs;
     use tempfile::TempDir;
@@ -949,6 +975,84 @@ mod tests {
     }
 
     #[test]
+    fn bases_route_answers_with_the_worldbuilding_model() {
+        let temp_dir = TempDir::new().expect("temp dir");
+        let root = temp_dir.path();
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../vulcan-core/tests/fixtures/wb_pack");
+        for folder in ["_types", "_schema", "_worldbuilding"] {
+            copy_dir_recursive(&fixture.join(folder), &root.join(folder));
+        }
+        copy_dir_recursive(&fixture.join("notes/pilot"), &root.join("pilot"));
+        fs::create_dir_all(root.join(".vulcan")).expect(".vulcan dir");
+        fs::write(
+            root.join("mdbase.yaml"),
+            "spec_version: \"0.3.0\"\nsettings:\n  types_folder: _types\n  explicit_type_keys: [type]\n  validation: error\n",
+        )
+        .expect("collection");
+        fs::write(
+            root.join("Leute.base"),
+            "filters:\n  and:\n    - file.inFolder(\"pilot\")\nviews:\n  - type: table\n    name: Personen\n    filters:\n      and:\n        - 'type == \"npc\"'\n    order:\n      - file.name\n",
+        )
+        .expect("base");
+        fs::write(
+            root.join("pilot/Verborgen.md"),
+            "---\ntype: npc\nschema: 1\ncanon: table\nuniverse: Chronicles\ntags:\n  - audience/gm\nworld: \"[[Yggdrasil]]\"\nstatus: active\n---\n",
+        )
+        .expect("gm note");
+        let paths = VaultPaths::new(root);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+        let options = ServeRouteOptions {
+            permissions: None,
+            watch_enabled: false,
+        };
+        let state = ServeHealthState::default();
+        let rows = |body: &Value| -> Vec<String> {
+            body["result"]["views"][0]["rows"]
+                .as_array()
+                .expect("rows")
+                .iter()
+                .filter_map(|row| row["document_path"].as_str().map(str::to_string))
+                .collect()
+        };
+        let timeline = ("timeline", "Yggdrasil – Zeitlinie");
+        let gm = route_request(
+            &paths,
+            &options,
+            &state,
+            &get("/bases/eval", &[("file", "Leute.base"), timeline]),
+        );
+        assert_eq!(gm.status, 200, "{}", gm.body);
+        let body = gm.body.clone();
+        assert_eq!(body["result"]["wb"]["timeline"], "Yggdrasil – Zeitlinie");
+        assert_eq!(body["result"]["wb"]["view"]["audience"], "gm");
+        assert!(rows(&body).contains(&"pilot/Verborgen.md".to_string()));
+        let players = route_request(
+            &paths,
+            &options,
+            &state,
+            &get(
+                "/bases/eval",
+                &[("file", "Leute.base"), timeline, ("players", "true")],
+            ),
+        );
+        assert_eq!(players.status, 200, "{}", players.body);
+        let body = players.body.clone();
+        assert_eq!(body["result"]["wb"]["view"]["audience"], "players");
+        assert!(!rows(&body).contains(&"pilot/Verborgen.md".to_string()));
+        let unreadable = route_request(
+            &paths,
+            &options,
+            &state,
+            &get(
+                "/bases/eval",
+                &[("file", "Leute.base"), ("at", "not a time")],
+            ),
+        );
+        assert_eq!(unreadable.status, 400, "{}", unreadable.body);
+    }
+
+    #[test]
     fn query_and_bases_routes_validate_their_parameters() {
         let temp_dir = TempDir::new().expect("temp dir");
         let vault_root = temp_dir.path().join("vault");
@@ -966,6 +1070,11 @@ mod tests {
             (get("/query", &[("dsl", "from nowhere at all")]), 400),
             (get("/bases/eval", &[]), 400),
             (get("/bases/eval", &[("file", "missing.base")]), 500),
+            // Worldbuilding options outside a worldbuilding collection.
+            (
+                get("/bases/eval", &[("file", "x.base"), ("players", "true")]),
+                400,
+            ),
         ] {
             let response = route_request(&paths, &options, &state, &request);
             assert_eq!(
