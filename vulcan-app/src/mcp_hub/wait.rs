@@ -277,6 +277,14 @@ holders = ["grant:hub-sprite"]
     #[test]
     fn a_cancelled_wait_returns_early() {
         let (_temporary, paths) = vault();
+        // An uncancelled wait here would last a minute, so the bound below
+        // proves the early return while leaving room for a loaded runner to
+        // open the hub (the 2-second default left one second of slack).
+        std::fs::write(
+            paths.vulcan_dir().join("config.toml"),
+            HUB.replace("wait_seconds = 2", "wait_seconds = 60"),
+        )
+        .unwrap();
         let cancellation = ExecutionCancellationToken::default();
         cancellation.cancel();
         let started = Instant::now();
@@ -292,6 +300,6 @@ holders = ["grant:hub-sprite"]
         .expect("a hub tool")
         .unwrap();
         assert_eq!(result["structuredContent"]["arrived"], json!(false));
-        assert!(started.elapsed() < patient(Duration::from_secs(1)));
+        assert!(started.elapsed() < patient(Duration::from_secs(10)));
     }
 }
