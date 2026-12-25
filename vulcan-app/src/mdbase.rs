@@ -1620,6 +1620,18 @@ pub fn apply_managed_mdbase_note_writes(
             .and_then(|()| guard.check_write_path(change.path))
             .map_err(AppError::operation)?;
     }
+    // Writers keep `sort_derived` current in the notes they write.
+    let refreshed = crate::worldbuilding::refresh_sort_derived_in_writes(
+        paths,
+        &guard,
+        &request
+            .changes
+            .iter()
+            .zip(&managed)
+            .filter(|(_, managed)| **managed)
+            .map(|(change, _)| (change.path, change.after))
+            .collect(),
+    );
 
     let now = jiff::Timestamp::now();
     let plan = plan_mdbase_write_in_mode(
@@ -1633,7 +1645,10 @@ pub fn apply_managed_mdbase_note_writes(
                 .iter()
                 .map(|change| MdbaseWriteChangeRequest {
                     path: change.path.to_string(),
-                    after: change.after.map(str::to_string),
+                    after: refreshed
+                        .get(change.path)
+                        .cloned()
+                        .or_else(|| change.after.map(str::to_string)),
                     if_revision: change.before.map(mdbase_content_revision),
                 })
                 .collect(),

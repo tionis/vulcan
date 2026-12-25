@@ -1,7 +1,7 @@
 ---
 name: mdbase-collections
 description: Inspect, query, and safely edit an mdbase typed-Markdown collection (a folder with mdbase.yaml), including saved views and effective schemas.
-version: 24
+version: 25
 tools:
   - help
   - wb_check
@@ -77,8 +77,10 @@ the collection keep their normal Vulcan behavior; use the other skills for them.
    sources; these warnings are for the GM to review.
    `time.staleSortDerived` (and a missing `sort_derived` on `era` and `relative` values) is fixed
    by `vulcan wb refresh [path] [--dry-run]`, never by hand: it writes each value's resolved core,
-   rewriting only the top-level keys that hold one. Run it after editing a note other notes'
-   relative dates point at; it refuses under a profile that cannot read every GM note.
+   rewriting only the top-level keys that hold one. Vulcan's own writes (`note set`, `note patch`,
+   MCP edits) already refresh the notes they write when the profile reads the whole collection;
+   run it after editing a note other notes' relative dates point at, since those dependants are
+   not rewritten. It refuses under a profile that cannot read every GM note.
 8. To answer a question about a worldbuilding entity with its reasons, use
    `vulcan wb explain <note> --at <time> [--op exists|value|position|shape] [--field status]
    [--frame <frame or map>]

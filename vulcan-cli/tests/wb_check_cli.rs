@@ -634,3 +634,30 @@ fn since_reports_agent_writes_and_frozen_codes() {
     let (code, out) = vulcan(root, &["wb", "check", "--since", "nonsense"]);
     assert_ne!(code, Some(0), "{out}");
 }
+
+#[test]
+fn vulcan_writes_refresh_sort_numbers_in_the_notes_they_write() {
+    let vault = vault();
+    let note = vault.path().join("pilot/ERA-70 – Kontaktzeitalter.md");
+    let before = fs::read_to_string(&note).unwrap();
+    let (code, out) = vulcan(
+        vault.path(),
+        &[
+            "--output",
+            "json",
+            "note",
+            "patch",
+            "pilot/ERA-70 – Kontaktzeitalter.md",
+            "--find",
+            "sort_derived: 1000",
+            "--replace",
+            "sort_derived: 7",
+            "--no-commit",
+        ],
+    );
+    assert_eq!(code, Some(0), "{out}");
+    assert_eq!(fs::read_to_string(&note).unwrap(), before);
+    let (code, report) = check(vault.path(), &[]);
+    assert_eq!(code, Some(0), "{report}");
+    assert_eq!(report["warnings"], 0, "{report}");
+}

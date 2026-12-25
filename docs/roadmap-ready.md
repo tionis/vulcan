@@ -204,6 +204,10 @@ of the cached rendering item waits for the wiki-shell slices.
 
 ### R15. Worldbuilding history checks and `sort_derived` refresh, WB.2 (M)
 
+**Done 2026-12-25:** `wb check --since <rev>` (history codes over `Vulcan-MCP-Profile` trailers of
+`agent = true` profiles), `history.playerBase` in `wb check`, `vulcan wb refresh`, and the refresh on
+Vulcan's own managed writes (`refresh_sort_derived_in_writes`).
+
 The four `history.*` warnings from the spec repository's `spec/diagnostics.md` (frozen codes after
 reaching table canon, canon raised by agents, uncited items, player `.base` formulas reading GM
 notes) over a Git base revision and the agent write log (profile names are in auto-commit messages

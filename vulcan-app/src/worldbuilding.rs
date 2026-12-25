@@ -587,6 +587,114 @@ fn collection_prefix(paths: &VaultPaths, root: &std::path::Path) -> String {
 }
 
 /// Writes one note's refreshed values; `Ok(false)` when nothing changes.
+/// `sort_derived` refreshed in the proposed sources of a write, as every
+/// writer does for the notes it writes (spec core-model.md, IX-11): the
+/// written notes resolve against the collection as the write leaves it.
+/// `proposed` maps vault-relative paths to their new source, `None` for a
+/// deletion. The answer holds only the sources that changed.
+///
+/// Nothing is refreshed outside a worldbuilding collection, or when the
+/// guard cannot read every record: a value would then resolve without
+/// notes the writer may not see, or bake what they hold into its number.
+/// The check keeps warning `time.staleSortDerived` there until `vulcan wb
+/// refresh` runs with a profile that reads the whole collection.
+pub(crate) fn refresh_sort_derived_in_writes<G: PermissionGuard + ?Sized>(
+    paths: &VaultPaths,
+    guard: &G,
+    proposed: &std::collections::BTreeMap<&str, Option<&str>>,
+) -> std::collections::BTreeMap<String, String> {
+    use std::collections::BTreeMap;
+    use vulcan_core::worldbuilding::check::{refresh_sort_derived, sort_derived_refreshes};
+
+    if !is_worldbuilding_vault(paths) || proposed.values().all(Option::is_none) {
+        return BTreeMap::new();
+    }
+    let Ok((collection, types, records, files)) =
+        crate::mdbase::load_worldbuilding_inputs(paths, None)
+    else {
+        return BTreeMap::new();
+    };
+    let Ok(pack) = WbPack::load(&collection.root) else {
+        return BTreeMap::new();
+    };
+    let prefix = collection_prefix(paths, &collection.root);
+    // Vault path → collection path, for the written notes.
+    let written: BTreeMap<String, Option<&str>> = proposed
+        .iter()
+        .filter_map(|(path, after)| {
+            path.strip_prefix(prefix.as_str())
+                .map(|note| (note.to_string(), *after))
+        })
+        .collect();
+    let mut sources = BTreeMap::new();
+    for record in &records.records {
+        if guard
+            .check_read_path(&format!("{prefix}{}", record.path))
+            .is_err()
+        {
+            return BTreeMap::new();
+        }
+        if written.contains_key(&record.path) {
+            continue;
+        }
+        let Ok(source) = std::fs::read_to_string(collection.root.join(&record.path)) else {
+            return BTreeMap::new();
+        };
+        sources.insert(record.path.clone(), source);
+    }
+    for (note, after) in &written {
+        if let Some(after) = after {
+            sources.insert(note.clone(), (*after).to_string());
+        }
+    }
+    let Ok(clock) = vulcan_core::mdbase::MdbaseCelClock::new(
+        jiff::Timestamp::now(),
+        &collection
+            .config
+            .settings
+            .timezone
+            .as_deref()
+            .map_or_else(vulcan_core::mdbase::default_mdbase_timezone, str::to_string),
+    ) else {
+        return BTreeMap::new();
+    };
+    let proposed_records = vulcan_core::mdbase::analyze_mdbase_record_set_sources(
+        &collection,
+        &types,
+        &sources,
+        &clock,
+    );
+    let mut files: Vec<String> = files
+        .into_iter()
+        .filter(|file| !matches!(written.get(file), Some(None)))
+        .collect();
+    files.extend(
+        written
+            .iter()
+            .filter(|(note, after)| after.is_some() && !files.contains(note))
+            .map(|(note, _)| note.clone())
+            .collect::<Vec<_>>(),
+    );
+    let refreshes: Vec<_> = sort_derived_refreshes(&WbCheckInput {
+        types: &types,
+        records: &proposed_records,
+        pack: &pack,
+        root: &collection.root,
+        files: &files,
+    })
+    .into_iter()
+    .filter(|refresh| written.contains_key(&refresh.path))
+    .collect();
+    let mut updated_sources = BTreeMap::new();
+    for (note, after) in &written {
+        let Some(after) = after else { continue };
+        if let Ok(Some(updated)) = refresh_sort_derived(after, note, &refreshes) {
+            updated_sources.insert(format!("{prefix}{note}"), updated);
+        }
+    }
+    updated_sources
+}
+
 fn refresh_note(
     paths: &VaultPaths,
     root: &std::path::Path,
