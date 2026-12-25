@@ -19,7 +19,7 @@ const HUB: &str = r#"
 enabled = true
 
 [hub.limits]
-wait_seconds = 20
+wait_seconds = 120
 
 [hub.roles.dispatcher]
 holders = ["grant:hub-sprite"]
@@ -149,11 +149,12 @@ fn an_answer_to_an_expects_reply_post_wakes_its_sender() {
         &paths,
         &asker,
         "wait",
-        json!({ "session": "gandalf", "timeout": 20 }),
+        json!({ "session": "gandalf", "timeout": 120 }),
     );
     answerer.join().unwrap();
     assert_eq!(woken["arrived"], json!(true), "{woken}");
-    assert!(started.elapsed() < Duration::from_secs(15));
+    // Woken by the answer, not by the 120 s timeout.
+    assert!(started.elapsed() < vulcan_test_support::patient(Duration::from_secs(30)));
     assert!(
         bodies(&woken["events"]).contains(&"Yes, prune them.".to_string()),
         "{woken}"

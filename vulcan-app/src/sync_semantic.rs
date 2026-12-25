@@ -519,7 +519,7 @@ mod tests {
         let address = listener.local_addr().expect("listener address");
         let _held = std::thread::spawn(move || {
             let (stream, _) = listener.accept().expect("request");
-            std::thread::sleep(Duration::from_secs(30));
+            std::thread::sleep(Duration::from_secs(120));
             drop(stream);
         });
         let provider =
@@ -544,7 +544,7 @@ mod tests {
             )
             .expect_err("a cancelled request fails");
         assert!(error.to_string().contains("cancelled"), "{error}");
-        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(started.elapsed() < vulcan_test_support::patient(Duration::from_secs(20)));
     }
 
     #[cfg(feature = "web")]

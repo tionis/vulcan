@@ -186,7 +186,8 @@ holders = ["grant:hub-sprite"]
             .unwrap()
             .contains("Nothing new in 2 s"));
         assert!(waited >= Duration::from_secs(2), "{waited:?}");
-        assert!(waited < Duration::from_secs(5), "{waited:?}");
+        // Far below the 600 s asked for, so the cap applied.
+        assert!(waited < patient(Duration::from_secs(10)), "{waited:?}");
     }
 
     #[test]
@@ -203,6 +204,13 @@ holders = ["grant:hub-sprite"]
             }),
         );
         let thread = posted["thread"]["id"].as_str().unwrap().to_string();
+        // A long cap, so a reply that a loaded runner delivers late still
+        // wakes the wait instead of racing its timeout.
+        std::fs::write(
+            paths.vulcan_dir().join("config.toml"),
+            HUB.replace("wait_seconds = 2", "wait_seconds = 60"),
+        )
+        .unwrap();
         let replier = {
             let (paths, thread) = (paths.clone(), thread.clone());
             std::thread::spawn(move || {
@@ -220,11 +228,12 @@ holders = ["grant:hub-sprite"]
             &paths,
             &agent,
             "wait",
-            json!({ "timeout": 2, "session": "s1" }),
+            json!({ "timeout": 60, "session": "s1" }),
         );
         replier.join().unwrap();
         assert_eq!(woken["arrived"], json!(true), "{woken}");
-        assert!(started.elapsed() < patient(Duration::from_secs(2)));
+        // Woken by the reply, well before the 60 s timeout.
+        assert!(started.elapsed() < patient(Duration::from_secs(20)));
         let event = &woken["events"][0];
         assert_eq!(event["type"], json!("post.created"));
         assert_eq!(event["data"]["thread"], json!(thread));

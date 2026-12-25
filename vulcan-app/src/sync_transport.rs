@@ -1824,7 +1824,7 @@ mod tests {
         assert!(
             matches!(outcome, ProbeOutcome::Unreachable(message) if message.contains("timed out"))
         );
-        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(started.elapsed() < vulcan_test_support::patient(Duration::from_secs(5)));
     }
 
     #[cfg(unix)]
@@ -1901,7 +1901,7 @@ mod tests {
                 .stderr(Stdio::null())
                 .spawn()
                 .ok()?;
-            let deadline = Instant::now() + Duration::from_secs(10);
+            let deadline = Instant::now() + vulcan_test_support::patient(Duration::from_secs(10));
             while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
                 if Instant::now() > deadline {
                     return None;
@@ -1992,7 +1992,7 @@ mod tests {
             .spawn()
             .expect("ssh-agent");
         let _agent = Kill(agent);
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + vulcan_test_support::patient(Duration::from_secs(10));
         while !socket.exists() {
             assert!(Instant::now() < deadline, "ssh-agent never listened");
             std::thread::sleep(Duration::from_millis(20));

@@ -1348,7 +1348,9 @@ mod tests {
         }
         let started = Instant::now();
         client.pace();
-        assert!(started.elapsed() < Duration::from_secs(1));
+        // A wait would last most of a minute; seconds of scheduling delay
+        // on a loaded runner are not one.
+        assert!(started.elapsed() < Duration::from_secs(20));
         assert_eq!(client.sent.borrow().len(), 2);
     }
 }

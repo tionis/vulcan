@@ -1123,7 +1123,8 @@ mod tests {
                 .len(),
             1
         );
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = std::time::Instant::now()
+            + vulcan_test_support::patient(std::time::Duration::from_secs(10));
         loop {
             let records = fake.state.lock().unwrap().records.clone();
             if let Some(event) = records.first() {

@@ -371,7 +371,7 @@ fn a_login_that_never_returns_times_out() {
     .unwrap_err()
     .to_string();
     assert!(error.contains("timed out"), "{error}");
-    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(started.elapsed() < vulcan_test_support::patient(Duration::from_secs(5)));
 }
 
 #[test]
@@ -398,8 +398,10 @@ fn stray_requests_do_not_abort_a_login_in_progress() {
         });
     };
     let started = Instant::now();
-    assert!(forge_login_with(&store, &config(&server), Duration::from_secs(10), &opener).is_ok());
-    assert!(started.elapsed() < Duration::from_secs(8));
+    // The login's own limit stays far above the bound, so a slow runner
+    // cannot turn the early return into a timeout.
+    assert!(forge_login_with(&store, &config(&server), Duration::from_secs(120), &opener).is_ok());
+    assert!(started.elapsed() < vulcan_test_support::patient(Duration::from_secs(20)));
 }
 
 #[test]

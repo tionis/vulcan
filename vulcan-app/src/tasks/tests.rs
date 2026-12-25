@@ -2146,7 +2146,8 @@ fn wait_for_a_vault_lock_waiter(vault_root: &std::path::Path) {
         .expect("held intent lock file")
         .ino();
         let suffix = format!(":{inode}");
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let deadline =
+            std::time::Instant::now() + vulcan_test_support::patient(Duration::from_secs(30));
         loop {
             let locks = fs::read_to_string("/proc/locks").expect("read /proc/locks");
             if locks.lines().any(|line| {

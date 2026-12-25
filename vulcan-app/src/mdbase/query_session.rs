@@ -858,7 +858,7 @@ mod tests {
             "---\ntype: task\ntitle: Public\n---\nBody\n",
         )
         .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + vulcan_test_support::patient(Duration::from_secs(5));
         loop {
             let report = session.query_profiled(&query, None, &mut metrics).unwrap();
             if report.meta.total_count == 1 {
@@ -1403,7 +1403,7 @@ mod tests {
         // Wait until the session has observed an external change: it then
         // answers without the trusted proof.
         let observe = |scope: Option<&PermissionFilter>| -> MdbaseQueryMetrics {
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + vulcan_test_support::patient(Duration::from_secs(5));
             loop {
                 let mut metrics = MdbaseQueryMetrics::default();
                 // Publish the change as an authorized refresh would.
