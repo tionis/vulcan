@@ -342,6 +342,28 @@ impl HubCaller {
         owners
     }
 
+    /// Whether the caller may read calendar or contact source `source`:
+    /// every bounding profile's `sources.read` names it. A caller without
+    /// profiles reads every source only when it reads every path.
+    fn may_read_source(&self, source: &str) -> bool {
+        if self.read_profiles.is_empty() {
+            return self.read_paths.is_none();
+        }
+        self.read_profiles.iter().all(|(_, profile)| {
+            vulcan_core::SourceScope::from_config(&profile.sources.read).allows(source)
+        })
+    }
+
+    /// Whether the caller may read every source (`source:*`).
+    fn may_read_every_source(&self) -> bool {
+        if self.read_profiles.is_empty() {
+            return self.read_paths.is_none();
+        }
+        self.read_profiles
+            .iter()
+            .all(|(_, profile)| vulcan_core::SourceScope::from_config(&profile.sources.read).all)
+    }
+
     fn may_read_path(&self, path: &str) -> bool {
         self.read_paths
             .as_ref()

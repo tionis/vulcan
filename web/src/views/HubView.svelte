@@ -653,9 +653,12 @@
     {/each}
     {#each inbox.events ?? [] as event (event.position)}
       <div class="thread-row">
-        <strong>Vault changes</strong> <span class="muted">{when(event.time)}</span>
+        <strong>{event.source ? "Source changed" : "Vault changes"}</strong> <span class="muted">{when(event.time)}</span>
         <ul>
-          {#each event.changes as change (change.path)}
+          {#if event.source}
+            <li>{event.source.source}: {event.source.added} added, {event.source.changed} changed, {event.source.removed} removed</li>
+          {/if}
+          {#each event.changes ?? [] as change (change.path)}
             <li>{change.change} {change.path}</li>
           {/each}
         </ul>

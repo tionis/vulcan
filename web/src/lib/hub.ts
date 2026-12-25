@@ -230,6 +230,16 @@ export interface InboxEvent {
   kind: string;
   time: string;
   changes: { path: string; change: string; from?: string }[];
+  /** A calendar or contact source change: counts only, never item content. */
+  source?: {
+    vault: string;
+    source: string;
+    generation: number;
+    baseline?: boolean;
+    added: number;
+    changed: number;
+    removed: number;
+  };
 }
 
 export interface Address {

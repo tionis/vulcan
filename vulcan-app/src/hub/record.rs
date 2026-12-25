@@ -19,6 +19,10 @@ pub const TYPE_GRANT_REVOKED: &str = "dev.tionis.vulcan.hub.grant.revoked.v1";
 pub const TYPE_SUBSCRIPTION_SET: &str = "dev.tionis.vulcan.hub.subscription.set.v1";
 pub const TYPE_SUBSCRIPTION_REMOVED: &str = "dev.tionis.vulcan.hub.subscription.removed.v1";
 pub const TYPE_WIKI_CHANGED: &str = "dev.tionis.vulcan.hub.wiki.changed.v1";
+/// A calendar or contact source changed (`docs/specs/calendars-and-contacts.md`,
+/// Change events): its name, generation and counts, never item content.
+/// Readers before it skip it.
+pub const TYPE_SOURCE_CHANGED: &str = "dev.tionis.vulcan.hub.source.changed.v1";
 pub const TYPE_WEBHOOK_SET: &str = "dev.tionis.vulcan.hub.webhook.set.v1";
 pub const TYPE_WEBHOOK_REMOVED: &str = "dev.tionis.vulcan.hub.webhook.removed.v1";
 pub const TYPE_POST_SCHEDULED: &str = "dev.tionis.vulcan.hub.post.scheduled.v1";
@@ -145,6 +149,9 @@ impl HubRecord {
             TYPE_WIKI_CHANGED => HubEvent::WikiChanged(
                 serde_json::from_value(self.data.clone()).map_err(|_| parse("wiki change"))?,
             ),
+            TYPE_SOURCE_CHANGED => HubEvent::SourceChanged(
+                serde_json::from_value(self.data.clone()).map_err(|_| parse("source change"))?,
+            ),
             TYPE_WEBHOOK_SET => HubEvent::WebhookSet(
                 serde_json::from_value(self.data.clone()).map_err(|_| parse("webhook"))?,
             ),
@@ -206,6 +213,7 @@ pub enum HubEvent {
     SubscriptionSet(SubscriptionData),
     SubscriptionRemoved(SubscriptionRemovedData),
     WikiChanged(WikiChangedData),
+    SourceChanged(SourceChangedData),
     WebhookSet(WebhookData),
     WebhookRemoved(WebhookRemovedData),
     PostScheduled(ScheduledPostData),
@@ -475,6 +483,8 @@ pub struct SubscriptionData {
     /// Whose inbox: `grant:<key>`, `session:<label>/<key>` or `human:<name>`.
     pub owner: String,
     /// Vault path globs; matching `wiki.changed` events reach the inbox.
+    /// A term `source:<name>` (or `source:*`) instead brings that source's
+    /// `source.changed` events.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<String>,
     /// Topics whose every post reaches the inbox.
@@ -523,6 +533,25 @@ pub struct WikiChangedData {
     /// The applied commit, when the change came from Git sync.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
+}
+
+/// A calendar or contact source whose refresh changed something on the
+/// route's owner device. Hub streams may live on a remote store, so it
+/// carries counts only: subscribers read the items through the scoped
+/// calendar and contact surfaces.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceChangedData {
+    /// The vault's directory name.
+    pub vault: String,
+    pub source: String,
+    /// The replica's generation after the refresh.
+    pub generation: u64,
+    /// A first load, full resync or replaced replica rather than a change.
+    #[serde(default)]
+    pub baseline: bool,
+    pub added: usize,
+    pub changed: usize,
+    pub removed: usize,
 }
 
 /// A webhook an agent registered for its own feed: a doorbell rung when

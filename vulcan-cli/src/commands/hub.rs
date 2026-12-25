@@ -912,6 +912,12 @@ fn print_inbox(page: &InboxPage) {
                 .as_deref()
                 .map_or_else(String::new, |commit| format!(" in {commit}"))
         );
+        if let Some(source) = &event.source {
+            println!(
+                "    source {} at generation {}: {} added, {} changed, {} removed",
+                source.source, source.generation, source.added, source.changed, source.removed
+            );
+        }
         for change in &event.changes {
             match &change.from {
                 Some(from) => println!("    renamed {from} -> {}", change.path),

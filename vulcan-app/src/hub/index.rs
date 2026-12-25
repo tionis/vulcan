@@ -11,13 +11,13 @@ use std::time::Duration;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 use super::record::{
-    HubEvent, HubRecord, PositionData, PostData, Priority, Sender, SubscriptionData,
-    ThreadReadData, WikiChange, WikiChangedData,
+    HubEvent, HubRecord, PositionData, PostData, Priority, Sender, SourceChangedData,
+    SubscriptionData, ThreadReadData, WikiChange, WikiChangedData,
 };
 use super::store::HubStreamStore;
 use super::HubError;
 
-pub(crate) const SCHEMA_VERSION: i64 = 18;
+pub(crate) const SCHEMA_VERSION: i64 = 19;
 const CATCH_UP_BATCH: usize = 500;
 /// A session's read position is forgotten after this long without a move.
 pub const SESSION_POSITION_RETENTION: jiff::SignedDuration =
@@ -599,6 +599,9 @@ fn fold(transaction: &Transaction<'_>, sequence: u64, record: &HubRecord) -> Res
         Some(HubEvent::WikiChanged(changed)) => {
             fold_wiki_changed(transaction, sequence, record, &changed)
         }
+        Some(HubEvent::SourceChanged(changed)) => {
+            fold_source_changed(transaction, sequence, record, &changed)
+        }
         Some(HubEvent::WebhookSet(webhook)) => {
             fold_webhook(transaction, sequence, record, &webhook)
         }
@@ -915,6 +918,11 @@ fn fold_subscription(
         ("principal", &subscription.principals),
     ] {
         for value in values {
+            // `source:<name>` among the paths subscribes to a source.
+            let (kind, value) = match (kind, source_term(value)) {
+                ("path", Some(source)) => ("source", source),
+                _ => (kind, value.as_str()),
+            };
             transaction
                 .execute(
                     "INSERT OR IGNORE INTO subscription_terms (subscription, kind, value)
@@ -959,6 +967,60 @@ fn fold_wiki_changed(
             .map_err(sql)?;
     }
     Ok(())
+}
+
+/// The source a subscription path term `source:<name>` names.
+pub(super) fn source_term(term: &str) -> Option<&str> {
+    term.strip_prefix(SOURCE_TERM_PREFIX)
+}
+
+/// The prefix of subscription path terms that name a source.
+pub(super) const SOURCE_TERM_PREFIX: &str = "source:";
+
+fn fold_source_changed(
+    transaction: &Transaction<'_>,
+    sequence: u64,
+    record: &HubRecord,
+    changed: &SourceChangedData,
+) -> Result<(), HubError> {
+    transaction
+        .execute(
+            "INSERT OR IGNORE INTO events (seq, id, kind, data, time) VALUES (?1, ?2, 'source.changed', ?3, ?4)",
+            params![sequence, record.id, record.data.to_string(), record.time],
+        )
+        .map_err(sql)?;
+    for (subscription, owner) in source_subscriptions(transaction, &changed.source)? {
+        transaction
+            .execute(
+                "INSERT OR IGNORE INTO event_matches (seq, subscription, owner, changes)
+                 VALUES (?1, ?2, ?3, '[]')",
+                params![sequence, subscription, owner],
+            )
+            .map_err(sql)?;
+    }
+    Ok(())
+}
+
+/// The subscriptions (`(id, owner)`) whose `source:` terms name `source`
+/// or every source (`source:*`).
+pub(super) fn source_subscriptions(
+    connection: &Connection,
+    source: &str,
+) -> Result<Vec<(String, String)>, HubError> {
+    let mut statement = connection
+        .prepare(
+            "SELECT DISTINCT s.id, s.owner FROM subscriptions s
+             JOIN subscription_terms t ON t.subscription = s.id AND t.kind = 'source'
+             WHERE t.value = ?1 OR t.value = '*'
+             ORDER BY s.id",
+        )
+        .map_err(sql)?;
+    let rows = statement
+        .query_map([source], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(sql)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(sql)?;
+    Ok(rows)
 }
 
 /// Every subscription with path globs: `(id, owner, compiled globs)`.

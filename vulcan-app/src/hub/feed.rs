@@ -24,7 +24,8 @@ pub struct FeedEvent {
     /// answer, or they posted in the thread before, which a transport may
     /// use to notify; and `addressed`: only the first, which alone may
     /// pass a mute) or
-    /// `subscription.matched` (data: the matched vault changes).
+    /// `subscription.matched` (data: the matched vault changes, or a
+    /// `source` change with its counts).
     #[serde(rename = "type")]
     pub kind: String,
     pub data: Value,

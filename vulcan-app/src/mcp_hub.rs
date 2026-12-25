@@ -1456,7 +1456,7 @@ fn subscribe_input_schema() -> Value {
         "properties": {
             "session": session_schema(),
             "id": { "type": "string", "description": "Replace this subscription of yours instead of adding one." },
-            "paths": list("Vault path globs; `*` stays in one folder, `**` crosses folders."),
+            "paths": list("Vault path globs; `*` stays in one folder, `**` crosses folders. `source:<name>` (or `source:*`) watches a calendar or contact source instead: its changes arrive as counts."),
             "topics": list("Topics whose every post should reach your inbox (`coordination` or `topic:coordination`)."),
             "threads": list("Thread ids whose every post should reach your inbox."),
             "principals": list("Senders whose posts you can see should reach your inbox."),

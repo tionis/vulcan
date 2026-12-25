@@ -1494,6 +1494,12 @@ fn records_match_their_published_schemas() {
             )),
         ),
         (
+            crate::hub::record::TYPE_SOURCE_CHANGED,
+            validator(include_str!(
+                "../../../docs/specs/agent-hub-schemas/hub.source.changed.v1.json"
+            )),
+        ),
+        (
             crate::hub::record::TYPE_GRANT_NAMED,
             validator(include_str!(
                 "../../../docs/specs/agent-hub-schemas/hub.grant.named.v1.json"
@@ -1619,6 +1625,22 @@ fn records_match_their_published_schemas() {
         now(),
     )
     .unwrap();
+    let sources = hub
+        .subscribe(
+            &alice,
+            &subscribe(|r| r.paths = vec!["source:personal".into()]),
+            now(),
+        )
+        .unwrap();
+    assert!(hub
+        .record_source_change(&source_change("personal", 3), now())
+        .unwrap());
+    hub.subscribe(
+        &alice,
+        &subscribe(|r| r.remove = sources.set.clone()),
+        now(),
+    )
+    .unwrap();
     let rung = hub
         .register_webhook(&alice, &webhook("https://hub.sprites.app/wake"), now())
         .unwrap();
@@ -1679,7 +1701,7 @@ fn records_match_their_published_schemas() {
             }
         }
     }
-    assert_eq!(seen.len(), 24, "{seen:?}");
+    assert_eq!(seen.len(), 25, "{seen:?}");
 
     let logged = crate::request_log::RequestRecord {
         id: "01X".to_string(),
@@ -1933,6 +1955,118 @@ fn path_subscriptions_bring_wiki_changes_the_reader_may_see() {
     hub.rebuild(now()).unwrap();
     assert_eq!(hub.unread(&reader, now()).unwrap(), 0);
     assert_eq!(hub.subscriptions(&reader, now()).unwrap().len(), 1);
+}
+
+fn source_change(source: &str, generation: u64) -> crate::hub::record::SourceChangedData {
+    crate::hub::record::SourceChangedData {
+        vault: "notes".to_string(),
+        source: source.to_string(),
+        generation,
+        baseline: false,
+        added: 1,
+        changed: 2,
+        removed: 0,
+    }
+}
+
+#[test]
+fn source_subscriptions_bring_source_changes_the_reader_may_read() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    // Nobody watches the source: nothing is recorded.
+    assert!(!hub
+        .record_source_change(&source_change("personal", 1), now())
+        .unwrap());
+
+    let profile = |sources: &str| -> vulcan_core::PermissionProfile {
+        toml::from_str(&format!("sources = {{ read = {sources} }}")).unwrap()
+    };
+    let mut reader = writer("01READER", "reader");
+    reader.read_profiles = vec![("agent".to_string(), profile(r#"["personal"]"#))];
+    for (term, code) in [
+        ("source:work", "permission_denied"),
+        ("source:*", "permission_denied"),
+        ("source:", "invalid_argument"),
+        ("source:a/b", "invalid_argument"),
+    ] {
+        let error = hub
+            .subscribe(&reader, &subscribe(|r| r.paths = vec![term.into()]), now())
+            .unwrap_err();
+        assert_eq!(error.code(), code, "{term}");
+    }
+    let id = hub
+        .subscribe(
+            &reader,
+            &subscribe(|r| r.paths = vec!["source:personal".into()]),
+            now(),
+        )
+        .unwrap()
+        .set
+        .unwrap();
+    let mut everything = writer("01ALL", "all");
+    everything.read_profiles = vec![("all".to_string(), profile(r#""all""#))];
+    hub.subscribe(
+        &everything,
+        &subscribe(|r| r.paths = vec!["source:*".into()]),
+        now(),
+    )
+    .unwrap();
+
+    // Baselines and empty deltas are never recorded.
+    let mut baseline = source_change("personal", 2);
+    baseline.baseline = true;
+    assert!(!hub.record_source_change(&baseline, now()).unwrap());
+    let mut empty = source_change("personal", 2);
+    (empty.added, empty.changed) = (0, 0);
+    assert!(!hub.record_source_change(&empty, now()).unwrap());
+
+    assert!(hub
+        .record_source_change(&source_change("personal", 2), now())
+        .unwrap());
+    assert!(hub
+        .record_source_change(&source_change("work", 7), now())
+        .unwrap());
+    let inbox = hub.inbox(&reader, None, 20, now()).unwrap();
+    assert_eq!(inbox.events.len(), 1);
+    let event = &inbox.events[0];
+    assert_eq!(event.kind, "source.changed");
+    assert_eq!(event.subscription, id);
+    assert!(event.changes.is_empty());
+    assert_eq!(event.source, Some(source_change("personal", 2)));
+    let all = hub.inbox(&everything, None, 20, now()).unwrap();
+    let names: Vec<&str> = all
+        .events
+        .iter()
+        .filter_map(|event| event.source.as_ref())
+        .map(|source| source.source.as_str())
+        .collect();
+    assert_eq!(names, ["personal", "work"]);
+
+    // A person's feed carries it as a subscription match (agents' feeds
+    // leave subscription matches in the inbox); the index rebuilds to the
+    // same state.
+    let eric = HubCaller::human("eric");
+    hub.subscribe(
+        &eric,
+        &subscribe(|r| r.paths = vec!["source:personal".into()]),
+        now(),
+    )
+    .unwrap();
+    assert!(hub
+        .record_source_change(&source_change("personal", 3), now())
+        .unwrap());
+    let feed = hub.feed(&eric, 0, 20, now()).unwrap();
+    assert!(feed
+        .events
+        .iter()
+        .any(|event| event.kind == "subscription.matched"
+            && event.data["source"]["source"] == "personal"));
+    hub.rebuild(now()).unwrap();
+    assert_eq!(hub.inbox(&reader, None, 20, now()).unwrap().events.len(), 2);
+    assert_eq!(
+        hub.subscriptions(&reader, now()).unwrap()[0].paths,
+        ["source:personal"]
+    );
 }
 
 #[test]

@@ -915,6 +915,34 @@ pub(super) fn card_title(title: &str) -> String {
     neutralized(&short)
 }
 
+/// A card for subscription matches: the changed paths, or the counts of a
+/// source change.
+fn change_card(vault: &str, data: &serde_json::Value) -> Card {
+    let mut message = RichText::new();
+    message.bold(&format!("📝 Changes in {vault}"));
+    let source = &data["source"];
+    if let Some(name) = source["source"].as_str() {
+        message.plain(&format!(
+            "\n• source {}: {} added, {} changed, {} removed",
+            single_line(name),
+            source["added"].as_u64().unwrap_or(0),
+            source["changed"].as_u64().unwrap_or(0),
+            source["removed"].as_u64().unwrap_or(0)
+        ));
+    }
+    for change in data["changes"].as_array().into_iter().flatten().take(20) {
+        message.plain(&format!(
+            "\n• {} {}",
+            change["change"].as_str().unwrap_or("changed"),
+            single_line(change["path"].as_str().unwrap_or_default())
+        ));
+    }
+    Card {
+        message,
+        whole: true,
+    }
+}
+
 /// The message for one feed event (`docs/specs/hub-attention.md` §7.2): a
 /// bold line with the badge, the sender's stamped grant (session label in
 /// italics) and the vault; `Thread:` and the title; the body as formatted
@@ -924,18 +952,7 @@ pub(super) fn hub_card(vault: &str, event: &FeedEvent, lead: &str, links: &AppLi
     let data = &event.data;
     let mut message = RichText::new();
     if event.kind != "post.created" {
-        message.bold(&format!("📝 Changes in {vault}"));
-        for change in data["changes"].as_array().into_iter().flatten().take(20) {
-            message.plain(&format!(
-                "\n• {} {}",
-                change["change"].as_str().unwrap_or("changed"),
-                single_line(change["path"].as_str().unwrap_or_default())
-            ));
-        }
-        return Card {
-            message,
-            whole: true,
-        };
+        return change_card(vault, data);
     }
     let sender = &data["sender"];
     let name = sender["human"]
@@ -1422,6 +1439,23 @@ mod tests {
             "📝 Changes in grimoire\n• modified Projects/A.md"
         );
         assert_eq!(post_ids(&changes), None);
+    }
+
+    #[test]
+    fn change_cards_name_source_changes() {
+        let changes = FeedEvent {
+            position: 9,
+            kind: "subscription.matched".to_string(),
+            data: json!({"changes": [], "source": {
+                "vault": "grimoire", "source": "team", "generation": 4,
+                "added": 1, "changed": 2, "removed": 0,
+            }}),
+        };
+        let card = hub_card("grimoire", &changes, "", &AppLinks::default());
+        assert_eq!(
+            card.message.text,
+            "📝 Changes in grimoire\n• source team: 1 added, 2 changed, 0 removed"
+        );
     }
 
     #[test]

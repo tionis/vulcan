@@ -764,9 +764,14 @@ Size and sinks:
   - `thread.*`;
   - `subscription.matched`;
   - `wiki.changed` (`{path, commit?, change}`), from the daemon's watchers and from Git sync
-    (every applied commit's changed paths).
+    (every applied commit's changed paths);
+  - `source.changed` (`{vault, source, generation, baseline, added, changed, removed}`), from a
+    calendar or contact source refresh that changed something, on the route's owner device
+    (`docs/specs/calendars-and-contacts.md`, Change events). Counts only, never items: hub
+    streams may live on a remote store.
 
-  Events carry paths, not content. Subscribers read the note under their own permissions.
+  Events carry paths or source names, not content. Subscribers read the note (or the source's
+  items) under their own permissions.
 - **Subscriptions:** `subscribe` with `paths` (globs), `topics`, `threads` or `principals`, and
   `remove`. Matches go to the inbox. Details:
   - a subscription is owned by the caller's reader key (its session when it declares one); a
@@ -783,8 +788,15 @@ Size and sinks:
     most 500 changes per record. The daemon writes them after each incremental scan, and Git
     sync after each pull with the applied commit; a change without a commit is dropped when
     sync recorded the same path in the last two minutes (the watcher's echo of the pull);
-  - an inbox page holds `items` (posts) and `events` (`wiki.changed` matches) interleaved by
-    position, and `unread` counts both;
+  - a path term `source:<name>` (or `source:*`) subscribes to a calendar or contact source
+    instead of paths. The caller's profiles must all read that source (`sources.read`; every
+    source for `source:*`), and a caller without profiles must read every path. Its matches are
+    `source.changed` events, inbox events with an empty `changes` and a `source` object; events
+    of sources the reader may no longer read are dropped when the inbox is read.
+    `source.changed` records are only written when some subscription names the source, and never
+    for baseline deltas (first loads, full resyncs, replaced replicas);
+  - an inbox page holds `items` (posts) and `events` (`wiki.changed` and `source.changed`
+    matches) interleaved by position, and `unread` counts both;
   - limits: 50 subscriptions per owner, 64 terms per subscription.
 - **SSE:** `GET <endpoint>/events` on the same listener, authenticated like the MCP endpoint
   (a bearer token bound to a grant, or the listener's token). Details:

@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Source changed",
+  "description": "Data of a `dev.tionis.vulcan.hub.source.changed.v1` record: a calendar or contact source whose refresh changed something on the route's owner device (docs/specs/calendars-and-contacts.md, Change events). Only changes some `source:<name>` subscription term matches are recorded, and never baseline deltas. Hub streams may live on a remote store, so the record carries the source name, generation and counts, never item content: subscribers read the items through the scoped calendar and contact surfaces.",
+  "type": "object",
+  "required": [
+    "vault",
+    "source",
+    "generation",
+    "added",
+    "changed",
+    "removed"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "vault": {
+      "type": "string",
+      "description": "The vault's directory name."
+    },
+    "source": {
+      "type": "string",
+      "description": "The source route's name."
+    },
+    "generation": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "The replica's generation after the refresh."
+    },
+    "baseline": {
+      "type": "boolean",
+      "description": "Always false in records: baseline deltas are not recorded."
+    },
+    "added": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "changed": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "removed": {
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "examples": [
+    {
+      "vault": "mimir",
+      "source": "personal",
+      "generation": 42,
+      "baseline": false,
+      "added": 1,
+      "changed": 2,
+      "removed": 0
+    }
+  ]
+}

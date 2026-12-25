@@ -1,16 +1,20 @@
 //! Subscriptions: what a principal wants in its inbox besides the threads
 //! it takes part in. Topic, thread and principal terms bring posts; path
-//! globs bring `wiki.changed` events. Matches are only ever inbox items:
+//! globs bring `wiki.changed` events, and `source:<name>` terms among the
+//! paths `source.changed` events. Matches are only ever inbox items:
 //! delivery adapters decide what to push.
 
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use ulid::Ulid;
 
-use super::index::{change_matches, path_glob, path_subscriptions, sql};
+use super::index::{
+    change_matches, path_glob, path_subscriptions, source_subscriptions, source_term, sql,
+};
 use super::record::{
-    HubRecord, SubscriptionData, SubscriptionRemovedData, WikiChange, WikiChangedData,
-    TYPE_SUBSCRIPTION_REMOVED, TYPE_SUBSCRIPTION_SET, TYPE_WIKI_CHANGED,
+    HubRecord, SourceChangedData, SubscriptionData, SubscriptionRemovedData, WikiChange,
+    WikiChangedData, TYPE_SOURCE_CHANGED, TYPE_SUBSCRIPTION_REMOVED, TYPE_SUBSCRIPTION_SET,
+    TYPE_WIKI_CHANGED,
 };
 use super::{grant_key_by_name, Address, Hub, HubCaller, HubError};
 
@@ -84,7 +88,9 @@ pub struct SubscriptionList {
     pub webhooks: Vec<super::webhooks::WebhookView>,
 }
 
-/// A `wiki.changed` event in an inbox: the changes one subscription matched.
+/// A `wiki.changed` event in an inbox, with the changes one subscription
+/// matched, or a `source.changed` event, with the source change and no
+/// path changes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InboxEvent {
     pub position: u64,
@@ -93,9 +99,12 @@ pub struct InboxEvent {
     pub kind: String,
     pub time: String,
     pub subscription: String,
+    #[serde(default)]
     pub changes: Vec<WikiChange>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<SourceChangedData>,
 }
 
 impl Hub {
@@ -230,6 +239,33 @@ impl Hub {
         Ok(records.len())
     }
 
+    /// Records a source change when some subscription names its source;
+    /// returns whether a record was appended. Baseline deltas are not
+    /// changes and are never recorded.
+    pub fn record_source_change(
+        &self,
+        change: &SourceChangedData,
+        now: jiff::Timestamp,
+    ) -> Result<bool, HubError> {
+        if change.baseline || change.added + change.changed + change.removed == 0 {
+            return Ok(false);
+        }
+        let connection = self.connection(now)?;
+        let watched = !source_subscriptions(&connection, &change.source)?.is_empty();
+        drop(connection);
+        if !watched {
+            return Ok(false);
+        }
+        let record = HubRecord::new(
+            TYPE_SOURCE_CHANGED,
+            Some(format!("source:{}", change.source)),
+            change,
+            now,
+        )?;
+        self.append(&[record], now)?;
+        Ok(true)
+    }
+
     fn check_subscription(
         &self,
         connection: &Connection,
@@ -261,7 +297,10 @@ impl Hub {
             (Ulid::new().to_string(), caller.reader())
         };
         for glob in &request.paths {
-            check_glob(caller, glob)?;
+            match source_term(glob) {
+                Some(source) => check_source_term(caller, source)?,
+                None => check_glob(caller, glob)?,
+            }
         }
         let topics: Vec<String> = request
             .topics
@@ -342,9 +381,10 @@ impl Hub {
         }
     }
 
-    /// Unread `wiki.changed` matches after `position`, oldest first, at most
-    /// `limit`; changes the caller may not read are dropped, and so are
-    /// events left with none.
+    /// Unread `wiki.changed` and `source.changed` matches after `position`,
+    /// oldest first, at most `limit`; changes the caller may not read are
+    /// dropped, and so are events left with none and changes of sources the
+    /// caller may not read.
     pub(super) fn inbox_events(
         connection: &Connection,
         caller: &HubCaller,
@@ -383,6 +423,25 @@ impl Hub {
             .map_err(sql)?;
         let mut events = Vec::new();
         for (position, subscription, changes, id, kind, data, time) in rows {
+            if kind == "source.changed" {
+                let Ok(source) = serde_json::from_str::<SourceChangedData>(&data) else {
+                    continue;
+                };
+                if !caller.may_read_source(&source.source) {
+                    continue;
+                }
+                events.push(InboxEvent {
+                    position,
+                    id,
+                    kind,
+                    time,
+                    subscription,
+                    changes: Vec::new(),
+                    commit: None,
+                    source: Some(source),
+                });
+                continue;
+            }
             let mut changes: Vec<WikiChange> = serde_json::from_str(&changes).unwrap_or_default();
             changes.retain(|change| caller.may_read_path(&change.path));
             if changes.is_empty() {
@@ -399,6 +458,7 @@ impl Hub {
                 subscription,
                 changes,
                 commit,
+                source: None,
             });
         }
         Ok(events)
@@ -542,6 +602,33 @@ fn check_glob(caller: &HubCaller, glob: &str) -> Result<(), HubError> {
                 "this connection may not read every path `{glob}` matches"
             )));
         }
+    }
+    Ok(())
+}
+
+/// A `source:<name>` subscription term: a route name, or `*` for every
+/// source, which the caller must be allowed to read.
+fn check_source_term(caller: &HubCaller, source: &str) -> Result<(), HubError> {
+    let valid = source == "*"
+        || (!source.is_empty()
+            && source
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')));
+    if !valid {
+        return Err(HubError::argument(
+            "paths",
+            format!("`source:{source}` must name a source (`source:<name>`) or `source:*`"),
+        ));
+    }
+    let allowed = if source == "*" {
+        caller.may_read_every_source()
+    } else {
+        caller.may_read_source(source)
+    };
+    if !allowed {
+        return Err(HubError::PermissionDenied(format!(
+            "this connection may not read source `{source}`"
+        )));
     }
     Ok(())
 }
