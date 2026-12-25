@@ -840,7 +840,16 @@ pub fn git_status(vault_root: &Path) -> Result<GitStatusReport, GitError> {
     })?;
     let worktree_prefix = worktree_prefix.trim();
     let stdout = run_git_capture(vault_root, |command| {
-        command.args(["status", "--short", "--untracked-files=all", "--", "."]);
+        // Non-ASCII names would otherwise come back octal-escaped.
+        command.args([
+            "-c",
+            "core.quotePath=false",
+            "status",
+            "--short",
+            "--untracked-files=all",
+            "--",
+            ".",
+        ]);
     })?;
 
     let mut staged = BTreeSet::new();
@@ -1333,6 +1342,8 @@ fn stageable_path(vault_root: &Path, path: &str) -> Result<bool, GitError> {
 fn staged_paths(vault_root: &Path) -> Result<Vec<String>, GitError> {
     let stdout = run_git_capture(vault_root, |command| {
         command.args([
+            "-c",
+            "core.quotePath=false",
             "diff",
             "--cached",
             "--name-only",
@@ -2295,6 +2306,34 @@ mod tests {
             ),
             "batch by nightly bot, claude.ai, local as agent, unrestricted: A.md"
         );
+    }
+
+    #[test]
+    fn status_and_auto_commit_keep_non_ascii_names() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        init_git_repo(temp_dir.path());
+        fs::write(temp_dir.path().join("Home.md"), "home\n").expect("home note");
+        commit_all(temp_dir.path(), "Initial");
+        let name = "ERA-70 – Kontaktzeitalter.md";
+        fs::write(temp_dir.path().join(name), "era\n").expect("era note");
+
+        let status = git_status(temp_dir.path()).expect("git status should succeed");
+        assert_eq!(status.untracked, vec![name.to_string()]);
+
+        let report = auto_commit(
+            temp_dir.path(),
+            &GitConfig {
+                auto_commit: true,
+                ..GitConfig::default()
+            },
+            "edit",
+            &[name.to_string()],
+            &CommitWriter::default(),
+        )
+        .expect("auto-commit should succeed");
+        assert!(report.committed, "{report:?}");
+        assert_eq!(report.files, vec![name.to_string()]);
+        assert!(git_status(temp_dir.path()).expect("status").clean);
     }
 
     #[test]
