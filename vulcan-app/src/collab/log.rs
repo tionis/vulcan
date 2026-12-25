@@ -450,6 +450,8 @@ pub struct CollabLog {
     /// Records since the last compaction.
     records: usize,
     len: u64,
+    /// How much of the log is durable.
+    synced_len: u64,
 }
 
 impl CollabLog {
@@ -513,6 +515,7 @@ impl CollabLog {
             unsynced: false,
             records,
             len,
+            synced_len: len,
         })
     }
 
@@ -541,6 +544,12 @@ impl CollabLog {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len == 0
+    }
+
+    /// How much of the log survives a power loss now.
+    #[must_use]
+    pub fn synced_len(&self) -> u64 {
+        self.synced_len
     }
 
     /// Records were written since the last sync.
@@ -572,6 +581,7 @@ impl CollabLog {
         if self.unsynced {
             self.file.sync_data()?;
             self.unsynced = false;
+            self.synced_len = self.len;
         }
         Ok(())
     }
@@ -590,6 +600,7 @@ impl CollabLog {
             .open(&self.path)
             .map_err(AppError::operation)?;
         self.len = bytes.len() as u64;
+        self.synced_len = self.len;
         self.records = records.len();
         self.unsynced = false;
         Ok(())
@@ -1025,8 +1036,10 @@ mod tests {
             log.append(record).unwrap();
         }
         assert!(log.needs_sync());
+        assert!(log.synced_len() < log.len());
         log.sync().unwrap();
         assert!(!log.needs_sync());
+        assert_eq!(log.synced_len(), log.len());
         assert_eq!(log.records(), every_record().len());
         let read = read_log(log.path()).unwrap();
         assert_eq!(read.records, every_record());

@@ -336,6 +336,8 @@ pub(super) struct Harness {
     pub(super) auto_flush: bool,
     pub(super) closed: Vec<(ConnId, CloseReason)>,
     pub(super) next_conn: ConnId,
+    /// The settings the host runs with, for a restart.
+    pub(super) host_settings: CollabSettings,
 }
 
 impl Harness {
@@ -356,10 +358,12 @@ impl Harness {
         let file = FakeFile::new(text);
         let authority = FakeAuthority::default();
         let start = Instant::now();
-        let mut params = params(&file, &authority, settings, start, store);
+        let mut params = params(&file, &authority, settings.clone(), start, store);
         params.bytes = text.as_bytes().to_vec();
         let host = CollabHost::new(params).unwrap();
-        Self::around(host, file, authority, start)
+        let mut harness = Self::around(host, file, authority, start);
+        harness.host_settings = settings;
+        harness
     }
 
     /// A harness around a host made elsewhere (a recovered one).
@@ -382,6 +386,7 @@ impl Harness {
             auto_flush: true,
             closed: Vec::new(),
             next_conn: 1,
+            host_settings: CollabSettings::default(),
         }
     }
 
@@ -1229,18 +1234,98 @@ fn random_interleavings_converge_without_loss_or_duplication() {
         .and_then(|value| value.parse().ok())
         .unwrap_or(60);
     for seed in 1..=seeds {
-        run_interleaving(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1, 400);
+        run_interleaving(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1, 400, false);
     }
 }
 
+/// The same with the update log, and process restarts in between: a crash
+/// keeps every written record or, as a power loss, only the synced ones,
+/// and a flush handed out may have written or not (design §13).
+#[test]
+fn random_interleavings_with_restarts_converge_without_loss_or_duplication() {
+    let seeds: u64 = std::env::var("VULCAN_COLLAB_SEEDS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(60);
+    for seed in 1..=seeds {
+        run_interleaving(seed.wrapping_mul(0xD1B5_4A32_D192_ED03) | 1, 400, true);
+    }
+}
+
+/// Kills the host and recovers it from its log: clients lose their
+/// connections and keep their documents, a flush in flight writes or not,
+/// and a power loss cuts the log back to what was synced.
+fn restart(
+    harness: &mut Harness,
+    store: &CollabStore,
+    peers: &mut [Peer],
+    offline: &mut HashMap<u64, Client>,
+    rng: &mut Rng,
+) {
+    if let Some(job) = harness.jobs.pop_front() {
+        if rng.chance(50) {
+            let _ = job.run();
+        }
+    }
+    harness.jobs.clear();
+    for peer in peers.iter_mut() {
+        if let Some(conn) = peer.conn.take() {
+            offline.insert(peer.client_id, harness.clients.remove(&conn).unwrap());
+        }
+    }
+    harness.to_client.clear();
+    harness.to_server.clear();
+    let epoch = harness.host.epoch();
+    let synced = harness.host.log().unwrap().synced_len();
+    let power_loss = rng.chance(50);
+    let placeholder = CollabHost::new(HostParams {
+        bytes: Vec::new(),
+        ..params(
+            &FakeFile::new(""),
+            &harness.authority,
+            CollabSettings::default(),
+            harness.now,
+            None,
+        )
+    })
+    .unwrap();
+    drop(std::mem::replace(&mut harness.host, placeholder));
+    if power_loss {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(store.log_path(&epoch))
+            .unwrap();
+        file.set_len(synced).unwrap();
+    }
+    let settings = harness.host_settings.clone();
+    let opened = super::recovery::recover(
+        &epoch,
+        params(
+            &harness.file,
+            &harness.authority,
+            settings,
+            harness.now,
+            Some(store.clone()),
+        ),
+    )
+    .unwrap();
+    let super::recovery::Opened::Live { host, outputs, .. } = opened else {
+        panic!("recovery did not go live: {opened:?}");
+    };
+    harness.host = *host;
+    harness.take(outputs);
+}
+
 #[allow(clippy::too_many_lines)]
-pub(super) fn run_interleaving(seed: u64, steps: usize) {
+pub(super) fn run_interleaving(seed: u64, steps: usize, restarts: bool) {
     let mut rng = Rng(seed);
     let settings = CollabSettings {
         silence_close: Duration::from_secs(3600),
         ..CollabSettings::default()
     };
-    let mut harness = Harness::with_settings("# Note\n", settings);
+    let dir = tempfile::tempdir().unwrap();
+    let store = CollabStore::at(dir.path().join("collab"));
+    let mut harness = Harness::with_store("# Note\n", settings, restarts.then(|| store.clone()));
     harness.auto_flush = false;
     let mut peers: Vec<Peer> = (0..3)
         .map(|index| Peer {
@@ -1385,6 +1470,10 @@ pub(super) fn run_interleaving(seed: u64, steps: usize) {
                     let outputs = harness.host.on_flush_done(outcome, harness.now);
                     harness.take(outputs);
                 }
+            }
+            // The process dies and comes back.
+            88..=89 if restarts => {
+                restart(&mut harness, &store, &mut peers, &mut offline, &mut rng);
             }
             // Time passes.
             _ => {

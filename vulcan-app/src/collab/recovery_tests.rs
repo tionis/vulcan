@@ -614,6 +614,47 @@ fn an_unmatched_intent_is_resolved_against_the_file() {
 }
 
 #[test]
+fn an_intent_recovery_settled_is_not_resolved_again_after_another_crash() {
+    let (_dir, store) = store();
+    let mut harness =
+        Harness::with_store("# Plan\n", CollabSettings::default(), Some(store.clone()));
+    harness.auto_flush = false;
+    let epoch = harness.host.epoch();
+    let ada = harness.join("ada", 101);
+    harness.type_text(ada, "typed\n");
+    harness.advance(2500);
+    let log = std::fs::read(store.log_path(&epoch)).unwrap();
+    // The flush wrote before the crash; recovery settles its intent.
+    let (_dir2, store2, live, _) = recover_from(&epoch, &log, Some(b"# Plan\ntyped\n"), None);
+    let (recovered, how) = live.unwrap();
+    assert!(matches!(
+        how,
+        Revival::Recovered {
+            intent: Intent::Written,
+            ..
+        }
+    ));
+    let names = record_names(&store2, &epoch);
+    assert_eq!(names[names.len() - 3..], ["run", "flush_aborted", "merge"]);
+    let log = std::fs::read(store2.log_path(&epoch)).unwrap();
+    drop(recovered);
+    // It dies again; meanwhile someone deletes the typed line. The next
+    // recovery starts from the settled base and keeps the deletion.
+    let (_dir3, _store3, live, _) = recover_from(&epoch, &log, Some(b"# Plan\nmore\n"), None);
+    let (mut again, how) = live.unwrap();
+    assert!(matches!(
+        how,
+        Revival::Recovered {
+            intent: Intent::None,
+            ..
+        }
+    ));
+    again.advance(8000);
+    again.assert_converged();
+    assert_eq!(again.host.text(), "# Plan\nmore\n");
+}
+
+#[test]
 fn a_broken_log_is_moved_aside_and_never_replayed() {
     let (_dir, store) = store();
     let harness = Harness::with_store("# Plan\n", CollabSettings::default(), Some(store.clone()));

@@ -422,7 +422,26 @@ fn go_live(
     } = loaded;
     let mut log = CollabLog::resume(store, lock, &read)?;
     let run = doc.run_client();
-    log.append(&Record::Run { client: run })
+    let mut records = vec![Record::Run { client: run }];
+    if intent != Intent::None {
+        // The intent is settled now, so a later replay never resolves it
+        // again against a file that has moved on.
+        records.push(Record::FlushAborted {
+            reason: format!("settled by recovery: {intent:?}"),
+        });
+        if matches!(
+            intent,
+            Intent::Written | Intent::Ambiguous { written: true }
+        ) {
+            records.push(Record::Merge {
+                update: Vec::new(),
+                base: replayed.base.clone(),
+            });
+        }
+    }
+    records
+        .iter()
+        .try_for_each(|record| log.append(record))
         .and_then(|()| log.sync())
         .map_err(AppError::operation)?;
     store.update_index(|index| index.set(&params.path, &epoch, EpochState::Live, now_unix_ms()))?;
