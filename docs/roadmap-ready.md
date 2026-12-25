@@ -228,8 +228,8 @@ spec is a draft; spec changes are Eric's.
 
 ## Further ready work, lower value or later
 
-- SB.3 space export and `silverbullet publish` (M–L; link and block-ref rewrites after R6) and SB.5.2's
-  inbound transforms plus SB.8's combined fixtures (S–M, after R6).
+- SB.3 space export and `silverbullet publish` (M–L; link and block-ref rewrites after R6). SB.5.2's
+  inbound transforms and SB.8's combined fixtures are done (2026-12-25).
 - Web app milestone 3 operator views: vault status, daemon health, token generation (S–M; 13.2).
 - Emacs editor bundle, `vulcan editor emacs install` (M; 9.40.6).
 - Remote companion agenda and person views over a read-only `vat_` token (M; 15.11.4).

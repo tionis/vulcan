@@ -1,6 +1,8 @@
 //! SilverBullet route hardening (roadmap SB.5.2, SB.8): the conflict
-//! lifecycle of pull and mirror routes, and the JSON, permission, and
-//! dry-run contracts of the SilverBullet surfaces, against the fake space.
+//! lifecycle of pull and mirror routes, the JSON, permission, and dry-run
+//! contracts of the SilverBullet surfaces, and the combined fixture of
+//! SilverBullet and Obsidian content that rescans and rebuilds alike,
+//! against the fake space.
 
 #![allow(clippy::too_many_lines)]
 
@@ -606,4 +608,295 @@ write = {{ allow = [] }}
         assert_eq!(differing(&now.1, &settled.1), Vec::<String>::new());
     }
     assert!(!vault.root.join(".obsidian").exists());
+}
+
+/// The derived state the cache holds for a vault: documents, links and
+/// what they resolve to, SilverBullet references and targets, and
+/// diagnostics, without ids or timestamps.
+fn derived_state(root: &std::path::Path) -> Vec<String> {
+    let connection = rusqlite::Connection::open(root.join(".vulcan/cache.db")).unwrap();
+    let rows = |sql: &str| -> Vec<String> {
+        let mut statement = connection.prepare(sql).unwrap();
+        let count = statement.column_count();
+        let mut rows = statement
+            .query_map([], |row| {
+                (0..count)
+                    .map(|index| {
+                        row.get::<_, rusqlite::types::Value>(index)
+                            .map(|value| format!("{value:?}"))
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+                    .map(|values| values.join(" | "))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        rows.sort();
+        rows
+    };
+    let mut state = Vec::new();
+    for (name, sql) in [
+        ("document", "SELECT path, content_hash FROM documents"),
+        (
+            "link",
+            "SELECT s.path, l.raw_text, l.byte_offset, t.path FROM links l
+             JOIN documents s ON s.id = l.source_document_id
+             LEFT JOIN documents t ON t.id = l.resolved_target_id",
+        ),
+        (
+            "ref",
+            "SELECT s.path, r.space_folder, r.reference, r.detail_kind, r.detail,
+                    r.resolved_path, r.ambiguous FROM silverbullet_refs r
+             JOIN documents s ON s.id = r.source_document_id",
+        ),
+        (
+            "target",
+            "SELECT d.path, t.kind, t.name, t.byte_offset FROM silverbullet_targets t
+             JOIN documents d ON d.id = t.document_id",
+        ),
+        (
+            "diagnostic",
+            "SELECT d.path, g.kind, g.message FROM diagnostics g
+             LEFT JOIN documents d ON d.id = g.document_id",
+        ),
+    ] {
+        state.extend(rows(sql).into_iter().map(|row| format!("{name}: {row}")));
+    }
+    state
+}
+
+/// One resolved target, by source note and raw link text.
+fn resolved(state: &[String], source: &str, raw: &str) -> Option<String> {
+    let prefix = format!("link: Text(\"{source}\") | Text(\"{raw}\") | ");
+    state
+        .iter()
+        .find_map(|row| row.strip_prefix(&prefix))
+        .map(|rest| rest.split(" | ").nth(1).unwrap_or_default().to_string())
+}
+
+/// SB.8's combined fixture: SilverBullet links and anchors mixed with
+/// Obsidian links, a folder page that is also a folder note, executable
+/// blocks, a baked section, an attachment, local edits during a pull,
+/// remote edits during a push, and conflict copies, across a mirror route
+/// read by SilverBullet's rules, a pull route translated for Obsidian, and
+/// a push route. Rescanning twice and rebuilding the cache from scratch
+/// end in the same derived state.
+#[test]
+fn mixed_silverbullet_and_obsidian_content_rescans_and_rebuilds_alike() {
+    let vault = Vault::new();
+    vault.write(
+        "Home.md",
+        "[[Garden/Index]] [[Imported/Inbox/News#^headline]] ![[Garden/files/diagram.png]]\n",
+    );
+    vault.write(
+        "Publish/Guide.md",
+        "# Guide\n\n> [!tip] Water\n> Weekly.\n\nSee [[Care]].\n",
+    );
+    vault.write("Publish/Care.md", "# Care\n");
+    let index = "# Garden index\n\
+        See [[Plan$goal]], [[Projects]], and [[$goal]].\n\
+        ![[files/diagram.png]]\n\
+        Obsidian-style [[Projects/Plan#Steps]] too.\n\
+        Value: ${count(query[[from index.tag \"page\"]])}\n\
+        \n\
+        <!--#lua template.each(query[[from index.tag \"page\"]], templates.pageItem)-->\n\
+        * [[Projects/Plan]]\n\
+        <!--/lua-->\n";
+    let plan = "# Plan\n## Steps\nThe goal $goal\n\n```space-lua\nprint('never run')\n```\n";
+    let projects = "# Projects\nThe folder page, and the vault's folder note.\n";
+    let garden = space(&[
+        ("Garden/Index.md", index),
+        ("Garden/Projects.md", projects),
+        ("Garden/Projects/Plan.md", plan),
+        ("Garden/files/diagram.png", "PNG"),
+        (
+            "Garden/Index.conflicted-0a1b2c3d.md",
+            "a SilverBullet conflict copy\n",
+        ),
+        ("Library/Std/Thing.md", "library\n"),
+        (
+            "Inbox/News.md",
+            "> **note** Fresh\n> Today.\n\nHeadline here $headline\n\
+             See [[Inbox/Brief$point]] and [[Brief@3]].\n",
+        ),
+        ("Inbox/Brief.md", "A point $point\n"),
+    ]);
+    let space_url = spawn_silverbullet_space(Arc::clone(&garden));
+    vault.config(&mirror_config(
+        &space_url,
+        &format!(
+            r#"
+[silverbullet]
+spaces = ["Garden"]
+
+[folder_notes]
+placement = "outside"
+name = "{{{{folder_name}}}}"
+
+[integrations.silverbullet.profiles.inbox]
+space_url = "{space_url}"
+token_env = "{SB_TOKEN_ENV}"
+remote_root = "Inbox"
+max_retries = 0
+
+[integrations.routes.inbox]
+connector = "silverbullet"
+profile = "inbox"
+direction = "pull"
+authority = "review"
+local_root = "Imported/Inbox"
+
+[integrations.silverbullet.profiles.public]
+space_url = "{space_url}"
+token_env = "{SB_TOKEN_ENV}"
+remote_root = "Public"
+max_retries = 0
+
+[integrations.routes.public]
+connector = "silverbullet"
+profile = "public"
+direction = "push"
+authority = "local"
+local_root = "Publish"
+"#
+        ),
+    ));
+    for route in ["garden", "inbox", "public"] {
+        vault.json(&["integration", "run", route]);
+    }
+
+    // The mirror's folder is read by SilverBullet's rules, so its pages
+    // arrive byte for byte; conflict copies and `Library/` never do.
+    assert_eq!(vault.read("Garden/Index.md").unwrap(), index);
+    assert_eq!(vault.read("Garden/Projects/Plan.md").unwrap(), plan);
+    assert_eq!(vault.read("Garden/files/diagram.png").unwrap(), "PNG");
+    assert!(vault.read("Garden/Index.conflicted-0a1b2c3d.md").is_none());
+    assert!(vault.read("Library/Std/Thing.md").is_none());
+    // The pull route's folder is not, so anchors and links are translated.
+    assert_eq!(
+        vault.read("Imported/Inbox/News.md").unwrap(),
+        "> [!note] Fresh\n> Today.\n\nHeadline here ^headline\n\
+         See [[Inbox/Brief#^point|Inbox/Brief#point]] and [[Brief@3]].\n"
+    );
+    assert_eq!(
+        vault.read("Imported/Inbox/Brief.md").unwrap(),
+        "A point ^point\n"
+    );
+    // The push route converts callouts and pins links to space paths.
+    assert_eq!(
+        space_get(&garden, "Public/Guide.md").unwrap(),
+        "# Guide\n\n> **tip** Water\n> Weekly.\n\nSee [[Public/Care|Care]].\n"
+    );
+
+    vault.json(&["index", "scan"]);
+    let state = derived_state(&vault.root);
+    let to = |source: &str, raw: &str| resolved(&state, source, raw);
+    assert_eq!(
+        to("Home.md", "[[Garden/Index]]").as_deref(),
+        Some("Text(\"Garden/Index.md\")")
+    );
+    assert_eq!(
+        to("Home.md", "[[Imported/Inbox/News#^headline]]").as_deref(),
+        Some("Text(\"Imported/Inbox/News.md\")")
+    );
+    for raw in ["[[Plan$goal]]", "[[$goal]]", "[[Projects/Plan#Steps]]"] {
+        assert_eq!(
+            to("Garden/Index.md", raw).as_deref(),
+            Some("Text(\"Garden/Projects/Plan.md\")"),
+            "{raw}"
+        );
+    }
+    assert_eq!(
+        to("Garden/Index.md", "[[Projects]]").as_deref(),
+        Some("Text(\"Garden/Projects.md\")")
+    );
+    assert_eq!(
+        to("Garden/Index.md", "![[files/diagram.png]]").as_deref(),
+        Some("Text(\"Garden/files/diagram.png\")")
+    );
+    assert_eq!(
+        to(
+            "Imported/Inbox/News.md",
+            "[[Inbox/Brief#^point|Inbox/Brief#point]]"
+        )
+        .as_deref(),
+        Some("Text(\"Imported/Inbox/Brief.md\")")
+    );
+    // Nothing inside `${…}` is a link.
+    assert!(!state
+        .iter()
+        .any(|row| row.starts_with("link: Text(\"Garden/Index.md\")")
+            && row.contains("from index.tag")));
+    assert!(state
+        .iter()
+        .any(|row| row.starts_with("target: Text(\"Garden/Index.md\") | Text(\"baked\")")));
+
+    // Local edits during a pull merge with the space's edits on other
+    // lines, in the mirror and in the pull route.
+    vault.write(
+        "Garden/Projects/Plan.md",
+        &format!("{plan}Added in the vault.\n"),
+    );
+    space_put(
+        &garden,
+        "Garden/Projects/Plan.md",
+        &plan.replace("# Plan\n", "# The plan\n"),
+    );
+    vault.write(
+        "Imported/Inbox/Brief.md",
+        "A point ^point\nA local thought.\n",
+    );
+    space_put(&garden, "Inbox/Brief.md", "Up front.\nA point $point\n");
+    let mirrored = vault.json(&["integration", "run", "garden"]);
+    assert_eq!(mirrored["folder_pull"]["merged"], 1, "{mirrored}");
+    let merged_plan = format!(
+        "{}Added in the vault.\n",
+        plan.replace("# Plan\n", "# The plan\n")
+    );
+    assert_eq!(vault.read("Garden/Projects/Plan.md").unwrap(), merged_plan);
+    assert_eq!(
+        space_get(&garden, "Garden/Projects/Plan.md").unwrap(),
+        merged_plan
+    );
+    let pulled = vault.json(&["integration", "run", "inbox"]);
+    assert_eq!(pulled["folder_pull"]["merged"], 1, "{pulled}");
+    assert_eq!(
+        vault.read("Imported/Inbox/Brief.md").unwrap(),
+        "Up front.\nA point ^point\nA local thought.\n"
+    );
+
+    // A remote edit during a push is a conflict: the space keeps its page.
+    let edited_remote = "# Guide\n\nEdited in SilverBullet.\n";
+    space_put(&garden, "Public/Guide.md", edited_remote);
+    vault.write("Publish/Guide.md", "# Guide\n\nEdited in the vault.\n");
+    let output = vault.vulcan(&["integration", "run", "public"]);
+    let pushed: Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stdout)));
+    assert_eq!(pushed["folder_push"]["conflicts"], 1, "{pushed}");
+    assert_eq!(
+        space_get(&garden, "Public/Guide.md").unwrap(),
+        edited_remote
+    );
+
+    // A conflict copy SilverBullet makes later is never pulled, and the
+    // mirror leaves it in the space.
+    let copy = "Garden/Projects/Plan.conflicted-12345678.md";
+    space_put(&garden, copy, "another copy\n");
+    let settled = vault.json(&["integration", "run", "garden"]);
+    assert_eq!(settled["folder_pull"]["created"], 0, "{settled}");
+    assert!(vault
+        .read("Garden/Projects/Plan.conflicted-12345678.md")
+        .is_none());
+    assert_eq!(space_get(&garden, copy).unwrap(), "another copy\n");
+
+    // Two rescans, then a cache built from nothing, hold the same state.
+    vault.json(&["index", "scan"]);
+    let first = derived_state(&vault.root);
+    vault.json(&["index", "scan"]);
+    assert_eq!(derived_state(&vault.root), first);
+    vault.json(&["index", "scan", "--full"]);
+    assert_eq!(derived_state(&vault.root), first);
+    fs::remove_file(vault.root.join(".vulcan/cache.db")).unwrap();
+    vault.json(&["index", "rebuild"]);
+    assert_eq!(derived_state(&vault.root), first);
 }
