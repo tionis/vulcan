@@ -40,6 +40,45 @@ CodeMirror 6 editor with y-codemirror and presence that keeps editing through di
 presence, materialization, graceful degradation. Risks: the largest package; worth an adversarial
 design review first; pin Yjs and CodeMirror versions; better after R1 has the write authority.
 
+**Design reviewed (2026-12-25):** [`docs/design/web-coediting.md`](design/web-coediting.md), with
+two adversarial reviews and all 32 findings resolved there (§15); five open questions for Eric
+(§16) have default answers the steps below follow. The design replaces y-websocket with a small
+Vulcan provider over `y-protocols` and pins `yrs` 0.28.2, Yjs 13.6.33, y-codemirror.next 0.3.6 and
+CodeMirror 6 (§3). Steps, each mergeable on its own with its tests:
+
+1. **Server core, no transport (M).** `vulcan-app::collab`: `CollabDoc` (UTF-16 offsets,
+   normalization, epoch, per-run client ids, `LiveDocument`), the v1 update pre-parser with the
+   identity and size checks, the protocol and epoch gate, awareness rewriting, and `CollabHost`
+   (flush through `apply_note_set_expecting` with detection paused, outside writes through
+   `LiveText::sync`, authority rechecks including live-frontmatter rules, limits) as a synchronous
+   state machine; the `stale_content` code on the locked recheck in `notes`; the app claim.
+   Tests: design §13 unit tests for offsets, normalization, validation (plus a fuzz target),
+   `CollabHost` with a fake clock and file, outside writes, exclusion; the property test without
+   restarts. Boxes: none yet (no endpoint); prepares 16.5 per-note documents and materialization.
+2. **Update log and crash recovery (M).** `collab::log` (records, group sync, compaction, per-log
+   locks, the epoch index), `collab::recovery` (replay, intent resolution, orphans, recovery
+   records), parking and rollover, `vulcan doctor` checks (`collab_unflushed`,
+   `collab_recovery`, `collab_recovery_failed`), and `vulcan web collab recoveries`. Tests: crash
+   at every record boundary, fresh run ids after truncation, locked logs, epoch-keyed recreation;
+   the property test with restarts. Boxes: 14.1 optional session persistence (crash recovery).
+3. **Daemon transport (M).** Listener upgrades and the drain phase in `mcp_transport`,
+   `vulcan-daemon::collab_ws` (upgrade authority, Origin in every auth mode, socket tasks with
+   bounded queues, actor threads, the collab semaphore and limits), shutdown flushes, `presence` on
+   `/app/live`, `flush_rekey` in `integrations::sessions` with the move and delete workflows and
+   `live_editors` in their previews. Tests: HTTP-driver upgrade, authority, limits, slow consumer,
+   profile-rule change, shutdown; fault injection across frames. Boxes: 16.5 WebSocket endpoint,
+   server-managed per-note documents, sync protocol, presence awareness, materialization pipeline.
+4. **Client editor (M).** `web/src/lib/collab/provider.ts` (Vulcan's provider), `editor.ts`
+   (CodeMirror 6 with y-codemirror.next and Yjs undo), the `EditNote` view at `/app/<vault>/e/…`
+   with status, presence, offline, read-only, stale-copy, orphan and over-size states, and the
+   pinned packages. Tests: Vitest for the provider and stale decisions; Playwright
+   `e2e/coedit.spec.ts` (two contexts typing, an outside write while open, offline and back, a
+   server kill and restart, read-only profile, a HedgeDoc-held note, axe, CSP). Boxes: 14.1
+   Markdown editor component; 16.5 graceful degradation.
+5. **Spec and guide (S, with step 4).** Fold the settled parts into `docs/specs/web-app.md` §6 and
+   §10, the user guide for the editor and recoveries, and the skill review (`docs/assistant/skills/`
+   for agents writing to open notes).
+
 ### R3. Web app milestone 2: history and diff (M)
 
 **Done (2026-12-25):** see ROADMAP 14.3.
