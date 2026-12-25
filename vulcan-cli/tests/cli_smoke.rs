@@ -20434,6 +20434,8 @@ fn skill_list_and_get_surface_bundled_skills() {
     let refactoring = fs::read_to_string(installed_skills.join("refactoring/SKILL.md"))
         .expect("refactoring skill should be installed");
     assert!(refactoring.contains("vulcan refactor folder-notes --dry-run"));
+    assert!(refactoring.contains("all-or-nothing at any size"));
+    assert!(refactoring.contains("rewrite_stale"));
     assert!(refactoring.contains("renames from the editor"));
     assert!(refactoring.contains("including unsaved text"));
     assert!(refactoring.contains("vulcan refactor split-note <source>"));

@@ -300,6 +300,7 @@ These three also take a canvas, named by its path (`Boards/Plan.canvas`) or its 
 - `vulcan refactor suggest mentions [note]`: plain-text mentions that could become links.
 - `vulcan refactor suggest duplicates`: duplicate titles, alias collisions, and merge candidates.
 - `vulcan refactor ...`: grouped cross-vault mutation commands (`rename-*`, `merge-tags`, `rewrite`, `move`, `link-mentions`, `suggest`).
+  Renames, `merge-tags`, `rewrite`, `link-mentions`, `move`, `folder-notes`, and `note update`/`note unset` are all-or-nothing, whatever their size. Before the first write they record each rewrite in a device-local rewrite journal (`move-journal.json` in the operational state directory): a note edited since planning refuses the whole change with nothing written (JSON error code `rewrite_stale`), a failed write restores the notes already written (`rewrite_rolled_back`), and a crash part-way is rolled back by the next scan, move, or refactor. Rollback restores a note only while it still holds the bytes the refactor wrote, so edits made after a crash win. Changes that touch an mdbase record go through the collection's validated transaction instead. `refactor move --stdin` commits each pair on its own, and `refactor split-note` is not yet crash-atomic.
 - `vulcan saved list`: list saved query/report definitions from `.vulcan/reports`.
 - `vulcan saved show <name>`: show one saved report definition.
 - `vulcan saved create search <name> ...`: save a search definition.
@@ -661,7 +662,7 @@ vulcan refactor folder-notes \
   --to-placement outside --to-name '{{folder_name}}'
 ```
 
-When `--from-*` is omitted, the source is the effective repository config. The command preflights every move, rejects overwrites and case-insensitive conflicts, uses the normal resolved-link move engine, and updates shared config only after every move succeeds. A dry run changes neither notes nor config. `vulcan init --import` or `vulcan config import folder-notes` can seed the convention from `.obsidian/plugins/folder-notes/data.json`; that setup import does not enable runtime auto-detection.
+When `--from-*` is omitted, the source is the effective repository config. The command preflights every move, rejects overwrites and case-insensitive conflicts, uses the normal resolved-link move engine, and applies the moves as one journaled change: a failed move rolls back the moves before it, and a crash part-way is rolled back by the next scan, move, or refactor (moves that touch an mdbase record go one validated rename at a time). Shared config changes only after every move succeeds. A dry run changes neither notes nor config. `vulcan init --import` or `vulcan config import folder-notes` can seed the convention from `.obsidian/plugins/folder-notes/data.json`; that setup import does not enable runtime auto-detection.
 
 ## Generated navigation
 

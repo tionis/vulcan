@@ -499,7 +499,7 @@ The built-in Bases evaluator queries vault files as its data source. Phases 9.15
 - [x] Extend move-safe rewrites to attachment renames and moves
 - [x] Keep document identity across Vulcan moves (explicit rename hint) and exact external renames (unique content-hash match), so chunks, vectors, and suggestion state survive renames
 - [x] Journal moves: verify rewritten files are unchanged since planning, roll back partial rewrites on failure, and roll back an interrupted journal at the next move or scan
-- [ ] Adopt the same journal for other multi-file refactors (tag merges, property renames, bulk rewrites) before documenting them as atomic
+- [x] Adopt the same journal for other multi-file refactors (tag merges, property renames, bulk rewrites) before documenting them as atomic (2026-12-25): the move journal became the rewrite journal (ordered move and rewrite steps, version 1 move journals still recovered); alias, heading, block-ref, and property renames, tag merges, bulk property sets (`note update`/`unset`), `rewrite`, `link-mentions`, and `refactor folder-notes` (one session for all its moves) use it, from the CLI and the core API alike. CLI refactors no longer fail beyond the ordinary-write batch's 32 files. Kill-point tests per refactor kind cover stale files, rollback on failure, and rollback at the next scan or refactor. `refactor move --stdin` still commits per pair and `split-note` is not yet crash-atomic.
 - [x] Optional text extraction / OCR pipeline for PDFs and images to feed search and vectors
 - [x] Integration tests with attachment-heavy fixture vaults
 

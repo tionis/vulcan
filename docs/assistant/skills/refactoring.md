@@ -1,7 +1,7 @@
 ---
 name: refactoring
 description: Safely rename aliases, headings, block refs, properties, and tags, move notes, split large heading-structured documents into wiki trees, convert configured folder-note layouts, and keep generated folder-note navigation (Waypoint/Landmark tables of contents) current. Use when a structural change must preserve resolved links, assets, shared folder-note configuration, or generated navigation.
-version: 4
+version: 5
 tools:
   - refactor_rename_alias
   - refactor_rename_heading
@@ -31,13 +31,14 @@ Use this skill for coordinated vault-wide rewrites where link safety matters.
 - Use `vulcan refactor split-note <source> --from-level <n> --through-level <n> --dry-run` to preview a large document's generated folder-note tree, source-span ownership, and link rewrites before materializing it.
 - Review the split plan's generated paths, duplicate-heading diagnostics, preserved HTML page anchors, inbound rewrites, and asset destinations. Repair unresolved links and ambiguous linked headings before applying the plan.
 - Use `vulcan refactor folder-notes --dry-run` before changing folder-note placement or naming. Review every planned move, overwrite or case-insensitive collision, and the resulting shared convention.
-- Let the folder-note refactor update shared configuration after all moves succeed; do not move the files separately and patch config by hand.
+- Let the folder-note refactor apply every move and update shared configuration; do not move the files separately and patch config by hand. The conversion's moves land together or not at all.
 - Inspect follow-up diagnostics or graph fallout after large rewrites.
 - Folder notes with `%% Waypoint %%` or `%% Landmark %%` hold generated tables of contents. Run `vulcan navigation plan` to see which are stale, then `vulcan navigation reconcile --dry-run` and `vulcan navigation reconcile`; never edit the lines between `%% Begin Waypoint %%` and `%% End Waypoint %%` by hand, since reconciliation replaces them.
 - After `move`, `note move`, or `refactor folder-notes`, read the stderr notice listing generated navigation the move made stale, and reconcile it unless `[navigation] on_change = "reconcile"` already did. MCP `note_move` reports the same in its result: `navigation.affected` lists the stale notes and `navigation.reconciled` the ones it already updated (commit those with the move).
 
 ## Guardrails
 
+- Renames (alias, heading, block ref, property), `merge-tags`, `rewrite`, `link-mentions`, `move`, and `folder-notes` are all-or-nothing at any size. A `rewrite_stale` error means a note changed after planning and nothing was written: rerun the command, after checking the edit was intended. A `rewrite_rolled_back` error means a write failed and the notes already written were restored. After a crash, the next scan, move, or refactor rolls the interrupted change back; never repair it by hand, and do not delete `move-journal.json` from the operational state directory. `refactor move --stdin` commits each pair separately, and `split-note` is not crash-atomic.
 - Generic text replacement is the wrong tool for link-aware edits.
 - `split-note` replaces the source by default. Use `--keep-source` only when a separate archival copy is intentional; it requires a non-colliding generated folder note.
 - `split-note` preserves asset files in place and rewrites relative Markdown destinations. Do not move or duplicate the companion asset directory separately during the refactor.

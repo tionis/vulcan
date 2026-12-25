@@ -1355,6 +1355,9 @@ Notes:
   All refactor subcommands support `--dry-run` to preview changes without writing files.
   Mutating refactor commands participate in auto-commit when git integration is enabled.
   Use `--no-commit` to suppress the auto-commit for a single invocation.
+  Renames, `merge-tags`, `rewrite`, `link-mentions`, `move`, and `folder-notes` are all-or-nothing:
+  a note edited since planning refuses the whole change, a failed write restores the notes already
+  written, and a crash is rolled back by the next scan, move, or refactor.
   `refactor move --stdin` reads `source<TAB>destination` pairs, checks every pair before moving,
   applies them in order with one auto-commit, and stops at the first failure.
 
