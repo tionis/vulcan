@@ -50,6 +50,8 @@ Independent of R2; restore shares R1's write authority plumbing.
 
 ### R4. Phase 15 cross-connector integration tests and the hub gate (M–L)
 
+**Done 2026-12-25:** see 15.10 in `docs/ROADMAP.md`.
+
 Combined fixtures over the in-memory engines: a SilverBullet pull feeding an Outline publish through
 `depends_on`, one note bound to HedgeDoc and Outline, a gitwiki subtree. Delete `cache.db` between
 route runs for every connector (only HedgeDoc and calendars do so today), check CLI against REST JSON
