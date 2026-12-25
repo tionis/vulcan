@@ -21,7 +21,8 @@ This document describes both the implemented baseline and the planned architectu
 | SilverBullet 3.0 pull, push, and reviewed two-way mirror routes over the HTTP file API: diff3 merges and rename detection inbound; audience-gated, precondition-guarded publication with remote archiving outbound | Implemented |
 | Git-backed wiki pull, push, and reviewed mirror routes through a private clone, with fetch-and-rebase before each run and commit-and-push after | Implemented |
 | HedgeDoc 1.10.4+ pull, push, and reviewed mirror routes over notes bound with HedgeSync's `hedgedoc` property, with line-level merges and conditional remote writes | Implemented, including importing notes from the account's HedgeDoc history; and live sessions on open editor buffers (`vulcan lsp`), in a terminal, or in the daemon (`vulcan hedgedoc share [--daemon]`) |
-| Connector-neutral frontmatter bindings | Planned first connector wave |
+| rpg-engine pull of a written wiki over its `/v1/sync` feed into a review folder, push of audience-tagged notes as vault-led pages, and `vulcan integration adopt\|detach` (contract in `docs/specs/rpg-engine-connector.md`) | Implemented; a two-way mirror is not built |
+| Connector-neutral `vulcan.bindings[]` frontmatter bindings: parsing, diagnostics, `vulcan integration binding list\|show\|validate\|add\|remove\|migrate`, HedgeDoc routes syncing bound notes, calendar references | Implemented; projecting bindings into the typed graph and queries remains planned (15.2) |
 | Full-space SilverBullet mirror, SilverBullet plug, and optional runtime adapter | Planned optional capabilities; the SilverBullet server peer is deferred |
 
 The focused Outline publisher remains strictly one-way, and the focused pull command remains an explicit inbound operation. Named Outline routes safely compose those primitives through declared direction and authority; they do not introduce implicit last-writer-wins behavior.
@@ -83,24 +84,28 @@ A chained route such as SilverBullet to Outline consists of two separately journ
 
 This creates an audit point, prevents hidden remote-to-remote copying, and lets users inspect or modify the intermediate Markdown.
 
-## Planned frontmatter bindings
+## Frontmatter bindings
 
-The generic binding schema is not implemented yet. The design target is a versioned structure similar to:
+A binding relates one note to one remote object, as authored intent in the note's frontmatter. `vulcan.bindings[]` is the connector-neutral form:
 
 ```yaml
 ---
 vulcan:
   bindings:
     - route: team-planning-pad
-      remote_id: Fk8S3m2
+      remote_id: https://md.example.com/Fk8S3m2
       remote_type: document
-      relation: publication
-    - route: company-outline
-      remote_id: 01JXYZABC
-      remote_type: document
+      relation: mirror
+    - route: team-calendar
+      remote_id: 0b1d4a2e-example-uid@calendar.example
+      remote_type: event
       relation: reference
 ---
 ```
+
+Each entry names a configured route, the remote object's immutable ID, optionally its kind, and a relation: `reference`, `publication`, `import`, `mirror`, or `proxy` (`recurrence_id` names one occurrence of a recurring event). `vulcan integration binding list|show|validate|add|remove|migrate` reads and edits them with `--dry-run` and JSON output; `vulcan doctor` reports malformed entries, unknown routes, and one remote object claimed by several notes. Remote IDs are compared the way each connector compares them (Outline and rpg-engine UUIDs ignore ASCII case, SilverBullet and Git wiki paths compare in NFC, HedgeDoc note URLs and IDs resolve to one identity), while the stored text is kept as written.
+
+Which routes act on a binding depends on the connector (the `Native bindings` column of `vulcan integration connectors` and `docs/reference/connectors.md`): HedgeDoc routes sync the notes whose bindings name them, calendar routes resolve `reference` bindings to events, and the folder and Outline routes keep their mappings in durable route state instead, so a note can be published or pulled without any marker in its frontmatter.
 
 Important rules:
 
@@ -238,7 +243,24 @@ Operational Outline route state lives under `.vulcan/integrations/`, outside `.v
 - last agreed base hash
 - attachment mappings, cursors, tombstones, and incomplete operation journal entries
 
-Writes are locked and atomic. Each route run, each Outline publication or pull state, and each Git wiki clone has a `.lock` file beside it: a second run of the same route (or a dry run while a live run is fetching into the same Git wiki clone) fails at once with `state_locked` instead of waiting or interleaving. The OS releases the lock when a run exits, even after a crash. Malformed state stops reconciliation without mutation. Cache document ULIDs may be hints but are not durable external identity. Deleting `cache.db` and rebuilding it must not destroy bindings or change conflict decisions.
+Writes are locked and atomic. Each route run, each Outline publication or pull state, and each Git wiki clone has a `.lock` file beside it: a second run of the same route (or a dry run while a live run is fetching into the same Git wiki clone) fails at once with `state_locked` instead of waiting or interleaving. The OS releases the lock when a run exits, even after a crash. Malformed state stops reconciliation without mutation. Cache document ULIDs may be hints but are not durable external identity. Deleting `cache.db` and rebuilding it does not destroy bindings or change conflict decisions: route runs scan the vault themselves, and every connector's mappings, cursors, agreed bases, and pending conflicts come back from canonical files and this state alone (the connector integration tests delete `cache.db` between runs to hold this).
+
+### Backups
+
+Route state is device-local and is not synchronized: `.vulcan/.gitignore` ignores everything in `.vulcan/` except `config.toml`, `reports/`, `templates/`, and `bindings/`, so Git sync, device backups made of Git refs, and copies of the tracked tree do not carry it. Back it up with the device, or plan for losing it:
+
+| Keep | Why | Rebuildable? |
+| --- | --- | --- |
+| The notes, including their frontmatter bindings | The vault is canonical | No; it is what everything else is rebuilt from |
+| `.vulcan/config.toml` and `.vulcan/config.local.toml` | Route and profile definitions; the local file holds this device's overrides and is not committed | No |
+| `.vulcan/integrations/` | Remote IDs, agreed bases, cursors, pending creates, and run history for every route | Partly, see below |
+| `.vulcan/bindings/` | Committable Outline pull mappings of routes with `shared_bindings = true` | Committed with the vault |
+| Credentials | Environment variables, cookie stores, or the device secret store; never in the vault or in route state | Re-enter them |
+| `.vulcan/cache.db` | Derived index | Yes: `vulcan scan` |
+| `.vulcan/pim/*.sqlite` | Reference-source replicas | Yes: `vulcan calendar refresh` |
+| `.vulcan/integrations/gitwiki/<route>.clone` | A Git wiki route's private clone | Yes: cloned again, though commits a run made but could not push are only there |
+
+Losing `.vulcan/integrations/` loses what each side last agreed on, not the notes. What a route does next time differs by connector: SilverBullet and Git wiki routes adopt files that are identical on both sides and stop with conflicts on files that differ; HedgeDoc routes find their notes again through the frontmatter bindings and treat differing texts as a first run would (a conflict, unless one side is empty); an Outline pull route meets its earlier files as unmanaged files it will not overwrite, unless the route has `shared_bindings` and the committed mappings are still there. Push routes that create remote objects (Outline publication, rpg-engine pushes, HedgeDoc `create_unbound`) no longer know what they created and would create it again, so restore the state before their next live run, or check the plan with `vulcan integration plan` first; for Outline, `vulcan publish outline <profile> --adopt-unmanaged --dry-run` shows how the notes would take over their existing documents instead of duplicating them (see [Outline publishing](outline-publishing.md)). Restore the directory from a backup made while no route was running, since runs write it atomically but a copy taken mid-run may mix two runs.
 
 ## First connector wave
 
