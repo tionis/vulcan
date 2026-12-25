@@ -264,8 +264,10 @@ impl FilterContext<'_> {
             let mut sql = permission_sql.cte;
             sql.push_str(
                 "SELECT documents.path, documents.filename FROM documents
-                 WHERE documents.extension IN ('md', 'canvas', 'excalidraw')",
+                 WHERE documents.extension IN (",
             );
+            sql.push_str(&crate::document_kinds::graph_node_extensions_sql());
+            sql.push(')');
             sql.push_str(&permission_sql.clause);
             let params = permission_sql
                 .params

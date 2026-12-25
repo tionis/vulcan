@@ -425,18 +425,9 @@ enum PreparedDerivedContent {
 
 #[must_use]
 pub fn detect_document_kind(path: &Path) -> DocumentKind {
-    match path
-        .extension()
+    path.extension()
         .and_then(|value| value.to_str())
-        .map(str::to_ascii_lowercase)
-        .as_deref()
-    {
-        Some("md") => DocumentKind::Note,
-        Some("base") => DocumentKind::Base,
-        Some("canvas") => DocumentKind::Canvas,
-        Some("excalidraw") => DocumentKind::Excalidraw,
-        _ => DocumentKind::Attachment,
-    }
+        .map_or(DocumentKind::Attachment, DocumentKind::from_extension)
 }
 
 pub fn scan_vault(paths: &VaultPaths, mode: ScanMode) -> Result<ScanSummary, ScanError> {

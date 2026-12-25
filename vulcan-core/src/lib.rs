@@ -69,6 +69,7 @@ pub mod customjs;
 pub mod dataview_js;
 pub mod decomposition;
 pub mod doctor;
+pub mod document_kinds;
 pub mod dql;
 pub mod durable;
 pub mod dynamic_content;
@@ -236,6 +237,7 @@ pub use doctor::{
     DoctorFixReport, DoctorGroupedLinkIssue, DoctorLinkGroup, DoctorLinkGroupBy, DoctorLinkGroups,
     DoctorLinkIssue, DoctorReport, DoctorSummary, DoctorTaskIdentity, DOCTOR_LINK_CODES,
 };
+pub use document_kinds::{count_document_kinds, DocumentKindCounts};
 pub use dql::{
     evaluate_dql, evaluate_dql_with_filter, evaluate_dql_with_guard, evaluate_parsed_dql,
     evaluate_parsed_dql_with_filter, load_dataview_blocks, parse_dql_with_diagnostics,

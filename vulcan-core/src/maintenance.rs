@@ -116,8 +116,12 @@ pub struct CacheInspectReport {
     pub database_bytes: u64,
     pub documents: usize,
     pub notes: usize,
+    /// Files other than notes, bases, canvases, and drawings.
     pub attachments: usize,
     pub bases: usize,
+    pub canvases: usize,
+    /// `.excalidraw` drawings; `.excalidraw.md` drawings are notes.
+    pub drawings: usize,
     pub links: usize,
     pub chunks: usize,
     pub diagnostics: usize,
@@ -222,14 +226,17 @@ pub fn inspect_cache(paths: &VaultPaths) -> Result<CacheInspectReport, Maintenan
     }
     let database = CacheDatabase::open(paths)?;
     let connection = database.connection();
+    let kinds = crate::count_document_kinds(connection)?;
 
     Ok(CacheInspectReport {
         cache_path: paths.cache_db().display().to_string(),
         database_bytes: fs::metadata(paths.cache_db())?.len(),
-        documents: count_rows(connection, "documents")?,
-        notes: count_where(connection, "documents", "extension = 'md'")?,
-        attachments: count_where(connection, "documents", "extension NOT IN ('md', 'base')")?,
-        bases: count_where(connection, "documents", "extension = 'base'")?,
+        documents: kinds.total(),
+        notes: kinds.notes,
+        attachments: kinds.attachments,
+        bases: kinds.bases,
+        canvases: kinds.canvases,
+        drawings: kinds.drawings,
         links: count_rows(connection, "links")?,
         chunks: count_rows(connection, "chunks")?,
         diagnostics: count_rows(connection, "diagnostics")?,
@@ -345,19 +352,6 @@ fn count_optional_rows(
     }
 
     count_rows(connection, table)
-}
-
-fn count_where(
-    connection: &rusqlite::Connection,
-    table: &str,
-    predicate: &str,
-) -> Result<usize, MaintenanceError> {
-    let count: i64 = connection.query_row(
-        &format!("SELECT COUNT(*) FROM {table} WHERE {predicate}"),
-        [],
-        |row| row.get(0),
-    )?;
-    Ok(usize::try_from(count).unwrap_or(usize::MAX))
 }
 
 fn count_search_rows(connection: &rusqlite::Connection) -> Result<usize, MaintenanceError> {

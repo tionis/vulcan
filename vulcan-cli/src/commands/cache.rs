@@ -44,6 +44,8 @@ fn print_cache_inspect_report(
             println!("Notes: {}", report.notes);
             println!("Attachments: {}", report.attachments);
             println!("Bases: {}", report.bases);
+            println!("Canvases: {}", report.canvases);
+            println!("Drawings: {}", report.drawings);
             println!("Links: {}", report.links);
             println!("Chunks: {}", report.chunks);
             println!("Diagnostics: {}", report.diagnostics);

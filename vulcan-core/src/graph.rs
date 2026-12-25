@@ -6,6 +6,7 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::error::Error;
 use std::fmt::{Display, Formatter};
 use std::fs;
+use std::path::Path;
 
 #[derive(Debug)]
 pub enum GraphQueryError {
@@ -2153,10 +2154,11 @@ fn build_graph_analytics_report(
         .filter(|note| adjacency.is_orphan(&note.id))
         .count();
     let note_count = notes.notes.len();
+    let kinds = crate::count_document_kinds(connection)?;
 
     Ok(GraphAnalyticsReport {
         note_count,
-        attachment_count: count_documents_by_extension_group(connection, "attachment")?,
+        attachment_count: kinds.attachments,
         canvas_count: notes
             .notes
             .iter()
@@ -2167,7 +2169,7 @@ fn build_graph_analytics_report(
             .iter()
             .filter(|note| is_excalidraw_path(&note.path))
             .count(),
-        base_count: count_documents_by_extension_group(connection, "base")?,
+        base_count: kinds.bases,
         resolved_note_links,
         average_outbound_links: if note_count == 0 {
             0.0
@@ -2206,11 +2208,12 @@ fn load_indexed_notes(connection: &Connection) -> Result<IndexedNoteSet, GraphQu
 
     // Canvases and `.excalidraw` drawings are graph nodes too: their file
     // references and element links are edges.
-    let mut statement = connection.prepare(
+    let mut statement = connection.prepare(&format!(
         "SELECT id, path, filename FROM documents
-         WHERE extension IN ('md', 'canvas', 'excalidraw')
+         WHERE extension IN ({})
          ORDER BY path",
-    )?;
+        crate::document_kinds::graph_node_extensions_sql()
+    ))?;
     let rows = statement.query_map([], |row| {
         let id: String = row.get(0)?;
         Ok(IndexedNote {
@@ -2379,14 +2382,12 @@ fn filtered_graph_adjacency(
 }
 
 fn is_canvas_path(path: &str) -> bool {
-    path.rsplit_once('.')
-        .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("canvas"))
+    crate::detect_document_kind(Path::new(path)) == crate::DocumentKind::Canvas
 }
 
 /// A `.excalidraw` drawing file; `.excalidraw.md` drawings are notes.
 fn is_excalidraw_path(path: &str) -> bool {
-    path.rsplit_once('.')
-        .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("excalidraw"))
+    crate::detect_document_kind(Path::new(path)) == crate::DocumentKind::Excalidraw
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -2465,22 +2466,6 @@ struct BacklinkRow {
     link_kind: String,
     display_text: Option<String>,
     byte_offset: usize,
-}
-
-fn count_documents_by_extension_group(
-    connection: &Connection,
-    group: &str,
-) -> Result<usize, GraphQueryError> {
-    let sql = match group {
-        "attachment" => {
-            "SELECT COUNT(*) FROM documents
-             WHERE extension NOT IN ('md', 'base', 'canvas', 'excalidraw')"
-        }
-        "base" => "SELECT COUNT(*) FROM documents WHERE extension = 'base'",
-        _ => unreachable!(),
-    };
-    let count: i64 = connection.query_row(sql, [], |row| row.get(0))?;
-    Ok(usize::try_from(count).unwrap_or(usize::MAX))
 }
 
 fn tag_counts(

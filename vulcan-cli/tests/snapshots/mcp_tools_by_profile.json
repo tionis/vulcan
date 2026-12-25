@@ -525,11 +525,19 @@
         "additionalProperties": true,
         "properties": {
           "attachment_count": {
-            "description": "Indexed attachment count.",
+            "description": "Indexed attachment count: files other than notes, bases, canvases, and drawings.",
             "type": "integer"
           },
           "cache_bytes": {
             "description": "Cache file size in bytes.",
+            "type": "integer"
+          },
+          "canvas_count": {
+            "description": "Indexed canvas count; omitted when zero.",
+            "type": "integer"
+          },
+          "excalidraw_count": {
+            "description": "Indexed `.excalidraw` drawing count; omitted when zero.",
             "type": "integer"
           },
           "git_dirty": {

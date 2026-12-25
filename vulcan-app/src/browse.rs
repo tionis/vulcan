@@ -38,7 +38,13 @@ use vulcan_core::{
 pub struct VaultStatusReport {
     pub vault_root: String,
     pub note_count: usize,
+    /// Files other than notes, bases, canvases, and drawings.
     pub attachment_count: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub canvas_count: usize,
+    /// `.excalidraw` drawings; `.excalidraw.md` drawings are notes.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub excalidraw_count: usize,
     pub last_scan: Option<String>,
     pub cache_bytes: u64,
     pub git_branch: Option<String>,
@@ -989,6 +995,8 @@ pub fn build_vault_status_report(paths: &VaultPaths) -> Result<VaultStatusReport
         vault_root: paths.vault_root().display().to_string(),
         note_count: cache.notes,
         attachment_count: cache.attachments,
+        canvas_count: cache.canvases,
+        excalidraw_count: cache.drawings,
         last_scan,
         cache_bytes: cache.database_bytes,
         git_branch,

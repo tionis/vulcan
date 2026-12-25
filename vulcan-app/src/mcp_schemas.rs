@@ -1248,7 +1248,17 @@ pub fn status_output_schema() -> Value {
             ("note_count", schema_integer("Indexed note count.")),
             (
                 "attachment_count",
-                schema_integer("Indexed attachment count."),
+                schema_integer(
+                    "Indexed attachment count: files other than notes, bases, canvases, and drawings.",
+                ),
+            ),
+            (
+                "canvas_count",
+                schema_integer("Indexed canvas count; omitted when zero."),
+            ),
+            (
+                "excalidraw_count",
+                schema_integer("Indexed `.excalidraw` drawing count; omitted when zero."),
             ),
             ("cache_bytes", schema_integer("Cache file size in bytes.")),
             (

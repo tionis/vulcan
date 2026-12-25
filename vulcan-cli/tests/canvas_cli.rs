@@ -361,3 +361,40 @@ fn link_and_graph_commands_accept_a_canvas() {
         .assert()
         .failure();
 }
+
+#[test]
+fn status_and_cache_inspect_count_canvases_and_drawings_as_their_own_kinds() {
+    let (_temp, root) = vault();
+    let status = json(&root, &["status"]);
+    assert_eq!(status["note_count"], 3);
+    assert_eq!(status["canvas_count"], 2);
+    assert_eq!(status["attachment_count"], 1, "{status}");
+    assert!(status.get("excalidraw_count").is_none(), "{status}");
+    let human = vulcan(&root).arg("status").assert().success();
+    let human = String::from_utf8_lossy(&human.get_output().stdout).to_string();
+    assert!(
+        human.contains("Notes:      3  attachments: 1  canvases: 2\n"),
+        "{human}"
+    );
+
+    let cache = json(&root, &["cache", "inspect"]);
+    assert_eq!(cache["documents"], 6);
+    assert_eq!(cache["notes"], 3);
+    assert_eq!(cache["canvases"], 2);
+    assert_eq!(cache["drawings"], 0);
+    assert_eq!(cache["attachments"], 1, "{cache}");
+
+    let (_temp, root) = drawing_vault();
+    let status = json(&root, &["status"]);
+    // Home, Alpha, Beta and the two `.excalidraw.md` drawing notes.
+    assert_eq!(status["note_count"], 5);
+    assert_eq!(status["excalidraw_count"], 2);
+    assert_eq!(status["attachment_count"], 1, "{status}");
+    assert!(status.get("canvas_count").is_none(), "{status}");
+
+    let cache = json(&root, &["cache", "inspect"]);
+    assert_eq!(cache["documents"], 8);
+    assert_eq!(cache["drawings"], 2);
+    assert_eq!(cache["canvases"], 0);
+    assert_eq!(cache["attachments"], 1, "{cache}");
+}

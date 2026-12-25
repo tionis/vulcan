@@ -17,10 +17,19 @@ pub(crate) fn print_status_report(
         OutputFormat::Human | OutputFormat::Markdown => {
             let palette = AnsiPalette::new(use_color);
             println!("Vault:      {}", report.vault_root);
-            println!(
+            let mut counts = format!(
                 "Notes:      {}  attachments: {}",
                 report.note_count, report.attachment_count
             );
+            if report.canvas_count > 0 {
+                counts.push_str("  canvases: ");
+                counts.push_str(&report.canvas_count.to_string());
+            }
+            if report.excalidraw_count > 0 {
+                counts.push_str("  drawings: ");
+                counts.push_str(&report.excalidraw_count.to_string());
+            }
+            println!("{counts}");
             println!("Cache:      {}", format_bytes(report.cache_bytes));
             if let Some(last_scan) = &report.last_scan {
                 println!("Last scan:  {last_scan}");

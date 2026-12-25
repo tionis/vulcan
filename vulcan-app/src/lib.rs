@@ -177,6 +177,49 @@ mod contract_tests {
     use serde_json::json;
 
     #[test]
+    fn vault_status_report_keeps_stable_json_contract() {
+        let status = VaultStatusReport {
+            vault_root: "/vault".to_string(),
+            note_count: 12,
+            attachment_count: 3,
+            canvas_count: 2,
+            excalidraw_count: 0,
+            last_scan: Some("2026-05-11T12:00:00Z".to_string()),
+            cache_bytes: 4096,
+            git_branch: Some("main".to_string()),
+            git_dirty: true,
+            git_staged: 1,
+            git_unstaged: 2,
+            git_untracked: 3,
+            git_repository_root: None,
+            git_vault_prefix: None,
+            mkdocs_config: None,
+            layout_hints: Vec::new(),
+            graph_confidence: None,
+            config_diagnostics: 0,
+            config_parse_failures: 0,
+        };
+
+        assert_eq!(
+            serde_json::to_value(&status).expect("status report serializes"),
+            json!({
+                "vault_root": "/vault",
+                "note_count": 12,
+                "attachment_count": 3,
+                "canvas_count": 2,
+                "last_scan": "2026-05-11T12:00:00Z",
+                "cache_bytes": 4096,
+                "git_branch": "main",
+                "git_dirty": true,
+                "git_staged": 1,
+                "git_unstaged": 2,
+                "git_untracked": 3,
+                "graph_confidence": null
+            })
+        );
+    }
+
+    #[test]
     fn reusable_app_reports_keep_stable_json_contracts() {
         let append = NoteAppendReport {
             path: "Daily/2026-05-11.md".to_string(),
@@ -201,43 +244,6 @@ mod contract_tests {
                 "period_type": "daily",
                 "reference_date": "2026-05-11",
                 "warnings": ["created missing note"]
-            })
-        );
-
-        let status = VaultStatusReport {
-            vault_root: "/vault".to_string(),
-            note_count: 12,
-            attachment_count: 3,
-            last_scan: Some("2026-05-11T12:00:00Z".to_string()),
-            cache_bytes: 4096,
-            git_branch: Some("main".to_string()),
-            git_dirty: true,
-            git_staged: 1,
-            git_unstaged: 2,
-            git_untracked: 3,
-            git_repository_root: None,
-            git_vault_prefix: None,
-            mkdocs_config: None,
-            layout_hints: Vec::new(),
-            graph_confidence: None,
-            config_diagnostics: 0,
-            config_parse_failures: 0,
-        };
-
-        assert_eq!(
-            serde_json::to_value(&status).expect("status report serializes"),
-            json!({
-                "vault_root": "/vault",
-                "note_count": 12,
-                "attachment_count": 3,
-                "last_scan": "2026-05-11T12:00:00Z",
-                "cache_bytes": 4096,
-                "git_branch": "main",
-                "git_dirty": true,
-                "git_staged": 1,
-                "git_unstaged": 2,
-                "git_untracked": 3,
-                "graph_confidence": null
             })
         );
 

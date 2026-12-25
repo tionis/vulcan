@@ -766,6 +766,9 @@ mod tests {
         let temporary = tempfile::tempdir().unwrap();
         let paths = VaultPaths::new(temporary.path());
         vulcan_core::paths::initialize_vulcan_dir(&paths).unwrap();
+        std::fs::write(temporary.path().join("Home.md"), "# Home\n").unwrap();
+        std::fs::write(temporary.path().join("Board.canvas"), "{}").unwrap();
+        std::fs::write(temporary.path().join("photo.png"), [0_u8]).unwrap();
         vulcan_core::scan_vault(&paths, vulcan_core::ScanMode::Full).unwrap();
         let selection = resolve_permission_profile(&paths, Some("readonly")).unwrap();
         let guard = ProfilePermissionGuard::new(&paths, selection.clone());
@@ -781,6 +784,10 @@ mod tests {
             renders: None,
         };
         let status = executor.call_tool("status", &Map::new()).unwrap();
+        // Canvases count as their own kind, not as attachments.
+        assert_eq!(status["structuredContent"]["note_count"], 1);
+        assert_eq!(status["structuredContent"]["canvas_count"], 1);
+        assert_eq!(status["structuredContent"]["attachment_count"], 1);
         assert_eq!(
             status["structuredContent"]["permissions"]["profile"],
             "readonly"
