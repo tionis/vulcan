@@ -249,6 +249,63 @@ impl VaultHtmlRenderer {
         self.render_with(source, options, true)
     }
 
+    /// Every link of `source`'s tree, by its source text, with where the
+    /// renderer sends it.
+    #[cfg(test)]
+    fn tree_link_targets(
+        &self,
+        source: &str,
+        source_path: &str,
+        targets: &HtmlLinkTargets,
+    ) -> Vec<(String, LinkTarget)> {
+        let links = || {
+            self.links
+                .get_or_init(|| {
+                    self.note_index
+                        .as_ref()
+                        .and_then(|index| LinkUniverse::load(&self.paths, index, self.guarded))
+                })
+                .as_ref()
+        };
+        let env = HtmlRenderEnvironment {
+            config: &self.config,
+            note_index: self.note_index.as_ref(),
+            links: &links,
+            link_targets: targets,
+            dataview_js_policy: HtmlDataviewJsPolicy::Off,
+            deterministic: false,
+            guard: None,
+            permission_profile: None,
+            raw_html_policy: HtmlRawHtmlPolicy::Sanitize,
+            max_embed_depth: 1,
+            quiet_embed_failures: true,
+            js_universe: &self.js_universe,
+            note_store: None,
+        };
+        let parsed = parse_document(source, &self.config);
+        let tree = parse_tree(source);
+        let mut state = HtmlRenderState::default();
+        let mut diagnostics = Vec::new();
+        let mut context = TreeRenderContext {
+            paths: &self.paths,
+            source_path: Some(source_path),
+            parsed: &parsed,
+            env: &env,
+            state: &mut state,
+            diagnostics: &mut diagnostics,
+        };
+        let mut found = Vec::new();
+        tree.visit_inlines(&mut |inline| {
+            if let crate::parser::tree::InlineKind::Link(link) = &inline.kind {
+                found.push((source[inline.range.clone()].to_string(), link.clone()));
+            }
+        });
+        found
+            .into_iter()
+            .map(|(raw, link)| (raw, context.link(&link)))
+            .collect()
+    }
+
     fn render_with(
         &self,
         source: &str,
@@ -2545,6 +2602,134 @@ mod tests {
         let paths = VaultPaths::new(&vault_root);
         scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
         (temp_dir, paths)
+    }
+
+    fn copy_dir(source: &std::path::Path, destination: &std::path::Path) {
+        fs::create_dir_all(destination).expect("destination should be created");
+        for entry in fs::read_dir(source).expect("fixture should read") {
+            let entry = entry.expect("entry should read");
+            let target = destination.join(entry.file_name());
+            if entry.file_type().expect("file type").is_dir() {
+                copy_dir(&entry.path(), &target);
+            } else {
+                fs::copy(entry.path(), target).expect("fixture file should copy");
+            }
+        }
+    }
+
+    fn vault_files(root: &std::path::Path, folder: &std::path::Path, files: &mut Vec<String>) {
+        for entry in fs::read_dir(folder).expect("folder should read") {
+            let entry = entry.expect("entry should read");
+            let path = entry.path();
+            let relative = path.strip_prefix(root).expect("inside the vault");
+            if relative.starts_with(".vulcan") || relative.starts_with(".obsidian") {
+                continue;
+            }
+            if entry.file_type().expect("file type").is_dir() {
+                vault_files(root, &path, files);
+            } else {
+                files.push(relative.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+
+    /// The resolver oracle (docs/specs/wiki-shell.md §3.2): over every
+    /// fixture vault, each link the renderer draws goes where `vulcan
+    /// links` says it resolves, and a link the index leaves unresolved
+    /// gets no page.
+    #[test]
+    fn rendered_links_resolve_like_the_index_over_every_fixture_vault() {
+        use super::LinkTarget;
+        let is_note = |path: &str| {
+            std::path::Path::new(path)
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
+        };
+        let fixtures =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/vaults");
+        let mut checked = 0;
+        let mut names = fs::read_dir(&fixtures)
+            .expect("fixtures should read")
+            .map(|entry| entry.expect("entry").file_name())
+            .collect::<Vec<_>>();
+        names.sort();
+        for name in names {
+            let temp_dir = TempDir::new().expect("temp dir should be created");
+            let root = temp_dir.path().join("vault");
+            copy_dir(&fixtures.join(&name), &root);
+            fs::create_dir_all(root.join(".vulcan")).expect(".vulcan dir should exist");
+            let paths = VaultPaths::new(&root);
+            scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+            let mut files = Vec::new();
+            vault_files(&root, &root, &mut files);
+            let href = |path: &str| {
+                let prefix = if is_note(path) { "/n/" } else { "/a/" };
+                format!("{prefix}{path}")
+            };
+            let mut notes = crate::properties::load_note_index(&paths)
+                .expect("note index should load")
+                .into_values()
+                .map(|note| note.document_path)
+                .filter(|path| is_note(path))
+                .collect::<Vec<_>>();
+            notes.sort();
+            let assets = files
+                .iter()
+                .filter(|path| !is_note(path))
+                .collect::<Vec<_>>();
+            let targets = super::HtmlLinkTargets {
+                note_hrefs: notes
+                    .iter()
+                    .map(|path| ((*path).clone(), href(path)))
+                    .collect(),
+                asset_hrefs: assets
+                    .iter()
+                    .map(|path| ((*path).clone(), href(path)))
+                    .collect(),
+                ..super::HtmlLinkTargets::default()
+            };
+            let renderer = VaultHtmlRenderer::load(&paths);
+            for note in &notes {
+                let report = crate::query_links(&paths, note).expect("links should query");
+                let mut pool = std::collections::HashMap::<_, std::collections::VecDeque<_>>::new();
+                for record in report.links {
+                    pool.entry(record.raw_text.clone())
+                        .or_default()
+                        .push_back(record);
+                }
+                let source = fs::read_to_string(root.join(note)).expect("note should read");
+                for (raw, target) in renderer.tree_link_targets(&source, note, &targets) {
+                    let record = pool
+                        .get_mut(&raw)
+                        .and_then(std::collections::VecDeque::pop_front)
+                        .unwrap_or_else(|| {
+                            panic!("{name:?} {note}: `{raw}` is a link the index does not have")
+                        });
+                    let page = match &target {
+                        // A heading or block of the note itself.
+                        LinkTarget::Internal(page) if page.starts_with('#') => {
+                            Some(super::encode_url(&href(note)))
+                        }
+                        LinkTarget::Internal(page)
+                            if page.starts_with("/n/") || page.starts_with("/a/") =>
+                        {
+                            Some(page.split('#').next().unwrap_or_default().to_string())
+                        }
+                        _ => None,
+                    };
+                    let expected = record
+                        .resolved_target_path
+                        .as_deref()
+                        .map(|path| super::encode_url(&href(path)));
+                    assert_eq!(
+                        page, expected,
+                        "{name:?} {note}: `{raw}` renders as {target:?}"
+                    );
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked >= 50, "only {checked} links were checked");
     }
 
     #[test]
