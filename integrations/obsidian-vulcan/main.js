@@ -102,6 +102,9 @@ var require_protocol = __commonJS({
       calendarAgenda(wiki, { from, to } = {}) {
         return this.request("GET", `/${segment(wiki)}/calendar/agenda${query({ from, to })}`);
       }
+      calendarGenerations(wiki) {
+        return this.request("GET", `/${segment(wiki)}/calendar/generations`);
+      }
       personPanel(wiki, path, { from, to } = {}) {
         return this.request(
           "GET",
@@ -424,7 +427,22 @@ var require_core = __commonJS({
     function staleSources(agenda) {
       return (agenda.sources || []).filter((source) => source.refreshed_unix_seconds === null || source.refreshed_unix_seconds === void 0).map((source) => source.source);
     }
+    var GenerationWatcher = class {
+      constructor() {
+        this.key = null;
+      }
+      observe(response) {
+        const key = (response && response.sources || []).map((source) => `${source.source}:${source.generation}`).sort().join("\n");
+        const changed = this.key !== null && this.key !== key;
+        this.key = key;
+        return changed;
+      }
+      reset() {
+        this.key = null;
+      }
+    };
     module2.exports = {
+      GenerationWatcher,
       describeTime,
       groupByDay,
       staleSources,
@@ -444,13 +462,39 @@ var require_views = __commonJS({
   "views.js"(exports2, module2) {
     "use strict";
     var { ItemView } = require("obsidian");
-    var { groupByDay, staleSources } = require_core();
+    var { GenerationWatcher, groupByDay, staleSources } = require_core();
     var AGENDA_VIEW2 = "vulcan-agenda";
     var PERSON_VIEW2 = "vulcan-person";
+    var LIVE_POLL_MS = 15e3;
     var VulcanCalendarView = class extends ItemView {
       constructor(leaf, plugin) {
         super(leaf);
         this.plugin = plugin;
+        this.generations = new GenerationWatcher();
+      }
+      async onOpen() {
+        this.registerInterval(window.setInterval(() => void this.poll(), LIVE_POLL_MS));
+        await this.refresh();
+      }
+      /** Records the generations the next render reads, before reading it. */
+      async seedGenerations(client) {
+        this.generations.reset();
+        try {
+          this.generations.observe(await client.calendarGenerations(this.plugin.settings.wikiId));
+        } catch (_) {
+        }
+      }
+      async poll() {
+        if (this.polling) return;
+        this.polling = true;
+        try {
+          const client = await this.plugin.client();
+          const response = await client.calendarGenerations(this.plugin.settings.wikiId);
+          if (this.generations.observe(response)) await this.refresh();
+        } catch (_) {
+        } finally {
+          this.polling = false;
+        }
       }
       renderError(error) {
         this.contentEl.empty();
@@ -484,12 +528,10 @@ var require_views = __commonJS({
       getIcon() {
         return "calendar-days";
       }
-      async onOpen() {
-        await this.refresh();
-      }
       async refresh() {
         try {
           const client = await this.plugin.client();
+          await this.seedGenerations(client);
           const agenda = await client.calendarAgenda(this.plugin.settings.wikiId);
           this.contentEl.empty();
           this.contentEl.createEl("h3", { text: "Agenda" });
@@ -516,9 +558,6 @@ var require_views = __commonJS({
       getIcon() {
         return "contact";
       }
-      async onOpen() {
-        await this.refresh();
-      }
       async refresh() {
         const file = this.app.workspace.getActiveFile();
         this.contentEl.empty();
@@ -528,6 +567,7 @@ var require_views = __commonJS({
         }
         try {
           const client = await this.plugin.client();
+          await this.seedGenerations(client);
           const panel = await client.personPanel(this.plugin.settings.wikiId, file.path);
           this.contentEl.empty();
           this.contentEl.createEl("h3", { text: file.basename });
@@ -554,6 +594,7 @@ var require_views = __commonJS({
       }
     };
     module2.exports = {
+      LIVE_POLL_MS,
       AGENDA_VIEW: AGENDA_VIEW2,
       PERSON_VIEW: PERSON_VIEW2,
       VulcanAgendaView: VulcanAgendaView2,

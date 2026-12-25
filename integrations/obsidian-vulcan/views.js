@@ -2,18 +2,51 @@
 
 // Read-only calendar views over the daemon's loopback companion protocol:
 // the agenda of the vault's calendar sources and a person panel for the
-// active note. Nothing here writes to the vault.
+// active note. Nothing here writes to the vault. Open views stay live: they
+// poll the sources' generations and refetch when one moves, whether the
+// daemon's source watcher, a CLI read or a webhook refreshed the source.
 
 const { ItemView } = require("obsidian");
-const { groupByDay, staleSources } = require("./core");
+const { GenerationWatcher, groupByDay, staleSources } = require("./core");
 
 const AGENDA_VIEW = "vulcan-agenda";
 const PERSON_VIEW = "vulcan-person";
+const LIVE_POLL_MS = 15_000;
 
 class VulcanCalendarView extends ItemView {
   constructor(leaf, plugin) {
     super(leaf);
     this.plugin = plugin;
+    this.generations = new GenerationWatcher();
+  }
+
+  async onOpen() {
+    this.registerInterval(window.setInterval(() => void this.poll(), LIVE_POLL_MS));
+    await this.refresh();
+  }
+
+  /** Records the generations the next render reads, before reading it. */
+  async seedGenerations(client) {
+    this.generations.reset();
+    try {
+      this.generations.observe(await client.calendarGenerations(this.plugin.settings.wikiId));
+    } catch (_) {
+      // An older daemon without the route: the view stays as it is.
+    }
+  }
+
+  async poll() {
+    if (this.polling) return;
+    this.polling = true;
+    try {
+      const client = await this.plugin.client();
+      const response = await client.calendarGenerations(this.plugin.settings.wikiId);
+      if (this.generations.observe(response)) await this.refresh();
+    } catch (_) {
+      // Offline or not configured: keep what is shown until the next poll.
+    } finally {
+      this.polling = false;
+    }
   }
 
   renderError(error) {
@@ -45,11 +78,10 @@ class VulcanAgendaView extends VulcanCalendarView {
   getDisplayText() { return "Vulcan agenda"; }
   getIcon() { return "calendar-days"; }
 
-  async onOpen() { await this.refresh(); }
-
   async refresh() {
     try {
       const client = await this.plugin.client();
+      await this.seedGenerations(client);
       const agenda = await client.calendarAgenda(this.plugin.settings.wikiId);
       this.contentEl.empty();
       this.contentEl.createEl("h3", { text: "Agenda" });
@@ -72,8 +104,6 @@ class VulcanPersonView extends VulcanCalendarView {
   getDisplayText() { return "Vulcan person"; }
   getIcon() { return "contact"; }
 
-  async onOpen() { await this.refresh(); }
-
   async refresh() {
     const file = this.app.workspace.getActiveFile();
     this.contentEl.empty();
@@ -83,6 +113,7 @@ class VulcanPersonView extends VulcanCalendarView {
     }
     try {
       const client = await this.plugin.client();
+      await this.seedGenerations(client);
       const panel = await client.personPanel(this.plugin.settings.wikiId, file.path);
       this.contentEl.empty();
       this.contentEl.createEl("h3", { text: file.basename });
@@ -110,6 +141,7 @@ class VulcanPersonView extends VulcanCalendarView {
 }
 
 module.exports = {
+  LIVE_POLL_MS,
   AGENDA_VIEW,
   PERSON_VIEW,
   VulcanAgendaView,

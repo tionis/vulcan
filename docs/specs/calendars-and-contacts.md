@@ -543,6 +543,12 @@ sources = { read = "all", write = ["personal", "shopping"], operations = { perso
   replicas per request, served `no-store`), so there is nothing to drop. Every agenda read reports
   each source's `generation` in `sources[]` (CLI, MCP, REST), which live views compare to know
   when to refetch (15.11.7, live companion views).
+- Live companion views (implemented 2026-12-25): `GET /{id}/calendar/generations` returns each
+  readable source's generation and refresh time without reading items, and the companion's agenda
+  and person views poll it every 15 s while open and refetch when a generation moves. A poll, not a
+  push, because a refresh run by the CLI (refresh on read) changes the replica outside the daemon
+  and only a comparison of generations sees it; the endpoint is one metadata read per source.
+  Hidden sources are absent from the response, as missing ones are.
 - Document the hook in `docs/reference/js-api/plugins.md`.
 
 ### Reminders

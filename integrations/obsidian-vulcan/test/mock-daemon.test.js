@@ -24,6 +24,8 @@ test("client completes status, sync, conflict review, preview, and apply against
     } else if (request.url === "/wiki/sync" && request.method === "POST") {
       response.statusCode = 202;
       response.end(JSON.stringify({ replayed: false, job: { id: "job-1" } }));
+    } else if (request.url === "/wiki/calendar/generations") {
+      response.end(JSON.stringify({ sources: [{ source: "team", refreshed_unix_seconds: 1, generation: 4 }] }));
     } else if (request.url === "/wiki/sync/conflicts") {
       response.end(JSON.stringify({ count: 1, conflicts: [{ id: "conflict-1", paths: ["Note.md"] }] }));
     } else if (request.url === "/wiki/sync/conflicts/conflict-1") {
@@ -57,6 +59,7 @@ test("client completes status, sync, conflict review, preview, and apply against
   assert.equal((await client.conflicts("wiki")).count, 1);
   assert.equal((await client.conflict("wiki", "conflict-1")).record.id, "conflict-1");
   assert.equal(client.resolveConflict, undefined);
+  assert.equal((await client.calendarGenerations("wiki")).sources[0].generation, 4);
 
   assert.equal(requests[0].headers["vulcan-protocol-version"], "1");
   assert.equal(requests[1].headers["idempotency-key"], "obsidian-mock-job");

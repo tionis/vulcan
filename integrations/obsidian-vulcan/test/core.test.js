@@ -5,6 +5,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const {
+  GenerationWatcher,
   SaveSyncCoordinator,
   SyncFailureAlertTracker,
   sanitizeSettings,
@@ -203,3 +204,19 @@ test("calendar rows group by local day with all-day and stale-source handling", 
   );
 });
 
+
+test("live views refetch only when a source's generation moves", () => {
+  const watcher = new GenerationWatcher();
+  const at = (...pairs) => ({ sources: pairs.map(([source, generation]) => ({ source, generation })) });
+  // The first observation records what the view was rendered from.
+  assert.equal(watcher.observe(at(["team", 3], ["people", 1])), false);
+  assert.equal(watcher.observe(at(["people", 1], ["team", 3])), false);
+  assert.equal(watcher.observe(at(["people", 1], ["team", 4])), true);
+  assert.equal(watcher.observe(at(["people", 1], ["team", 4])), false);
+  // A source that appears or disappears (a profile change) counts as a change.
+  assert.equal(watcher.observe(at(["people", 1])), true);
+  assert.equal(watcher.observe(at(["people", 1], ["new", 0])), true);
+  watcher.reset();
+  assert.equal(watcher.observe(at(["people", 9])), false);
+  assert.equal(watcher.observe({}), true);
+});

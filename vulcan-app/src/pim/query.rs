@@ -194,6 +194,21 @@ pub(crate) fn source_diagnostic(
     }
 }
 
+/// The generation and freshness of every enabled calendar and contact source
+/// `guard` may read, without reading their items: the cheap poll behind live
+/// views, which refetch what they show when a generation moves. Sources the
+/// profile may not read are left out, exactly like sources that do not exist.
+pub fn source_generations(
+    paths: &VaultPaths,
+    config: &VaultConfig,
+    guard: &impl PermissionGuard,
+) -> Result<Vec<SourceFreshness>, AppError> {
+    reference_routes(config)
+        .filter(|(name, route)| route.enabled && guard.check_source_read(name).is_ok())
+        .map(|(name, _)| open_source(paths, name).map(|(freshness, _)| freshness))
+        .collect()
+}
+
 /// One `VEVENT` of a calendar source: a series master or one override.
 #[derive(Debug, Clone, Serialize)]
 pub struct SourceEvent {
@@ -719,6 +734,54 @@ mod tests {
         assert_eq!(
             generations,
             [("never".to_string(), 0), ("talks".to_string(), 7)]
+        );
+    }
+
+    #[test]
+    fn generations_cover_readable_sources_and_hide_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = VaultPaths::new(dir.path());
+        std::fs::create_dir_all(paths.vulcan_dir()).unwrap();
+        std::fs::write(
+            paths.config_file(),
+            "[permissions.profiles.team_only]\nread = \"all\"\nsources = { read = [\"talks\"] }\n",
+        )
+        .unwrap();
+        let mut config = VaultConfig::default();
+        config.integrations.routes.insert(
+            "talks".into(),
+            route(IntegrationConnectorConfig::Webcal, true),
+        );
+        config.integrations.routes.insert(
+            "people".into(),
+            route(IntegrationConnectorConfig::Carddav, true),
+        );
+        config.integrations.routes.insert(
+            "off".into(),
+            route(IntegrationConnectorConfig::Webcal, false),
+        );
+        store(&paths, "talks", FEED);
+        Replica::open(&replica_path(&paths, "talks"))
+            .unwrap()
+            .set_generation(3)
+            .unwrap();
+        let all = source_generations(&paths, &config, &guard(&paths, "unrestricted")).unwrap();
+        assert_eq!(
+            all.iter()
+                .map(|source| (source.source.as_str(), source.generation))
+                .collect::<Vec<_>>(),
+            [("people", 0), ("talks", 3)]
+        );
+        assert_eq!(all[1].refreshed_unix_seconds, Some(1_796_083_200));
+        assert_eq!(all[0].refreshed_unix_seconds, None);
+        // A source the profile may not read is absent, as if it did not exist.
+        let limited = source_generations(&paths, &config, &guard(&paths, "team_only")).unwrap();
+        assert_eq!(
+            limited
+                .iter()
+                .map(|source| source.source.as_str())
+                .collect::<Vec<_>>(),
+            ["talks"]
         );
     }
 

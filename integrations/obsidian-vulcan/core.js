@@ -251,7 +251,34 @@ function staleSources(agenda) {
     .map((source) => source.source);
 }
 
+/**
+ * Tells live views when a source they show has changed: each poll of
+ * `GET /{id}/calendar/generations` is observed, and a view refetches when a
+ * source's generation moves or a source appears or disappears. The first
+ * observation only records what the view was rendered from.
+ */
+class GenerationWatcher {
+  constructor() {
+    this.key = null;
+  }
+
+  observe(response) {
+    const key = (response && response.sources || [])
+      .map((source) => `${source.source}:${source.generation}`)
+      .sort()
+      .join("\n");
+    const changed = this.key !== null && this.key !== key;
+    this.key = key;
+    return changed;
+  }
+
+  reset() {
+    this.key = null;
+  }
+}
+
 module.exports = {
+  GenerationWatcher,
   describeTime,
   groupByDay,
   staleSources,

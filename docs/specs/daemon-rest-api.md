@@ -154,6 +154,7 @@ indexed, under the registration's profile. Their responses are the CLI's JSON re
   unknown code is a 400.
 
 - `GET /{id}/calendar/agenda?from=YYYY-MM-DD&to=YYYY-MM-DD`: the events of the calendar sources the profile may read, as `vulcan calendar agenda --output json` reports them (default: today plus 7 days in the vault's reminder timezone, at most 366 days), with the open tasks of task-list sources due in the window under `tasks`.
+- `GET /{id}/calendar/generations`: `{ "sources": [{ source, refreshed_unix_seconds, last_error?, generation }] }` for every enabled calendar and contact source the profile may read, without reading items. A source's `generation` grows with every refresh that changed something, whichever process ran it (the daemon's source watcher, a CLI read, a webhook), so live views poll this and refetch the agenda or person panel when a generation moves. Sources the profile may not read are absent, like sources that do not exist.
 - `GET /{id}/contacts/person?path=<note>&from=&to=`: for the companion's person panel, the contacts matching a readable note (by its `email`, `emails`, or `mail` property, else its name) and their events in the window (default 30 days).
 - `GET /{id}/agenda.ics?from=...&to=...&name=...`: the task feed plus daily-note events, events of the calendar sources, and yearly birthday events from the contact sources, all as the profile may read them (sources need its `sources` scope). Read-only, with stable UIDs.
 - `GET /{id}/tasks.ics?from=...&to=...&name=...`: the open TaskNotes tasks the profile can read, as

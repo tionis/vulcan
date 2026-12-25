@@ -107,6 +107,10 @@ class VulcanCompanionClient {
     return this.request("GET", `/${segment(wiki)}/calendar/agenda${query({ from, to })}`);
   }
 
+  calendarGenerations(wiki) {
+    return this.request("GET", `/${segment(wiki)}/calendar/generations`);
+  }
+
   personPanel(wiki, path, { from, to } = {}) {
     return this.request(
       "GET",

@@ -75,6 +75,11 @@ Two read-only views show the vault's calendar and contact sources (configured in
   or `mail` property, else its name), the panel shows the matching contacts and their events in the
   next 30 days.
 
+Open views stay current: every 15 seconds they ask the daemon for each source's generation
+(`GET /{id}/calendar/generations`, which reads no events) and refetch when one has moved, so a change
+the daemon's source watcher, a CLI command or a webhook brought in shows up without reopening the
+view. While the daemon is unreachable they keep what they show.
+
 Sources appear only when the registration's permission profile names them in its `sources` scope.
 The views use the loopback endpoint only; remote use through a proxy with a read-only `vat_` token
 is not built yet.

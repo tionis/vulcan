@@ -237,10 +237,7 @@ pub(crate) fn routes() -> Router<CompanionHttpState> {
         .route("/{id}/canvas", get(crate::rest_canvas::list))
         .route("/{id}/canvas/{*path}", get(crate::rest_canvas::show))
         .route("/{id}/graph/{report}", get(graph))
-        .route("/{id}/tasks.ics", get(task_feed))
-        .route("/{id}/agenda.ics", get(agenda_feed))
-        .route("/{id}/calendar/agenda", get(calendar_agenda))
-        .route("/{id}/contacts/person", get(contact_person))
+        .merge(calendar_routes())
         .route("/{id}/history", get(history))
         .route("/{id}/history/{*path}", get(file_history))
         .route("/{id}/diff", get(diff))
@@ -249,6 +246,16 @@ pub(crate) fn routes() -> Router<CompanionHttpState> {
             "/{id}/git/snapshot",
             axum::routing::post(crate::rest_writes::git_snapshot),
         )
+}
+
+/// The task and agenda feeds and the calendar and contact source reads.
+fn calendar_routes() -> Router<CompanionHttpState> {
+    Router::new()
+        .route("/{id}/tasks.ics", get(task_feed))
+        .route("/{id}/agenda.ics", get(agenda_feed))
+        .route("/{id}/calendar/agenda", get(calendar_agenda))
+        .route("/{id}/calendar/generations", get(calendar_generations))
+        .route("/{id}/contacts/person", get(contact_person))
 }
 
 /// A REST failure, in the companion error shape.
@@ -522,6 +529,28 @@ async fn calendar_agenda(
         )
         .map_err(|error| RestError::from_message(error.to_string()))?;
         serde_json::to_value(agenda).map_err(|error| RestError::from_message(error.to_string()))
+    })
+    .await
+    .map_err(|error| RestError::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))??;
+    Ok(Json(value))
+}
+
+/// `GET /{id}/calendar/generations`: the generation and refresh time of every
+/// calendar and contact source the profile may read, without their items.
+/// Live views poll it and refetch the agenda or person panel when a
+/// generation moves, whichever process refreshed the source.
+async fn calendar_generations(
+    State(state): State<CompanionHttpState>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, RestError> {
+    let vault = served_vault(&state, &principal, &id)?;
+    let value = tokio::task::spawn_blocking(move || {
+        let guard = vault.rest_read_guard()?;
+        let config = vulcan_core::load_vault_config(&vault.paths).config;
+        let sources = vulcan_app::pim::source_generations(&vault.paths, &config, &guard)
+            .map_err(|error| RestError::from_message(error.to_string()))?;
+        Ok::<_, RestError>(serde_json::json!({ "sources": sources }))
     })
     .await
     .map_err(|error| RestError::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))??;
@@ -3249,6 +3278,15 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{agenda}");
         assert_eq!(agenda["occurrences"][0]["summary"], "Design review");
         assert_eq!(agenda["reproducible"], false);
+        let (status, generations) = get(&served, &token, "/notes/calendar/generations").await;
+        assert_eq!(status, StatusCode::OK, "{generations}");
+        assert_eq!(
+            generations["sources"],
+            serde_json::json!([
+                { "source": "people", "refreshed_unix_seconds": null, "generation": 0 },
+                { "source": "team", "refreshed_unix_seconds": null, "generation": 0 },
+            ])
+        );
         let (status, person) = get(
             &served,
             &token,
@@ -3268,6 +3306,9 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK, "{hidden}");
         assert_eq!(hidden["occurrences"], serde_json::json!([]));
+        let (status, hidden) = get(&served, &token, "/projects/calendar/generations").await;
+        assert_eq!(status, StatusCode::OK, "{hidden}");
+        assert_eq!(hidden["sources"], serde_json::json!([]));
         let (status, _) = get(
             &served,
             &token,

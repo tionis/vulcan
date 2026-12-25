@@ -31,8 +31,9 @@ pub use delta::{ItemKey, SourceDelta};
 pub use fanout::{fan_out_source_change, SourceFanOut};
 pub use free::{free_slots, source_free, FreeOptions, FreeSlot, SourceFree};
 pub use query::{
-    birthdays_on, find_contact, find_events, search_contacts, source_agenda, SourceAgenda,
-    SourceBirthday, SourceContact, SourceEvent, SourceOccurrence, SourceTask,
+    birthdays_on, find_contact, find_events, search_contacts, source_agenda, source_generations,
+    SourceAgenda, SourceBirthday, SourceContact, SourceEvent, SourceFreshness, SourceOccurrence,
+    SourceTask,
 };
 pub use sources::{
     list_sources, reference_routes, refresh_for_read, refresh_route, refresh_source,
