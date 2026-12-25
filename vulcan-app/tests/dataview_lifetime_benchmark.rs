@@ -14,7 +14,9 @@
 //! Variables: `VULCAN_DV_BENCH_SAMPLES` (warm renders per dashboard,
 //! default 5), `VULCAN_DV_BENCH_ONLY` (a comma-separated subset of dashboard
 //! names, such as `Due DQL,Due Tasks`), `VULCAN_DV_BENCH_MODE` (`html`
-//! renders HTML instead of Markdown; `editor` times an editor session's
+//! renders HTML instead of Markdown, then times the web wiki's page views:
+//! a host without retained renders, and the first and repeated views of
+//! one that keeps them; `editor` times an editor session's
 //! evaluated previews, the first and the repeated ones, as `vulcan lsp`
 //! renders them), and `VULCAN_DV_BENCH_REPORT` (a path for the JSON
 //! report). For each dashboard it reports a cold render (a new
@@ -270,6 +272,10 @@ fn dataview_dashboard_benchmark() {
         }));
     }
 
+    if host.mode == NoteReadMode::Html {
+        wiki_pages(&paths, root, only.as_deref(), samples);
+    }
+
     if let Some((first, expected)) = due_answers.first() {
         assert!(!expected.is_empty(), "{first} lists no tasks");
         for (name, tasks) in &due_answers[1..] {
@@ -317,6 +323,56 @@ fn editor_previews(paths: &VaultPaths, root: &Path, only: Option<&[String]>, sam
             "BENCH editor {name:<12} first {:>8.1} ms   repeated median {:>8.2} ms",
             millis(first),
             millis(repeated[repeated.len() / 2]),
+        );
+    }
+}
+
+/// Each dashboard's page in the web wiki (`app/api/<vault>/note`): the
+/// median view of a host that keeps no renders, and the first and the
+/// median repeated view of one that does, as the daemon's listener does.
+fn wiki_pages(paths: &VaultPaths, root: &Path, only: Option<&[String]>, samples: usize) {
+    use vulcan_app::routed::render::RetainedRenders;
+    use vulcan_app::web_api::{handle_web_api_retained, WebApiRequest, WebAppAddress};
+    let renders = RetainedRenders::new(paths);
+    for name in dashboard_names(root) {
+        if only.is_some_and(|names| !names.contains(&name)) {
+            continue;
+        }
+        let query = format!("path=Dashboards/{name}.md");
+        let view = |retained: Option<&RetainedRenders>| {
+            let started = Instant::now();
+            let response = handle_web_api_retained(
+                paths,
+                None,
+                WebAppAddress {
+                    base: "/app/",
+                    vault: "bench",
+                },
+                &WebApiRequest {
+                    method: "GET",
+                    route: "note",
+                    query: &query,
+                    body: b"",
+                },
+                retained,
+            );
+            assert_eq!(response.status, 200, "{name}: {}", response.body);
+            started.elapsed()
+        };
+        let median = |retained: Option<&RetainedRenders>| {
+            let mut views: Vec<Duration> = (0..samples).map(|_| view(retained)).collect();
+            views.sort();
+            views[views.len() / 2]
+        };
+        let direct = median(None);
+        let first = view(Some(&renders));
+        let repeated = median(Some(&renders));
+        eprintln!(
+            "BENCH wiki {name:<12} uncached median {:>8.1} ms   first {:>8.1} ms   \
+             repeated median {:>8.2} ms",
+            millis(direct),
+            millis(first),
+            millis(repeated),
         );
     }
 }

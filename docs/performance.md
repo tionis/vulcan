@@ -130,6 +130,22 @@ dashboard. At 50 years on a sprite (2026-12-25), repeated previews before → af
 Inline 2.2 s → 0.07 ms, Due DQL 4.4 s → 0.21 ms, Due Tasks 4.3 s → 0.08 ms. A first preview reads
 through the session (Inline 2.4 s → 0.14 s; Due Tasks 7.4 s → 2.9-3.9 s on a warm disk).
 
+The web wiki's note pages and hover previews (`app/api/<vault>/note` and `preview`) do the same:
+the daemon's listener keeps, per vault, a note-store session, the universes, and a `RenderCache`
+of rendered pages keyed by the note, the text rendered, the site, and the app's address
+(`WikiRenders` in `vulcan-app/src/web_api/sites.rs`). With `VULCAN_DV_BENCH_MODE=html` the
+lifetime benchmark also times the wiki's note route: a host without retained renders, then the
+first and repeated views of one that keeps them. At 50 years on a sprite (2026-12-25):
+
+| Dashboard | Without retained renders | First view | Repeated view |
+|---|---|---|---|
+| Inline | 2651 ms | 249 ms | 11.7 ms |
+| Due DQL | 7726 ms | 3018 ms | 12.1 ms |
+| Due Tasks | 4848 ms | 1119 ms | 11.4 ms |
+
+A repeated view still reads the page's links, backlinks, outline, and file facts from the index
+(about 11 ms); only the render is kept.
+
 Most of the remaining time is JavaScript reviving list items (about 11 µs each, every step of it
 for Dataview's object shapes) and parsing their JSON; Rust's share of reading every list item fell
 below a quarter once items were written to JSON directly.

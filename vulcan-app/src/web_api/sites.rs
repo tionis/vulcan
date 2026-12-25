@@ -9,7 +9,8 @@
 //! scope, never authority: its pages are always within the universe.
 //!
 //! Everything is computed lazily and kept in a [`SiteCache`] where the
-//! host has one, per vault, profile and store clock.
+//! host has one, per vault, profile and store clock. Rendered pages are
+//! kept there too, per vault ([`WikiRenders`]).
 
 use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap};
@@ -24,9 +25,11 @@ use vulcan_core::sites::{
     list_sites, resolve_site, site_home, site_pages, ResolvedSite, UnknownSite,
 };
 use vulcan_core::{
-    load_vault_config, PermissionFilter, PermissionGuard as _, ProfilePermissionGuard,
-    ResolvedPermissionProfile, VaultPaths,
+    load_vault_config, HtmlRenderResult, PermissionFilter, PermissionGuard as _,
+    ProfilePermissionGuard, ResolvedPermissionProfile, VaultPaths,
 };
+
+use crate::routed::render::{RenderCache, RetainedJsUniverses};
 
 use super::universe::{readable_notes, universe_filter};
 use super::WebApiResponse;
@@ -276,7 +279,7 @@ type PagesKey = (PathBuf, String, String);
 /// their decisions can change without the cache changing.
 #[derive(Default)]
 pub struct SiteCache {
-    sessions: Mutex<HashMap<PathBuf, Arc<NoteStoreSession>>>,
+    renders: Mutex<HashMap<PathBuf, Arc<WikiRenders>>>,
     universes: Mutex<HashMap<UniverseKey, Retained>>,
     pages: Mutex<HashMap<PagesKey, Retained>>,
     titles: Mutex<HashMap<PagesKey, RetainedValue<Arc<Value>>>>,
@@ -294,21 +297,46 @@ struct RetainedValue<T> {
     value: T,
 }
 
+/// What a host keeps for rendering one vault's pages, as the daemon's
+/// `note_get` and an editor session keep theirs: a note-store session whose
+/// snapshot renders read through and whose clock keys everything here, the
+/// `DataviewJS` universes, and rendered pages, returned while the store
+/// clock, the configuration, the profile, the request (the note's text
+/// among it), and every file a render read are unchanged.
+pub struct WikiRenders {
+    pub session: NoteStoreSession,
+    pub universes: RetainedJsUniverses,
+    pub pages: RenderCache<HtmlRenderResult>,
+}
+
 impl SiteCache {
+    /// What the host keeps for rendering `paths`' pages.
+    #[must_use]
+    pub fn renders(&self, paths: &VaultPaths) -> Arc<WikiRenders> {
+        let mut renders = self.renders.lock().unwrap_or_else(PoisonError::into_inner);
+        if renders.len() >= SITE_CACHE_CAPACITY && !renders.contains_key(paths.vault_root()) {
+            renders.clear();
+        }
+        Arc::clone(
+            renders
+                .entry(paths.vault_root().to_path_buf())
+                .or_insert_with(|| {
+                    Arc::new(WikiRenders {
+                        session: NoteStoreSession::new(paths.clone()),
+                        universes: RetainedJsUniverses::default(),
+                        pages: RenderCache::default(),
+                    })
+                }),
+        )
+    }
+
     /// The vault's store clock now; `None` without an index.
     fn state(&self, paths: &VaultPaths) -> Option<(String, i64)> {
-        let session = {
-            let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
-            if sessions.len() >= SITE_CACHE_CAPACITY && !sessions.contains_key(paths.vault_root()) {
-                sessions.clear();
-            }
-            Arc::clone(
-                sessions
-                    .entry(paths.vault_root().to_path_buf())
-                    .or_insert_with(|| Arc::new(NoteStoreSession::new(paths.clone()))),
-            )
-        };
-        let state = session.snapshot().map(|snapshot| snapshot.state_key());
+        let renders = self.renders(paths);
+        let state = renders
+            .session
+            .snapshot()
+            .map(|snapshot| snapshot.state_key());
         state
     }
 

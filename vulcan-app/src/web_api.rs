@@ -11,8 +11,8 @@ use std::collections::HashMap;
 
 use serde_json::{json, Value};
 use vulcan_core::{
-    resolve_permission_profile, HtmlLinkTargets, HtmlRenderOptions, PermissionGuard as _,
-    ProfilePermissionGuard, VaultHtmlRenderer, VaultPaths,
+    resolve_permission_profile, HtmlLinkTargets, HtmlRenderOptions, HtmlRenderResult,
+    PermissionGuard as _, ProfilePermissionGuard, VaultHtmlRenderer, VaultPaths,
 };
 
 use crate::mcp_protocol::{McpMethodError, McpNoteGetArgs, McpNoteInfoArgs, McpNoteOutlineArgs};
@@ -284,6 +284,80 @@ impl Reader<'_> {
     }
 }
 
+impl Reader<'_> {
+    /// `source`, the text of the note at `path` (all of it or an excerpt,
+    /// as `kind` says), rendered with app links from `targets`. A host with
+    /// a [`sites::SiteCache`] keeps the render in the vault's
+    /// [`sites::WikiRenders`], reads notes through its session's snapshot
+    /// and shares its `DataviewJS` universe; a kept page is returned while
+    /// the text, the store clock, the configuration (sites among it), the
+    /// profile, and every file it read are unchanged.
+    fn render(
+        &self,
+        kind: &str,
+        path: &str,
+        source: &str,
+        targets: impl FnOnce() -> Result<HtmlLinkTargets, McpMethodError>,
+    ) -> Result<HtmlRenderResult, Refusal> {
+        let (paths, guard) = (self.paths, self.guard);
+        let profile = guard.profile_name();
+        let dataview_js_policy = vulcan_core::vault_dataview_js_policy(paths, None);
+        let render = |note_store: Option<&dyn vulcan_core::note_store::NoteStore>,
+                      universe: Option<vulcan_core::DataviewJsUniverse>,
+                      targets: &HtmlLinkTargets| {
+            let mut renderer = VaultHtmlRenderer::load_with_guard(paths, Some(guard));
+            if let Some(universe) = universe {
+                renderer = renderer.with_js_universe(universe);
+            }
+            renderer.render(
+                source,
+                &HtmlRenderOptions {
+                    source_path: Some(path),
+                    guard: Some(guard),
+                    permission_profile: Some(profile),
+                    full_document: false,
+                    link_targets: Some(targets),
+                    dataview_js_policy,
+                    note_store,
+                    ..HtmlRenderOptions::default()
+                },
+            )
+        };
+        let Some(cache) = self.site.cache() else {
+            return Ok(render(None, None, &targets()?));
+        };
+        let renders = cache.renders(paths);
+        // The links follow from the site and the app's address besides the
+        // store clock and the profile the cache keys by.
+        let request = format!(
+            "wiki-{kind}\0{path}\0{}\0{}\0{}\0{}\0{}",
+            self.site.site.name,
+            self.address.base,
+            self.address.vault,
+            dataview_js_policy.as_str(),
+            blake3::hash(source.as_bytes()).to_hex()
+        );
+        Ok(renders
+            .pages
+            .render(&renders.session, paths, guard, request, || {
+                let targets = targets()?;
+                // One snapshot for the whole render, so every block reads
+                // one cache state.
+                let snapshot = renders.session.snapshot();
+                let universe = renders
+                    .universes
+                    .universe(&renders.session, paths, Some(profile));
+                Ok::<_, McpMethodError>(render(
+                    snapshot
+                        .as_ref()
+                        .map(|snapshot| snapshot as &dyn vulcan_core::note_store::NoteStore),
+                    universe,
+                    &targets,
+                ))
+            })?)
+    }
+}
+
 /// The site's pages the profile may read, for the folder tree and
 /// completion, each with its title and the folder it is the folder note of,
 /// with the site and its home among them.
@@ -326,7 +400,6 @@ fn notes(reader: &Reader<'_>) -> Result<Value, Refusal> {
 /// outline, links, backlinks and file facts.
 fn note(reader: &Reader<'_>, path: &str) -> Result<Value, Refusal> {
     let (paths, guard, address) = (reader.paths, reader.guard, reader.address);
-    let profile = guard.profile_name();
     let source = mcp_read_tools::note_get(
         paths,
         guard,
@@ -353,19 +426,9 @@ fn note(reader: &Reader<'_>, path: &str) -> Result<Value, Refusal> {
             note: source.path.clone(),
         },
     )?;
-    let targets = link_targets(paths, guard, address, filter.as_ref(), &links)?;
-    let rendered = VaultHtmlRenderer::load_with_guard(paths, Some(guard)).render(
-        &source.content,
-        &HtmlRenderOptions {
-            source_path: Some(&source.path),
-            guard: Some(guard),
-            permission_profile: Some(profile),
-            full_document: false,
-            link_targets: Some(&targets),
-            dataview_js_policy: vulcan_core::vault_dataview_js_policy(paths, None),
-            ..HtmlRenderOptions::default()
-        },
-    );
+    let rendered = reader.render("note", &source.path, &source.content, || {
+        link_targets(paths, guard, address, filter.as_ref(), &links)
+    })?;
     // The index's rule, so the page and the explorer agree; the rendered
     // headings stand in until the note is indexed.
     let title = vulcan_core::indexed_note_title(paths, &source.path)
@@ -553,7 +616,6 @@ const PREVIEW_BUDGET: usize = 600;
 /// links for a hover preview: whole blocks up to [`PREVIEW_BUDGET`].
 fn preview(reader: &Reader<'_>, path: &str, heading: Option<&str>) -> Result<Value, Refusal> {
     let (paths, guard, address) = (reader.paths, reader.guard, reader.address);
-    let profile = guard.profile_name();
     let source = mcp_read_tools::note_get(
         paths,
         guard,
@@ -580,21 +642,11 @@ fn preview(reader: &Reader<'_>, path: &str, heading: Option<&str>) -> Result<Val
         .map_err(|error| McpMethodError::tool(error.to_string()))?;
     let (excerpt, truncated) = leading_blocks(&selection.content, PREVIEW_BUDGET);
     let filter = reader.site.filter()?;
-    let links = vulcan_core::query_links_with_filter(paths, &source.path, filter.as_ref())
-        .map_err(|error| McpMethodError::tool(error.to_string()))?;
-    let targets = link_targets(paths, guard, address, filter.as_ref(), &links)?;
-    let rendered = VaultHtmlRenderer::load_with_guard(paths, Some(guard)).render(
-        &excerpt,
-        &HtmlRenderOptions {
-            source_path: Some(&source.path),
-            guard: Some(guard),
-            permission_profile: Some(profile),
-            full_document: false,
-            link_targets: Some(&targets),
-            dataview_js_policy: vulcan_core::vault_dataview_js_policy(paths, None),
-            ..HtmlRenderOptions::default()
-        },
-    );
+    let rendered = reader.render("preview", &source.path, &excerpt, || {
+        let links = vulcan_core::query_links_with_filter(paths, &source.path, filter.as_ref())
+            .map_err(|error| McpMethodError::tool(error.to_string()))?;
+        link_targets(paths, guard, address, filter.as_ref(), &links)
+    })?;
     Ok(json!({
         "path": source.path,
         "outside": reader.site.outside(&source.path),

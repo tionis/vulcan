@@ -381,6 +381,70 @@ fn retained_renders_cache_pages_per_vault_profile_and_clock() {
     );
 }
 
+/// Rendered pages are kept in the vault's [`sites::WikiRenders`] and equal
+/// renders without them, across repeats, profiles, edits to the page and to
+/// notes it reads, and hover previews (QRY.10).
+#[test]
+fn retained_renders_keep_pages_equal_to_direct_renders() {
+    let (_temporary, paths) = vault();
+    let board = "# Board\n\nGuide owner: `= [[Guide]].owner`. See [[Guide]].\n\n\
+                 ```dataview\nLIST owner FROM \"wiki\" WHERE owner\n```\n";
+    fs::write(paths.vault_root().join("wiki/Board.md"), board).unwrap();
+    scan_vault(&paths, ScanMode::Incremental).unwrap();
+    let renders = RetainedRenders::new(&paths);
+    let kept = || renders.site_cache().renders(&paths).pages.len();
+    let call = |profile: &str, route: &'static str, query: &'static str, retained: bool| {
+        handle_web_api_retained(
+            &paths,
+            Some(profile),
+            ADDRESS,
+            &WebApiRequest {
+                method: "GET",
+                route,
+                query,
+                body: b"",
+            },
+            retained.then_some(&renders),
+        )
+    };
+    let same = |profile: &str, route: &'static str, query: &'static str| {
+        let direct = call(profile, route, query, false);
+        assert_eq!(direct.status, 200, "{}", direct.body);
+        assert_eq!(call(profile, route, query, true), direct);
+        direct
+    };
+
+    let first = same("unrestricted", "note", "path=wiki/Board.md");
+    let html = first.body["html"].as_str().unwrap().to_string();
+    assert!(html.contains("eric"), "{html}");
+    assert_eq!(kept(), 1);
+    assert_eq!(same("unrestricted", "note", "path=wiki/Board.md"), first);
+    assert_eq!(kept(), 1, "a repeated view is answered from the cache");
+    same("wikionly", "note", "path=wiki/Board.md");
+    same("unrestricted", "preview", "path=wiki/Board.md");
+    assert_eq!(kept(), 3, "profiles and previews are kept apart");
+
+    // A note the page reads changes.
+    let guide = paths.vault_root().join("wiki/Guides/Guide.md");
+    let text = fs::read_to_string(&guide).unwrap();
+    fs::write(&guide, text.replace("owner: eric", "owner: ada")).unwrap();
+    scan_vault(&paths, ScanMode::Incremental).unwrap();
+    let after = same("unrestricted", "note", "path=wiki/Board.md");
+    let html = after.body["html"].as_str().unwrap();
+    assert!(html.contains("ada") && !html.contains("eric"), "{html}");
+
+    // The page itself changes.
+    fs::write(
+        paths.vault_root().join("wiki/Board.md"),
+        board.replace("Guide owner", "Owner"),
+    )
+    .unwrap();
+    scan_vault(&paths, ScanMode::Incremental).unwrap();
+    let edited = same("unrestricted", "note", "path=wiki/Board.md");
+    assert!(edited.body["html"].as_str().unwrap().contains("Owner: "));
+    same("unrestricted", "preview", "path=wiki/Board.md");
+}
+
 /// A vault where a tag decides what some profiles read.
 fn tag_vault() -> (tempfile::TempDir, VaultPaths) {
     let temporary = tempfile::tempdir().unwrap();
