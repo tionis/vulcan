@@ -1931,9 +1931,18 @@ fn read_runtime_record(path: &Path) -> Result<Option<DaemonRuntimeRecord>, Daemo
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(runtime_record_error(path, &error)),
     };
     read_runtime_record_after_metadata(path, &metadata)
+}
+
+/// An I/O error reading the runtime record, naming the file: a bare "Access
+/// is denied" from a Windows runner does not say which file it was.
+fn runtime_record_error(path: &Path, error: &std::io::Error) -> DaemonProcessError {
+    DaemonProcessError::Io(std::io::Error::new(
+        error.kind(),
+        format!("cannot read {}: {error}", path.display()),
+    ))
 }
 
 fn read_runtime_record_after_metadata(
@@ -1951,7 +1960,7 @@ fn read_runtime_record_after_metadata(
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(runtime_record_error(path, &error)),
     };
     let record: DaemonRuntimeRecord = serde_json::from_slice(&bytes)?;
     if record.version != DAEMON_RUNTIME_VERSION || !record.bind.ip().is_loopback() {
@@ -2846,6 +2855,23 @@ mod tests {
             let error = read_runtime_record(&link).expect_err("symlink must fail");
             assert!(error.to_string().contains("bounded regular file"));
         }
+    }
+
+    #[test]
+    fn runtime_record_read_errors_name_the_file() {
+        let temporary = tempfile::tempdir().expect("temporary directory");
+        let path = temporary.path().join("runtime.json");
+        fs::write(&path, "{}").expect("runtime fixture");
+        let metadata = fs::symlink_metadata(&path).expect("metadata");
+        // Replaced by a directory after the metadata check, so the read fails.
+        fs::remove_file(&path).expect("remove fixture");
+        fs::create_dir(&path).expect("directory in its place");
+        let error = read_runtime_record_after_metadata(&path, &metadata)
+            .expect_err("a directory cannot be read as the record");
+        assert!(
+            error.to_string().contains(&path.display().to_string()),
+            "{error}"
+        );
     }
 
     #[test]
