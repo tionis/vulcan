@@ -241,7 +241,7 @@ pub(crate) fn handle_refactor_command(
                 .check_refactor_path(note)
                 .map_err(CliError::operation)?;
             let report = rename_alias(paths, note, old, new, *dry_run, cli.permissions.as_deref())
-                .map_err(CliError::operation)?;
+                .map_err(CliError::from)?;
             if !dry_run {
                 let changed_paths = crate::refactor_changed_files(&report);
                 auto_commit
@@ -271,7 +271,7 @@ pub(crate) fn handle_refactor_command(
                 .map_err(CliError::operation)?;
             let report =
                 rename_heading(paths, note, old, new, *dry_run, cli.permissions.as_deref())
-                    .map_err(CliError::operation)?;
+                    .map_err(CliError::from)?;
             if !dry_run {
                 let changed_paths = crate::refactor_changed_files(&report);
                 auto_commit
@@ -301,7 +301,7 @@ pub(crate) fn handle_refactor_command(
                 .map_err(CliError::operation)?;
             let report =
                 rename_block_ref(paths, note, old, new, *dry_run, cli.permissions.as_deref())
-                    .map_err(CliError::operation)?;
+                    .map_err(CliError::from)?;
             if !dry_run {
                 let changed_paths = crate::refactor_changed_files(&report);
                 auto_commit
@@ -332,7 +332,7 @@ pub(crate) fn handle_refactor_command(
                 ));
             }
             let report = rename_property(paths, old, new, *dry_run, cli.permissions.as_deref())
-                .map_err(CliError::operation)?;
+                .map_err(CliError::from)?;
             if !dry_run {
                 let changed_paths = crate::refactor_changed_files(&report);
                 auto_commit
@@ -363,7 +363,7 @@ pub(crate) fn handle_refactor_command(
                 ));
             }
             let report = merge_tags(paths, source, dest, *dry_run, cli.permissions.as_deref())
-                .map_err(CliError::operation)?;
+                .map_err(CliError::from)?;
             if !dry_run {
                 let changed_paths = crate::refactor_changed_files(&report);
                 auto_commit
@@ -421,7 +421,7 @@ pub(crate) fn handle_refactor_command(
                 *dry_run,
                 cli.permissions.as_deref(),
             )
-            .map_err(CliError::operation)?;
+            .map_err(CliError::from)?;
             if !dry_run {
                 let changed_paths = crate::refactor_changed_files(&report);
                 auto_commit
@@ -489,7 +489,7 @@ pub(crate) fn handle_refactor_command(
                     permission_profile: cli.permissions.clone(),
                 },
             )
-            .map_err(CliError::operation)?;
+            .map_err(CliError::from)?;
             if !dry_run {
                 auto_commit
                     .commit(
@@ -538,7 +538,7 @@ pub(crate) fn handle_refactor_command(
                     permission_profile: cli.permissions.clone(),
                 },
             )
-            .map_err(CliError::operation)?;
+            .map_err(CliError::from)?;
             let moved = report
                 .moves
                 .iter()
@@ -577,7 +577,7 @@ pub(crate) fn handle_refactor_command(
             }
             let report =
                 link_mentions(paths, note.as_deref(), *dry_run, cli.permissions.as_deref())
-                    .map_err(CliError::operation)?;
+                    .map_err(CliError::from)?;
             if !dry_run {
                 let changed_paths = crate::refactor_changed_files(&report);
                 auto_commit
