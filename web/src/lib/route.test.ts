@@ -63,6 +63,12 @@ describe("routes", () => {
       path: "wiki/Home Page.md",
     });
     expect(parseRoute("grimoire/m/")).toEqual({ view: "home", vault: "grimoire" });
+    expect(parseRoute("grimoire/d/Drawings/Field%20map.excalidraw")).toEqual({
+      view: "drawing",
+      vault: "grimoire",
+      path: "Drawings/Field map.excalidraw",
+    });
+    expect(parseRoute("grimoire/d/")).toEqual({ view: "home", vault: "grimoire" });
     expect(parseRoute("grimoire/bogus")).toEqual({ view: "missing", path: "grimoire/bogus" });
   });
 
@@ -74,6 +80,7 @@ describe("routes", () => {
       { view: "home", vault: "my vault" },
       { view: "note", vault: "v", path: "a b/c#d?.md" },
       { view: "canvas", vault: "v", path: "a b/c#d?.canvas" },
+      { view: "drawing", vault: "v", path: "a b/c#d?.excalidraw.md" },
       { view: "search", vault: "v", query: "tag:#x & y" },
       { view: "graph", vault: "v" },
       { view: "tags", vault: "v", tag: "project/vulcan" },

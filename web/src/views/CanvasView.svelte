@@ -165,7 +165,7 @@
           {:else if ref.status === "file" && ref.image}
             <a class="file-title" href={ref.href}>{ref.title}</a>
             <img class="image" src={ref.href} alt={ref.title} draggable="false" />
-          {:else if ref.status === "file" || ref.status === "canvas"}
+          {:else if ref.status === "file" || ref.status === "canvas" || ref.status === "drawing"}
             <a class="file-title" href={ref.href}>{ref.title}</a>
             <p class="muted path">{ref.path}</p>
           {:else}

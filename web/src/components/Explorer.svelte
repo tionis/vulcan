@@ -165,7 +165,7 @@
 
   function rowHref(row: TreeRow): string {
     if (row.folder) return href({ view: "folder", vault, path: row.path });
-    return href({ view: row.canvas ? "canvas" : "note", vault, path: row.path });
+    return href({ view: row.canvas ? "canvas" : row.drawing ? "drawing" : "note", vault, path: row.path });
   }
 
   function clicked(row: TreeRow): void {
@@ -242,6 +242,8 @@
             <span class="label">{row.label}</span>
             {#if row.canvas}
               <span class="kind">{t("explorer.canvas")}</span>
+            {:else if row.drawing}
+              <span class="kind">{t("explorer.drawing")}</span>
             {/if}
           </a>
         {/if}

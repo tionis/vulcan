@@ -161,6 +161,9 @@
         updated={history?.entries[0]?.committed_at ?? null}
         bind:heading
       />
+      {#if note.drawing_href}
+        <p class="drawing"><a href={note.drawing_href}>{t("drawing.view")}</a></p>
+      {/if}
       <Article html={note.html} title={note.title} h1IsTitle={note.h1_is_title} onready={ready} />
       {#if note.diagnostics.length > 0}
         <details class="diagnostics">
@@ -276,6 +279,10 @@
     border-radius: var(--radius);
     background: var(--warn-bg);
     border: 1px solid var(--warn-line);
+  }
+  .drawing {
+    max-width: var(--measure);
+    font-weight: 600;
   }
   .side {
     font-size: 0.875rem;

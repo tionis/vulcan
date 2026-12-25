@@ -90,6 +90,8 @@ export interface NoteView {
   /** The headings of `html`, in order, with their ids. */
   headings: RenderedHeading[];
   html: string;
+  /** The drawing view's address when the note is an Excalidraw drawing (roadmap 18.8.3). */
+  drawing_href?: string | null;
   frontmatter: Record<string, unknown> | null;
   content_hash: string;
   diagnostics: { kind: string; message: string }[];
@@ -146,11 +148,12 @@ export interface CaptureAnswer {
   would_create?: boolean;
 }
 
-/** A JSON Canvas file the reader may read (roadmap 18.5). */
+/** A JSON Canvas file or `.excalidraw` drawing the reader may read (roadmap 18.5, 18.8.3). */
 export interface CanvasEntry {
   path: string;
-  /** Its file name without `.canvas`. */
+  /** Its file name without `.canvas` or `.excalidraw`. */
   title: string;
+  kind?: "canvas" | "drawing";
 }
 
 interface CanvasNodeBase {
@@ -176,7 +179,14 @@ export type CanvasFileRef =
       truncated: boolean;
       outside?: boolean | null;
     }
-  | { status: "file" | "canvas"; path: string; title: string; href: string; media_type: string; image: boolean }
+  | {
+      status: "file" | "canvas" | "drawing";
+      path: string;
+      title: string;
+      href: string;
+      media_type: string;
+      image: boolean;
+    }
   /** Missing or not readable, alike. */
   | { status: "unavailable" };
 
@@ -214,6 +224,72 @@ export interface CanvasData {
   /** In z-order: the first is drawn at the bottom. */
   nodes: CanvasNode[];
   edges: CanvasEdge[];
+}
+
+/** Where an element of a drawing links, as this reader may follow it. */
+export type DrawingLink =
+  | { status: "note"; path: string; title: string; heading: string | null; href: string }
+  | { status: "file" | "canvas" | "drawing"; path: string; title: string; href: string }
+  | { status: "external"; url: string }
+  /** Missing or not readable, alike. */
+  | { status: "unavailable" };
+
+/** An image element's picture: a vault file, the drawing's own image data, or neither. */
+export type DrawingImage =
+  | { status: "file"; path: string; href: string }
+  | { status: "embedded"; href: string }
+  | { status: "unavailable" };
+
+/** One element of an Excalidraw drawing, with its style as the drawing writes it. */
+export interface DrawingElement {
+  id: string;
+  /** `rectangle`, `ellipse`, `diamond`, `arrow`, `line`, `freedraw`, `text`, `image`, `frame`, … */
+  type: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  /** Radians, clockwise, about the element's middle. */
+  angle?: number;
+  stroke_color?: string;
+  background_color?: string;
+  fill_style?: string;
+  stroke_width?: number;
+  stroke_style?: string;
+  roughness?: number;
+  /** 0–100. */
+  opacity?: number;
+  roundness?: { type: number; value?: number } | null;
+  /** Linear elements' points, relative to `x`, `y`. */
+  points?: [number, number][];
+  start_arrowhead?: string | null;
+  end_arrowhead?: string | null;
+  /** A text element's text, wrapped as drawn. */
+  text?: string;
+  font_size?: number;
+  font_family?: number;
+  text_align?: string;
+  vertical_align?: string;
+  line_height?: number;
+  container_id?: string | null;
+  frame_id?: string | null;
+  /** A frame's name. */
+  name?: string | null;
+  scale?: [number, number];
+  link?: DrawingLink;
+  image?: DrawingImage;
+}
+
+export interface DrawingData {
+  path: string;
+  title: string;
+  site: string;
+  /** `excalidraw`, `json` or `compressed-json`: how the drawing is stored. */
+  format: string;
+  /** The drawing's background colour. */
+  background: string | null;
+  /** In scene order: the first is drawn at the bottom. */
+  elements: DrawingElement[];
 }
 
 export interface FolderChild {
@@ -469,6 +545,8 @@ export const api = {
     ),
   canvas: (vault: string, site: string, path: string) =>
     get<CanvasData>(`${segment(vault)}/canvas/${path.split("/").map(segment).join("/")}`, scoped(site)),
+  drawing: (vault: string, site: string, path: string) =>
+    get<DrawingData>(`${segment(vault)}/excalidraw/${path.split("/").map(segment).join("/")}`, scoped(site)),
   note: (vault: string, site: string, path: string) =>
     get<NoteView>(`${segment(vault)}/note`, scoped(site, { path })),
   folder: (vault: string, site: string, path: string) =>

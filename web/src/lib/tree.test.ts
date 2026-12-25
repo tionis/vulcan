@@ -16,6 +16,7 @@ describe("buildTree", () => {
       [
         { path: "a/Plan.canvas", title: "Plan" },
         { path: "boards/Map.canvas", title: "Map" },
+        { path: "boards/Sketch.excalidraw", title: "Sketch", kind: "drawing" },
       ],
     );
     expect(tree.folders.map((each) => each.path)).toEqual(["a", "boards"]);
@@ -23,7 +24,10 @@ describe("buildTree", () => {
       { name: "Plan", path: "a/Plan.canvas", canvas: true },
       { name: "x", path: "a/x.md" },
     ]);
-    expect(tree.folders[1]!.notes).toEqual([{ name: "Map", path: "boards/Map.canvas", canvas: true }]);
+    expect(tree.folders[1]!.notes).toEqual([
+      { name: "Map", path: "boards/Map.canvas", canvas: true },
+      { name: "Sketch", path: "boards/Sketch.excalidraw", drawing: true },
+    ]);
   });
 
   it("nests notes in their folders, folders first, sorted naturally", () => {

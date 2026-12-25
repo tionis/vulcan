@@ -28,10 +28,17 @@ describe("visible rows", () => {
   });
 
   it("marks a canvas's row", () => {
-    const rows = visibleRows(buildTree([note("c.md")], "", [{ path: "M.canvas", title: "M" }]), new Set());
-    expect(rows.map((row) => [row.id, row.canvas ?? false])).toEqual([
-      ["c.md", false],
-      ["M.canvas", true],
+    const rows = visibleRows(
+      buildTree([note("c.md")], "", [
+        { path: "M.canvas", title: "M" },
+        { path: "S.excalidraw", title: "S", kind: "drawing" },
+      ]),
+      new Set(),
+    );
+    expect(rows.map((row) => [row.id, row.canvas ?? false, row.drawing ?? false])).toEqual([
+      ["c.md", false, false],
+      ["M.canvas", true, false],
+      ["S.excalidraw", false, true],
     ]);
   });
 });

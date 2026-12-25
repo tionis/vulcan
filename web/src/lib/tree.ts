@@ -20,6 +20,8 @@ export interface TreeNote {
   path: string;
   /** Set on a canvas, which opens in the canvas view. */
   canvas?: true;
+  /** Set on an `.excalidraw` drawing, which opens in the drawing view. */
+  drawing?: true;
 }
 
 const byName = <T extends { name: string }>(left: T, right: T): number =>
@@ -30,7 +32,8 @@ const byName = <T extends { name: string }>(left: T, right: T): number =>
  * folders first. A folder note (`folder_note`) names its folder and is not
  * listed inside it. With a site `root`, the tree starts there: notes under
  * it are shown without it (paths stay vault paths), anything else from the
- * vault's top. Canvases are listed among the notes of their folders.
+ * vault's top. Canvases and drawings are listed among the notes of their
+ * folders.
  */
 export function buildTree(
   notes: readonly NoteIdentity[],
@@ -75,7 +78,11 @@ export function buildTree(
     folder(parentOf(note.path)).notes.push({ name: note.title ?? noteTitle(note.path), path: note.path });
   }
   for (const canvas of canvases) {
-    folder(parentOf(canvas.path)).notes.push({ name: canvas.title, path: canvas.path, canvas: true });
+    folder(parentOf(canvas.path)).notes.push(
+      canvas.kind === "drawing"
+        ? { name: canvas.title, path: canvas.path, drawing: true }
+        : { name: canvas.title, path: canvas.path, canvas: true },
+    );
   }
   for (const each of folders.values()) {
     each.folders.sort(byName);

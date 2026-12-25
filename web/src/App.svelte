@@ -14,6 +14,7 @@
   import NotFound from "./components/NotFound.svelte";
   import NoteView from "./views/NoteView.svelte";
   import CanvasView from "./views/CanvasView.svelte";
+  import DrawingView from "./views/DrawingView.svelte";
   import FolderView from "./views/FolderView.svelte";
   import SearchView from "./views/SearchView.svelte";
   import TagsView from "./views/TagsView.svelte";
@@ -76,7 +77,7 @@
   const homePath = $derived(vault.site.home);
   /** The explorer row of the page shown: a note, or a folder's row id. */
   const shown = $derived(
-    route.view === "note" || route.view === "canvas"
+    route.view === "note" || route.view === "canvas" || route.view === "drawing"
       ? route.path
       : route.view === "folder"
         ? folderId(route.path === "" ? vault.site.root : route.path)
@@ -90,7 +91,7 @@
       ? "note"
       : route.view === "graph" || route.view === "hub" || route.view === "work"
         ? "full"
-        : route.view === "canvas"
+        : route.view === "canvas" || route.view === "drawing"
           ? "canvas"
           : "listing",
   );
@@ -404,6 +405,10 @@
       {:else if route.view === "canvas"}
         {#key `${vaultId}/${route.path}`}
           <CanvasView {vaultId} path={route.path} />
+        {/key}
+      {:else if route.view === "drawing"}
+        {#key `${vaultId}/${route.path}`}
+          <DrawingView {vaultId} path={route.path} />
         {/key}
       {:else if route.view === "folder"}
         {#key `${vaultId}/${route.path}`}
