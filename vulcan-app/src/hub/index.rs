@@ -270,7 +270,7 @@ impl HubIndex {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent).map_err(|error| sql_io(&self.path, &error))?;
         }
-        let connection = Connection::open(&self.path).map_err(sql)?;
+        let mut connection = Connection::open(&self.path).map_err(sql)?;
         connection
             .busy_timeout(Duration::from_secs(10))
             .map_err(sql)?;
@@ -280,22 +280,33 @@ impl HubIndex {
         vulcan_core::keep_wal_files(&connection).map_err(sql)?;
         // An index from another schema version is dropped whole: its tables
         // may lack columns that `CREATE TABLE IF NOT EXISTS` would never add.
-        // The next catch-up replays the stream into fresh tables.
-        let has_meta: bool = connection
+        // The next catch-up replays the stream into fresh tables. One
+        // transaction checks, drops, creates and stamps the version, so a
+        // process opening the index at the same time never takes a fresh
+        // index (tables created, no version yet) for an old one and drops
+        // the tables under the process that made them.
+        let transaction = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql)?;
+        let has_meta: bool = transaction
             .query_row(
                 "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta')",
                 [],
                 |row| row.get(0),
             )
             .map_err(sql)?;
-        if has_meta && meta(&connection, "schema")?.as_deref() != Some(&SCHEMA_VERSION.to_string())
-        {
-            drop_tables(&connection)?;
+        let version = SCHEMA_VERSION.to_string();
+        if has_meta && meta(&transaction, "schema")?.as_deref() != Some(&version) {
+            drop_tables(&transaction)?;
         }
-        connection.execute_batch(SCHEMA).map_err(sql)?;
-        connection
+        transaction.execute_batch(SCHEMA).map_err(sql)?;
+        transaction
             .execute_batch(super::asks::ASK_SCHEMA)
             .map_err(sql)?;
+        if meta(&transaction, "schema")?.is_none() {
+            set_meta(&transaction, "schema", &version)?;
+        }
+        transaction.commit().map_err(sql)?;
         Ok(connection)
     }
 
