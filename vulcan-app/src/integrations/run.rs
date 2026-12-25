@@ -556,6 +556,10 @@ pub fn run_outline_publish(
         .as_deref()
         .unwrap_or(profile);
     hooks.publish_selecting();
+    // Select from the vault as it is on disk, including what a preceding
+    // route just pulled, and from a cache that was deleted or never built.
+    vulcan_core::scan_vault(paths, vulcan_core::ScanMode::Incremental)
+        .map_err(AppError::operation)?;
     let route_pulled = profile_config
         .collection_id
         .as_deref()
