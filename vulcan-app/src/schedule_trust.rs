@@ -127,6 +127,10 @@ pub enum TrustState {
     NoCheckpoint,
     /// No allowed signer signed anything that authorizes the job.
     Unsigned,
+    /// The job would read an input its definition digest cannot bind (a
+    /// script outside the vault, a connector without a profile mapping), so
+    /// an unsigned change to that input would go unnoticed.
+    Unbound,
     /// The vault is not a Git repository, or its source ref is missing.
     Unsupported,
     /// The trust configuration or allowed-signers file is unusable.
@@ -143,6 +147,7 @@ impl TrustState {
             Self::RolledBack => "rolled-back",
             Self::NoCheckpoint => "no-checkpoint",
             Self::Unsigned => "unsigned",
+            Self::Unbound => "unbound",
             Self::Unsupported => "unsupported",
             Self::Misconfigured => "misconfigured",
         }
@@ -575,26 +580,32 @@ fn job_states(
         let commit = commit.to_string();
         move |relative: &str| git.blob_at(&commit, relative).ok().flatten()
     };
+    let roots = vault_roots(&[&repository.vault]);
     let tip = resolution.tip.as_deref().unwrap_or_default();
-    let tip_digests = definition_digests(tip_config, &at(tip));
+    let tip_definitions = definition_digests(tip_config, &roots, &at(tip));
     let frontier_digests = frontier
         .iter()
         .map(|signed| {
             git.config_at(&signed.commit)
-                .map_or_default(|config| definition_digests(&config, &at(&signed.commit)))
+                .map_or_default(|config| definition_digests(&config, &roots, &at(&signed.commit)))
         })
         .collect::<Vec<_>>();
     let read_working = |relative: &str| std::fs::read(repository.vault.join(relative)).ok();
     let working = std::fs::read_to_string(VaultPaths::new(&repository.vault).config_file())
         .ok()
         .map_or_default(|source| {
-            definition_digests(&CommitConfig::parse(Some(source)), &read_working)
+            definition_digests(&CommitConfig::parse(Some(source)), &roots, &read_working)
         });
     let mut jobs = Vec::new();
-    for (id, digest) in &tip_digests {
+    for (id, digest) in &tip_definitions.digests {
         let pending = working.get(id) != Some(digest);
         let (state, detail) = if let Some(block) = &resolution.blocked {
             (block.state, block.detail.clone())
+        } else if let Some(reason) = tip_definitions.unbound.get(id) {
+            (
+                TrustState::Unbound,
+                format!("job `{id}` reads an input no signature binds: {reason}"),
+            )
         } else if frontier.is_empty() {
             (
                 TrustState::Unsigned,
@@ -674,22 +685,42 @@ impl CommitConfig {
     }
 }
 
+/// The execution definitions of one commit's jobs.
+#[derive(Debug, Default)]
+struct Definitions {
+    /// Each job's definition digest.
+    digests: BTreeMap<String, String>,
+    /// Jobs whose run would read an input the digest cannot bind, and why.
+    /// Such a job never runs: an unsigned change to that input would go
+    /// unnoticed.
+    unbound: BTreeMap<String, String>,
+}
+
+impl Definitions {
+    fn get(&self, id: &str) -> Option<&String> {
+        self.digests.get(id)
+    }
+}
+
 /// Each job's execution-definition digest: its `[[schedules.jobs]]` entry,
 /// the shared definition of the profile its `authority` names, the sections
 /// its target declares as execution configuration, and the bytes of every
-/// script those name, which `read_file` reads by vault-relative path.
+/// script those name, which `read_file` reads by vault-relative path. A
+/// script named by an absolute path counts as the vault-relative one when it
+/// lies under one of `roots`, the paths this device knows the vault by.
 fn definition_digests(
     config: &CommitConfig,
+    roots: &[PathBuf],
     read_file: &dyn Fn(&str) -> Option<Vec<u8>>,
-) -> BTreeMap<String, String> {
-    let mut digests = BTreeMap::new();
+) -> Definitions {
+    let mut definitions = Definitions::default();
     if config.unparseable {
         // Every job of an unparseable file is unauthorized; the loader blocks
         // the section anyway.
-        return digests;
+        return definitions;
     }
     let Some(table) = &config.table else {
-        return digests;
+        return definitions;
     };
     let schedules = table.get("schedules");
     let version = schedules
@@ -699,7 +730,7 @@ fn definition_digests(
         .and_then(|schedules| schedules.get("jobs"))
         .and_then(toml::Value::as_array)
     else {
-        return digests;
+        return definitions;
     };
     let mut by_id = BTreeMap::<String, Vec<&toml::Value>>::new();
     for job in jobs {
@@ -713,6 +744,7 @@ fn definition_digests(
             .and_then(toml::Value::as_str)
             .unwrap_or_default();
         let profile = shared_permission_profile(table, authority);
+        let mut unbound = Vec::new();
         let mut scripts = BTreeSet::new();
         scripts.extend(policy_hook_path(profile.as_ref()));
         let target = entries[0]
@@ -728,9 +760,10 @@ fn definition_digests(
                     .and_then(|input| input.get("route"))
                     .and_then(toml::Value::as_str)
                     .unwrap_or_default();
-                let (bound, route_scripts) = route_definition(table, route);
-                scripts.extend(route_scripts);
-                Some(bound)
+                let route = route_definition(table, route);
+                scripts.extend(route.scripts);
+                unbound.extend(route.unbound);
+                Some(route.bound)
             }
             _ => None,
         };
@@ -746,7 +779,13 @@ fn definition_digests(
             definition["scripts"] = scripts
                 .into_iter()
                 .map(|path| {
-                    let digest = vault_relative(&path)
+                    let relative = script_relative(&path, roots);
+                    if relative.is_none() {
+                        unbound.push(format!(
+                            "script `{path}` is outside the vault, so the signed commit cannot hold it"
+                        ));
+                    }
+                    let digest = relative
                         .and_then(|relative| read_file(&relative))
                         .map(|bytes| blake3::hash(&bytes).to_hex().to_string());
                     (path, serde_json::json!(digest))
@@ -755,9 +794,43 @@ fn definition_digests(
                 .into();
         }
         let canonical = serde_json_canonicalizer::to_vec(&definition).unwrap_or_default();
-        digests.insert(id, blake3::hash(&canonical).to_hex().to_string());
+        if !unbound.is_empty() {
+            definitions.unbound.insert(id.clone(), unbound.join("; "));
+        }
+        definitions
+            .digests
+            .insert(id, blake3::hash(&canonical).to_hex().to_string());
     }
-    digests
+    definitions
+}
+
+/// The vault-relative path of the script a profile names as `path`: a
+/// relative path as written, an absolute one with the vault root it lies
+/// under stripped. `None` for a script outside the vault, which no signed
+/// commit can hold.
+fn script_relative(path: &str, roots: &[PathBuf]) -> Option<String> {
+    let path = Path::new(path);
+    if !path.is_absolute() {
+        return vault_relative(path.to_str()?);
+    }
+    roots
+        .iter()
+        .find_map(|root| path.strip_prefix(root).ok())
+        .and_then(|relative| vault_relative(relative.to_str()?))
+}
+
+/// `vault` and its canonical form: the roots an absolute script path inside
+/// the vault may start with.
+fn vault_roots(vault: &[&Path]) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    for root in vault {
+        roots.push(root.to_path_buf());
+        if let Ok(canonical) = std::fs::canonicalize(root) {
+            roots.push(canonical);
+        }
+    }
+    roots.dedup();
+    roots
 }
 
 /// The shared `[permissions.profiles.<name>]` table.
@@ -776,37 +849,58 @@ fn policy_hook_path(profile: Option<&toml::Value>) -> Option<String> {
         .map(str::to_string)
 }
 
-/// What an `integration-route` job binds besides its entry: the route's
-/// `[integrations.routes.<name>]` table, its connector's connection profile,
-/// and the permission profiles the route and that profile name, plus the
-/// scripts those name (a link transform, policy hooks).
-fn route_definition(table: &toml::Value, route: &str) -> (serde_json::Value, BTreeSet<String>) {
+/// What an `integration-route` job binds besides its entry.
+struct RouteDefinition {
+    /// The route's `[integrations.routes.<name>]` table, its connector's
+    /// connection profile, and the permission profiles the route and that
+    /// profile name.
+    bound: serde_json::Value,
+    /// The scripts those name (a link transform, policy hooks).
+    scripts: BTreeSet<String>,
+    /// Why the run would read something `bound` leaves out.
+    unbound: Option<String>,
+}
+
+/// Where the connection profiles of the connector named `connector` live:
+/// the table its descriptor declares. `None` for a connector Vulcan does not
+/// know, whose profile the digest therefore cannot bind.
+fn connection_profiles_at(connector: &str) -> Option<Vec<&'static str>> {
+    crate::integrations::connectors::CONNECTORS
+        .iter()
+        .find(|descriptor| descriptor.connector.as_str() == connector)
+        .map(|descriptor| descriptor.profile_table.split('.').collect())
+}
+
+fn route_definition(table: &toml::Value, route: &str) -> RouteDefinition {
     let route_table = table
         .get("integrations")
         .and_then(|integrations| integrations.get("routes"))
         .and_then(|routes| routes.get(route))
         .cloned();
-    let connector = route_table
+    let connector = match route_table
         .as_ref()
         .and_then(|route| route.get("connector"))
-        .and_then(toml::Value::as_str)
-        .unwrap_or("outline");
+    {
+        None => "outline".to_string(),
+        Some(toml::Value::String(connector)) => connector.clone(),
+        Some(other) => other.to_string(),
+    };
     let profile_name = route_table
         .as_ref()
         .and_then(|route| route.get("profile"))
         .and_then(toml::Value::as_str)
         .unwrap_or_default();
-    let profiles_at: &[&str] = match connector {
-        "outline" => &["publish", "outline", "profiles"],
-        "silverbullet" => &["integrations", "silverbullet", "profiles"],
-        "gitwiki" => &["integrations", "gitwiki", "profiles"],
-        "hedgedoc" => &["integrations", "hedgedoc", "profiles"],
-        "rpgengine" => &["integrations", "rpgengine", "profiles"],
-        _ => &["integrations", "profiles"],
-    };
+    let profiles_at = connection_profiles_at(&connector);
+    let unbound = profiles_at.is_none().then(|| {
+        format!(
+            "route `{route}` names connector `{connector}`, whose connection profile the definition digest cannot bind"
+        )
+    });
     let connection_profile = profiles_at
-        .iter()
-        .try_fold(table, |value, key| value.get(*key))
+        .unwrap_or_default()
+        .into_iter()
+        .try_fold(table, |value, key| value.get(key))
+        .filter(|_| unbound.is_none())
         .and_then(|profiles| profiles.get(profile_name))
         .cloned();
     let mut scripts = BTreeSet::new();
@@ -833,7 +927,11 @@ fn route_definition(table: &toml::Value, route: &str) -> (serde_json::Value, BTr
         "connection_profile": connection_profile,
         "permission_profiles": permission_profiles,
     });
-    (bound, scripts)
+    RouteDefinition {
+        bound,
+        scripts,
+        unbound,
+    }
 }
 
 /// `path` as a normalized path inside the vault, or `None` for an absolute
@@ -873,16 +971,10 @@ impl SignedFiles {
         include_config: bool,
     ) -> Result<Self, String> {
         let git = Git::open(repository)?;
-        let mut roots = vec![vault_root.to_path_buf(), repository.vault.clone()];
-        for root in roots.clone() {
-            if let Ok(canonical) = std::fs::canonicalize(root) {
-                roots.push(canonical);
-            }
-        }
         Ok(Self {
             git,
             commit: commit.to_string(),
-            roots,
+            roots: vault_roots(&[vault_root, &repository.vault]),
             include_config,
             cache: std::cell::RefCell::default(),
         })

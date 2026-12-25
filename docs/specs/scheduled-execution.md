@@ -282,8 +282,16 @@ Each job is authorized separately, so an unsigned change blocks only the jobs it
   name. Later targets declare their own sections when they are added;
 - the BLAKE3 hash of every script those definitions name, read from the same commit: the policy
   hook of each bound permission profile (for every target) and an Outline profile's
-  `link_transform`. A path that is absolute or leaves the vault hashes as absent. The key appears
-  only for jobs that name a script, so other definitions hash as before.
+  `link_transform`. An absolute path under the vault's root on this device (as registered or
+  canonicalized) is read at its vault-relative path, as the run reads it (2026-12-25). The key
+  appears only for jobs that name a script, so other definitions hash as before.
+
+Inputs the digest cannot bind fail closed (2026-12-25). A job that names a script outside the vault
+(an absolute path elsewhere, or a relative one that leaves the vault), or an `integration-route`
+job whose route names a connector without a connection-profile table (the table comes from the
+connector's descriptor, `vulcan_app::integrations::connectors::CONNECTORS`), resolves as `unbound`
+with the reason and never runs, whatever its signatures say: an unsigned change to that input
+would otherwise go unnoticed. A guard test fails when a connector lacks a digest mapping.
 
 The definition digest is the BLAKE3 hash of that JSON. A job absent from a commit has the digest
 of "absent", so removing or disabling a job is a definition change like any other.
@@ -366,7 +374,7 @@ configuration and the allowed-signers file's contents, so editing either is visi
 
 - `vulcan schedule trust status`: the policy, signers and principals, checkpoint, frontier, and
   each job's state (`authorized`, `unsigned-change`, `conflicted`, `rolled-back`,
-  `no-checkpoint`, `unsupported`, or `pending` for uncommitted edits), with the commits involved.
+  `no-checkpoint`, `unbound`, `unsupported`, or `pending` for uncommitted edits), with the commits involved.
 - `vulcan schedule trust enable --allowed-signers <file> --principal <name>… [--source <ref>]`
   and `trust disable` (back to `repository-trust`), with `--dry-run`.
 - `vulcan schedule trust accept [<commit>]`: pins a signed commit as the checkpoint after

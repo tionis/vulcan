@@ -127,8 +127,14 @@ the vault still cannot change what the server runs.
   for Outline, `[integrations.<connector>.profiles.<name>]` for the others), and the permission
   profiles the route and that profile name in `permissions`. The scripts are the policy hook of each
   of those permission profiles and an Outline profile's `link_transform`: changing a script's
-  bytes is a definition change like editing the table. Jobs are read from the signed commit, not
-  the working tree, so uncommitted edits show as pending and do nothing.
+  bytes is a definition change like editing the table. A script may be named by an absolute path
+  inside the vault; it is bound like the vault-relative one. Jobs are read from the signed commit,
+  not the working tree, so uncommitted edits show as pending and do nothing.
+- **What a signature cannot cover blocks the job.** A job whose script lies outside the vault (an
+  absolute path elsewhere, or a path with `..` that leaves it), or whose route names a connector
+  Vulcan has no profile table for, shows as `unbound` with the reason and never runs, signed or
+  not: a change there would go unnoticed. Move the script into the vault and commit it, or fix the
+  route's `connector`.
 - **Unsigned commits** that leave job definitions alone, such as note edits and auto-commits, never
   block anything. An unsigned change to a job blocks just that job until someone signs it, and so
   does an old definition copied back in.
@@ -137,8 +143,7 @@ the vault still cannot change what the server runs.
   reset, blocks the vault's jobs until you run `vulcan schedule trust accept`.
 - **Scripts run from the signed commit.** Policy hooks and link transforms are read from the
   newest signed commit, never from the disk. A script that commit does not contain (an untracked
-  file, for example) or one outside the vault (an absolute path in the profile) makes the run fail;
-  move the script into the vault and commit it.
+  file, for example) makes the run fail; commit it and sign.
 - Under trusted-commit, `scan` runs the scan alone (no scan-triggered auto-commit or plugins),
   `batch-commit` uses the signed `[git]` table and runs no commit plugins, and `integration-route`
   reads all of `.vulcan/config.toml` from the newest signed commit (with this device's

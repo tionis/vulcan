@@ -1932,13 +1932,14 @@ mod tests {
         let denied = run_now(&fixture, "rescan").unwrap_err();
         assert!(!denied.contains("trusted-commit"), "{denied}");
 
-        // A hook the signed commit lacks, or outside the vault, never runs.
+        // A hook the signed commit lacks never runs; one outside the vault
+        // cannot be bound, so the job is refused before it starts.
         std::fs::write(&hook, pass).unwrap();
         let outside = fixture.state.with_file_name("outside-guard.js");
         std::fs::write(&outside, pass).unwrap();
         for (path, expected) in [
             (".vulcan/untracked.js", "not in the signed snapshot"),
-            (outside.to_str().unwrap(), "outside the signed snapshot"),
+            (outside.to_str().unwrap(), "is outside the vault"),
         ] {
             std::fs::write(fixture.vault.join(".vulcan/untracked.js"), pass).unwrap();
             set_config(&fixture, |text| {

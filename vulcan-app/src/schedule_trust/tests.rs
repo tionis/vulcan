@@ -828,3 +828,117 @@ fn signed_files_serve_only_the_signed_commit() {
     assert!(read(&without_config, ".vulcan/config.toml").is_none());
     assert!(read(&without_config, "transforms/links.js").is_some());
 }
+
+#[test]
+fn an_absolute_script_path_inside_the_vault_is_bound_by_its_bytes() {
+    let fx = Fixture::new();
+    write_route_vault(&fx);
+    fx.commit(Some(&fx.admin));
+    fx.enable();
+    // TOML literal strings, so a Windows path's backslashes stay as written.
+    let mut current = "\".vulcan/job-guard.js\"".to_string();
+    for root in vault_roots(&[&fx.vault]) {
+        let hook = root.join(".vulcan/job-guard.js").display().to_string();
+        let quoted = format!("'{hook}'");
+        edit_file(&fx, ".vulcan/config.toml", |text| {
+            text.replace(&current, &quoted)
+        });
+        current = quoted;
+        fx.commit(Some(&fx.admin));
+        assert_eq!(state(&fx.reconcile(), "rescan"), TrustState::Authorized);
+        edit_file(&fx, ".vulcan/job-guard.js", |text| {
+            format!("{text}// changed\n")
+        });
+        fx.commit(None);
+        assert_eq!(
+            state(&fx.reconcile(), "rescan"),
+            TrustState::UnsignedChange,
+            "{hook}"
+        );
+        fx.commit(Some(&fx.admin));
+        assert_eq!(state(&fx.reconcile(), "rescan"), TrustState::Authorized);
+    }
+}
+
+#[test]
+fn a_script_outside_the_vault_refuses_the_job_visibly() {
+    let fx = Fixture::with_prefix("docs");
+    write_route_vault(&fx);
+    fs::write(fx.repo.join("outside.js"), "// repository root\n").expect("outside");
+    fx.commit(Some(&fx.admin));
+    fx.enable();
+    let outside = fx.repo.join("outside.js").display().to_string();
+    for hook in ["../outside.js", outside.as_str()] {
+        // A TOML literal string, so a Windows path's backslashes stay as written.
+        edit_file(&fx, ".vulcan/config.toml", |text| {
+            text.replace("\".vulcan/job-guard.js\"", &format!("'{hook}'"))
+        });
+        fx.commit(Some(&fx.admin));
+        let resolution = fx.reconcile();
+        assert_eq!(state(&resolution, "rescan"), TrustState::Unbound, "{hook}");
+        let refusal = resolution.authorize("rescan").unwrap_err();
+        assert!(refusal.contains("outside the vault"), "{refusal}");
+        assert!(refusal.contains(hook), "{refusal}");
+        assert_eq!(state(&resolution, "logs"), TrustState::Authorized);
+        edit_file(&fx, ".vulcan/config.toml", |text| {
+            text.replace(&format!("'{hook}'"), "\".vulcan/job-guard.js\"")
+        });
+        fx.commit(Some(&fx.admin));
+        assert_eq!(state(&fx.reconcile(), "rescan"), TrustState::Authorized);
+    }
+}
+
+#[test]
+fn a_route_over_an_unmapped_connector_refuses_the_job_visibly() {
+    let fx = Fixture::new();
+    write_route_vault(&fx);
+    edit_file(&fx, ".vulcan/config.toml", |text| {
+        text.replace(
+            "[integrations.routes.logs]\n",
+            "[integrations.routes.logs]\nconnector = \"futurewiki\"\n",
+        )
+    });
+    fx.commit(Some(&fx.admin));
+    fx.enable();
+    let resolution = fx.reconcile();
+    assert_eq!(state(&resolution, "logs"), TrustState::Unbound);
+    let refusal = resolution.authorize("logs").unwrap_err();
+    assert!(refusal.contains("connector `futurewiki`"), "{refusal}");
+    assert!(refusal.contains("(unbound)"), "{refusal}");
+    assert_eq!(state(&resolution, "rescan"), TrustState::Authorized);
+}
+
+/// Guard: a trusted route run reads its connector's connection profile, so
+/// every connector needs a digest mapping onto the table that profile lives
+/// in. Adding a connector fails to compile here until its table is listed.
+#[test]
+fn every_connector_has_a_digest_mapping() {
+    use vulcan_core::config::IntegrationConnectorConfig as Connector;
+    let every = [
+        Connector::Outline,
+        Connector::Webcal,
+        Connector::Caldav,
+        Connector::Carddav,
+        Connector::SilverBullet,
+        Connector::GitWiki,
+        Connector::HedgeDoc,
+        Connector::RpgEngine,
+    ];
+    for connector in every {
+        let table = match connector {
+            Connector::Outline => "publish.outline.profiles",
+            Connector::Webcal | Connector::Caldav | Connector::Carddav => "integrations.profiles",
+            Connector::SilverBullet => "integrations.silverbullet.profiles",
+            Connector::GitWiki => "integrations.gitwiki.profiles",
+            Connector::HedgeDoc => "integrations.hedgedoc.profiles",
+            Connector::RpgEngine => "integrations.rpgengine.profiles",
+        };
+        assert_eq!(
+            connection_profiles_at(connector.as_str()).map(|path| path.join(".")),
+            Some(table.to_string()),
+            "{}",
+            connector.as_str()
+        );
+    }
+    assert_eq!(connection_profiles_at("futurewiki"), None);
+}
