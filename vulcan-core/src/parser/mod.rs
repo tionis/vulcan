@@ -72,6 +72,24 @@ pub fn parse_document_in_dialect(
     parse_document_internal(source, config, true, dialect)
 }
 
+/// [`parse_document`] for the note at `vault_path`, in the dialect its
+/// folder is written in: SilverBullet inside `[silverbullet]` space
+/// folders, Obsidian elsewhere.
+#[must_use]
+pub fn parse_document_at(source: &str, config: &VaultConfig, vault_path: &str) -> ParsedDocument {
+    parse_document_internal(source, config, true, dialect_at(config, vault_path))
+}
+
+/// The dialect of the note at `vault_path`; Obsidian unless
+/// `[silverbullet]` declares a space folder holding it.
+#[must_use]
+pub fn dialect_at(config: &VaultConfig, vault_path: &str) -> MarkdownDialect {
+    if !crate::silverbullet::SpaceScopes::configured(config) {
+        return MarkdownDialect::Obsidian;
+    }
+    crate::silverbullet::SpaceScopes::from_config(config).dialect_of(vault_path)
+}
+
 #[must_use]
 pub(crate) fn parse_document_fragment(
     source: &str,
@@ -209,6 +227,35 @@ mod tests {
     use super::*;
     use crate::config::{ChunkingConfig, ChunkingStrategy};
     use crate::config::{LinkResolutionMode, LinkStylePreference};
+
+    #[test]
+    fn parses_space_folder_notes_in_the_silverbullet_dialect() {
+        let config = VaultConfig {
+            silverbullet: crate::config::SilverBulletConfig {
+                spaces: vec!["Space".into()],
+                ..Default::default()
+            },
+            ..VaultConfig::default()
+        };
+        assert_eq!(
+            dialect_at(&config, "Space/Page.md"),
+            MarkdownDialect::SilverBullet
+        );
+        assert_eq!(dialect_at(&config, "Page.md"), MarkdownDialect::Obsidian);
+        assert_eq!(
+            dialect_at(&VaultConfig::default(), "Space/Page.md"),
+            MarkdownDialect::Obsidian
+        );
+        let source = "$x$ and [[Page]]\n";
+        assert_eq!(
+            parse_document_at(source, &config, "Space/Page.md"),
+            parse_document_in_dialect(source, &config, MarkdownDialect::SilverBullet)
+        );
+        assert_eq!(
+            parse_document_at(source, &config, "Page.md"),
+            parse_document(source, &config)
+        );
+    }
 
     #[test]
     fn parses_links_embeds_and_subpaths() {

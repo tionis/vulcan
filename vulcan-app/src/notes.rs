@@ -15,26 +15,31 @@ use crate::AppError;
 use regex::Regex;
 use serde::Serialize;
 use serde_json::{json, Value as JsonValue};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use vulcan_core::html::HtmlRenderOptions;
-use vulcan_core::link_diagnostics::{diagnose_link, LinkOutcome, TargetAnchors};
+use vulcan_core::link_diagnostics::{
+    diagnose_link, diagnose_space_link, LinkDiagnostic, LinkOutcome, TargetAnchors,
+};
 use vulcan_core::mdbase::is_mdbase_record_path;
 use vulcan_core::paths::{
     normalize_relative_input_path, secure_create_atomic, secure_read_to_string, secure_replace,
     RelativePathOptions,
 };
 use vulcan_core::properties::{extract_indexed_properties, load_note_index};
+use vulcan_core::silverbullet::{
+    load_space_anchors, replace_anchors, space_links, SpaceLinks, SpaceScopes,
+};
 use vulcan_core::Verbosity;
 use vulcan_core::{
     expected_periodic_note_path, load_vault_config, match_periodic_note_path, parse_document,
-    parse_dql_with_diagnostics, period_range_for_date, query_backlinks,
+    parse_document_at, parse_dql_with_diagnostics, period_range_for_date, query_backlinks,
     query_backlinks_with_filter, query_links_with_filter, query_note_link_confidence_with_filter,
     resolve_link, resolve_note_reference, resolve_note_reference_with_filter,
-    resolve_permission_profile, BacklinkRecord, DataviewJsRenderPolicy, DoctorByteRange,
-    DoctorDiagnosticIssue, EvaluatedMarkdownOptions, EvaluatedMarkdownRenderer,
+    resolve_permission_profile, BacklinkRecord, CacheDatabase, DataviewJsRenderPolicy,
+    DoctorByteRange, DoctorDiagnosticIssue, EvaluatedMarkdownOptions, EvaluatedMarkdownRenderer,
     GraphConfidenceBreakdown, GraphQueryError, LinkResolutionProblem, NoteLineSpan, NoteMatchKind,
     ParsedDocument, PeriodicConfig, PermissionFilter, PermissionGuard, PluginEvent,
     ProfilePermissionGuard, RefactorChange, RenderDiagnostic, ResolverDocument, ResolverLink,
@@ -1942,13 +1947,14 @@ pub fn diagnose_note_contents(
     content: &str,
 ) -> Result<Vec<DoctorDiagnosticIssue>, AppError> {
     let config = load_vault_config(paths).config;
-    let parsed = parse_document(content, &config);
+    let parsed = parse_document_at(content, &config, relative_path);
     let mut diagnostics = collect_parse_diagnostics(relative_path, &config, &parsed)?;
     diagnostics.extend(link_resolution_diagnostics(
         paths,
         relative_path,
         &config,
         &parsed,
+        content,
     )?);
     sort_and_dedup_diagnostics(&mut diagnostics);
     Ok(diagnostics)
@@ -2421,12 +2427,41 @@ fn link_resolution_diagnostics(
     relative_path: &str,
     config: &VaultConfig,
     parsed: &ParsedDocument,
+    content: &str,
 ) -> Result<Vec<DoctorDiagnosticIssue>, AppError> {
     let resolver_documents = build_resolver_documents(paths, relative_path, parsed, config)?;
+    let space = check_space_links(paths, relative_path, content, config, &resolver_documents)?;
     let mut target_anchors = HashMap::new();
     let mut diagnostics = Vec::new();
+    let issue = |diagnostic: LinkDiagnostic| DoctorDiagnosticIssue {
+        document_path: Some(relative_path.to_string()),
+        message: diagnostic.message,
+        byte_range: Some(DoctorByteRange {
+            start: diagnostic.byte_range.start,
+            end: diagnostic.byte_range.end,
+        }),
+        line: None,
+        code: Some(diagnostic.code.as_str().to_string()),
+        suggestions: diagnostic.suggestions,
+    };
 
     for link in &parsed.links {
+        // Links in SilverBullet space folders follow SilverBullet's rules.
+        if let Some((space, resolution)) = space.as_ref().and_then(|space| {
+            space
+                .resolve_raw(relative_path, link)
+                .map(|resolution| (space, resolution))
+        }) {
+            let mut page = |path: &str| {
+                if path == relative_path {
+                    Some(content.to_string())
+                } else {
+                    secure_read_to_string(paths.vault_root(), Path::new(path)).ok()
+                }
+            };
+            diagnostics.extend(diagnose_space_link(space, link, &resolution, &mut page).map(issue));
+            continue;
+        }
         let resolution = resolve_link(
             &resolver_documents,
             &ResolverLink {
@@ -2472,20 +2507,70 @@ fn link_resolution_diagnostics(
                 )
             }
         };
-        diagnostics.extend(diagnostic.map(|diagnostic| DoctorDiagnosticIssue {
-            document_path: Some(relative_path.to_string()),
-            message: diagnostic.message,
-            byte_range: Some(DoctorByteRange {
-                start: diagnostic.byte_range.start,
-                end: diagnostic.byte_range.end,
-            }),
-            line: None,
-            code: Some(diagnostic.code.as_str().to_string()),
-            suggestions: diagnostic.suggestions,
-        }));
+        diagnostics.extend(diagnostic.map(issue));
     }
 
     Ok(diagnostics)
+}
+
+/// SilverBullet resolution for checking the note at `relative_path`, with
+/// the anchors its current `content` declares, or `None` when the vault
+/// has no space folder or the note lies outside every one.
+fn check_space_links(
+    paths: &VaultPaths,
+    relative_path: &str,
+    content: &str,
+    config: &VaultConfig,
+    documents: &[ResolverDocument],
+) -> Result<Option<SpaceLinks>, AppError> {
+    let scopes = SpaceScopes::from_config(config);
+    if scopes.scope_of(relative_path).is_none() {
+        return Ok(None);
+    }
+    let mut documents = documents.to_vec();
+    let mut anchors = if paths.cache_db().exists() {
+        let database = CacheDatabase::open(paths).map_err(AppError::operation)?;
+        // SilverBullet links reach attachments as well as pages.
+        let known = documents
+            .iter()
+            .map(|document| document.path.clone())
+            .collect::<HashSet<_>>();
+        let files = load_space_files(database.connection()).map_err(AppError::operation)?;
+        documents.extend(
+            files
+                .into_iter()
+                .filter(|path| !known.contains(path) && scopes.scope_of(path).is_some())
+                .map(|path| ResolverDocument {
+                    id: path.clone(),
+                    filename: path.rsplit('/').next().unwrap_or(&path).to_string(),
+                    path,
+                    aliases: Vec::new(),
+                }),
+        );
+        load_space_anchors(database.connection()).map_err(AppError::operation)?
+    } else {
+        // Without a cache, read the anchors of every note in a space.
+        let mut anchors = Vec::new();
+        for document in &documents {
+            if document.path == relative_path || scopes.scope_of(&document.path).is_none() {
+                continue;
+            }
+            if let Ok(source) = secure_read_to_string(paths.vault_root(), Path::new(&document.path))
+            {
+                replace_anchors(&mut anchors, &document.path, &source);
+            }
+        }
+        anchors
+    };
+    replace_anchors(&mut anchors, relative_path, content);
+    Ok(space_links(scopes, &documents, &anchors))
+}
+
+/// The path of every indexed file.
+fn load_space_files(connection: &rusqlite::Connection) -> rusqlite::Result<Vec<String>> {
+    let mut statement = connection.prepare("SELECT path FROM documents")?;
+    let paths = statement.query_map([], |row| row.get(0))?.collect();
+    paths
 }
 
 fn build_resolver_documents(
@@ -4567,6 +4652,62 @@ folder_templates = [{ folder = "Projects", template = "project" }]
             diagnostics[4].1.suggestions[0].path.as_deref(),
             Some("Ghost.md")
         );
+    }
+
+    #[test]
+    fn diagnose_note_contents_follows_silverbullet_rules_in_space_folders() {
+        let temp_dir = tempdir().expect("temp dir");
+        let root = temp_dir.path();
+        let paths = VaultPaths::new(root);
+        initialize_vulcan_dir(&paths).expect("init should succeed");
+        fs::write(
+            root.join(".vulcan/config.toml"),
+            "[silverbullet]\nspaces = [\"Space\"]\n",
+        )
+        .expect("config");
+        fs::create_dir_all(root.join("Space/docs")).expect("space dir");
+        fs::write(root.join("Space/Notes.md"), "# Plan\n").expect("root note");
+        fs::write(root.join("Space/docs/Notes.md"), "near\n").expect("near note");
+        fs::write(root.join("Space/Anchors.md"), "Pete $top\n").expect("anchors");
+        fs::write(root.join("Space/img.png"), [0_u8]).expect("image");
+        fs::write(root.join("Outside.md"), "[[Ghost]]\n").expect("outside");
+        vulcan_core::scan_vault_with_progress(&paths, vulcan_core::ScanMode::Full, |_| {})
+            .expect("scan");
+
+        let content = "[[Notes]] [[notes]] [[$top]] [[$gone]] [[Notes#Plans]] \
+             ![](../img.png) [[Ghost]] [[^Library/Std]] [[$mine]] [[x@y]] $mine\n";
+        let diagnostics =
+            diagnose_note_contents(&paths, "Space/docs/Page.md", content).expect("diagnostics");
+        let mut found = diagnostics
+            .iter()
+            .map(|issue| {
+                let range = issue.byte_range.as_ref().expect("range");
+                (
+                    &content[range.start..range.end],
+                    issue.code.as_deref().unwrap_or_default(),
+                )
+            })
+            .collect::<Vec<_>>();
+        found.sort_unstable();
+        assert_eq!(
+            found,
+            [
+                ("[[$gone]]", "missing-anchor"),
+                ("[[Ghost]]", "unresolved-link"),
+                ("[[Notes#Plans]]", "missing-heading"),
+                ("[[notes]]", "ambiguous-link"),
+            ]
+        );
+        let ghost = diagnostics
+            .iter()
+            .find(|issue| issue.code.as_deref() == Some("unresolved-link"))
+            .expect("ghost");
+        assert_eq!(ghost.suggestions[0].path.as_deref(), Some("Space/Ghost.md"));
+
+        // Outside the space, the same text follows Obsidian's rules.
+        let outside =
+            diagnose_note_contents(&paths, "Outside.md", "[[$gone]]\n").expect("diagnostics");
+        assert_eq!(outside[0].code.as_deref(), Some("unresolved-link"));
     }
 
     #[test]

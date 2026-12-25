@@ -4335,28 +4335,11 @@ fn build_space_links(
     scopes: crate::silverbullet::SpaceScopes,
     documents: &[ResolverDocument],
 ) -> Result<crate::silverbullet::SpaceLinks, ScanError> {
-    let mut statement = transaction.prepare(
-        "SELECT d.path, t.name FROM silverbullet_targets t
-         JOIN documents d ON d.id = t.document_id
-         WHERE t.kind = 'anchor'",
-    )?;
-    let anchors = statement
-        .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(crate::silverbullet::SpaceLinks::build(
-        scopes,
-        documents
-            .iter()
-            .map(|document| crate::silverbullet::SpaceDocument {
-                id: &document.id,
-                path: &document.path,
-            }),
-        anchors
-            .iter()
-            .map(|(path, name)| (path.as_str(), name.as_str())),
-    ))
+    let anchors = crate::silverbullet::load_space_anchors(transaction)?;
+    Ok(
+        crate::silverbullet::space_links(scopes, documents, &anchors)
+            .expect("scopes should not be empty"),
+    )
 }
 
 /// The links of notes inside `scopes`.

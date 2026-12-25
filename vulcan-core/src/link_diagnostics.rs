@@ -412,6 +412,98 @@ pub fn diagnose_silverbullet_subpath(
     })
 }
 
+/// Diagnoses one link of a note in a SilverBullet space folder from its
+/// SilverBullet resolution, or `None` when it reaches what it names. `page`
+/// returns the text of a resolved vault path, needed only to check a
+/// `#header`, `$name`, or position detail. Links SilverBullet reads as text
+/// and caret `^Library/…` links are never diagnosed; an ambiguous link is
+/// reported with every candidate, though SilverBullet follows the first.
+pub fn diagnose_space_link(
+    space: &crate::silverbullet::SpaceLinks,
+    link: &RawLink,
+    resolution: &crate::silverbullet::SpaceLinkResolution,
+    page: &mut dyn FnMut(&str) -> Option<String>,
+) -> Option<LinkDiagnostic> {
+    use crate::silverbullet::{RefDetail, SpaceTarget};
+    let reference = resolution.reference.as_ref();
+    match &resolution.target {
+        SpaceTarget::Text | SpaceTarget::External => None,
+        SpaceTarget::Missing { .. } if resolution.is_meta() => None,
+        SpaceTarget::Missing { space_path } => {
+            if space_path.is_empty() {
+                let name = match reference.and_then(|reference| reference.detail.as_ref()) {
+                    Some(RefDetail::Anchor(name)) => name.as_str(),
+                    _ => "",
+                };
+                return Some(base_diagnostic(
+                    link,
+                    LinkDiagnosticCode::MissingAnchor,
+                    format!("No `${name}` anchor in the SilverBullet space"),
+                ));
+            }
+            let mut diagnostic = base_diagnostic(
+                link,
+                LinkDiagnosticCode::UnresolvedLink,
+                format!("Unresolved link target `{}`", link.raw_text),
+            );
+            if let Some(path) = space.missing_vault_path(resolution) {
+                diagnostic.suggestions.push(LinkRepairSuggestion {
+                    kind: LinkRepairKind::CreateNote,
+                    description: format!("Create `{path}`"),
+                    replacement: None,
+                    path: Some(path),
+                });
+            }
+            Some(diagnostic)
+        }
+        SpaceTarget::Resolved {
+            vault_path,
+            candidates,
+            ..
+        } => {
+            if candidates.len() > 1 {
+                let mut diagnostic = base_diagnostic(
+                    link,
+                    LinkDiagnosticCode::AmbiguousLink,
+                    format!(
+                        "Ambiguous link target `{}` matched {} (SilverBullet follows {vault_path})",
+                        link.raw_text,
+                        candidates.join(", ")
+                    ),
+                );
+                diagnostic.matches.clone_from(candidates);
+                return Some(diagnostic);
+            }
+            let reference = reference?;
+            reference.detail.as_ref()?;
+            let source = page(vault_path)?;
+            let targets = crate::silverbullet::page_targets(&source);
+            let headers = targets
+                .headers
+                .iter()
+                .map(|header| header.text.clone())
+                .collect::<Vec<_>>();
+            let anchors = targets
+                .anchors
+                .iter()
+                .map(|anchor| anchor.name.clone())
+                .collect::<Vec<_>>();
+            diagnose_silverbullet_subpath(
+                &link.raw_text,
+                link.byte_offset,
+                &resolution.reference_text,
+                reference,
+                vault_path,
+                &SilverBulletPage {
+                    headers: &headers,
+                    anchors: &anchors,
+                    source: Some(&source),
+                },
+            )
+        }
+    }
+}
+
 /// Why a link's subpath cannot name anything, whatever the target holds.
 #[must_use]
 pub fn malformed_subpath(link: &RawLink) -> Option<SubpathProblem> {

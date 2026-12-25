@@ -15,7 +15,9 @@
 //! - [`scope`]: which vault folders are spaces, and how vault paths map
 //!   onto space paths;
 //! - [`links`]: resolving the links of notes in those folders, and how the
-//!   answer differs from Obsidian resolution.
+//!   answer differs from Obsidian resolution;
+//! - [`cache`]: building [`SpaceLinks`] over the cache's documents and
+//!   anchors, for the surfaces that resolve links outside the scan.
 //!
 //! Each is a port of upstream TypeScript, reviewed against SilverBullet
 //! [`REVIEWED_VERSION`] at [`REVIEWED_COMMIT`] (MIT); the upstream source
@@ -24,6 +26,7 @@
 //! job (`scripts/silverbullet-conformance.sh`) pins the same release.
 
 pub mod anchors;
+pub mod cache;
 pub mod links;
 pub mod refs;
 pub mod resolve;
@@ -33,6 +36,7 @@ pub use anchors::{
     is_valid_anchor_name, page_targets, position_in_page, AnchorDefinition, AnchorHost,
     HeaderTarget, PageTargets,
 };
+pub use cache::{load_space_anchors, replace_anchors, space_links, space_links_from_cache};
 pub use links::{
     compare_with_obsidian, is_wiki_syntax, DisagreementKind, LinkDisagreement, SpaceDocument,
     SpaceLinkInput, SpaceLinkResolution, SpaceLinks, SpaceTarget,

@@ -77,6 +77,9 @@ impl SpaceScopes {
     /// first entry.
     #[must_use]
     pub fn from_config(config: &VaultConfig) -> Self {
+        if !Self::configured(config) {
+            return Self::default();
+        }
         let mut scopes = config
             .silverbullet
             .spaces
@@ -110,6 +113,23 @@ impl SpaceScopes {
             }
         }
         Self::new(scopes)
+    }
+
+    /// Whether `[silverbullet]` declares any scope, without reading the
+    /// route configuration.
+    #[must_use]
+    pub fn configured(config: &VaultConfig) -> bool {
+        !config.silverbullet.spaces.is_empty() || config.silverbullet.routes
+    }
+
+    /// The Markdown dialect of the note at `vault_path`.
+    #[must_use]
+    pub fn dialect_of(&self, vault_path: &str) -> crate::parser::MarkdownDialect {
+        if self.scope_of(vault_path).is_some() {
+            crate::parser::MarkdownDialect::SilverBullet
+        } else {
+            crate::parser::MarkdownDialect::Obsidian
+        }
     }
 
     #[must_use]

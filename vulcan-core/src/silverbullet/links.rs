@@ -10,6 +10,7 @@ use super::refs::{
 use super::resolve::{rank_candidates, resolve_space_path, SpaceIndex};
 use super::scope::{SpaceScope, SpaceScopes};
 use crate::parser::LinkKind;
+use crate::resolver::{LinkResolutionProblem, LinkResolutionResult};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -222,6 +223,101 @@ impl SpaceLinks {
             }
         };
         Some(resolution(written, Some(reference), target))
+    }
+}
+
+impl SpaceLinks {
+    /// [`Self::resolve`] for a parsed link written in `source_path`.
+    #[must_use]
+    pub fn resolve_raw(
+        &self,
+        source_path: &str,
+        link: &crate::parser::RawLink,
+    ) -> Option<SpaceLinkResolution> {
+        self.resolve(&SpaceLinkInput {
+            source_path,
+            link_kind: link.link_kind,
+            raw_text: &link.raw_text,
+            target: link.target_path_candidate.as_deref(),
+            heading: link.target_heading.as_deref(),
+            block: link.target_block.as_deref(),
+        })
+    }
+
+    /// A SilverBullet resolution as the ordinary resolver reports one, so
+    /// callers that handle [`LinkResolutionResult`] need no second path.
+    /// Links SilverBullet reads as text, external URLs, and caret
+    /// `^Library/…` links that find no page have neither a target nor a
+    /// problem. An ambiguous link keeps the target SilverBullet follows and
+    /// lists every candidate id in the problem.
+    #[must_use]
+    pub fn link_resolution(&self, resolution: &SpaceLinkResolution) -> LinkResolutionResult {
+        let none = LinkResolutionResult {
+            resolved_target_id: None,
+            problem: None,
+        };
+        match &resolution.target {
+            SpaceTarget::Text | SpaceTarget::External => none,
+            SpaceTarget::Missing { .. } if resolution.is_meta() => none,
+            SpaceTarget::Missing { .. } => LinkResolutionResult {
+                resolved_target_id: None,
+                problem: Some(LinkResolutionProblem::Unresolved),
+            },
+            SpaceTarget::Resolved { id, candidates, .. } => {
+                let problem = (candidates.len() > 1).then(|| {
+                    LinkResolutionProblem::Ambiguous(
+                        candidates
+                            .iter()
+                            .filter_map(|vault_path| self.document_id(vault_path))
+                            .map(ToString::to_string)
+                            .collect(),
+                    )
+                });
+                LinkResolutionResult {
+                    resolved_target_id: Some(id.clone()),
+                    problem,
+                }
+            }
+        }
+    }
+
+    /// The id of the document at a vault path inside a scope.
+    #[must_use]
+    pub fn document_id(&self, vault_path: &str) -> Option<&str> {
+        let at = self
+            .scopes
+            .scopes()
+            .iter()
+            .position(|scope| scope.contains(vault_path))?;
+        let scope = &self.indexes[at];
+        scope
+            .documents
+            .get(&scope.scope.space_path(vault_path))
+            .map(|(id, _)| id.as_str())
+    }
+
+    /// Where following a link that finds nothing creates the page: the
+    /// vault path of its space path, or `None` for other resolutions and
+    /// for a bare `[[$name]]`, which names no page.
+    #[must_use]
+    pub fn missing_vault_path(&self, resolution: &SpaceLinkResolution) -> Option<String> {
+        let SpaceTarget::Missing { space_path } = &resolution.target else {
+            return None;
+        };
+        if space_path.is_empty() {
+            return None;
+        }
+        self.scopes
+            .scopes()
+            .iter()
+            .find(|scope| scope.folder == resolution.scope_folder)?
+            .vault_path(space_path)
+    }
+
+    /// Whether the vault path lies in a SilverBullet scope.
+    #[must_use]
+    pub fn covers(&self, vault_path: &str) -> bool {
+        self.scopes.scope_of(vault_path).is_some()
     }
 }
 
@@ -478,6 +574,59 @@ mod tests {
             SpaceTarget::Resolved { vault_path, .. } => Some(vault_path),
             _ => None,
         }
+    }
+
+    #[test]
+    fn reports_space_resolutions_as_ordinary_results() {
+        let space = links(
+            vec![SpaceScope {
+                folder: "Space".into(),
+                space_folder: String::new(),
+                route: None,
+            }],
+            &["Space/Notes.md", "Space/a/Notes.md", "Space/Page.md"],
+            &[],
+        );
+        let result = |raw: &str, target: Option<&str>| {
+            let resolution = space
+                .resolve(&wiki("Space/Page.md", raw, target))
+                .expect("in scope");
+            (space.link_resolution(&resolution), resolution)
+        };
+        let (exact, _) = result("[[Notes]]", Some("Notes"));
+        assert_eq!(exact.resolved_target_id.as_deref(), Some("Space/Notes.md"));
+        assert_eq!(exact.problem, None);
+        let (ambiguous, _) = result("[[notes]]", Some("notes"));
+        assert_eq!(
+            ambiguous.resolved_target_id.as_deref(),
+            Some("Space/Notes.md")
+        );
+        assert_eq!(
+            ambiguous.problem,
+            Some(LinkResolutionProblem::Ambiguous(vec![
+                "Space/Notes.md".into(),
+                "Space/a/Notes.md".into()
+            ]))
+        );
+        let (missing, resolution) = result("[[New]]", Some("New"));
+        assert_eq!(missing.problem, Some(LinkResolutionProblem::Unresolved));
+        assert_eq!(
+            space.missing_vault_path(&resolution).as_deref(),
+            Some("Space/New.md")
+        );
+        let (caret, _) = result("[[^Library/Std]]", Some("^Library/Std"));
+        assert_eq!(caret.problem, None);
+        let (anchor, resolution) = result("[[$gone]]", Some("$gone"));
+        assert_eq!(anchor.problem, Some(LinkResolutionProblem::Unresolved));
+        assert_eq!(space.missing_vault_path(&resolution), None);
+        assert_eq!(
+            space.document_id("Space/a/Notes.md"),
+            Some("Space/a/Notes.md")
+        );
+        assert!(space.covers("Space/x.md") && !space.covers("Other.md"));
+        assert!(space
+            .resolve(&wiki("Other.md", "[[Notes]]", Some("Notes")))
+            .is_none());
     }
 
     #[test]

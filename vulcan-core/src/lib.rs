@@ -334,11 +334,12 @@ pub use oauth::{
     OAuthError,
 };
 pub use parser::{
-    fragment_parser_options, parse_document, parse_document_in_dialect, strip_comments, ChunkText,
-    InlineNumeralsMode, LinkKind, MarkdownDialect, MetaBindSourceKind, OriginContext,
-    ParseDiagnostic, ParseDiagnosticKind, ParsedDocument, RawBlockRef, RawDataviewBlock,
-    RawHeading, RawInlineExpression, RawInlineField, RawInlineNumerals, RawLink, RawListItem,
-    RawMetaBindField, RawNumeralsBlock, RawTag, RawTask, RawTaskField, RawTasksBlock,
+    dialect_at, fragment_parser_options, parse_document, parse_document_at,
+    parse_document_in_dialect, strip_comments, ChunkText, InlineNumeralsMode, LinkKind,
+    MarkdownDialect, MetaBindSourceKind, OriginContext, ParseDiagnostic, ParseDiagnosticKind,
+    ParsedDocument, RawBlockRef, RawDataviewBlock, RawHeading, RawInlineExpression, RawInlineField,
+    RawInlineNumerals, RawLink, RawListItem, RawMetaBindField, RawNumeralsBlock, RawTag, RawTask,
+    RawTaskField, RawTasksBlock,
 };
 pub use paths::{
     ensure_vulcan_dir, initialize_vulcan_dir, trusted_vaults_file, user_config_dir, user_data_dir,
