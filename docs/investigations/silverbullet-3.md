@@ -51,6 +51,17 @@ Recorded 2026-11-30 against 3.0.0 (`0f9b90bb`, MIT); `vulcan-app/src/silverbulle
 - **`Library/`.** `Library/Config`, `Library/Repository/Std`, `Library/Space Tree Outline`, and the rest of `Library/` hold configuration, bundled code, and scripts; routes leave the whole folder alone, as they do hidden files.
 - **`share.*` frontmatter.** SilverBullet's sharing keys (`share.uri`, `share.mode`, `share.transform`, and `share.hash`, see above) pass through every Vulcan transform byte for byte and are never read as Vulcan bindings; route state lives in Vulcan's operational state instead. Recheck the `share.hash` discrepancy at every re-pin.
 
+## Link resolution at 3.0.1
+
+Recorded 2026-12-25 from `silverbulletmd/silverbullet` tag `3.0.1` (`1a4e3ad6`, MIT); `vulcan-core/src/silverbullet/` ports it.
+
+- **Grammar** (`plug-api/lib/ref.ts`, `refRegex`). An optional `^` (a meta link), a path without `@#|<>$`, then nothing, `@<offset>`, `@L<line>[C<col>]` (case-insensitive letters, column 1 by default), `#<header>` (leading whitespace dropped), or `$<anchor>`. The path may not start with `.` or `^` (after an optional `/`), hold a `.` or `..` segment, `//`, `[[` or `]]`, or end in a double extension such as `.tar.md`. `normalizePath` drops a leading `/` and adds `.md` unless the path ends in an alphanumeric extension, so `foo.` becomes `foo..md`. A rejected reference leaves the wiki link as text.
+- **Wiki links** (`plug-api/lib/resolve_path.ts`, `resolvePath`, mirrored by `server/src/link_resolve.rs`). The empty path is the current page. An exact, case-sensitive path from the space root wins and is never ambiguous. Otherwise every file whose `/`-prefixed path ends, case-insensitively, with `/` plus the reference matches; one match wins, and of several a single same-case match wins. Otherwise the same-case matches (or all of them) are ranked by the deepest folder prefix shared with the linking page, then the shallowest path, then JavaScript string order (UTF-16 code units), and the first is followed but flagged ambiguous; navigation asks which page was meant. Obsidian ranks the vault root above the linking page's folder; SilverBullet puts proximity first on purpose, and the root only wins ties, as the shallowest path. Upstream keeps the shared cases in `plug-api/lib/resolve_path_fixture.json`, which Vulcan vendors.
+- **Markdown links** (`resolveMarkdownLink`, `client/codemirror/syntax/link.ts`, `plugs/editor/navigate.ts`). The destination is `decodeURI`-decoded, resolved against the page (a leading `/` is the space root; only leading `.` and `..` are resolved, and excess `..` stop at the root), parsed as a reference, and followed exactly, without the name lookup. A fragment-only destination such as `#Header` on a page in a folder resolves to `<folder>/.md`, a page that does not exist; Vulcan reproduces that.
+- **Anchors** (`plugs/index/anchor.ts`, `NamedAnchor` in `client/markdown_parser/parser.ts`). `$` plus `[A-Za-z_][A-Za-z0-9_/:-]*` anywhere in inline text, with no guard on the preceding character, attaches to the enclosing paragraph, item, task, or header; `$ref:` names the page (frontmatter) or a data block object. Anchors should be unique per space; lint, not the indexer, enforces it. `[[$name]]` resolves space-wide, `[[Page$name]]` within the page.
+- **Headers** (`getOffsetFromHeader`). Only ATX headers count, compared exactly with the trimmed reference after the opening `#` run.
+- **Positions** (`getOffsetFromLineColumn`). Offsets and columns count UTF-16 code units; positions past the end are clamped, which Vulcan reports as `position-out-of-range` instead.
+
 ## Integration options, ranked by value per effort
 
 ### A. Shared Git remote (recommended first; nearly no new code)
@@ -194,4 +205,5 @@ independent slice. The SB appendix in `docs/ROADMAP.md` was rewritten accordingl
   (15.8)? This decides whether 9.41's audience binding is exercised first on SilverBullet or on
   Outline.
 - Should pull routes adopt `$anchor` to block-ref conversion, or keep anchors verbatim and only
-  index them? The decision needs fixture evidence from SB.2.
+  index them? SB.2 part 1 indexes them verbatim (`silverbullet_targets`) and checks `Page$name`
+  references against them; the conversion decision still needs part 2's fixture vault.

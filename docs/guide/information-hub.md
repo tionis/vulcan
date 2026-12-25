@@ -430,7 +430,27 @@ missing_policy = "archive"
 missing_archive = "Archive/Garden"
 ```
 
-Each run pulls, then pushes, over the shared state. Edits on separate lines of the same page on both sides merge; overlapping ones stop the run as conflicts for you to resolve, and nothing is decided by timestamp. A page deleted in the space moves its note to `missing_archive`; a note deleted in the vault moves its page to the remote archive, which the route never pulls back. Mirror routes push every file under `local_root` and refuse a run in which a page would not come back unchanged, such as a note whose quote literally starts with `> **note**`. Full-space mirroring, SilverBullet-specific Markdown (SB.2), the runtime, and the first-party plug are later work.
+Each run pulls, then pushes, over the shared state. Edits on separate lines of the same page on both sides merge; overlapping ones stop the run as conflicts for you to resolve, and nothing is decided by timestamp. A page deleted in the space moves its note to `missing_archive`; a note deleted in the vault moves its page to the remote archive, which the route never pulls back. Mirror routes push every file under `local_root` and refuse a run in which a page would not come back unchanged, such as a note whose quote literally starts with `> **note**`. Full-space mirroring, the rest of SilverBullet's Markdown (SB.2 part 2), the runtime, and the first-party plug are later work.
+
+#### SilverBullet link semantics
+
+SilverBullet resolves links differently from Obsidian. A vault folder declared as a space, or a route's folder, follows SilverBullet's rules instead:
+
+```toml
+[silverbullet]
+spaces = ["Spaces/Notes"]   # vault folders read as SilverBullet spaces; "" is the whole vault
+routes = true               # also every SilverBullet route's local_root, as its remote_root
+```
+
+In those folders:
+
+- `[[Page]]` takes an exact path from the space root first, so a root-level `Page.md` beats a nearer one. Otherwise the name or path suffix is looked up case-insensitively, a same-case match is preferred, and ties go to the nearest folder, then the shallowest path, then alphabetical order. Several matches still resolve, to the first, and are reported as ambiguous.
+- Markdown links (`[text](Other.md)`, `[text](/Folder/Page)`) are relative to the page, decoded, and followed exactly, without a name lookup.
+- `[[Page#Header]]` needs a header with exactly that text, `[[Page@123]]` and `[[Page@L4C2]]` a position inside the page, and `[[Page$name]]` an anchor the page declares (`$name` in text, or `$ref: name` in frontmatter or a `#tag` data block). A bare `[[$name]]` reaches whichever page declares the anchor. `vulcan doctor` reports what is missing as `missing-heading`, `position-out-of-range`, or `missing-anchor`.
+- `$…$` is not math, since `$` starts anchors and `${…}` directives there.
+- Caret links (`[[^Library/Std]]`) name SilverBullet's own `Library/` pages, which routes never pull, and are not reported as missing.
+
+`vulcan doctor` lists, under `silverbullet_links`, every link there that SilverBullet and Obsidian resolve differently, with both targets: information for deciding which links to rewrite, never counted as an issue. Notes outside these folders keep Obsidian's rules. The rules follow SilverBullet 3.0.1 and are checked against upstream's own resolution cases.
 
 ## Safety invariants
 

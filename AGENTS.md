@@ -118,6 +118,7 @@ See `docs/ROADMAP.md` for the full dependency graph and detailed task lists.
 - `vulcan-core/src/refactor.rs` — Vault-wide refactoring passes and suggestions.
 - `vulcan-core/src/folder_notes.rs` — Configured folder-note conventions and hierarchy semantics.
 - `vulcan-core/src/mdbase.rs` — mdbase discovery and typed schema validation foundations.
+- `vulcan-core/src/silverbullet/` — SilverBullet 3.0 link semantics for `[silverbullet]` space folders: the reference grammar, the resolver (checked against upstream's fixture), anchors, scopes, and disagreement reports against Obsidian resolution (SB.2).
 - `vulcan-app/src/export/` — Reusable publication and export planning, including Outline ZIP layout.
 - `vulcan-app/src/publish/outline/` — Outline API client, planning, durable mappings, and one-way reconciliation.
 - `vulcan-app/src/integrations/connectors.rs` — One descriptor per connector (family, route modes, applicable route fields, capabilities); route validation and the `docs/reference/connectors.md` matrix read it. Add a descriptor before wiring a new connector.

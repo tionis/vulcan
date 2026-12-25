@@ -73,6 +73,9 @@ handoff; the hub record must match `docs/specs/agent-hub.md`. Part 1 (fan-out) a
 
 ### R6. SilverBullet Markdown and link semantics, SB.2 (L, split in two)
 
+**Part 1 done 2026-12-25:** the scoped mode, resolver, and anchors; see SB.2 in `docs/ROADMAP.md`,
+which lists what part 2 still needs.
+
 The next step of the promoted SilverBullet order: a scoped SilverBullet compatibility mode in
 `vulcan-core`, exact 3.0 link resolution with disagreement reports against Obsidian resolution,
 `$anchor` and SilverBullet subpath indexing (extending `link_diagnostics`), Space Lua, Space Style
