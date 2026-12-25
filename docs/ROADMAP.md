@@ -7,6 +7,8 @@ Knowledge bases remain the product focus. The accepted managed-directory extensi
 
 **Status legend:** `[ ]` not started | `[~]` in progress | `[x]` complete | `[-]` cut/deferred
 
+Every section with open boxes carries a **Triage 2026-12-25** note (done, superseded, on hold with the decision, candidate, or ready); the ranked list of ready work packages is in [`roadmap-ready.md`](roadmap-ready.md).
+
 ## Delivery horizons and phase gates
 
 The numbered phases describe dependency order, not a requirement to implement every documented idea before advancing. A later capability may be designed early and implemented opportunistically when its prerequisites are already available.
@@ -5235,6 +5237,8 @@ The daemon extends the existing architecture rather than replacing it:
 
 ### 10.2 Vault registry
 
+**Triage 2026-12-25:** the remote catalog discovery adapter is on hold per the 2026-11-17 geth decision (geth owns vaults).
+
 The daemon registry is also the user-facing wiki registry. Existing sync and companion UI calls a
 registered knowledge vault a **wiki**. The planned 10.9 capability model extends registration to
 files-only directories while preserving existing IDs, aliases, and knowledge defaults. Registration
@@ -5586,6 +5590,8 @@ Implemented over the shared CLI/MCP workflows behind the host's mutation gate, e
 
 #### 10.7.7 App endpoints, previews, and migration completion
 
+**Triage 2026-12-25:** the open items wait for the first Phase 19 App surface (19.8–19.12, 19.17).
+
 **Depends on:** 10.7.3–10.7.6 for final consolidation. Each app surface additionally depends only on its applicable Phase 19 gate; unimplemented app capabilities are not prerequisites for the first host milestone.
 
 - [x] Move site/bundle preview listeners and rebuild lifecycles onto reusable hosted modules, preserving live reload, output/build semantics, and foreground convenience. Reuse finite builders in `vulcan-app`; avoid rebuilding every preview for irrelevant events.
@@ -5612,6 +5618,8 @@ Implemented over the shared CLI/MCP workflows behind the host's mutation gate, e
 ---
 
 ### 10.8 Vault-owned cron schedules and execution trust
+
+**Triage 2026-12-25:** the App target items wait for 19.10; trusted-commit `integration-route` jobs are in progress in another task.
 
 **Goal:** Run finite workflows such as RSS-to-Markdown ingestion on explicitly selected nodes, with synced/live-reloaded configuration and optional admin-signed execution. Keep the same model for one local vault and a Git-synchronized home-server/laptop setup.
 
@@ -6078,6 +6086,8 @@ trait SyncBackend: Send + Sync {
 
 ### 12.2 Repository layout and cross-platform storage
 
+**Triage 2026-12-25:** Android certification needs a real device; the gix engine items are an unpromoted candidate.
+
 The checked items below describe the full-materialization baseline. Selective clone/checkout and large-file transfer guarantees are added by 12.20, with independent Git/LFS/version and layout conformance gates.
 
 - [x] Support one independent Git repository per wiki. Clone always creates a new colocated or detached repository, and the device-local registry rejects reuse of a detached Git directory by another wiki. Do not combine unrelated wiki histories into one bare repository or introduce cross-repository alternates whose garbage collection can invalidate another wiki.
@@ -6132,12 +6142,14 @@ All commands in this section support `--output json`; mutating commands support 
 
 ### 12.4 Hidden working-tree snapshot engine
 
+**Triage 2026-12-25:** the Forgejo custom-ref checklist is superseded by the 2026-11-24 removal of live mode.
+
 12.20.2 extends these completed capture/apply invariants to selected worktrees; a private index must preserve excluded logical entries rather than interpret their filesystem absence as deletion.
 
 - Dropped (2026-11-24, live mode removed): Reserve and version a Vulcan-owned ref namespace for the canonical remote live tip, fetched remote tip, local per-device candidate, archives/epochs, conflicts, and semantic proposals. Spike Forgejo custom-ref fetch/push, permission, webhook, maintenance, and Actions behavior; retain a hidden-looking branch fallback when custom refs cannot satisfy fast-forward safety.
   - [x] Centralize the version-1 ref contract and expose its version in typed sync reports and commit trailers. All current local candidate, fetched, pending, epoch, conflict, checkpoint, proposal, and detached-recovery refs use validated builders; detached Git-loss diagnostics enumerate both every current local root and legacy development roots.
   - [x] Prove that the installed Git CLI and a bare Git remote can push, fetch, and exact-lease-delete a non-branch custom ref. Keep `refs/heads/__vulcan-sync/live` and its epoch subtree as the interoperable default until a deployed Forgejo instance passes the separate permission, webhook, maintenance, and Actions conformance checklist.
-  - [ ] Run and record the Forgejo deployment conformance checklist in `docs/investigations/forgejo-custom-refs.md`; only then decide whether a later namespace version may publish custom refs by default.
+  - [-] Run and record the Forgejo deployment conformance checklist in `docs/investigations/forgejo-custom-refs.md`; only then decide whether a later namespace version may publish custom refs by default. (Triage 2026-12-25: superseded: custom live refs went with the live mode removed 2026-11-24)
 - [x] Capture the working tree through an absolute alternate `GIT_INDEX_FILE`; never stage, reset, or rewrite the user's normal index or semantic branch as part of live capture.
 - [x] Respect `.gitignore`, `.gitattributes`, filters, symlinks, executable-bit policy, and Git LFS declarations; detect unchanged trees and avoid empty snapshots.
   - [x] Inspect every tracked path for declared filter drivers before capture. Reports retain typed clean/smudge/process and executable readiness; missing round-trip drivers, including unavailable Git LFS, stop before local ref creation or remote access. Alternate-index capture continues to delegate ignore, clean-filter, symlink, and executable-mode semantics to the selected Git CLI, while identical trees reuse the prior commit.
@@ -6324,6 +6336,8 @@ All commands in this section support `--output json`; mutating commands support 
 
 ### 12.9 Passive and process-backed alternatives
 
+**Triage 2026-12-25:** the passive backend is mostly done (`vault add --no-sync`, watcher and scan, doctor `sync.file-synchronizer`, `docs/guide/git-sync.md`); left is reporting the status as external. The obsidian-headless and Seafile backends are on hold: geth owns replication (2026-11-17).
+
 - [ ] Preserve a passive backend for Syncthing, Dropbox, iCloud, and externally managed native clients. The daemon watches and scans the resulting tree but reports status as external and does not claim coordinated conflict or snapshot guarantees.
 - [ ] Support supervising `obsidian-headless` as an optional continuous process backend, including lifecycle, health, restart, authentication status, and capability reporting without coupling its protocol into `vulcan-core`.
 - [ ] Prefer supervising a maintained standalone Seafile sync client or a separately reusable engine extracted from Seafile Sync Improved; do not duplicate Seafile block-transfer, encryption, history, conflict, and recovery code inside Vulcan.
@@ -6331,6 +6345,8 @@ All commands in this section support `--output json`; mutating commands support 
 - [ ] Keep server/library identifiers and non-secret policy in device configuration; read tokens and encrypted-library passwords from environment variables or device secret stores. Reuse `seafile-ignore.txt`, exclude cache/locks/transient files by default, and test crashes, encrypted repositories, conflicts, stale remote state, and repair through fake process boundaries.
 
 ### 12.10 Optional full-Space SilverBullet synchronization
+
+**Triage 2026-12-25:** on hold: reconsider against geth before any work (SB.1 itself is done).
 
 Use this subphase only when an entire SilverBullet space should behave as a file-tree peer of a vault. Selective page pull and push, and chaining SilverBullet content to Outline or other systems, use the Phase 15 routes of SB.5.1–SB.5.4 instead. The protocol and safety contract lives in connector appendix SB. Completing Phase 12 does not require this optional backend, and it should be reconsidered against geth's ownership of replication before work starts.
 
@@ -6340,6 +6356,8 @@ Use this subphase only when an entire SilverBullet space should behave as a file
 
 ### 12.11 Storage virtualization decision gate
 
+**Triage 2026-12-25:** on hold: depends on 12.20 (on hold) and no storage use case is proposed.
+
 - [x] Keep `Path`-backed local files as the default and initial daemon contract. The installed Git backend, direct application workflow, daemon registration/supervisor, watcher, cache refresh, and companion all operate on a complete materialized `Path` worktree; no sync implementation made `vulcan-core` remote-aware.
 - [ ] Integrate 12.20's coherent selected `Path` projection without requiring `VaultStorage` or remote reads in core. Index only available content and expose coverage; sparse worktrees are a materialization policy, not a reason to replace local filesystem semantics.
 - [ ] Before introducing a `VaultStorage` trait, document at least one concrete embedded use case that cannot use a materialized temporary/persistent workspace and measure the affected `vulcan-core`/`vulcan-app` boundaries.
@@ -6348,6 +6366,8 @@ Use this subphase only when an entire SilverBullet space should behave as a file
 - [ ] Prototype at the application boundary first. Do not weaken filesystem security checks, write serialization, Git behavior, or source-of-truth guarantees merely to support an object-store-shaped backend.
 
 ### 12.12 Test strategy and acceptance criteria
+
+**Triage 2026-12-25:** open items depend on 12.20 (on hold), Windows and Android environments, or the unpromoted gix track.
 
 - [ ] Extend the completed full-worktree baseline with 12.20's sparse/LFS/partial/shallow matrix before advertising those capabilities. Existing filter readiness and missing-object tests do not establish selective-materialization support; record actual Git/LFS/server versions, platforms, transfer evidence, and exclusions in `docs/investigations/git-sync-acceptance.md`.
 - [x] Add unit tests for ref-name validation, policy ordering, conflict IDs/names, report/state transitions, capability negotiation, retention planning, semantic grouping validation, and every path/platform normalization rule. The evidence index is recorded in `docs/investigations/git-sync-acceptance.md`.
@@ -6436,6 +6456,8 @@ Use this subphase only when an entire SilverBullet space should behave as a file
 
 #### 12.14.3 Install channels, upgrades, and documentation
 
+**Triage 2026-12-25:** Homebrew and WinGet are deferred candidates until there is demand.
+
 - [x] Ship checksum-verifying POSIX-shell and PowerShell installers over the canonical archives, defaulting to a documented user-local binary directory with explicit system-wide opt-in. Installers must support non-interactive operation, version selection, architecture/OS validation, and a mutation-free dry-run or equivalent plan output; they do not configure vaults, credentials, Git remotes, or daemon startup.
 - [ ] Deferred: establish a Homebrew tap, hosted on GitHub or another suitable forge, and an additional Linux convenience channel. The generated formula installs from the canonical release contract and exposes an optional `service` stanza using Homebrew's stable `opt_bin` path; `brew install` alone does not enable it, while `brew services start vulcan` remains an explicit user action.
 - [ ] Deferred: publish the generated WinGet portable/ZIP manifest to the central catalog. Verify install, upgrade, PATH registration, daemon reinstall/status, and uninstall on a clean Windows runner; keep Scoop and MSI as demand-driven follow-ons.
@@ -6462,7 +6484,7 @@ Use this subphase only when an entire SilverBullet space should behave as a file
 - [x] Add a post-publication rolling-release signing handoff that independently validates the successful exact-commit release, canonical manifest, five archives, hashes, sizes, version, channel, and unsigned payload before signing and replacing only `vulcan-update-channel.json`. Keep signing isolated from artifact construction and fail visibly rather than publishing a falsely trusted descriptor.
 - [x] Run that handoff as a separate GitHub Actions `workflow_run` job using a dedicated `rolling-release-signing` environment secret, exact source-commit checkout, an ephemeral mode-restricted key file, and an explicit-commit manual repair dispatch. Remove the developer-workstation systemd timer so rolling availability does not depend on one laptop; retain the local and SOPS copies only for recovery.
 - [x] Establish the separate approval-gated `stable-2026-09` identity, keep its machine-local key and admin-scope encrypted recovery copy independent from `main`, embed stable-only public trust, and add an exact tag/commit signer that reuses the complete release validation and readback boundary. Exercise overlap rotation, retirement, and lost/compromised-key recovery behavior in tests and document the out-of-band recovery rule.
-- [ ] Publish the first stable release containing `stable-2026-09`, sign its immutable descriptor through the manual handoff, install it once through a checksummed archive/package as the out-of-band trust bootstrap, and verify default `vulcan self-update check` from that binary before declaring signed stable self-update the ordinary path.
+- [x] Publish the first stable release containing `stable-2026-09`, sign its immutable descriptor through the manual handoff, install it once through a checksummed archive/package as the out-of-band trust bootstrap, and verify default `vulcan self-update check` from that binary before declaring signed stable self-update the ordinary path. (Triage 2026-12-25: done: `v0.2.1` was the `stable-2026-09` trust bootstrap and signed stable releases followed through `v0.6.0`; `docs/specs/update-channels.md` "Stable trust history")
 
 ### 12.15 Cryptographic device identity
 
@@ -6510,6 +6532,8 @@ Use this subphase only when an entire SilverBullet space should behave as a file
 
 #### 12.15.5 Explicitly deferred integrations
 
+**Triage 2026-12-25:** signed device attestations are on hold with key custody and management (12.16–12.17).
+
 - [x] Define trust, ownership, lifecycle, key inventory, and accepted-history contracts in `docs/specs/key-management.md`. Never infer trust from a key-derived ref name, public-key comment, commit author, forge badge, or self-asserted principal.
 - [x] Add SSH Git authentication only through an explicit transport adapter, dedicated key, and remote authorization (delivered by 12.21 and 12.22). Do not silently replace the user's Git SSH identity or upload keys to a forge; authentication and signing remain independently authorized.
 - [ ] Add domain-separated signed device attestations over exact snapshot/ref/profile/protocol inputs without changing deterministic internal sync commit IDs or making local capture depend on signing availability. Treat human/semantic Git commit signing as a separate opt-in integration.
@@ -6517,6 +6541,8 @@ Use this subphase only when an entire SilverBullet space should behave as a file
 - [x] Review and update `sync-workflow`, `diagnostics-and-repair`, configuration guidance, generated CLI/schema snapshots, and installed managed-skill tests when executable identity commands or sync behavior ship. Roadmap-only design does not change the current ULID-based skill instructions.
 
 ### 12.16 Device key custody and secret-store foundation
+
+**Triage 2026-12-25:** every open item in 12.16 is on hold per the 2026-11-17 geth decision (AGENTS.md, Phase 12 header).
 
 > **On hold (2026-11-17).** Eric decided that geth (the Data Platform) owns vaults, replication, device and person identity, access control (Keyline) and large-collection storage, and that Vulcan becomes the knowledge layer over a directory of files (Grimoire `wiki/Architecture/Content Store Research/Sync Study 2026-11-17.md` and Data Platform Decisions of 2026-11-17, decisions 7 and 8). Git sync itself is no longer frozen (2026-11-24, see the note under Phase 12), but this item stays on hold until it is reviewed against geth's scope. Device identities are to be anchored in geth; reusing Vulcan's device key there is optional.
 
@@ -6576,6 +6602,8 @@ Use this subphase only when an entire SilverBullet space should behave as a file
 
 ### 12.17 Cryptographic key management and accepted registries
 
+**Triage 2026-12-25:** every open item in 12.17 is on hold per the 2026-11-17 geth decision.
+
 > **On hold (2026-11-17).** Eric decided that geth (the Data Platform) owns vaults, replication, device and person identity, access control (Keyline) and large-collection storage, and that Vulcan becomes the knowledge layer over a directory of files (Grimoire `wiki/Architecture/Content Store Research/Sync Study 2026-11-17.md` and Data Platform Decisions of 2026-11-17, decisions 7 and 8). Git sync itself is no longer frozen (2026-11-24, see the note under Phase 12), but this item stays on hold until it is reviewed against geth's scope. Superseded in direction by geth's Keyline authority graph.
 
 **Goal:** Ship a small typed key manager and administrator-signed public registry for single users and small teams. Any enrolled administrator may sign a change; devices retain last accepted permissions while offline, and revocations propagate as updates arrive.
@@ -6634,6 +6662,8 @@ Use this subphase only when an entire SilverBullet space should behave as a file
 
 ### 12.18 Optional synced secrets with age
 
+**Triage 2026-12-25:** on hold per the 2026-11-17 geth decision.
+
 > **On hold (2026-11-17).** Eric decided that geth (the Data Platform) owns vaults, replication, device and person identity, access control (Keyline) and large-collection storage, and that Vulcan becomes the knowledge layer over a directory of files (Grimoire `wiki/Architecture/Content Store Research/Sync Study 2026-11-17.md` and Data Platform Decisions of 2026-11-17, decisions 7 and 8). Git sync itself is no longer frozen (2026-11-24, see the note under Phase 12), but this item stays on hold until it is reviewed against geth's scope. Synced secrets belong with geth's identity anchor (including for the dotfiles).
 
 **Goal:** If synced secrets are needed, encrypt each secret for one dedicated native age X25519 recipient and distribute its private identity out of band. Several secrets may share the same key. Keep this extension optional and usable offline.
@@ -6650,6 +6680,8 @@ Use this subphase only when an entire SilverBullet space should behave as a file
 - [ ] Update bundled configuration/sync skills and installed skill tests when commands ship. Keep Phase 17.4 plaintext callout/rendering restrictions separate from this encrypted secret store.
 
 ### 12.19 Deterministic artifact mergers and Git integration
+
+**Triage 2026-12-25:** the open Git-level items are on hold per the 2026-11-17 geth decision.
 
 > **On hold (2026-11-17).** Eric decided that geth (the Data Platform) owns vaults, replication, device and person identity, access control (Keyline) and large-collection storage, and that Vulcan becomes the knowledge layer over a directory of files (Grimoire `wiki/Architecture/Content Store Research/Sync Study 2026-11-17.md` and Data Platform Decisions of 2026-11-17, decisions 7 and 8). Git sync itself is no longer frozen (2026-11-24, see the note under Phase 12), but this item stays on hold until it is reviewed against geth's scope. Redirect: Vulcan's Markdown-aware mergers are to move into a crate with no Git dependency, so geth can adopt them later as a deterministic `files/2` merger registry; until then geth writes conflict copies that Vulcan resolves.
 
@@ -6669,6 +6701,8 @@ Use this subphase only when an entire SilverBullet space should behave as a file
 - [ ] Add unit, CLI JSON, installed-Git, and sync integration tests for registry selection, unsupported versions, resource ceilings, no-write-on-failure, exit codes, path quoting, spaces/non-UTF-8 diagnostics where supported, attributes/config preservation, internal-versus-driver output parity, role and arrival-order permutations, crash/retry idempotence, and exact preservation of every rejected input. Review `sync-workflow` and `diagnostics-and-repair` bundled skills when the commands ship; do not advertise planned formats before their conformance gates pass.
 
 ### 12.20 Selective materialization and large-repository synchronization
+
+**Triage 2026-12-25:** every open item in 12.20 is on hold per the 2026-11-17 geth decision.
 
 > **On hold (2026-11-17).** Eric decided that geth (the Data Platform) owns vaults, replication, device and person identity, access control (Keyline) and large-collection storage, and that Vulcan becomes the knowledge layer over a directory of files (Grimoire `wiki/Architecture/Content Store Research/Sync Study 2026-11-17.md` and Data Platform Decisions of 2026-11-17, decisions 7 and 8). Git sync itself is no longer frozen (2026-11-24, see the note under Phase 12), but this item stays on hold until it is reviewed against geth's scope. Partial replicas and on-demand files are geth's job.
 
@@ -6831,12 +6865,14 @@ Use this subphase only when an entire SilverBullet space should behave as a file
 
 #### 12.22.6 Follow-ons: delivered and deferred
 
+**Triage 2026-12-25:** the signed roster is on hold with 12.17; the GitLab adapter is an unpromoted candidate; auto-adopting forge settings is decided as not planned.
+
 - [x] `sync transport bind --all-wikis`: binds each registered Git vault whose remote accepts the device key (probe first, so a bulk run never switches a vault to a refused key), with independent per-vault results, `--dry-run`, and skips for ambient policy, non-SSH remotes, and permission-blocked vaults.
 - [x] Registration signing: every record a device writes is signed with its own key (SSHSIG, namespace `device-registration-v1@vulcan`) and verified on read; placeholders and revocations stay unsigned administrator records; an older unsigned record is signed once on the device's next sync. Listings show `signed`. This is the foundation for the registry below.
 - [x] `vault enroll --switch-to-ssh` (2026-11-24): an HTTPS remote on a known forge is enrolled against its SSH address (`git@host:owner/repo`), and the remote is switched only after the device key is accepted there, so files-only vaults such as Git LFS media libraries reach unattended pushes without a browser login (LFS follows the remote through `git-lfs-authenticate`).
 - [ ] **Cryptographic registry (signed roster)**: administrator-signed decisions (approval, revocation, sequence number against replay) replacing trust-the-list, enabling a deploy-key-management CI job. Builds on device-signed registrations; registration records and the adapter trait stay unchanged. Design notes: `docs/specs/device-transport-auth.md` ("Extension points") and `docs/specs/device-key-enrollment.md` ("Deferred and decided").
 - [ ] GitLab deploy-key adapter (candidate; same adapter trait, a deploy key can be enabled on several projects). GitHub is **not supported** (one deploy key per repository); if ever wanted, use per-vault keys published and signed by the device key.
-- [ ] Auto-adopting a remote's published forge settings: **not planned**. The descriptor decides where a user-wide forge login is sent, so adoption stays an explicit `sync forge init --adopt`. Revisit only with the signed registry, and never auto-adopt `oauth_client_id`.
+- [-] Auto-adopting a remote's published forge settings: **not planned**. The descriptor decides where a user-wide forge login is sent, so adoption stays an explicit `sync forge init --adopt`. Revisit only with the signed registry, and never auto-adopt `oauth_client_id`. (Triage 2026-12-25: decided: not planned)
 - Accepted risk: `device replace` and `devices revoke` are verified by tests with fakes only, not against a live forge.
 
 ### 12.23 Worktree sync modes
@@ -6893,6 +6929,8 @@ Use this subphase only when an entire SilverBullet space should behave as a file
 
 ### 12.24 End-to-end encrypted near-realtime peer-to-peer Git (candidate, low priority)
 
+**Triage 2026-12-25:** candidate, unscheduled; overlaps geth.
+
 **Goal:** Git-native repositories sync directly between a person's devices (and chosen collaborators) within seconds, encrypted end to end, without a forge in the path; a forge may stay as a backup remote. Eric wants this eventually for use cases that benefit from it; it is not scheduled.
 
 **Findings:** Grimoire `wiki/Architecture/Content Store Research/Evaluation Git P2P 2026-11-24.md`. Git's smart protocol over iroh did everything Vulcan's sync needs in a spike (clone, fetch into hidden refs, `ls-remote --exit-code`, leased and atomic pushes, one winner of concurrent pushes, per-node grants and revocation). The existing helpers are not deployable: iroh-git reports failure for pushes that landed (the daemon drops the connection before the client reads the result) and git-remote-iroh lets any node clone. Radicle 1.x sends traffic in cleartext and allows peer impersonation; 2.0 on iroh is unreleased.
@@ -6947,6 +6985,8 @@ Use this subphase only when an entire SilverBullet space should behave as a file
 
 ### 13.0a Wiki shell and hub attention redesign
 
+**Triage 2026-12-25:** slice 5 is in progress in another task; slices 6–9 follow in order (wiki-shell §9); Hub S4–S6 are on hold per the 2026-12-19 note.
+
 **Contracts (drafts, reviewed adversarially twice):** `docs/specs/wiki-shell.md` (one rendering
 pipeline and page shell for static sites and the live app, replacing the static site builder;
 sites as navigation scope; search palette) and `docs/specs/hub-attention.md` (asks as records, the
@@ -6976,13 +7016,17 @@ Hub S4–S6 are on hold (Eric, 2026-12-19) until a design study of the hub settl
 
 ### 13.1 Architecture
 
-- [ ] Served by the daemon itself at a configurable path (e.g., `GET /ui/...`)
-- [ ] Static SPA assets embedded in the binary at compile time (e.g., `rust-embed` or `include_dir`)
+**Triage 2026-12-25:** delivered by milestone 1 (web-app §9); the login page is superseded by IndieAuth with permission profiles.
+
+- [x] Served by the daemon itself at a configurable path (e.g., `GET /ui/...`) (Triage 2026-12-25: done by milestone 1: served at `<endpoint>/app/`)
+- [x] Static SPA assets embedded in the binary at compile time (e.g., `rust-embed` or `include_dir`) (Triage 2026-12-25: done: `vulcan-daemon/build.rs` embeds `web/dist/`)
 - [-] Alternatively: separate frontend repo that builds to static files, daemon serves them (not chosen: the app lives in `web/` in this repository)
 - [x] Framework choice: Svelte 5 with Vite and TypeScript, embedded in the binary (decided 2026-12-17; `docs/specs/web-app.md` §2)
-- [ ] Auth: multi-user login page (username/password or limited API credential), browser sessions via secure cookie or bearer token. Uses Phase 17 identity and capability resolution. All API calls and rendered views respect the caller's resolved grants and canonical policy ceilings.
+- [-] Auth: multi-user login page (username/password or limited API credential), browser sessions via secure cookie or bearer token. Uses Phase 17 identity and capability resolution. All API calls and rendered views respect the caller's resolved grants and canonical policy ceilings. (Triage 2026-12-25: superseded by IndieAuth sign-in with per-person permission profiles (web-app §4, 2026-12-17))
 
 ### 13.2 Admin panel
+
+**Triage 2026-12-25:** milestone 3 admin: vault status, health and token generation are ready on top of the operator views; registering vaults and editing config from the browser need Eric's decision (they conflict with 10.12's declarative `daemon.toml`).
 
 - [ ] Vault list with status indicators (online, syncing, error, indexing)
 - [ ] Register/unregister vaults
@@ -6992,12 +7036,14 @@ Hub S4–S6 are on hold (Eric, 2026-12-19) until a design study of the hub settl
 
 ### 13.3 Vault browser
 
-- [ ] Note list with search (uses `/search` API)
-- [ ] Note detail view: rendered markdown, frontmatter properties, backlinks, outgoing links. Reuse the same note renderer and metadata contracts as `vulcan site build`.
-- [ ] Graph visualization: interactive node-link diagram (uses `/graph/*` APIs and should reuse the graph JSON schema from Phase 9.20 where practical)
-- [ ] Tag cloud / tag browser
-- [ ] Property explorer: browse notes by property values
-- [ ] Bases view rendering: display evaluated bases views as tables
+**Triage 2026-12-25:** delivered by milestone 1; interactive Kanban drag and drop is in no milestone and needs Eric to place it.
+
+- [x] Note list with search (uses `/search` API) (Triage 2026-12-25: done: `web/src/views/SearchView.svelte`, `SearchPalette.svelte`, `web_api/search.rs`)
+- [x] Note detail view: rendered markdown, frontmatter properties, backlinks, outgoing links. Reuse the same note renderer and metadata contracts as `vulcan site build`. (Triage 2026-12-25: done: `web/src/views/NoteView.svelte` over the shared `VaultHtmlRenderer`)
+- [x] Graph visualization: interactive node-link diagram (uses `/graph/*` APIs and should reuse the graph JSON schema from Phase 9.20 where practical) (Triage 2026-12-25: done: `web/src/views/GraphView.svelte` over the site's graph JSON schema)
+- [x] Tag cloud / tag browser (Triage 2026-12-25: done: `web/src/views/TagsView.svelte`)
+- [x] Property explorer: browse notes by property values (Triage 2026-12-25: done: `web/src/views/PropertiesView.svelte`)
+- [x] Bases view rendering: display evaluated bases views as tables (Triage 2026-12-25: done: embedded `.base` views render as tables, charts, kanban and calendar in the note view (`vulcan-core/src/html.rs` `render_bases_report_html`))
 - [ ] Kanban board rendering: interactive drag-and-drop columns backed by the indexed Kanban model from 9.11
 
 ---
@@ -7009,6 +7055,8 @@ Hub S4–S6 are on hold (Eric, 2026-12-19) until a design study of the hub settl
 **Depends on:** Phase 13 (read-only WebUI), Phase 10 (write API endpoints).
 
 ### 14.1 Note editor
+
+**Triage 2026-12-25:** milestone 2 under Yjs (web-app §6, §7): the editor and crash recovery are R2 and preview, completion and the properties form R9 in `docs/roadmap-ready.md`; the Automerge items are superseded; the OBS-dependent extras and advanced tables are candidates outside milestone 2.
 
 > **Decided 2026-12-17:** co-editing uses Yjs (`yrs` on the server, the y-codemirror binding in the browser) instead of Automerge, for its mature CodeMirror binding, awareness (cursors, presence) and undo; the design below otherwise stands with Yjs in place of Automerge (`docs/specs/web-app.md` §6). The daemon's Yjs document is a `LiveDocument`, so outside writes to an open note reach editors through the same three-way merge HedgeDoc live sessions use.
 
@@ -7023,7 +7071,7 @@ Hub S4–S6 are on hold (Eric, 2026-12-19) until a design study of the hub settl
 
 **Design decision: git stays the versioning backend.** Automerge provides excellent real-time collaboration and offline merge, but the vault's canonical history remains in git. This avoids a dual source-of-truth problem — on-disk files are always authoritative for CLI, Obsidian, search, and indexing. Automerge is a transient editing layer, not a storage layer.
 
-- [ ] Integrate `automerge` for ephemeral editing sessions (one Automerge doc per actively-edited note)
+- [-] Integrate `automerge` for ephemeral editing sessions (one Automerge doc per actively-edited note) (Triage 2026-12-25: superseded: co-editing uses Yjs (`yrs`), web-app §6; see 16.5)
 - [ ] Markdown editor component (CodeMirror or ProseMirror with Automerge text binding — TBD)
 - [ ] Live preview (split-pane or toggle)
 - [ ] Wikilink autocomplete (uses `/notes` API for suggestions; reuse `vulcan-app::editor::completion` from 9.40)
@@ -7034,7 +7082,7 @@ Hub S4–S6 are on hold (Eric, 2026-12-19) until a design study of the hub settl
 - [ ] Auto Link Title paste/selection action using the promoted OBS.9 fetch/refactor service; never fetch merely because a document is opened or rendered.
 - [ ] LanguageTool inline diagnostics and accept/reject controls using the promoted OBS.8 provider and source-range contracts, with per-user network permissions and request throttling.
 - [ ] VCF Contacts create/edit/search/quick-action forms over canonical contact-note frontmatter; keep CardDAV status/conflicts separate from the editor form.
-- [ ] Materialization pipeline: flush Automerge doc state to disk via `PATCH /{id}/notes/{path}`, which rescans and optionally commits
+- [-] Materialization pipeline: flush Automerge doc state to disk via `PATCH /{id}/notes/{path}`, which rescans and optionally commits (Triage 2026-12-25: superseded: web-app §6 flushes through the note-write workflow; see 16.5 materialization)
 - [ ] Optional session persistence: store Automerge binary doc in device-local `.vulcan/` state for crash recovery, exclude it from file-tree sync, and discard it after successful materialization. If a later feature promotes Automerge state to a canonical synchronized artifact, pin its on-disk/version contract and qualify its deterministic merger through 12.19 rather than treating crash-recovery bytes as canonical.
 - [ ] **Advanced table editing** (inspired by Advanced Tables plugin):
   - [ ] Tab/Shift-Tab navigation between cells
@@ -7048,6 +7096,8 @@ Hub S4–S6 are on hold (Eric, 2026-12-19) until a design study of the hub settl
 
 ### 14.2 Note management
 
+**Triage 2026-12-25:** ready, milestone 2: R1 in `docs/roadmap-ready.md`.
+
 - [ ] Create new notes (with optional template selection)
 - [ ] Move/rename notes (with link rewriting preview)
 - [ ] Delete notes (with broken-link impact preview)
@@ -7055,12 +7105,16 @@ Hub S4–S6 are on hold (Eric, 2026-12-19) until a design study of the hub settl
 
 ### 14.3 History and diff
 
+**Triage 2026-12-25:** ready, milestone 2: R3 in `docs/roadmap-ready.md`; the per-note recent history exists (`NoteView.svelte`, `web_api::history`).
+
 - [ ] Git diff viewer for pending uncommitted changes
 - [ ] File history timeline (uses `/history` API from Phase 11)
 - [ ] Side-by-side diff between versions
 - [ ] Restore previous version
 
 ### 14.4 Activity feed
+
+**Triage 2026-12-25:** web-app §9 maps this to milestone 2 but §7 omits it; a candidate until Eric confirms the scope.
 
 - [ ] Recent changes across the vault (from `changes` API)
 - [ ] Sync activity log
@@ -7082,6 +7136,8 @@ Hub S4–S6 are on hold (Eric, 2026-12-19) until a design study of the hub settl
 
 ### 15.1 Shared vocabulary, capability model, and ownership
 
+**Triage 2026-12-25:** the shared `ExternalObject` types are a refactor with the 15.6 planner that needs Eric's go-ahead; the matrix column is ready (R13 in `docs/roadmap-ready.md`).
+
 - [x] Define five separate contracts and use the names consistently in code/docs: **sync backend** (replicates a working tree), **external document binding** (relates one local note to one remote object), **content route** (selects and moves logical content through the vault), **connector** (implements one external system's capabilities), and **reference source** (a read-only remote collection queried from a derived replica, never materialized or selected by outbound routes; design document §4.2, first used by 15.11).
   - Done (2026-12-01): the guide's integration concepts name all five, and code uses the same terms (`vulcan-sync` backends, `vulcan_core::bindings`, `[integrations.routes]`, `integrations::connectors`, reference-source replicas).
 - [x] Define a transport-neutral connector capability descriptor for enumerate/get/create/update/move/archive/delete, hierarchy, attachments, stable remote IDs, revisions/ETags, incremental cursors, link translation, content formats, and server-side search. Unsupported capabilities must fail explicitly rather than be approximated.
@@ -7094,33 +7150,39 @@ Hub S4–S6 are on hold (Eric, 2026-12-19) until a design study of the hub settl
 
 ### 15.2 External document bindings and typed graph relationships
 
+**Triage 2026-12-25:** the adapter, binding CLI and marker policy are done; connector-specific id comparison is ready (R13), the typed graph and query projection is ready but lower value.
+
 - [x] Specify a portable, versioned frontmatter representation such as `vulcan.bindings[]` for user-authored binding intent. Each entry records at least a route or connector/profile, immutable remote object ID, remote object kind, and relation (`reference`, `publication`, `import`, `mirror`, or `proxy`); URLs remain derived display/open data rather than identity.
   - Done (2026-11-30): `vulcan_core::bindings` reads `vulcan.bindings[]` entries with `route`, `remote_id`, `remote_type`, `relation` (`reference`, `publication`, `import`, `mirror`, `proxy`), `recurrence_id` for one occurrence of an event, and an optional `version` (1; newer versions are refused). Unknown keys are kept and warned about.
 - [ ] Allow multiple bindings on one note while diagnosing empty/unsafe IDs, duplicate entries, incompatible relations, unknown routes/connectors, and one remote object unexpectedly claimed by multiple local notes. Connector-specific comparison rules handle case and Unicode without normalizing opaque IDs destructively.
   - Mostly done (2026-11-30): per-note diagnostics for malformed entries, empty or control-character IDs, unsafe route names, duplicates and unsupported versions; vault-wide ones for unknown routes, relations a route cannot take (reference sources take only `reference`) and an exclusive relation claimed by several notes. Connector-specific case and Unicode comparison is still open.
 - [x] Keep direction, authority, deletion, scheduling, credentials, and transformation policy in the referenced route/profile rather than copying operational policy into every note. Never infer a binding or synchronization operation from an ordinary URL-valued property.
   - Done (2026-11-30): a binding holds only identity and relation; everything else stays in the route and its profile.
-- [ ] Support connector-native compatibility fields through explicit adapters. The first target is HedgeSync's configurable `hedgedoc` property forms (full URL, note ID plus default server, and object form); preserve them by default and offer a dry-run migration to the generic binding representation instead of silently rewriting frontmatter.
-- [ ] Do not force frontmatter markers onto query-managed publications. Existing Outline mappings and future bulk routes may remain entirely in durable route state; creating or adopting a frontmatter binding requires explicit user/import policy.
+- [x] Support connector-native compatibility fields through explicit adapters. The first target is HedgeSync's configurable `hedgedoc` property forms (full URL, note ID plus default server, and object form); preserve them by default and offer a dry-run migration to the generic binding representation instead of silently rewriting frontmatter. (Triage 2026-12-25: done: `vulcan-app/src/hedgedoc/bindings.rs` and `migrate.rs`, `integration binding migrate`)
+- [x] Do not force frontmatter markers onto query-managed publications. Existing Outline mappings and future bulk routes may remain entirely in durable route state; creating or adopting a frontmatter binding requires explicit user/import policy. (Triage 2026-12-25: done: Outline mappings live in route state and `.vulcan/bindings/outline/`; rpg-engine keeps no ids in notes; frontmatter bindings are written only on explicit request)
 - [ ] Project bindings and remote objects as rebuildable typed graph relationships so query/doctor surfaces can find published, imported, mirrored, referenced, stale, unbound, multiply-bound, or conflicting objects. Preserve exact authored frontmatter plus parsed/resolved forms.
   - Partly done (2026-11-30): bindings are read from the cached frontmatter (`load_vault_bindings`, rebuildable with the cache), and `notes_bound_to` gives backlinks from remote objects; `calendar event` and `contact show` list linked notes. Dedicated graph edges and query/doctor surfaces are still open.
-- [ ] Add `integration binding list|show|validate|add|remove|migrate` through reusable app workflows, with `--dry-run`, structured JSON, stale-source checks, atomic YAML-preserving edits, permission enforcement, scan refresh, and optional git commit.
+- [x] Add `integration binding list|show|validate|add|remove|migrate` through reusable app workflows, with `--dry-run`, structured JSON, stale-source checks, atomic YAML-preserving edits, permission enforcement, scan refresh, and optional git commit. (Triage 2026-12-25: done: all six in `IntegrationBindingCommand`, workflows in `vulcan-app/src/bindings.rs`)
   - Partly done (2026-11-30): `integration binding list|validate|add|remove` (`vulcan-app/src/bindings.rs`), with `--dry-run`, JSON, permission-scoped reads, auto-commit, and edits that read and write the frontmatter under the vault write lock. `show` and `migrate` (HedgeSync) followed on 2026-12-02.
 
 ### 15.3 Content route configuration and deterministic planning
+
+**Triage 2026-12-25:** met in practice by the five connectors' route fields and per-connector planning; only KNP.6 inbound templates (candidate) remain.
 
 - [x] Add first-class named Outline `[integrations.routes.<name>]` configuration that reuses an Outline publication profile while persisting direction, authority, local root, remote subtree selectors, exact ID/path overrides, move/archive policies, interval hints, and bounded work limits.
 - [x] Add deterministic Outline route list/show/validate/plan/run/status surfaces, including mutation-free planning and duplicate local-root, remote-scope, exact-path, and push-state ownership validation.
 - [x] Add named `[integrations.profiles.<name>]` connector profiles beside the named `[integrations.routes.<name>]` in shared config for non-secret topology/policy. Device-local endpoint overrides, credential environment-variable names, and machine paths belong in ignored local/daemon config; credential values belong only in environment or secret storage.
   - Done (2026-11-30): profiles declare `connector` (`webcal`, `caldav`, `carddav`), `url` or `url_env`, `username`, `password_env` or `token_env`, and request limits. `config.local.toml` merges into a profile field by field, and a URL with embedded credentials in the shared file is ignored with a diagnostic. Routes gained the same connectors; reference-source routes must be `pull` with `authority = "remote"` and reject every vault-materializing field. Outline routes keep resolving `profile` against `[publish.outline.profiles]`.
-- [ ] Model route direction (`pull`, `push`, or explicitly reviewed `mirror`), authority (`local`, `remote`, or `review`), source selector, destination namespace/container, binding policy, hierarchy/path mapping, attachment policy, link policy, transform rules, deletion/archive policy, schedule hints, and bounded work/retry limits.
-- [ ] Reuse the canonical query AST for outgoing local selection and define connector-owned, capability-checked remote selectors for inbound enumeration. Omitted local queries follow the established full-vault export default only when the route type makes that safe; inbound routes always require an explicit remote scope and local destination.
-- [ ] Plan every route deterministically before mutation. Detect unsafe paths, local and remote identity collisions, case/Unicode conflicts, duplicate ownership, excluded/unresolved links, missing assets, unsupported capabilities, unrepresentable hierarchy, excessive deletion, and lossy transformations.
-- [ ] Reuse ordered publication transforms for outbound projections and introduce explicit inbound normalization rules. A route transform changes the transferred representation, never the source note implicitly; pull-generated Markdown becomes canonical only after the planned write succeeds.
+- [x] Model route direction (`pull`, `push`, or explicitly reviewed `mirror`), authority (`local`, `remote`, or `review`), source selector, destination namespace/container, binding policy, hierarchy/path mapping, attachment policy, link policy, transform rules, deletion/archive policy, schedule hints, and bounded work/retry limits. (Triage 2026-12-25: met per connector: `IntegrationRouteConfig` in `vulcan-core/src/config/mod.rs` and the descriptors in `integrations/connectors.rs`)
+- [x] Reuse the canonical query AST for outgoing local selection and define connector-owned, capability-checked remote selectors for inbound enumeration. Omitted local queries follow the established full-vault export default only when the route type makes that safe; inbound routes always require an explicit remote scope and local destination. (Triage 2026-12-25: met: profiles take `query`/`selection`, remote roots are checked against each connector's descriptor)
+- [x] Plan every route deterministically before mutation. Detect unsafe paths, local and remote identity collisions, case/Unicode conflicts, duplicate ownership, excluded/unresolved links, missing assets, unsupported capabilities, unrepresentable hierarchy, excessive deletion, and lossy transformations. (Triage 2026-12-25: met per connector (`integration plan`, dry runs, collision handling, `max_removals`); a shared planner is the 15.6 refactor)
+- [x] Reuse ordered publication transforms for outbound projections and introduce explicit inbound normalization rules. A route transform changes the transferred representation, never the source note implicitly; pull-generated Markdown becomes canonical only after the planned write succeeds. (Triage 2026-12-25: met: outbound `content_transforms`/`link_transform`, inbound normalization in each connector; user-editable inbound templates are KNP.6)
 - [ ] Let inbound routes render imported bodies and frontmatter with named Knap templates (KNP.6) instead of introducing connector-specific mapping formats.
 - [x] Add `integration route list|show|validate|plan|run|status` and `integration run [<route>...]|--all`, with stable human/JSON reports and mutation-free dry runs. Keep existing `publish outline` and export commands as compatible focused surfaces over shared internals rather than forcing immediate CLI migration (2026-11-30): the commands sit directly under `integration` (`list`, `show`, `validate`, `plan`, `run [<route>...]|--all|--scheduled`, `status`), with `bindings`, `adopt-pull`, `bind`, and `unbind` beside them; `publish outline` and `pull outline` remain the focused surfaces over the same workflows. Other connectors join these commands when they arrive.
 
 ### 15.4 Durable identity, reconciliation, and conflict policy
+
+**Triage 2026-12-25:** met per connector; the `fsync` gap in Outline's committable binding files is R13 in `docs/roadmap-ready.md`.
 
 - [x] Add explicit existing-note/existing-Outline-document adoption and unbinding without rewriting or deleting either representation; route planning honors configured immutable-ID/path overrides and publisher adoption reuses the resulting identities.
 - [x] Persist locked, versioned Outline route run checkpoints with stable operation IDs and running/completed/failed outcomes under `.vulcan/integrations/routes/` on desktop or private per-vault state on Android, outside the rebuildable cache.
@@ -7129,14 +7191,16 @@ Hub S4–S6 are on hold (Eric, 2026-12-19) until a design study of the hub settl
 - [x] Serialize live Outline pull mutation under the shared vault write lock and persist an operation ID plus pending/completed action journal before and after each mutation; interrupted or cooperatively cancelled runs retain and reuse the journal until the final incremental scan succeeds.
 - [ ] Store per-route state under a locked, ignored `.vulcan/integrations/` state area on desktop or private per-vault state on Android, outside `cache.db`, using validated schemas, versioning, verified temporary files, `fsync`, and atomic replacement. A malformed or unsupported state file stops the route without local or remote mutation.
   - Mostly done (2026-12-01): every connector's state lives in the per-vault device state area, versioned and validated, written by atomic replacement; one shared `state_lock::StateLock` (code `state_locked`) now guards route runs, Outline publication and pull state, and Git wiki clones, whose dry runs fetch and rebase and previously ran unlocked. Outline's committable shared-binding files still write without `fsync`.
-- [ ] Record route/profile identity, connector/server identity, local source identity/path, remote object ID/type/parent, last pulled remote revision/hash, last pushed local/projection hash, last agreed base hash, attachment mappings, tombstones, cursor, and incomplete operation journal entries.
-- [ ] Do not depend on cache ULIDs as durable cross-system identity. Use explicit frontmatter binding identity when present, then durable route mappings and conservative path/hash recovery; ambiguous adoption is a conflict, not an automatic claim.
-- [ ] Define conflict behavior by authority: `local` rejects unexpected remote drift, `remote` rejects unexpected local drift, and `review` preserves both versions and emits an actionable reconciliation artifact. A future true bidirectional mode requires a durable three-way base and never means last-writer-wins.
-- [ ] Make retries interruption-safe by persisting progress after each idempotent remote/local action, adopting already-created desired objects where provable, and assigning stable operation IDs. Do not pretend a multi-system route is transactional; expose partial success and resume points honestly.
-- [ ] Leave unmanaged remote objects untouched. Archive rather than permanently delete by default; quarantine or move inbound removals to a recoverable local area before considering deletion. Require explicit opt-in and mass-deletion confirmation thresholds for destructive policies.
+- [x] Record route/profile identity, connector/server identity, local source identity/path, remote object ID/type/parent, last pulled remote revision/hash, last pushed local/projection hash, last agreed base hash, attachment mappings, tombstones, cursor, and incomplete operation journal entries. (Triage 2026-12-25: met per connector in each connector's `state.rs`)
+- [x] Do not depend on cache ULIDs as durable cross-system identity. Use explicit frontmatter binding identity when present, then durable route mappings and conservative path/hash recovery; ambiguous adoption is a conflict, not an automatic claim. (Triage 2026-12-25: met: mappings key on remote id, path and hash; ambiguous adoption is a conflict)
+- [x] Define conflict behavior by authority: `local` rejects unexpected remote drift, `remote` rejects unexpected local drift, and `review` preserves both versions and emits an actionable reconciliation artifact. A future true bidirectional mode requires a durable three-way base and never means last-writer-wins. (Triage 2026-12-25: met: every connector implements `local`/`remote`/`review` (`docs/reference/connectors.md`))
+- [x] Make retries interruption-safe by persisting progress after each idempotent remote/local action, adopting already-created desired objects where provable, and assigning stable operation IDs. Do not pretend a multi-system route is transactional; expose partial success and resume points honestly. (Triage 2026-12-25: met: Outline operation journal, HedgeDoc and rpg-engine save state before remote creates)
+- [x] Leave unmanaged remote objects untouched. Archive rather than permanently delete by default; quarantine or move inbound removals to a recoverable local area before considering deletion. Require explicit opt-in and mass-deletion confirmation thresholds for destructive policies. (Triage 2026-12-25: met: archive by default everywhere, `max_removals` default 25)
   - Mass-removal threshold done (2026-12-01): every writing route has `max_removals` (default 25, `0` allows none); a live Outline pull or publish, or folder pull or push, that would archive or delete more stops with `removal_limit_exceeded` before applying, and dry runs warn. Archive stays the default everywhere, and permanent deletion stays limited to interactively confirmed Outline pulls.
 
 ### 15.5 Pull and import into the canonical vault
+
+**Triage 2026-12-25:** met by the four pull engines; proxy notes and lossy reports for opaque objects remain, and no connector needs them yet.
 
 - [x] Initial Outline pull slice: add explicit collection-to-directory dry-run/apply, hierarchy materialization, reverse callout/document-link transforms, incremental rescan, local/remote drift detection, reviewed overwrite, interactive per-file resolution, and diff3-style conflict markers. Retain missing remote documents locally.
 - [x] Materialize referenced Outline attachments at deterministic contained paths with authenticated origin-bounded downloads, byte limits, content hashes, durable mappings, missing-file repair, Markdown link rewriting, permission checks, and local-drift conflict protection.
@@ -7153,19 +7217,21 @@ Hub S4–S6 are on hold (Eric, 2026-12-19) until a design study of the hub settl
 - [x] Externalize exact remote and diff3-base bodies into verified content-addressed snapshots so per-action journal checkpoints atomically rewrite only the compact mapping manifest rather than every managed document body.
 - [x] Add local `status`, guarded `continue`, and recoverable `abort` lifecycle operations for managed Outline diff3 conflicts; abort restores the LOCAL side only after every marker file and write permission passes preflight.
 - [x] Add Outline pull response-contract and hierarchy conformance checks, consistent revision/timestamp capability reporting, and a second collection listing immediately before live mutation to reject snapshots that drifted after planning.
-- [ ] Enumerate remote objects with bounded pagination/cursors, fetch revisions and content, translate supported bodies to Markdown, materialize attachments at deterministic contained paths, and map remote hierarchy into an explicit local namespace without exposing partial batches to the indexer.
+- [x] Enumerate remote objects with bounded pagination/cursors, fetch revisions and content, translate supported bodies to Markdown, materialize attachments at deterministic contained paths, and map remote hierarchy into an explicit local namespace without exposing partial batches to the indexer. (Triage 2026-12-25: met by the Outline, rpg-engine, SilverBullet and gitwiki pull engines)
 - [ ] Preserve provenance, source representation, remote links, and unsupported constructs sufficiently for audit and retry. Lossy conversion must be reported before apply; opaque or non-Markdown documents may use proxy notes containing user-authored metadata/commentary plus an external binding rather than fabricated body text.
-- [ ] Reconcile remote creates, updates, moves, and removals against durable state and current local hashes. Refuse to overwrite local edits by default, write through the vault lock and atomic app workflows, then incrementally rescan before marking the pull complete.
-- [ ] Support an explicit adoption workflow for existing local notes and remote objects, including one-to-one validation and dry-run previews. Bulk imports may create bindings according to route policy but never inject hidden markers or rewrite unrelated frontmatter.
-- [ ] Ensure chained routes consume only the successfully materialized canonical state. A SilverBullet pull followed by an Outline push is two separately journaled operations with a visible intermediate vault revision, not a direct remote-to-remote copy.
+- [x] Reconcile remote creates, updates, moves, and removals against durable state and current local hashes. Refuse to overwrite local edits by default, write through the vault lock and atomic app workflows, then incrementally rescan before marking the pull complete. (Triage 2026-12-25: met by the Outline, SilverBullet, gitwiki and rpg-engine pull engines)
+- [x] Support an explicit adoption workflow for existing local notes and remote objects, including one-to-one validation and dry-run previews. Bulk imports may create bindings according to route policy but never inject hidden markers or rewrite unrelated frontmatter. (Triage 2026-12-25: met: `integration adopt-pull`/`bind`/`unbind`, `publish outline --adopt-unmanaged`, `integration adopt|detach`, `integration binding add`)
+- [x] Ensure chained routes consume only the successfully materialized canonical state. A SilverBullet pull followed by an Outline push is two separately journaled operations with a visible intermediate vault revision, not a direct remote-to-remote copy. (Triage 2026-12-25: met by `depends_on` with separately journaled runs; the combined test is in 15.10)
 
 ### 15.6 Push, publication, and selective reconciliation
 
+**Triage 2026-12-25:** behaviour met per connector; the connector-neutral planner is a refactor that needs Eric's go-ahead.
+
 - [ ] Generalize the existing publication planner so connectors can consume selected transformed documents, hierarchy, resolved internal links, external bindings, and deterministic attachments while retaining connector-specific rendering and capability checks.
-- [ ] Create/update/move/archive only route-managed or explicitly bound remote objects. Detect remote edits before mutation, skip unchanged projections, preserve unmanaged documents, and make repeated publication idempotent after interruption.
-- [ ] Translate links among documents included in the same route, preserve/report links to excluded local notes according to policy, and resolve links to separately bound external objects when the target connector/profile can represent them. Never leak denied content through titles, backlinks, attachments, or generated metadata. Routes inherit 9.41's bound permission profile, redacting excluded-target policy, and publication gate.
-- [ ] Support single-note routes for document-focused systems such as HedgeDoc as well as query/hierarchy routes for Outline, SilverBullet, and Git wikis. One local note may publish to several systems through separate bindings/routes without sharing credentials or reconciliation state.
-- [ ] Keep archives and exports as first-class push targets: filesystem directory/ZIP, static site, Git worktree, and remote API connectors should reuse selection and transformation semantics even when their delivery mechanics differ.
+- [x] Create/update/move/archive only route-managed or explicitly bound remote objects. Detect remote edits before mutation, skip unchanged projections, preserve unmanaged documents, and make repeated publication idempotent after interruption. (Triage 2026-12-25: met: Outline managed mappings, SilverBullet ETags, rpg-engine If-Match, HedgeDoc conditional writes)
+- [x] Translate links among documents included in the same route, preserve/report links to excluded local notes according to policy, and resolve links to separately bound external objects when the target connector/profile can represent them. Never leak denied content through titles, backlinks, attachments, or generated metadata. Routes inherit 9.41's bound permission profile, redacting excluded-target policy, and publication gate. (Triage 2026-12-25: met per connector (Outline, HedgeDoc `links = "translate"`, 9.41 redaction for rpg-engine and SilverBullet); links to objects bound by another connector do not resolve)
+- [x] Support single-note routes for document-focused systems such as HedgeDoc as well as query/hierarchy routes for Outline, SilverBullet, and Git wikis. One local note may publish to several systems through separate bindings/routes without sharing credentials or reconciliation state. (Triage 2026-12-25: met: HedgeDoc per-note routes, several `vulcan.bindings[]` per note)
+- [x] Keep archives and exports as first-class push targets: filesystem directory/ZIP, static site, Git worktree, and remote API connectors should reuse selection and transformation semantics even when their delivery mechanics differ. (Triage 2026-12-25: met: export, static site and Outline ZIP share `SelectionPlan` and the transforms; gitwiki is the Git worktree target)
 
 ### 15.7 Direct CLI, daemon scheduling, and loop prevention
 
@@ -7191,6 +7257,8 @@ Hub S4–S6 are on hold (Eric, 2026-12-19) until a design study of the hub settl
 
 ### 15.8 First connector wave
 
+**Triage 2026-12-25:** HedgeDoc vault sync is done; rpg-engine file pulls and CI conformance are R13 in `docs/roadmap-ready.md`; the rpg-engine two-way mirror needs Eric's decision; the Outline contract refactor goes with 15.6.
+
 - [ ] **Outline:** retain the implemented ZIP exporter and one-way API publisher as the push baseline; refactor shared mapping/planning behind connector contracts without changing current behavior. Add scoped Outline pull/import only through the new route model, with collection pagination, hierarchy/attachment materialization, explicit remote authority, and no dependence on the separate Outline-to-Git audit trail.
 - [x] **HedgeDoc/HedgeSync:** support the plugin's frontmatter mapping convention and single-document push/pull/create/open routes. Preserve local frontmatter on body pulls and never store session cookies in the vault.
   - Decided (2026-12-01, contract in `docs/specs/hedgedoc-connector.md`): all four modes (publish, pull in, two-way per note, live sessions) for HedgeDoc 1.10.4+. `hedgesync` is being rewritten in Rust with its protocol core as a library crate Vulcan imports; Vulcan no longer plans to supervise the CLI, and live sessions run natively in the daemon so Vulcan owns every vault write. The core crate (`hedgesync-core`, pinned by revision) meets the spec's requirements.
@@ -7202,7 +7270,7 @@ Hub S4–S6 are on hold (Eric, 2026-12-19) until a design study of the hub settl
   - [x] Live sessions on open editor buffers (2026-12-02): `vulcan lsp` holds a session on each open note bound to a HedgeDoc note a profile serves, merging others' edits into the buffer with versioned `workspace/applyEdit` after a pause in typing and never writing the file; saves record the routes' base. Built on a connector-neutral live-document interface (`vulcan-app/src/integrations/live.rs`, session registry in `integrations/sessions.rs`) that the terminal and daemon sessions also use; vulcan.nvim shows the session and refuses stale edits. Settled the spec's two open questions: automatic sessions only in editors, and routes skip bindings to servers no profile serves (doctor names the profile to add).
   - [x] Binding `show` and a doctor check for bindings to HedgeDoc's bundled pages. (2026-12-02: `integration binding show <note>` resolves HedgeSync bindings and names the routes tracking them; `vulcan doctor`'s `bindings` section reports malformed, bundled-page, unserved, and shared HedgeSync bindings.)
   - [x] The HedgeSync `migrate` adapter (15.x) and generic `vulcan.bindings` entries on HedgeDoc routes. (2026-12-02: routes read `vulcan.bindings` entries naming them, and refuse notes whose two forms disagree; `integration binding migrate <route> [--keep-property]` rewrites HedgeSync bindings in one write per note.)
-  - [ ] Vault sync with translated links, metadata, and attachments (proposed 2026-12-03, contract in `docs/specs/hedgedoc-connector.md`, "Vault sync"). Both directions; the vault form is canonical and untouched text round-trips through a per-note span map in route state.
+  - [x] Vault sync with translated links, metadata, and attachments (proposed 2026-12-03, contract in `docs/specs/hedgedoc-connector.md`, "Vault sync"). Both directions; the vault form is canonical and untouched text round-trips through a per-note span map in route state. (Triage 2026-12-25: done: every sub-item below is done; reporting unreferenced uploads stays a minor follow-up in the spec)
     - [x] `hedgesync-core`: HedgeDoc 1 heading ids and the span-map translation of a remote change into host form; move the pin past a848222 (conditional downloads by ETag, HTTP/2). (2026-12-03: `hedgesync_core::markdown` (heading ids in all three `linkifyHeaderStyle`s, checked against HedgeDoc 1.10.4's renderer; image sizes; upload URLs; `Conventions` from `/config`) and `hedgesync_core::translate` (`Rendering`, `to_host`); pinned to fb3a02a.)
     - [x] Routes: `links = "translate"` (render over the resolved-link index, unrender only changed remote text). (2026-12-03: `links` on HedgeDoc profiles, beside `import_history`; `vulcan-app/src/hedgedoc/links.rs` renders with Vulcan's parser and resolver over the note index the route's permissions can read, unrenders note URLs and own-heading anchors into the vault's link style, and keeps the vault base, the remote base, and the span map per note in route state. Decisions compare vault forms; a pushing route re-renders notes whose links' rendering changed. Live sessions refuse notes of translating profiles with `translating_route`, and editors leave them alone. Tests against the in-memory API and `hedgesync-testserver`.)
     - [x] Routes: `create_unbound` with `create_permission`, and the run order import → create → translate (so links to notes imported or created in the same run render at once). (2026-12-04: profile settings beside `import_history`, validated to need a pushing route and a `local_root` or `query`. Runs carry out imports and creations first, then plan the bound notes again over the updated index. Each new note is saved in route state before its binding is written, so an interrupted run binds it on retry. Tests against the in-memory API and `hedgesync-testserver`.)
@@ -7221,13 +7289,17 @@ Hub S4–S6 are on hold (Eric, 2026-12-19) until a design study of the hub settl
 
 ### 15.9 Supporting extensibility boundaries
 
+**Triage 2026-12-25:** the CardDAV and Telegram items are settled by 15.11 and 9.45, custom endpoints moved to Phase 19; the external-tool adapter has no consumer since HedgeDoc went native (2026-12-01) and stays a candidate.
+
 - [ ] Define a capability-declared supervised external-tool adapter with explicit executable paths/argument templates, bounded execution, sanitized output, environment allowlists, permission profiles, cancellation, and structured status. Do not expose a generic unaudited shell hook through route configuration.
 - [x] Add a signed webhook delivery/trigger system with bounded retries and a delivery log. Webhooks may invoke named routes or report route completion, but cannot bypass route planning, authorization, or secret policy (2026-11-30): incoming signed triggers are 15.7's route webhooks; outgoing, daemon notification webhooks and commands subscribe to `integration_route_completed`/`integration_route_failed` with `--event`, and `--secret-env` signs deliveries with the `Vulcan-Signature` HMAC those triggers verify. The alert worker reads every registered vault's route history past a per-wiki cursor, so CLI, timer, schedule, REST, and webhook runs are all reported, and delivers each live run once through the durable, retried alert ledger (version 2, which still loads version 1); `daemon alert-status` is the delivery log. Deliveries carry counts and sanitized messages, never content, and each still needs the wiki profile's network or execute permission.
-- [ ] Keep custom daemon endpoints mapped to a fixed registry of built-in or projected skill-command actions. Revisit a compiled Rust daemon-plugin trait only after connector and webhook contracts prove what extension points are actually needed.
-- [ ] Adapt later providers such as CardDAV/VCF Contacts to the same binding/route/state model after their local loss-aware interchange exists. Keep provider-specific identities and ETags durable, credentials device-local, and conflicts visible. Calendars and contacts are planned in 15.11.
-- [ ] Keep Telegram and richer chat platform adapters as separate candidate interfaces over authenticated daemon tools/events. They are not part of the knowledge-connector completion gate and must not introduce connector-specific content stores.
+- [-] Keep custom daemon endpoints mapped to a fixed registry of built-in or projected skill-command actions. Revisit a compiled Rust daemon-plugin trait only after connector and webhook contracts prove what extension points are actually needed. (Triage 2026-12-25: superseded: custom endpoints come from Phase 19 App endpoints (10.7.7))
+- [-] Adapt later providers such as CardDAV/VCF Contacts to the same binding/route/state model after their local loss-aware interchange exists. Keep provider-specific identities and ETags durable, credentials device-local, and conflicts visible. Calendars and contacts are planned in 15.11. (Triage 2026-12-25: superseded by 15.11 (CardDAV reference sources, `reference` bindings) and OBS.5)
+- [-] Keep Telegram and richer chat platform adapters as separate candidate interfaces over authenticated daemon tools/events. They are not part of the knowledge-connector completion gate and must not introduce connector-specific content stores. (Triage 2026-12-25: settled: Telegram is the daemon chat bot and hub delivery (9.45), outside Phase 15)
 
 ### 15.10 Integration tests, rollout, and completion gate
+
+**Triage 2026-12-25:** ready: R4 in `docs/roadmap-ready.md`.
 
 - [ ] Add combined fixture scenarios for SilverBullet -> local namespace -> Outline, one local Markdown file -> HedgeDoc, a scoped local subtree <-> Git wiki worktree, one note bound to multiple external systems, attachments/hierarchy/link translation, and proxy notes for non-Markdown objects.
 - [ ] Test initial import/publication, idempotent repeats, content changes, moves, archives/quarantine, local and remote drift, adoption, malformed bindings/state, duplicate ownership, pagination/cursors, retries, interruption/restart, auth failure, rate limits, unmanaged objects, route dependency failures, loop prevention, and mutation-free dry runs.
@@ -7249,6 +7321,8 @@ Hub S4–S6 are on hold (Eric, 2026-12-19) until a design study of the hub settl
 **Order:** 15.11.1 needs no network and comes first. Phases 15.11.2–15.11.4 then follow in order. 15.11.3's adapters can run in parallel at any time. After 15.11.4 (amended 2026-12-08 with Eric's decisions, recorded in the contract): 15.11.7 (live refresh and change events), then 15.11.8 (task lists and the JS API), then 15.11.5 (writes, with offline support). Passing the live DAV tests against Stalwart gates 15.11.5. 15.11.6 is deferred until it is needed.
 
 #### 15.11.1 Network-free core
+
+**Triage 2026-12-25:** the real-export corpus needs Eric's consented data.
 
 - [x] Add a lossless iCalendar/vCard content-line layer in `vulcan-core`. It unfolds lines while keeping their byte spans, parses properties, parameters and vCard groups (including unknown ones), and edits by rewriting only touched lines and re-folding at 75 octets on UTF-8 boundaries. Untouched items must round-trip byte for byte.
 - [x] Derive a typed projection from those lines: events, overrides and alarms; contacts with emails, phones, addresses, birthday and organization. Support vCard 3.0 and 4.0. Never index or rewrite `PHOTO`.
@@ -7282,6 +7356,8 @@ Done (2026-11-30):
 
 #### 15.11.2 Read-only reference sources and the agenda
 
+**Triage 2026-12-25:** the DQL remainder closes with 15.11.8's `dv.calendar()` (R10); the Stalwart run needs Eric's credentials.
+
 - [x] Implement reference sources per design document §4.2:
   - a per-source SQLite replica kept apart from `cache.db` (`.vulcan/pim/` on desktop, private state on Android);
   - never selectable by outbound routes;
@@ -7307,6 +7383,8 @@ Done (2026-11-30):
 
 #### 15.11.3 Linking, materialization and vault-native records
 
+**Triage 2026-12-25:** the VCF link waits for OBS.5, an unpromoted candidate.
+
 - [x] Use 15.2 `reference` bindings (source + UID, plus RECURRENCE-ID for one occurrence) to link notes to remote items. A vanished item yields a diagnostic. Match contacts by email address, then name, with ambiguity diagnostics, and show backlinks in both directions.
   - Done (2026-11-30): `integration binding add <note> <source> <uid> [--recurrence-id]`; `integration binding validate` warns when a bound item vanished from its source. `pim::meeting::person_notes` matches contacts and attendees by email, then name, reporting ambiguity; `calendar event` and `contact show` (CLI and MCP) list bound notes, and contacts their person notes.
 - [x] Add "meeting note from event": an explicit, import-once note with the binding, the time, and attendees resolved to `[[Person]]` links. Expose it on the CLI, MCP and the chat bot.
@@ -7319,6 +7397,8 @@ Done (2026-11-30):
 
 #### 15.11.4 Read-only views
 
+**Triage 2026-12-25:** remote companion views over a read-only `vat_` token are ready; the desktop views are done.
+
 - [x] Grow the daemon's `tasks.ics` into a read-only agenda feed (tasks, daily-note events, calendars, birthdays) with the existing feed-token model.
   - Done (2026-11-30): `GET /{id}/agenda.ics` (`vulcan_app::pim::feed::build_agenda_ics_with_guard`) adds daily-note events, readable calendar-source events, and yearly birthday events to the task feed; feed tokens reach it like `tasks.ics`. `tasks.ics` is unchanged.
 - [ ] Add a person panel and an agenda view to the companion plugin: desktop over loopback first. Remote use goes through the documented path-limited HTTPS proxy with a read-only `vat_` token, never the companion credential.
@@ -7327,6 +7407,8 @@ Done (2026-11-30):
   - Done (2026-11-30): `vulcan doctor` reports `plugin_settings` (`vulcan_core::pim::plugin_settings`): plaintext CalDAV passwords and Google/Microsoft tokens in a plugin's `data.json`, and a task collection URL written by more than one tool (Full Calendar `caldavtasks` sources and CalDAV URLs in other plugins' settings, such as TaskNotes).
 
 #### 15.11.5 Write-through to remote collections
+
+**Triage 2026-12-25:** on hold: gated on the live DAV tests against Stalwart, which need Eric's credentials.
 
 - [ ] Add a journaled route action:
   - Vulcan generates the UID and derives the href from it;
@@ -7345,6 +7427,8 @@ Done (2026-11-30):
 
 #### 15.11.6 Publication of vault-owned collections
 
+**Triage 2026-12-25:** deferred 2026-12-08 until a concrete need appears.
+
 **Deferred (2026-12-08)** until a concrete need appears: the agenda feed shows vault events on phones, and write-through lets agents create events on server calendars directly.
 
 - [ ] Publish vault-owned events and people one-way into a Vulcan-owned calendar or address book with `authority = "local"`, reusing the Outline publication model:
@@ -7356,6 +7440,8 @@ Done (2026-11-30):
 - [ ] Require a server-side read-only ACL where available, and otherwise fail-closed drift detection on established mappings.
 
 #### 15.11.7 Live refresh and change events
+
+**Triage 2026-12-25:** fan-out, reminders, live views, the doctor check and tests are ready: R5 in `docs/roadmap-ready.md`; the Stalwart and JMAP items need Eric.
 
 Decided 2026-12-08: as close to realtime as possible; the device that runs the bot and MCP servers (citadel) is the owner device. Contract: [Live refresh](specs/calendars-and-contacts.md#live-refresh) and [Change events](specs/calendars-and-contacts.md#change-events).
 
@@ -7379,6 +7465,8 @@ Decided 2026-12-08: as close to realtime as possible; the device that runs the b
 
 #### 15.11.8 Task lists and the JS API
 
+**Triage 2026-12-25:** ready except the inbox route, which waits for 15.11.5: R10 in `docs/roadmap-ready.md`.
+
 - [ ] Project VTODO (summary, status, due, start, completion, priority, categories, `RELATED-TO`, recurrence through the same engine) and read CalDAV task lists as sources. Show open tasks in the agenda; `task list` on the CLI and MCP. TaskNotes stay vault-authoritative and are never merged with server lists.
 - [ ] Optional inbox route: on the owner device, turn each new task of one server list into a TaskNote once, with a `reference` binding, then complete or delete the server task.
 - [ ] JS API: `vault.calendar` (`sources`, `agenda`, `events`, `event`, `free`, `tasks`) and `vault.contacts` (`search`, `get`, `forNote`) in the `strict` tier behind `sources.read`, with `reproducible: false`; `dv.calendar()` and `dv.contacts()` for DataviewJS. Closes the open DQL item in 15.11.2 without extending `FROM`. Document in `docs/reference/js-api/`.
@@ -7399,41 +7487,51 @@ Decided 2026-12-08: as close to realtime as possible; the device that runs the b
 
 ### 16.1 Public read mode
 
+**Triage 2026-12-25:** navigation, hybrid search and the home page are done; anonymous read, the remaining rendering and SEO wait for wiki-shell slices 6–8.
+
 - [ ] Unauthenticated read access to rendered vault content
 - [ ] Rendered Markdown with Obsidian-compatible features: callouts, embeds, math (KaTeX), wikilinks resolved to wiki URLs, mermaid diagrams, code highlighting
-- [ ] Navigation: sidebar with folder tree, tag-based browsing, graph explorer
-- [ ] Search: full FTS + vector hybrid search exposed in the UI
-- [ ] Home page: configurable (default: note named `Home.md` or `index.md`)
+- [x] Navigation: sidebar with folder tree, tag-based browsing, graph explorer (Triage 2026-12-25: done in the app: `Explorer.svelte`, `TagsView.svelte`, `GraphView.svelte`; public exposure is the first item)
+- [x] Search: full FTS + vector hybrid search exposed in the UI (Triage 2026-12-25: done: `web_api/search.rs` `mode=hybrid` where configured)
+- [x] Home page: configurable (default: note named `Home.md` or `index.md`) (Triage 2026-12-25: done: the site `home` key and the index/README/Home lookup (wiki-shell slice 2))
 - [ ] SEO: server-rendered HTML, meta tags, sitemap generation
-- [ ] Reuse the route conventions, default metadata model, hover-preview contracts, and theme tokens from Phase 9.20 unless a documented dynamic requirement forces divergence
+- [-] Reuse the route conventions, default metadata model, hover-preview contracts, and theme tokens from Phase 9.20 unless a documented dynamic requirement forces divergence (Triage 2026-12-25: superseded: `docs/specs/wiki-shell.md` replaces the static site builder with one pipeline and shell)
 
 ### 16.2 Wiki-specific rendering
 
-- [ ] Wikilinks rendered as clickable links to other wiki pages
-- [ ] Embeds rendered inline (images, other notes, blocks)
-- [ ] Backlinks section at the bottom of each page
-- [ ] Table of contents generated from headings
-- [ ] Breadcrumb navigation from folder path
+**Triage 2026-12-25:** done in the app (milestone 1).
+
+- [x] Wikilinks rendered as clickable links to other wiki pages (Triage 2026-12-25: done: `web_api` `note()` resolves link targets for the renderer)
+- [x] Embeds rendered inline (images, other notes, blocks) (Triage 2026-12-25: done: `vulcan-core/src/html.rs` note and asset embeds)
+- [x] Backlinks section at the bottom of each page (Triage 2026-12-25: done: `NoteView.svelte`; backlinks with context come with wiki-shell slice 7)
+- [x] Table of contents generated from headings (Triage 2026-12-25: done: `web/src/components/Outline.svelte`)
+- [x] Breadcrumb navigation from folder path (Triage 2026-12-25: done: `web/src/components/Breadcrumbs.svelte`)
 
 ### 16.3 Theming and branding
+
+**Triage 2026-12-25:** the light and dark toggle is done; theme, header, footer and logo wait for the shared frame (wiki-shell §5.1, slice 8).
 
 - [ ] Configurable per-vault theme (CSS custom properties)
 - [ ] Custom header/footer HTML
 - [ ] Logo and favicon configuration
-- [ ] Light/dark mode toggle
+- [x] Light/dark mode toggle (Triage 2026-12-25: done: `web/src/lib/theme.ts` (auto, light, dark))
 
 ### 16.4 Access control
+
+**Triage 2026-12-25:** Phase 17 is no longer a prerequisite (web-app §4): fully private is today's behaviour and per-path visibility comes from permission profiles; the public presets wait for wiki-shell slice 6; secrets and share links wait for 17.4 and 17.5 (on hold).
 
 Uses Phase 17's capability system. Wiki mode adds vault-level access presets that issue or select underlying grants without creating a second authorization model:
 
 - [ ] **Public read / authenticated write** (default): unauthenticated requests use an explicit public-read grant; authenticated callers use their resolved capabilities
 - [ ] **Fully public**: an explicit public-read grant permits unauthenticated reads without granting ambient write authority
-- [ ] **Fully private**: no unauthenticated access, all users must log in
-- [ ] **Per-folder, per-tag, and per-note visibility**: configured through rooted and delegated resource-scoped grants from Phase 17.2
+- [x] **Fully private**: no unauthenticated access, all users must log in (Triage 2026-12-25: done: today's behaviour, the app answers 401 without a session (`vulcan-daemon/src/web_app_api.rs`))
+- [-] **Per-folder, per-tag, and per-note visibility**: configured through rooted and delegated resource-scoped grants from Phase 17.2 (Triage 2026-12-25: superseded by per-person permission profiles filtering every app read (web-app §4))
 - [ ] **Document-level secrets**: `[!secret]` callouts and restricted embeds from Phase 17.4 are enforced in wiki rendering
 - [ ] **Share links**: share-audience limited credentials from Phase 17.5 provide read access to specific notes/folders/tags without requiring an account
 
 ### 16.5 Live collaborative editing
+
+**Triage 2026-12-25:** ready under Yjs (web-app §6): R2 in `docs/roadmap-ready.md`; the Automerge items are superseded.
 
 Real-time multi-user editing using Automerge CRDTs, building on the Automerge document model introduced in Phase 14.
 
@@ -7442,16 +7540,18 @@ Real-time multi-user editing using Automerge CRDTs, building on the Automerge do
 - [ ] Automerge sync protocol over WebSocket: clients exchange sync messages to converge on shared state
 - [ ] Presence awareness: cursor positions and user identifiers broadcast to all connected peers
 - [ ] Materialization pipeline: periodically (and on last-editor-disconnect) flush Automerge doc state → `.md` file → incremental rescan → optional git commit
-- [ ] Conflict-free by design: Automerge CRDTs guarantee convergence without manual conflict resolution
+- [-] Conflict-free by design: Automerge CRDTs guarantee convergence without manual conflict resolution (Triage 2026-12-25: superseded: Yjs (web-app §6); convergence is tested with the items above)
 - [ ] Graceful degradation: if WebSocket disconnects, client continues editing locally; changes merge on reconnect
-- [ ] Editor integration: the CodeMirror/ProseMirror binding from Phase 14 already uses Automerge — collaboration adds the sync layer on top
+- [-] Editor integration: the CodeMirror/ProseMirror binding from Phase 14 already uses Automerge — collaboration adds the sync layer on top (Triage 2026-12-25: superseded: the 14.1 editor uses y-codemirror)
 
 ### 16.6 Local-first and WASM (future direction)
 
+**Triage 2026-12-25:** the Automerge WASM items are superseded by Yjs in the browser; offline storage and a WASM query engine stay future candidates.
+
 Automerge compiles to `wasm32`, enabling browser-side editing without a live server connection.
 
-- [ ] Compile `automerge` to `wasm32` for browser-side document operations
-- [ ] Client-side Automerge doc: browser owns the editing doc, syncs to server when online
+- [-] Compile `automerge` to `wasm32` for browser-side document operations (Triage 2026-12-25: superseded: Yjs is native JavaScript in the browser)
+- [-] Client-side Automerge doc: browser owns the editing doc, syncs to server when online (Triage 2026-12-25: superseded: the y-codemirror client document of milestone 2)
 - [ ] Offline support: edits persist in browser storage (IndexedDB/OPFS), merge on reconnect via Automerge sync protocol
 - [ ] Potential: compile `vulcan-core` query engine to WASM for client-side search and graph queries (requires abstracting storage away from `rusqlite` — significant effort, evaluate when the use case is clear)
 
@@ -7460,6 +7560,8 @@ Automerge compiles to `wasm32`, enabling browser-side editing without a live ser
 ---
 
 ## Phase 17: Identity & Delegable Capability Authorization
+
+**Triage 2026-12-25:** every open item in Phase 17 stays on hold per the 2026-11-17 geth decision; the web app uses IndieAuth with per-person permission profiles instead (web-app §4), so nothing else waits on it. In 17.4, guarded embed rendering is done under profiles and the `[restricted content]` placeholder is superseded.
 
 > **On hold (2026-11-17).** Eric decided that geth (the Data Platform) owns vaults, replication, device and person identity, access control (Keyline) and large-collection storage, and that Vulcan becomes the knowledge layer over a directory of files (Grimoire `wiki/Architecture/Content Store Research/Sync Study 2026-11-17.md` and Data Platform Decisions of 2026-11-17, decisions 7 and 8). Git sync itself is no longer frozen (2026-11-24, see the note under Phase 12), but this item stays on hold until it is reviewed against geth's scope. Phase 17 also covers authorization for Vulcan's own web and API surfaces, which stays Vulcan's; before building 17.1 and 17.2, reconcile its identities, grants and delegation with geth's Keyline so there is one identity system.
 
@@ -7675,8 +7777,8 @@ The townsfolk speak highly of Lord Blackwood's patronage of the arts.
 
 The embedded note `GM-Only/NPCs/Blackwood Secrets.md` requires a matching read capability. Without it, the embed shows `[restricted content]`; with it, the full content is inlined.
 
-- [ ] Embed rendering checks the resolved read capability on the embedded target
-- [ ] Restricted embeds render as a styled `[restricted content]` placeholder (not silently omitted — the reader knows something exists)
+- [x] Embed rendering checks the resolved read capability on the embedded target (Triage 2026-12-25: done under permission profiles: guarded embeds in `VaultHtmlRenderer` (`load_with_guard`), unreadable transclusions read as unavailable)
+- [-] Restricted embeds render as a styled `[restricted content]` placeholder (not silently omitted — the reader knows something exists) (Triage 2026-12-25: superseded: hidden content must read as missing (18.7 note, wiki-shell `redacted`, web-app §4))
 - [ ] Search does not leak restricted embed content in snippets
 
 **Mechanism B: Secret callouts**
@@ -7881,6 +7983,8 @@ Render canvas files as interactive diagrams in the web vault browser (Phase 13+)
 
 ### 18.6 WebUI canvas editor (interactive)
 
+**Triage 2026-12-25:** waits for web-app milestone 2 (the write API and editor); Automerge and Phase 17 items are superseded.
+
 A visual canvas editor in the web interface, completing the Obsidian canvas experience in the browser.
 
 **Depends on:** Phase 14 (WebUI write infrastructure), 18.5 (read-only rendering).
@@ -7894,16 +7998,18 @@ A visual canvas editor in the web interface, completing the Obsidian canvas expe
 - [ ] Canvas save: serialize to JSON Canvas format, write via `PATCH /{id}/canvas/{path}`, rescan, auto-commit
 - [ ] Undo/redo stack for canvas operations
 - [ ] Keyboard shortcuts: delete selected node/edge, copy/paste nodes, zoom controls
-- [ ] Automerge integration (if Phase 16 is complete): collaborative canvas editing via the same CRDT sync layer used for notes
-- [ ] Capability enforcement: canvas files use the same folder/tag/note resource-scoped grants as Markdown notes (Phase 17)
+- [-] Automerge integration (if Phase 16 is complete): collaborative canvas editing via the same CRDT sync layer used for notes (Triage 2026-12-25: superseded: co-editing uses Yjs (web-app §6))
+- [-] Capability enforcement: canvas files use the same folder/tag/note resource-scoped grants as Markdown notes (Phase 17) (Triage 2026-12-25: superseded by permission profiles (web-app §4); write enforcement belongs to the editor items)
 
 ### 18.7 Cross-cutting integration
+
+**Triage 2026-12-25:** permission filtering is done under profiles; the HTTP API and export items are ready: R7 in `docs/roadmap-ready.md`.
 
 - [x] **Search:** `vulcan search` finds text inside canvas text nodes. The `file:` search operator (9.6.2) matches `.canvas` files. A `type:canvas` or `type:note` operator could filter by document type.
 - [x] **Doctor:** Canvas file references are validated alongside wikilinks. Broken canvas references reported in `vulcan doctor` output.
 - [x] **Move/rename:** When a note referenced by a canvas file node is moved/renamed, the canvas `file` field is updated by the rewrite engine (same mechanism as wikilink rewriting). (2026-12-24): `canvas::rewrite_file_paths` changes only the matching `file`/`background` JSON strings, keeping the file otherwise byte for byte; a moved canvas keeps its vault paths.
 - [ ] **HTTP API:** All canvas data accessible via the daemon API. `GET /{id}/canvas/` lists canvases, `GET /{id}/canvas/{path}` returns parsed data. Search results include canvas hits with `document_type: "canvas"`.
-- [ ] **Permission filtering (Phase 17):** Canvas files and referenced notes use the same resolved capability filter. File nodes referencing unreadable notes render as unavailable, exactly like missing ones (2026-12-25: this said `[restricted]`, which would tell a reader that a hidden note exists; hidden is indistinguishable from missing throughout the API, as `docs/specs/wiki-shell.md` (`redacted` reads as `unresolved`) and the MDB permission audits require. The web canvas view (18.5) already does this: `{status: "unavailable"}`, "Not available".)
+- [x] **Permission filtering (Phase 17):** Canvas files and referenced notes use the same resolved capability filter. File nodes referencing unreadable notes render as unavailable, exactly like missing ones (2026-12-25: this said `[restricted]`, which would tell a reader that a hidden note exists; hidden is indistinguishable from missing throughout the API, as `docs/specs/wiki-shell.md` (`redacted` reads as `unresolved`) and the MDB permission audits require. The web canvas view (18.5) already does this: `{status: "unavailable"}`, "Not available".) (Triage 2026-12-25: done under permission profiles: `vulcan-app/src/web_api/canvas.rs` and `vulcan-cli/src/commands/canvas.rs` filter by the read guard)
 - [ ] **Export:** Canvas data included in vault export/backup operations.
 
 ### 18.8 Excalidraw support
@@ -7933,6 +8039,8 @@ A visual canvas editor in the web interface, completing the Obsidian canvas expe
 
 #### 18.8.3 WebUI rendering (read-only)
 
+**Triage 2026-12-25:** ready: R8 in `docs/roadmap-ready.md`.
+
 - [ ] Integrate Excalidraw's open-source React component (or a lightweight SVG renderer) for read-only rendering in the vault browser
 - [ ] Excalidraw detail view: render the drawing as an interactive pannable/zoomable SVG surface
 - [ ] Embedded vault files render as clickable links to the referenced notes
@@ -7940,14 +8048,18 @@ A visual canvas editor in the web interface, completing the Obsidian canvas expe
 
 #### 18.8.4 WebUI editing (interactive)
 
+**Triage 2026-12-25:** waits for web-app milestone 2; embedding the React Excalidraw editor needs Eric's decision; Phase 17 enforcement is superseded.
+
 - [ ] Embed the full Excalidraw editor component in the WebUI (Excalidraw is open-source, MIT licensed)
 - [ ] Save: serialize Excalidraw state back to `.excalidraw.md` or `.excalidraw` format, write via API, rescan, auto-commit
 - [ ] Vault file embedding: picker to insert vault note/image references into the drawing
-- [ ] Capability enforcement: Excalidraw files respect Phase 17 resource-scoped grants and canonical policy ceilings
+- [-] Capability enforcement: Excalidraw files respect Phase 17 resource-scoped grants and canonical policy ceilings (Triage 2026-12-25: superseded by permission profiles (web-app §4))
 
 ---
 
 ## Phase 19: Vulcan Apps
+
+**Triage 2026-12-25:** nothing is implemented yet. Gates A and B (19.1–19.4, the installation half of 19.5, the 19.15 descriptor, the 19.16 inspect/validate/pack/install subset, the 19.17 fixtures and fuzzing) are startable but wait for Eric's go-ahead (`docs/roadmap-ready.md`); Gates C–H wait for Phase 17.1–17.5 (on hold since 2026-11-17) and the web host; 19.13.3–19.13.6 and the post-v1 gates are candidates; the example apps wait for their gates.
 
 **Goal:** Let a vault contain installable, interactive applications that run through the Vulcan WebUI and CLI while preserving the vault as the local information hub. A Vulcan App may provide a sandboxed static browser UI, typed CLI commands, resource-limited TypeScript/JavaScript host functions, browser or server WebAssembly components, or a combination of those surfaces. Apps use versioned Vulcan APIs and explicit capability grants rather than direct cache, daemon-internal, or ambient host access.
 
@@ -8866,6 +8978,8 @@ No skill changes required. Confidence tagging is internal metadata that enriches
 
 ## Phase 9.37: Archival document extraction and OCR investigation
 
+**Triage 2026-12-25:** the investigation items are ready, but check with Eric that the investigation is still wanted next to BlobForge/MDAF and geth's large-collection ownership; the decision record needs his acceptance.
+
 **Goal:** Determine the safe, supportable way for Vulcan to preserve, inspect, index, search, and cite archival documents such as PDF/A files, born-digital PDFs, scanned PDFs, and standalone images without weakening the vault/cache boundary or turning the Markdown parser into a document-conversion engine.
 
 **Status and boundary:** Investigation and decision work only. This phase does not block Phase 10 and does not authorize a new embedded PDF/OCR stack. Preserve source attachment bytes as canonical, keep all extracted text and validation results rebuildable, and retain MDAF as the evidence-preserving interchange path for rich conversion. Any lightweight direct-indexing path must remain extractor-neutral, explicit, bounded, and usable without the daemon.
@@ -8901,6 +9015,8 @@ No skill changes required. Confidence tagging is internal metadata that enriches
 
 ### 9.38.1 Container Core, Knowledge v1, and Wiki Package v2
 
+**Triage 2026-12-25:** on hold: the knowledge index waits for a consumer workflow, and the producer updates belong to the renwiki and BlobForge repositories.
+
 **Boundary:** Source capture stays source-specific (MDAF for text-like media, or native producer databases declared as sources). Knowledge and wiki delivery are shared. Vulcan specifies and validates the formats and imports the note tree. It does not run extraction or analysis, render entity pages, or treat a validated claim as verified.
 
 - [x] Extract the shared MDAF rules into Container Core v1: path and archive safety, member declarations, manifest-inclusive logical identity, sources, locators and selectors, provenance, lineage, and extensions. Restructure the MDAF v1 specification without changing its schemas or identities, and move the implementation to `vulcan-core::exchange` with MDAF type aliases.
@@ -8912,6 +9028,8 @@ No skill changes required. Confidence tagging is internal metadata that enriches
 - [ ] Update producers (renwiki, BlobForge-derived wiki recipes) to emit v2 packages, and validate real outputs end to end.
 
 ## Phase 9.39: Vaults nested in larger repositories (MkDocs and monorepo layouts)
+
+**Triage 2026-12-25:** the sync-lane decision is superseded by the 2026-11-24 removal of live refs; the MkDocs item is ready as a publish-awareness diagnostic once `nav` is scoped.
 
 **Goal:** Treat a vault that is one directory of a larger Git repository, such as an MkDocs `docs/` directory or a notes folder beside source code, as a first-class layout across discovery, indexing, links, Git commands, sync, and agent guidance.
 
@@ -8928,7 +9046,7 @@ No skill changes required. Confidence tagging is internal metadata that enriches
 - [x] Read sync configuration and take the write lock from the nested vault, key journal/conflict/proposal state on the repository root for every sync workflow, and refresh the nested vault cache after applied changes.
 - [x] Update bundled `git-workflow` and `sync-workflow` skills and the vault `AGENTS.md` template for nested layouts.
 - [x] Split vault selection (breaking, 2026-12-01): global `--vault <id>` / `VULCAN_VAULT` selects a registered vault by ID from any directory, `--root <dir>` / `VULCAN_ROOT` takes over the former directory-valued `--vault`, and `-C, --directory <dir>` runs as if started in that directory like `git -C`; the shipped editor plugins, shell completions, and generated agent configuration use `--root`.
-- [ ] Decide whether to offer an opt-in vault-scoped sync lane (vault-relative trees on a dedicated live-ref namespace, deterministic seed ancestry from `HEAD:<prefix>`, and apply limited to the vault prefix).
+- [-] Decide whether to offer an opt-in vault-scoped sync lane (vault-relative trees on a dedicated live-ref namespace, deterministic seed ancestry from `HEAD:<prefix>`, and apply limited to the vault prefix). (Triage 2026-12-25: superseded: live refs were removed 2026-11-24 and committed-history-only sync is the only mode; a lane over committed history would need a new proposal)
 - [ ] Consider MkDocs `nav` awareness for navigation-oriented commands and publication, and a diagnostic for links to repository files that MkDocs will not publish.
 
 ## Phase 9.40: Editor integration — `vulcan lsp` and `vulcan.nvim`
@@ -8975,6 +9093,8 @@ No skill changes required. Confidence tagging is internal metadata that enriches
 
 ### 9.40.3 `vulcan.nvim`
 
+**Triage 2026-12-25:** the standalone mirror needs a new public repository, which needs Eric's approval.
+
 - [x] Create `integrations/vulcan.nvim/` with LSP registration (root markers `.vulcan/`, `.vulcan.toml`, `.obsidian/`) and `:checkhealth vulcan`
 - [x] Pickers (through `vim.ui.select`, so telescope, fzf-lua, or snacks present them) over notes, search, tags, and templates; backlinks through references
 - [x] `:Vulcan daily|weekly|template|capture` commands (capture through `vulcan.capture` into the configured inbox, sharing `vulcan_app::inbox` with `vulcan inbox`); floating-terminal launchers for `browse`, `bases`, and `kanban`
@@ -8993,6 +9113,8 @@ No skill changes required. Confidence tagging is internal metadata that enriches
 
 ### 9.40.5 Later capabilities
 
+**Triage 2026-12-25:** both blockers are gone (MDB.1–MDB.6 and 10.5 are done): enum completion is ready (R12 in `docs/roadmap-ready.md`); the daemon-backed note store is ready but low value.
+
 - [x] Heading and block subpath diagnostics (2026-12-24): `missing-heading`, `missing-block`, and `malformed-subpath` from `vulcan-core::link_diagnostics`, checked against the target's current text, an open buffer included
 - [ ] **Blocked on the MDB items:** mdbase schema-enum value completion
 - [x] Inlay hints and code lens: a backlink-count lens per note (refreshed after index changes) and due-date hints on open tasks
@@ -9004,6 +9126,8 @@ No skill changes required. Confidence tagging is internal metadata that enriches
 - [x] Pull-model `workspace/diagnostic`: closed notes with indexed problems, re-diagnosed from disk; open notes stay push-only, and refreshes start only after a client first pulls (`:Vulcan problems`)
 
 ### 9.40.6 Vim and other editors
+
+**Triage 2026-12-25:** the standard token legend is ready (R12 in `docs/roadmap-ready.md`) and so is the Emacs bundle; Zed and VS Code need Eric's approval to publish.
 
 Design: `docs/specs/editor-integration.md`, sections "`vulcan.vim`" and "Other editors".
 
@@ -9187,6 +9311,8 @@ Design: `docs/specs/editor-integration.md`, sections "`vulcan.vim`" and "Other e
 - [x] Progress for scan, sync and land: `notifications/progress` for calls with a `progressToken` over stdio and HTTP (an event stream once progress starts), rate-limited and never after the response; scan reports files and phases, land each step, and a sync cycle run in-process each engine phase (a queued one answers at once). Cancellation reaches the tool (`set_cancellation` on the core, a per-call token on stdio and HTTP): scan stops between files and rolls back, land stops before commit, rebase or fast-forward, an in-process sync at the engine's next checkpoint.
 
 ### 9.43.13 Documentation and acceptance
+
+**Triage 2026-12-25:** ChatGPT live acceptance needs Eric's account and an interactive session.
 
 - [x] MCP guides, ChatGPT guide, AGENTS template, `mcp-setup` skill: new [Connecting MCP clients](guide/mcp-clients.md) guide (`vulcan help mcp-clients`); tool packs, scopes and the removed direct OAuth flags gone from the remotes guide, ChatGPT guide, `config` help and skill.
 - [x] Live acceptance with Claude Code 2.1.332 (local stdio and static-token HTTP, headless): 2026-07-28 negotiated, tools, reads, writes, search, status, ambiguous-note input request (answered `cancel` headless), progress on HTTP event streams. Fixed on the way: server version, `last_scan` format, `no_frontmatter` with `lines`. Claude Code declares tasks on `server/discover` but not on `tools/call`, so no task was created (correct per spec); skills over MCP need an interactive session (not `-p`).
@@ -9417,6 +9543,8 @@ Refresh reuses unchanged record-local derivations but still hashes all sources a
 
 #### MDB.8 Portable views, Obsidian Bases, and TaskNotes
 
+**Triage 2026-12-25:** the oracle corpus needs the Obsidian app.
+
 - [x] Expose permission-filtered collection/type/contract/effective-schema/view discovery with revisions through shared services and the App API; advertise native `vulcan.saved_views.v1` separately from upstream profile claims. The App API here is the shared services plus the daemon/serve routes; the versioned Phase 19 App API projects them later.
   - [x] Discover saved views with source revisions and advertise them. `list_views` (`vulcan mdbase views`, `GET /mdbase/views`) returns visible view sources in path order with their record revision and named-view property descriptors; malformed sources are omitted with `invalid_view` warnings. The conformance claim lists the upstream optional feature `view_records` when every pinned saved-view case passes, and the native `vulcan.saved_views.v1` in `x-vulcan-features` when its scoping, freshness, and headless gates pass as well.
   - [x] Return type and contract source revisions and an effective-schema report through the shared services and HTTP routes. Type definitions carry `revision` (exact type-file source) and `schema_revision` (an order-independent digest of the resolved schema, so a referenced-schema edit changes it); contracts carry `revision` beside their semantic `digest`. `vulcan mdbase schema TYPE...` and `GET /mdbase/schema?type=` report one matched composition: each type's source and effective schema, every field with its declaring types, persisted-required rule, read default, generating lifecycle events, and editability (false for generated or `readOnly` fields), links, uniqueness, path policy, conflicts (`type_conflict`, `type_not_found`; a conflicted behavior is not applied and is not offered), and required features (`vulcan.lifecycle.v1`, `links`, `cel`, `cel_match`). `GET /mdbase/types` and `/mdbase/contracts` expose the existing reports. Every control must be readable, so a caller missing one gets `permission_denied` rather than a less restrictive schema.
@@ -9445,6 +9573,8 @@ Refresh reuses unchanged record-local derivations but still hashes all sources a
   - [x] Reviewed after the MDB.8 expansion ([review](investigations/mdbase-upstream-2026-10.md)): upstream is 33 commits past the pin at `v0.3.0-rc.5` and still moving, so re-pinning waits for the next expansion or a final 0.3.0; `mdbase-rs` 0.4.0-rc.6 needs Rust 1.94 and owns its own SQLite store and mutation layer, so Vulcan does not depend on it; and the `cel` 0.14/0.15 line now fits the 1.88 MSRV without `paste`, which makes the MDB.5 advisory-exception item actionable. Crate boundaries held: semantics in core, workflows in the app crate, routing only in the CLI and daemon.
 
 #### MDB.10 Performance acceptance and focused native integration
+
+**Triage 2026-12-25:** only the Collection Studio bindings remain; they wait for 19.18.6.
 
 **Contract:** [MDB performance and native integration](specs/mdb/PERFORMANCE_AND_NATIVE_INTEGRATION.md). Use one mdbase persisted typed-collection model, one Vulcan SQLite execution/mutation engine, and multiple frontends for Apps and standalone scripts. Keep mdbase first-class regardless of adoption forecasts. Native query conveniences preserve explicitly bound collection semantics; no second collection format, schema language, or independently maintained engine is introduced. Existing ordinary native note queries retain their semantics.
 
@@ -9627,6 +9757,8 @@ The mdbase event/action interoperability, durable runtime, workflow execution, p
 - [x] Measure daemon-less CLI queries at 100K and fix what they exposed. Development host (loaded), release build, warm runs with the default blocking refresh: `ls --where 'type = task'` failed outright at 100K ("too many SQL variables": note hydration, link resolution, graph counts, search, and export bound one SQL variable per id); every such list is now one JSON array parameter. `query` hydrated every match and paged afterwards; it now executes with the printed page when no glob filters first, and `ls` loads stored fields only for its paths and count formats. `status` built the full graph analytics only for the link confidence breakdown; one ordered pass now yields it. Before and after, 10K: `status` 750 to 265 ms, `query` 205 to 130 ms, `ls` 470 to 195 ms; 100K: `status` 8.5 to 3 s, `query` 2.2 to about 1.2 s, `ls` failed (and 2.5 s) to 1.9 s; DQL, Bases, search, and mdbase stay about 0.5-1.2 s. The rest is per-process work (refresh scan, identity and control loading) that a daemon session retains: sessions answer the same questions in 3-6 ms. Open finding: graph analytics (`graph stats`) still builds string-keyed adjacency maps over every link, about 9.5 s at 100K.
 #### QRY.10 DataviewJS at lifetime scale
 
+**Triage 2026-12-25:** task routes, eager renders, the scan baseline and LSP render caching are ready (R14 in `docs/roadmap-ready.md`); the `Intl`, Obsidian oracle, page shape, per-item cost and invalidation items wait for an external fix or Eric's decision.
+
 Dashboards must keep working on a lifetime of daily notes (50 years, about 18,250 notes and 441,000 list items), not just a couple of years; `DAYS="730 3650 18250" scripts/benchmark_dataviewjs.sh` measures it, and [performance.md](performance.md#dataviewjs-rendering) records the numbers.
 
 - [x] Render every benchmark dashboard at 50 years under the default limits: lazy page fields and list items, shared file-field accessors, serialization without copies, and `js_runtime` defaults of 2 GB and 120 s (the earlier 256 MB and 30 s failed every dashboard at 50 years).
@@ -9657,6 +9789,8 @@ Dashboards must keep working on a lifetime of daily notes (50 years, about 18,25
 ---
 
 ### OBS: Native vault capabilities with Obsidian compatibility adapters (formerly 9.33)
+
+**Triage 2026-12-25:** OBS.4–OBS.10 are unpromoted candidates (promotion gate in "Delivery horizons and phase gates"); Phase 14 deferrals now mean the web app milestones. In OBS.1 the QuickAdd and @ Symbol confirmations are docs only and could land now; the matrix, pins and fixtures wait for the adapters they serve.
 
 **Goal:** Promote useful workflows suggested by the remaining project plugins into coherent native Vulcan capabilities, while adding the smallest explicit adapters needed for persisted-format, settings-import, migration, and conformance compatibility. Preserve graceful degradation: a vault authored with these plugins must remain understandable without Obsidian, and Vulcan must not require a plugin to be installed merely to index, operate on, or export its files.
 
@@ -9717,7 +9851,7 @@ Dashboards must keep working on a lifetime of daily notes (50 years, about 18,25
 - [ ] Treat avatars as normal resolved attachments: validate containment and existence, copy/embed them deterministically on import/export where requested, and reuse attachment move/export/publication policies.
 - [ ] Keep contact notes ordinary Markdown/frontmatter so existing query, Bases, Dataview, search, export, and graph operations work without a special runtime.
 - [ ] Test single and multi-card files, organization/group cards, repeated fields, quoted-printable/base64 or explicitly unsupported encodings, folded lines, malformed cards, UID/path collisions, avatars, unknown fields, deterministic output, and import-export-import round trips.
-- [ ] Defer CardDAV synchronization, remote conflict resolution, address-book discovery, and scheduled refresh to 15.11, which reads address books as reference sources and links them to the person schema.
+- [x] Defer CardDAV synchronization, remote conflict resolution, address-book discovery, and scheduled refresh to 15.11, which reads address books as reference sources and links them to the person schema. (Triage 2026-12-25: done: recorded in `docs/specs/calendars-and-contacts.md`; 15.11 reads address books)
 
 #### OBS.6 Asset Localizer with a Local Images Plus adapter
 
@@ -9780,6 +9914,8 @@ Dashboards must keep working on a lifetime of daily notes (50 years, about 18,25
 ---
 
 ### KNP: Knap data-to-Markdown templates
+
+**Triage 2026-12-25:** the whole track is an unpromoted candidate; KNP.1–KNP.4 would be the smallest useful slice if promoted.
 
 **Goal:** Adopt [Knap](https://knap.md) as Vulcan's user-editable language for rendering structured data, such as remote connector documents, fetched web pages, and JSON payloads, into note bodies and frontmatter. Use the same renderer to run existing Obsidian Web Clipper templates headlessly. Knap is the MIT-licensed template language behind Obsidian Web Clipper and Obsidian Importer, and upstream encourages other-language implementations through portable rendering fixtures.
 
@@ -9871,6 +10007,8 @@ The 2.x TypeScript client files cited by earlier revisions of this appendix are 
 
 #### SB.2 Native SilverBullet Markdown and link semantics
 
+**Triage 2026-12-25:** ready, next in the promoted SilverBullet order: R6 in `docs/roadmap-ready.md`.
+
 - [ ] Add a scoped SilverBullet compatibility mode in `vulcan-core` that recognizes the pinned release's constructs:
   - wiki links and relative Markdown links;
   - heading, `@L<line>C<col>` and `@<offset>` ref suffixes, and caret `^` Library-page links;
@@ -9889,6 +10027,8 @@ The 2.x TypeScript client files cited by earlier revisions of this appendix are 
 - [ ] Add a `silverbullet` fixture vault covering every claimed construct: nested paths, duplicate names, Unicode and case conflicts, malformed constructs, transclusions of attachments, mixed Obsidian and SilverBullet syntax, and parse, render, and reparse source preservation.
 
 #### SB.3 Space export and SilverBullet publication
+
+**Triage 2026-12-25:** ready; the link and block-ref rewrites need SB.2 first.
 
 - [ ] Add a reusable `vulcan-app` planner and a thin CLI surface such as `vulcan export silverbullet-space [query] --path <directory-or-archive>`. Follow the shared export convention: an omitted query selects the whole vault, and an explicit query restricts the publication set. Bind the 9.41 permission profile and publication gate when the export profile names one.
 - [ ] Reuse canonical query selection, publication transforms, resolved links, attachments, folder-note planning, exclusions, and deterministic collision checks. Never mutate the source vault. Fail on missing assets, excluded link targets, unresolved required references, unsafe paths, case or Unicode-normalization conflicts, and ambiguous representation changes.
@@ -9924,6 +10064,8 @@ The SilverBullet connector of 15.8. It reuses Outline's route surfaces: `[integr
 
 ##### SB.5.2 Pull routes
 
+**Triage 2026-12-25:** the conflict lifecycle and pull tests are ready (R11 in `docs/roadmap-ready.md`); the inbound `$anchor` and link transforms need SB.2.
+
 - [x] Map a remote folder in a space to an explicit local namespace with authority `remote` or `review` (2026-11-30: `vulcan_app::silverbullet::pull_space`, run by `integration run` and the daemon like Outline routes). Plan from one `GET /.fs` listing. Fetch bodies only for entries whose `lastModified` or `size` changed or that have no mapping, then verify against the returned ETag.
 - [x] Materialize pages and referenced assets at deterministic contained paths, made portable across case-insensitive and Unicode-normalizing filesystems, with collision suffixes derived from the remote path. Write through the vault lock and atomic app workflows, then rescan incrementally.
 - [ ] Apply ordered inbound transforms: admonitions become callouts, `$anchor`s become block refs where the semantics match, and links that only resolve in SilverBullet are rewritten. (2026-11-30: admonitions become callouts, and Space Lua, Space Style, `${…}` expressions, and baked sections are kept and reported; `$anchor`s and link rewriting wait for SB.2's link model.) Preserve Space Lua, `${…}` expressions, baked sections, and `share.*` keys exactly, and report them as diagnostics. Report every lossy conversion before applying.
@@ -9948,20 +10090,28 @@ The SilverBullet connector of 15.8. It reuses Outline's route surfaces: `[integr
 
 ##### SB.5.5 Optional full-space mirror backend (Phase 12.10)
 
+**Triage 2026-12-25:** on hold: reconsider against geth's ownership of replication (2026-11-17).
+
 - [ ] Only for a whole space that must behave as a file-tree peer of a vault. Reuse SB.5.1's client and state. Require an explicit authority and deletion policy, a two-sided durable snapshot, the mass-deletion guard, watcher quiescence, write locking, and `sync status|plan|trigger` reporting. Keep the content byte-exact (no transforms), and store conflicts as conflict copies plus diagnostics. Reconsider this against geth's ownership of replication before starting (see Phase 12).
 
 #### SB.6 Optional SilverBullet runtime boundary
 
+**Triage 2026-12-25:** optional; only with a concrete use case.
+
 - [ ] Do not present Vulcan's QuickJS runtime as a SilverBullet runtime. Implement syntax preservation and pure static semantics in Rust. SilverBullet 3.0's Space Lua, queries, and baked-section evaluation depend on its browser client, or on a server-side headless Chrome ("Runtime API").
 - [ ] If a concrete use case requires authoritative evaluation (for example, baking SilverBullet queries during export), call a pinned official `sb` CLI or a server with the Runtime API enabled (`sb fs read --rendered`, `sb lua`, `sb query`). Treat it as a supervised external tool with an executable allowlist, time, output and memory limits, cancellation, an environment allowlist, and sanitized structured results. Never execute during scan, watch, pull, doctor, preview, or default rendering.
-- [ ] Upstream's `server-merge` (diff3 and conflict markers) and `server-space-tools` crates are MIT but `publish = false`. Do not depend on them. Vendor small, pure pieces with recorded provenance only if they are demonstrably smaller to maintain than native code.
+- [x] Upstream's `server-merge` (diff3 and conflict markers) and `server-space-tools` crates are MIT but `publish = false`. Do not depend on them. Vendor small, pure pieces with recorded provenance only if they are demonstrably smaller to maintain than native code. (Triage 2026-12-25: holds: no upstream SilverBullet crate in `Cargo.lock`; diff3 is native (`text_merge`))
 
 #### SB.7 Optional first-party SilverBullet plug
+
+**Triage 2026-12-25:** optional, low priority, not scheduled.
 
 - [ ] Low priority. SilverBullet 3.0 already has native full-text and semantic search, related pages, and linked mentions. If a plug is ever built, limit it to what only Vulcan provides: cross-vault graph and backlinks, Bases, Dataview, and TaskNotes results, doctor diagnostics, and route and publication status. Show them in a dockable panel view backed by Vulcan's authenticated daemon API. The plug never opens `.vulcan/cache.db` or invokes the CLI, and it degrades gracefully when Vulcan is offline.
 - [ ] Keep endpoint discovery separate from credentials. Store tokens in device-local browser storage, never in synced `Library/Config` or other Markdown. Request the minimum vault-scoped capabilities. Offer mutations only through Vulcan proposal and apply contracts with previews and stale-content preconditions.
 
 #### SB.8 Cross-layer safety and completion gates
+
+**Triage 2026-12-25:** the event order, contract sweep, docs and version claim are ready (R11 in `docs/roadmap-ready.md`); combined fixtures follow SB.2.
 
 - [ ] Fix the event order for SilverBullet-originated content: authenticate and validate the path, acquire the vault lock, optionally checkpoint, materialize atomically, refresh derived state, then publish daemon events. Route transport never invokes runtime evaluation implicitly.
 - [ ] Add combined fixtures for SilverBullet links and anchors mixed with Obsidian links, folder notes, executable blocks, baked sections, attachments, local edits during a pull, remote edits during a push, and conflict copies. Reindex twice and rebuild from scratch to assert equivalent derived state.
@@ -9995,6 +10145,8 @@ The SilverBullet connector of 15.8. It reuses Outline's route surfaces: `[integr
 
 #### WB.2 Model in the vault (type pack draft 1 and algorithms draft 1 are in the spec repo; rule codes in its `spec/diagnostics.md`, draft)
 
+**Triage 2026-12-25:** the history checks and the `sort_derived` refresh are ready (R15 in `docs/roadmap-ready.md`); the remaining computations wait for spec vectors.
+
 - [x] Load the pack from the spec repo (`collection.links` object form); the spec repo's CI loads it in Vulcan (`tools/test-pack.mjs`, pinned to 0.5.0). Since `link_ambiguous_basename` (after 0.5.0) that harness needs the pilot in its own vault, because its fixture sets share basenames; reported to the spec repo 2026-12-21.
 - [x] Shared validator, first slice (`vulcan-core/src/worldbuilding/check.rs`, tests `vulcan-core/tests/wb_check.rs` over the spec repo's pack draft 2, `tests/pack` and the Chronicles pilot at 1c44b1b): null normalisation, then the type schema with mdbase's codes; drafts downgrade the incomplete codes; `pack.newer` replaces shape errors; the spec's shared conformance set (`vulcan-core/tests/wb_conformance.rs` over `tests/conformance` at 9fd4447, pack 1.2.1, exact (code, severity, at) per note, item paths at the most specific value at fault); `shape.dotKey`, `audience.multiple`, `code.duplicate`, `canon.playedReference`, `time.pieceOverlap`, `audience.explicitTagged` (membership: `rating/explicit` notes stay outside the model, as do the folders the pack's `excluded_paths` lists (pack 1.1; spec 2.1's `Stories/`, `LoreVault/`, `_archive/stories-legacy/`, `_archive/pnp-legacy/`, `_templates/` and `Worlds/*/Stories/` for a 1.0 pack), whatever the collection's mdbase excludes say; an invalid glob refuses the pack), ties stored under the inverse name normalised for `relation.inverseDisagrees` and `relation.functionalConflict`, `type_not_found` for notes of types the pack lacks, ambiguous names as `link_ambiguous` with no target; `shape.nullInList`, `shape.tooDeep` and `shape.protoKey` (the note's only diagnostics; computations skip it), `shape.integerKey`, `shape.mixedReference`, `pack.schemaMissing`, `key.required`, `key.unknown` (following the schemas' `$ref`s), `id.duplicate`, `id.mergeCycle`, `time.derivedCycle` (each note of the cycle, the others related), `name.duplicate` (typed notes and their references' targets), `item.duplicateKey`, `link.targetType` (with `$subject`, `$self`, `$relation_kind`, `any`, `attachment`), the four `audience.*` codes, `overlay.aboutMissing`, `aboutType`, `direction`, `universeMismatch`, `notSl`, `unknownKey`, `relation.unknownKind`.
 - [x] Time rules (`vulcan-core/src/worldbuilding/check/time_rules.rs`): every `time.*` code over a model of the vault's timelines, calendars, eras and entities with the timeline of each value per spec 5.2, `code.unknown` for era, branch and continuity codes, and `state.openDatedStatus`.
@@ -10023,6 +10175,8 @@ The SilverBullet connector of 15.8. It reuses Outline's route surfaces: `[integr
 - [ ] Remaining computations, as the spec repo adds vectors (algorithms C12, C20): relative values across timelines and `offset_calendar`, calendar-aligned recurrence (C26).
 
 #### WB.3 rpg-engine properties sync (blocked on rpg-engine's `properties` sync feature; RFC 0001 §§4, 9–12)
+
+**Triage 2026-12-25:** blocked on rpg-engine's `properties` sync feature; the cutover runbook is Eric's.
 
 - [ ] Reader projections: the view ops over a projection in the interchange form must answer as over the whole collection (spec repo `fixtures/vectors/projection.json`, 495a98e). `props_to_frontmatter` keeps `{"$unresolved": true}` as a map today, so the model does not read it as an unresolved reference (9 of 22 cases fail). Map it to the view's placeholders when the /v2 client reads projections, and run the group then.
 
