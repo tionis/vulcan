@@ -19,18 +19,18 @@ The Pull, Push, and Mirror columns list the `authority` values a route in that d
 
 ## Capabilities
 
-| Connector | Enumerate | Get | Create | Update | Move | Archive | Delete | Hierarchy | Attachments | Stable IDs | Revisions | Incremental | Link translation | Server search | Native webhooks |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| `outline` | yes | yes | yes | yes | yes | yes | - | yes | yes | yes | content | - | yes | - | yes |
-| `silverbullet` | yes | yes | yes | yes | - | yes | - | yes | yes | - | server | - | yes | - | - |
-| `gitwiki` | yes | yes | yes | yes | - | yes | - | yes | yes | - | content | - | - | - | - |
-| `hedgedoc` | - | yes | - | yes | - | - | - | - | - | yes | content | - | - | - | - |
-| `rpgengine` | yes | yes | yes | yes | yes | yes | - | yes | yes | yes | server | yes | yes | - | - |
-| `webcal` | yes | - | - | - | - | - | - | - | - | yes | server | - | - | - | - |
-| `caldav` | yes | yes | - | - | - | - | - | - | - | yes | server | yes | - | - | - |
-| `carddav` | yes | yes | - | - | - | - | - | - | - | yes | server | yes | - | - | - |
+| Connector | Enumerate | Get | Create | Update | Move | Archive | Delete | Hierarchy | Attachments | Stable IDs | Revisions | Incremental | Link translation | Server search | Native webhooks | Native bindings |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `outline` | yes | yes | yes | yes | yes | yes | - | yes | yes | yes | content | - | yes | - | yes | - |
+| `silverbullet` | yes | yes | yes | yes | - | yes | - | yes | yes | - | server | - | yes | - | - | - |
+| `gitwiki` | yes | yes | yes | yes | - | yes | - | yes | yes | - | content | - | - | - | - | - |
+| `hedgedoc` | - | yes | - | yes | - | - | - | - | - | yes | content | - | - | - | - | yes |
+| `rpgengine` | yes | yes | yes | yes | yes | yes | - | yes | yes | yes | server | yes | yes | - | - | - |
+| `webcal` | yes | - | - | - | - | - | - | - | - | yes | server | - | - | - | - | - |
+| `caldav` | yes | yes | - | - | - | - | - | - | - | yes | server | yes | - | - | - | - |
+| `carddav` | yes | yes | - | - | - | - | - | - | - | yes | server | yes | - | - | - | - |
 
-Revisions: `server` means a server-issued revision or `ETag` conditions writes or fetches; `content` means drift is found by comparing content with what the route last agreed.
+Revisions: `server` means a server-issued revision or `ETag` conditions writes or fetches; `content` means drift is found by comparing content with what the route last agreed. Native bindings: the connector also reads a note's binding from the frontmatter property the remote system's own tools write (HedgeSync's `hedgedoc`); every route can be named by the generic `vulcan.bindings[]`.
 
 ## Route fields
 

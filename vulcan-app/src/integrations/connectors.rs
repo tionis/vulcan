@@ -95,6 +95,10 @@ pub struct ConnectorCapabilities {
     /// Receives the remote system's own signed change webhooks. Any route can
     /// also be started by a `Vulcan-Signature` webhook.
     pub native_webhooks: bool,
+    /// Reads the binding from a frontmatter property the remote system's own
+    /// tools write (HedgeSync's `hedgedoc`), beside the generic
+    /// `vulcan.bindings[]`.
+    pub native_bindings: bool,
 }
 
 /// One optional route field and whether a route sets it.
@@ -340,6 +344,7 @@ const REFERENCE_CAPABILITIES: ConnectorCapabilities = ConnectorCapabilities {
     link_translation: false,
     server_search: false,
     native_webhooks: false,
+    native_bindings: false,
 };
 
 const FOLDER_CAPABILITIES: ConnectorCapabilities = ConnectorCapabilities {
@@ -358,6 +363,7 @@ const FOLDER_CAPABILITIES: ConnectorCapabilities = ConnectorCapabilities {
     link_translation: false,
     server_search: false,
     native_webhooks: false,
+    native_bindings: false,
 };
 
 /// Every connector, in the order the matrix lists them.
@@ -398,6 +404,7 @@ pub const CONNECTORS: &[ConnectorDescriptor] = &[
             link_translation: true,
             server_search: false,
             native_webhooks: true,
+            native_bindings: false,
         },
         formats: &["Markdown (Outline)"],
         versions: None,
@@ -458,6 +465,7 @@ pub const CONNECTORS: &[ConnectorDescriptor] = &[
             link_translation: false,
             server_search: false,
             native_webhooks: false,
+            native_bindings: true,
         },
         formats: &["Markdown (HedgeDoc), the note body below the frontmatter"],
         versions: Some("1.10.4+"),
@@ -507,6 +515,7 @@ pub const CONNECTORS: &[ConnectorDescriptor] = &[
             link_translation: true,
             server_search: false,
             native_webhooks: false,
+            native_bindings: false,
         },
         formats: &["Markdown (rpg-engine canonical, links by page id)"],
         versions: Some("wiki-sync API v1"),
@@ -654,9 +663,9 @@ fn render_capabilities(out: &mut String) {
     out.push_str(
         "| Connector | Enumerate | Get | Create | Update | Move | Archive | Delete | Hierarchy \
          | Attachments | Stable IDs | Revisions | Incremental | Link translation | Server search \
-         | Native webhooks |\n",
+         | Native webhooks | Native bindings |\n",
     );
-    out.push_str("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n");
+    out.push_str("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n");
     for descriptor in CONNECTORS {
         let c = descriptor.capabilities;
         let _ = write!(out, "| `{}` |", descriptor.connector.as_str());
@@ -676,6 +685,7 @@ fn render_capabilities(out: &mut String) {
             mark(c.link_translation),
             mark(c.server_search),
             mark(c.native_webhooks),
+            mark(c.native_bindings),
         ] {
             let _ = write!(out, " {value} |");
         }
@@ -684,7 +694,9 @@ fn render_capabilities(out: &mut String) {
     out.push_str(
         "\nRevisions: `server` means a server-issued revision or `ETag` conditions writes or \
          fetches; `content` means drift is found by comparing content with what the route last \
-         agreed.\n\n",
+         agreed. Native bindings: the connector also reads a note's binding from the frontmatter \
+         property the remote system's own tools write (HedgeSync's `hedgedoc`); every route can \
+         be named by the generic `vulcan.bindings[]`.\n\n",
     );
 }
 
@@ -840,6 +852,17 @@ mod tests {
                     .contains(&direction_name(mode.direction)));
             }
         }
+    }
+
+    #[test]
+    fn only_hedgedoc_reads_native_frontmatter_bindings() {
+        let native = CONNECTORS
+            .iter()
+            .filter(|descriptor| descriptor.capabilities.native_bindings)
+            .map(|descriptor| descriptor.connector)
+            .collect::<Vec<_>>();
+        assert_eq!(native, vec![Connector::HedgeDoc]);
+        assert!(render_matrix_markdown().contains("| Native bindings |"));
     }
 
     #[test]
