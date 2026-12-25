@@ -7836,7 +7836,7 @@ Extend the cache schema and scanner to handle `.canvas` files:
 
 Canvas files participate in the vault knowledge graph:
 
-- [x] Canvas documents appear as nodes in graph queries (`query_graph_analytics`, `query_hub_notes`, etc.) (2026-12-24): `graph stats` adds `canvas_count` (canvases count in `note_count` too) and no longer counts them as attachments. Note references (`note links`, `graph path` endpoints) still name notes only.
+- [x] Canvas documents appear as nodes in graph queries (`query_graph_analytics`, `query_hub_notes`, etc.) (2026-12-24): `graph stats` adds `canvas_count` (canvases count in `note_count` too) and no longer counts them as attachments. `note links`, `note backlinks` and `graph path` take a canvas by path or by file name with `.canvas` (2026-12-25); a bare name names notes only, so a canvas never shadows a note.
 - [x] File-node references create edges from the canvas to the referenced note (edge type: `canvas_ref`) (2026-12-24): the links' kind is `canvas_file_ref`; no separate edge type.
 - [x] `query_backlinks()` for a note returns canvas references alongside wikilink backlinks, with context showing the canvas name and any edge labels (2026-12-24): context text `Plan.canvas: informs`, its line the node's line in the JSON.
 - [x] `doctor` validates canvas references: file nodes pointing to non-existent vault files are reported as broken links (2026-12-24): section and summary key `broken_canvas_refs` (shown only when non-empty, not repeated under `unresolved_links`). A file node's missing `#heading` or `#^block` is a `broken_subpaths` entry (2026-12-25), its range the node's `subpath` string in the JSON.

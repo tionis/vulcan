@@ -267,7 +267,7 @@ pub use graph::{
     query_graph_dead_ends_with_filter, query_graph_hubs, query_graph_hubs_with_filter,
     query_graph_moc_candidates, query_graph_moc_candidates_with_filter, query_graph_path,
     query_graph_path_with_filter, query_links, query_links_with_filter,
-    query_note_link_confidence_with_filter, resolve_note_reference,
+    query_note_link_confidence_with_filter, resolve_graph_node_reference, resolve_note_reference,
     resolve_note_reference_with_filter, BacklinkRecord, BacklinksReport, GraphAnalyticsReport,
     GraphBridgeNote, GraphCommunitiesReport, GraphCommunity, GraphComponent, GraphComponentsReport,
     GraphConfidenceBreakdown, GraphDeadEndsReport, GraphExportEdge, GraphExportNode,

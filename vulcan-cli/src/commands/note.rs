@@ -6,7 +6,7 @@
 
 use crate::commit::AutoCommitPolicy;
 use crate::output::{print_json, ListOutputControls};
-use crate::resolve::resolve_note_argument;
+use crate::resolve::resolve_graph_node_argument;
 use crate::{
     print_diagnostic_section, refresh_after_write, selected_permission_guard,
     selected_read_permission_filter, warn_auto_commit_if_needed, AnsiPalette, Cli, CliError,
@@ -541,7 +541,7 @@ pub(crate) fn handle_note_command(
                 report
             } else {
                 let read_filter = selected_read_permission_filter(cli, paths)?;
-                let note = resolve_note_argument(
+                let note = resolve_graph_node_argument(
                     paths,
                     note.as_deref(),
                     interactive_note_selection,
@@ -574,7 +574,7 @@ pub(crate) fn handle_note_command(
                 report
             } else {
                 let read_filter = selected_read_permission_filter(cli, paths)?;
-                let note = resolve_note_argument(
+                let note = resolve_graph_node_argument(
                     paths,
                     note.as_deref(),
                     interactive_note_selection,

@@ -286,6 +286,8 @@ Shared behavior:
 - `vulcan note links [note]`: list outgoing links for a note.
 - `vulcan note backlinks [note]`: list inbound links for a note.
 - `vulcan graph path [from] [to]`: shortest resolved-link path between two notes.
+
+These three also take a canvas, named by its path (`Boards/Plan.canvas`) or its file name with the extension (`Plan.canvas`); a bare name (`Plan`) names notes only.
 - `vulcan graph hubs`: notes with the highest degree.
 - `vulcan graph moc`: candidate map-of-content notes.
 - `vulcan graph dead-ends`: notes without outbound resolved note links.

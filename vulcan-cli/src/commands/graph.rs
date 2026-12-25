@@ -1,7 +1,7 @@
 use crate::output::{
     paginated_items, print_json, print_json_lines, print_selected_human_fields, ListOutputControls,
 };
-use crate::resolve::resolve_note_argument;
+use crate::resolve::resolve_graph_node_argument;
 use crate::{
     export_rows, selected_read_permission_filter, AnsiPalette, Cli, CliError, GraphCommand,
     GraphExportFormat, OutputFormat, ResolvedExport,
@@ -659,14 +659,18 @@ pub(crate) fn handle_graph_command(
     match command {
         GraphCommand::Path { from, to } => {
             let read_filter = selected_read_permission_filter(cli, paths)?;
-            let from = resolve_note_argument(
+            let from = resolve_graph_node_argument(
                 paths,
                 from.as_deref(),
                 interactive_note_selection,
                 "from note",
             )?;
-            let to =
-                resolve_note_argument(paths, to.as_deref(), interactive_note_selection, "to note")?;
+            let to = resolve_graph_node_argument(
+                paths,
+                to.as_deref(),
+                interactive_note_selection,
+                "to note",
+            )?;
             let report = query_graph_path_with_filter(paths, &from, &to, read_filter.as_ref())
                 .map_err(CliError::operation)?;
             print_graph_path_report(cli.output, &report)

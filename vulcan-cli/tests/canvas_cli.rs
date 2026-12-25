@@ -325,3 +325,39 @@ fn excalidraw_drawings_are_graph_nodes_not_notes() {
     );
     assert!(paths.contains(&"Drawings/Map.excalidraw.md"), "{paths:?}");
 }
+
+#[test]
+fn link_and_graph_commands_accept_a_canvas() {
+    let (_temp, root) = vault();
+    let links = json_lines(&root, &["note", "links", "Plan.canvas"]);
+    let targets = links
+        .iter()
+        .map(|link| link["resolved_target_path"].as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        targets,
+        [
+            Some("Assets/backdrop.png"),
+            Some("Projects/Alpha.md"),
+            Some("Projects/Beta.md"),
+            None
+        ]
+    );
+    let backlinks = json_lines(&root, &["note", "backlinks", "Boards/Plan.canvas"]);
+    assert_eq!(backlinks.len(), 1);
+    assert_eq!(backlinks[0]["source_path"], "Home.md");
+
+    let path = json(
+        &root,
+        &["graph", "path", "Boards/Plan.canvas", "Projects/Beta"],
+    );
+    assert_eq!(
+        path["path"],
+        serde_json::json!(["Boards/Plan.canvas", "Projects/Beta.md"])
+    );
+    // A canvas is named with its extension, never by its bare name.
+    vulcan(&root)
+        .args(["--output", "json", "note", "links", "Plan"])
+        .assert()
+        .failure();
+}

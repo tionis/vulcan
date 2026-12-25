@@ -5,7 +5,7 @@ use crate::output::{
     paginated_items, print_json_lines, print_selected_human_fields, render_human_value,
     ListOutputControls,
 };
-use crate::resolve::resolve_note_argument;
+use crate::resolve::resolve_graph_node_argument;
 use crate::{
     resolve_bulk_note_selection, selected_permission_guard, selected_read_permission_filter,
     warn_auto_commit_if_needed, BulkNoteSelection, Cli, CliError, QueryEngineArg,
@@ -51,7 +51,7 @@ pub(crate) fn handle_backlinks_command(
         report
     } else {
         let _read_guard = consistent_read_guard(paths)?;
-        let note = resolve_note_argument(paths, note, interactive_note_selection, "note")?;
+        let note = resolve_graph_node_argument(paths, note, interactive_note_selection, "note")?;
         let read_filter = selected_read_permission_filter(cli, paths)?;
         query_backlinks_with_filter(paths, &note, read_filter.as_ref())
             .map_err(CliError::operation)?
@@ -92,7 +92,7 @@ pub(crate) fn handle_links_command(
         report
     } else {
         let _read_guard = consistent_read_guard(paths)?;
-        let note = resolve_note_argument(paths, note, interactive_note_selection, "note")?;
+        let note = resolve_graph_node_argument(paths, note, interactive_note_selection, "note")?;
         let read_filter = selected_read_permission_filter(cli, paths)?;
         query_links_with_filter(paths, &note, read_filter.as_ref()).map_err(CliError::operation)?
     };

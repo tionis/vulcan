@@ -165,16 +165,25 @@ impl IndexedNoteSet {
                 by_path.entry(stripped).or_insert(index);
             }
 
-            // Index by lowercase filename and by filename with .md appended.
+            // Index by lowercase filename and by filename with .md appended;
+            // a canvas only by its file name with `.canvas`, so it never
+            // shadows a note of the same name.
             let lower_filename = note.filename.to_ascii_lowercase();
-            by_filename
-                .entry(lower_filename.clone())
-                .or_default()
-                .push(index);
-            by_filename
-                .entry(format!("{lower_filename}.md"))
-                .or_default()
-                .push(index);
+            if is_canvas_path(&note.path) {
+                by_filename
+                    .entry(format!("{lower_filename}.canvas"))
+                    .or_default()
+                    .push(index);
+            } else {
+                by_filename
+                    .entry(lower_filename.clone())
+                    .or_default()
+                    .push(index);
+                by_filename
+                    .entry(format!("{lower_filename}.md"))
+                    .or_default()
+                    .push(index);
+            }
 
             // Index each alias in lowercase.
             for alias in &note.aliases {
@@ -797,7 +806,7 @@ pub fn resolve_note_reference_with_filter(
     let connection = open_existing_cache(paths)?;
     // Scope the candidate universe before resolving filenames or aliases. Hidden
     // notes must neither win resolution nor appear in ambiguity diagnostics.
-    let candidates = load_resolution_candidates(&connection, identifier, None)?
+    let candidates = load_resolution_candidates(&connection, identifier, None, false)?
         .into_iter()
         .filter(|note| filter.is_none_or(|filter| filter.is_allowed(&note.path)))
         .collect();
@@ -833,7 +842,7 @@ pub fn resolve_note_reference_with_guard(
         .read_filter()
         .document_scope_sql("_resolve_permission");
     let mut notes = Vec::new();
-    for note in load_resolution_candidates(&connection, identifier, Some(&scope))? {
+    for note in load_resolution_candidates(&connection, identifier, Some(&scope), false)? {
         if guard.has_policy_hook() {
             match guard.check_policy_decision("read", Some(&note.path)) {
                 Ok(()) => {}
@@ -2234,24 +2243,49 @@ fn row_text<'row>(
 
 /// Resolve `identifier` among every indexed note, as callers that check
 /// permissions on the resolved note itself do, reading only candidate rows.
+/// Resolve among every note and canvas, as link queries do: a canvas is
+/// named by its path or its file name with `.canvas`.
 fn resolve_among_every_note(
     connection: &Connection,
     identifier: &str,
 ) -> Result<ResolvedNote, GraphQueryError> {
-    IndexedNoteSet::build(load_resolution_candidates(connection, identifier, None)?)
-        .resolve(identifier)
+    IndexedNoteSet::build(load_resolution_candidates(
+        connection, identifier, None, true,
+    )?)
+    .resolve(identifier)
+}
+
+/// Resolve a note or canvas the way `note links`, `note backlinks` and
+/// `graph path` do: notes as [`resolve_note_reference`] does, and canvases
+/// by path or by file name with `.canvas`.
+pub fn resolve_graph_node_reference(
+    paths: &VaultPaths,
+    identifier: &str,
+) -> Result<NoteReference, GraphQueryError> {
+    let connection = open_existing_cache(paths)?;
+    let note = resolve_among_every_note(&connection, identifier)?;
+    Ok(NoteReference {
+        id: note.id,
+        path: note.path,
+        matched_by: note.matched_by,
+    })
 }
 
 /// The candidate query of [`load_resolution_candidates`]. Its five `?`
 /// parameters follow the scope's own.
-fn resolution_candidate_sql(cte: &str, clause: &str) -> String {
+fn resolution_candidate_sql(cte: &str, clause: &str, include_canvases: bool) -> String {
+    let extensions = if include_canvases {
+        "IN ('md', 'canvas')"
+    } else {
+        "= 'md'"
+    };
     // `+` keeps SQLite from walking the extension index over every note and
     // testing each against the candidates: the plan must start from the few
     // candidate IDs. (At 100K notes the extension scan cost about 20 ms per
     // resolution, and `note info` resolves three times.)
     format!(
         "{cte}SELECT documents.id, documents.path, documents.filename FROM documents
-         WHERE +documents.extension = 'md'{clause} AND documents.id IN (
+         WHERE +documents.extension {extensions}{clause} AND documents.id IN (
              SELECT id FROM documents WHERE path = ? COLLATE NOCASE
              UNION SELECT id FROM documents
                  WHERE path = ? COLLATE NOCASE AND path GLOB '*.md'
@@ -2272,15 +2306,20 @@ fn load_resolution_candidates(
     connection: &Connection,
     identifier: &str,
     scope: Option<&crate::permissions::PermissionSql>,
+    include_canvases: bool,
 ) -> Result<Vec<IndexedNote>, GraphQueryError> {
     let lower = identifier.to_ascii_lowercase();
     let with_extension = format!("{lower}.md");
-    // `name.md` also resolves a note whose file name is `name`.
-    let without_extension = lower.strip_suffix(".md").map(ToOwned::to_owned);
+    // `name.md` also resolves a note whose file name is `name`, and
+    // `name.canvas` a canvas.
+    let without_extension = lower
+        .strip_suffix(".md")
+        .or_else(|| lower.strip_suffix(".canvas").filter(|_| include_canvases))
+        .map(ToOwned::to_owned);
     let (cte, clause) = scope.map_or((String::new(), String::new()), |scope| {
         (scope.cte.clone(), scope.clause.clone())
     });
-    let sql = resolution_candidate_sql(&cte, &clause);
+    let sql = resolution_candidate_sql(&cte, &clause, include_canvases);
     let mut values: Vec<Option<String>> =
         scope.map_or_default(|scope| scope.params.iter().cloned().map(Some).collect());
     values.extend([
@@ -2875,7 +2914,7 @@ mod tests {
         ] {
             let sql = format!(
                 "EXPLAIN QUERY PLAN {}",
-                resolution_candidate_sql(&cte, &clause)
+                resolution_candidate_sql(&cte, &clause, false)
             );
             let mut values = params.into_iter().map(Some).collect::<Vec<_>>();
             values.extend(std::iter::repeat_n(Some("note1".to_string()), 5));
@@ -3197,6 +3236,44 @@ mod tests {
                 "Boards/Plan.canvas".to_string(),
                 "Projects/Beta.md".to_string()
             ]
+        );
+    }
+
+    #[test]
+    fn link_queries_and_paths_name_canvases_by_path_or_file_name() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let vault_root = temp_dir.path().join("vault");
+        copy_fixture_vault("canvas", &vault_root);
+        // A note sharing the canvas's bare name keeps that name.
+        std::fs::write(vault_root.join("Plan.md"), "# Plan\n").unwrap();
+        let paths = VaultPaths::new(&vault_root);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+
+        for identifier in ["Boards/Plan.canvas", "plan.canvas"] {
+            let links = query_links(&paths, identifier).expect("canvas links");
+            assert_eq!(links.note_path, "Boards/Plan.canvas");
+            assert_eq!(links.links.len(), 4);
+        }
+        let backlinks = query_backlinks(&paths, "Plan.canvas").expect("canvas backlinks");
+        assert_eq!(backlinks.backlinks[0].source_path, "Home.md");
+        assert_eq!(
+            resolve_graph_node_reference(&paths, "Plan").unwrap().path,
+            "Plan.md"
+        );
+        assert!(resolve_note_reference(&paths, "Plan.canvas").is_err());
+        let path = query_graph_path(&paths, "Plan.canvas", "Projects/Alpha").expect("path");
+        assert_eq!(
+            path.path,
+            vec![
+                "Boards/Plan.canvas".to_string(),
+                "Projects/Alpha.md".to_string()
+            ]
+        );
+        assert_eq!(
+            query_graph_path(&paths, "Plan", "Projects/Alpha")
+                .expect("path")
+                .from_path,
+            "Plan.md"
         );
     }
 
