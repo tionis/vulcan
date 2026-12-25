@@ -224,7 +224,12 @@ check(wait(function()
 end, 2000), ':Vulcan scan! is accepted')
 
 vim.cmd('checkhealth vulcan')
-local report = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\n')
+-- Neovim 0.13 runs the checks asynchronously and fills the buffer as they
+-- finish; every version sets the filetype once the whole report is written.
+local health = vim.api.nvim_get_current_buf()
+check(wait(function() return vim.bo[health].filetype == 'checkhealth' end), 'checkhealth finishes')
+local report = table.concat(vim.api.nvim_buf_get_lines(health, 0, -1, false), '\n')
+check(report:find('vulcan.nvim', 1, true) ~= nil, 'checkhealth runs the vulcan checks')
 check(report:find('Custom protocol version 1', 1, true) ~= nil, 'checkhealth finds the running server')
 check(report:find('ERROR', 1, true) == nil, 'checkhealth reports no errors')
 
