@@ -444,7 +444,25 @@ skill and the static-sites guide are rewritten with the slice that changes the C
    beside a filter inside `OR`.
 5. **Document tree and emitter** in the parser, indexer rows derived from it, behind the existing
    APIs; golden suite; the resolver oracle; a categorised differential run over Eric's vaults
-   (local script, counts only) with every class of difference signed off.
+   (local script, counts only) with every class of difference signed off (implemented
+   2026-12-25, the indexer switch staged after the sign-off). As built: the tree is
+   `vulcan_core::parser::tree`, the emitter `vulcan_core::emit`; the tree parses with GitHub
+   alerts off, so `[!NOTE]` is a callout like `[!note]`; a later `---` metadata block is a rule and
+   a setext heading, as in Obsidian; a wikilink wrapped across lines names its target with spaces;
+   Markdown images naming notes are embeds; `data-line` is 0-based and absent in embedded notes and
+   query output; ids are `h-<slug>` for headings, `^id` for block anchors, `fn-<n>` and
+   `fnref-<n>` for footnotes, with `e<n>.` after the prefix inside the n-th nested render; links
+   are `internal-link`, `external-link` (`rel="noopener nofollow"`) or `internal-link
+   is-unresolved`, tags `<a class="tag">` or `<span class="tag">`, table alignment `align-*`
+   classes; `tel:` and `obsidian:` links render as text (the allowlist); raw HTML whose slots do not
+   come back exactly once (a `<title>` or `<script>` turning them into text, an unclosed
+   attribute) is sanitized one tag at a time; quotes, lists, emphasis and links nested deeper than
+   64 merge into their parent. Dynamic content (queries, inline fields and expressions, base
+   embeds) is evaluated as before and spliced into the tree as rendered nodes; one that cannot be
+   placed shows as written with a diagnostic. `DocumentTree::rows` equals the parser's rows over
+   every fixture vault (links in comments included); the indexer keeps the parser until the
+   sign-off. The pipeline before the tree stays as `VaultHtmlRenderer::render_legacy` for the
+   differential run (`vulcan-core/examples/shell_differential.rs`) and goes with it.
 6. **Page data contract**, generated types, audience-keyed cache and sessions, deletion-equivalence
    tests on live endpoints.
 7. **Remaining components** (previews, backlinks with context, local graph, highlighting, math,
