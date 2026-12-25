@@ -370,3 +370,214 @@ fn apply_wb_rows(
             .collect();
     }
 }
+
+/// One `sort_derived` a refresh wrote, or would write with `--dry-run`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WbRefreshChange {
+    pub path: String,
+    /// The time value's path, such as `span.from`.
+    pub at: String,
+    /// The number written before, if any.
+    pub before: Option<f64>,
+    pub after: f64,
+}
+
+/// A note a refresh could not write, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WbRefreshSkip {
+    pub path: String,
+    pub reason: String,
+}
+
+/// The result of `vulcan wb refresh`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WbRefreshReport {
+    pub dry_run: bool,
+    pub changes: Vec<WbRefreshChange>,
+    /// The notes written (or, with `--dry-run`, that would be).
+    pub changed_paths: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<WbRefreshSkip>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_commit: Option<vulcan_core::AutoCommitReport>,
+}
+
+/// What [`refresh_wb_sort_derived`] does.
+#[derive(Debug, Clone, Copy)]
+pub struct WbRefreshRequest<'a> {
+    /// Refresh only this collection-relative note.
+    pub path: Option<&'a str>,
+    /// The notes the caller may read; the rest are not loaded.
+    pub filter: Option<&'a PermissionFilter>,
+    pub permission_profile: Option<&'a str>,
+    /// [`WbReadScope::hides_gm_notes`]: a refresh then refuses, since values
+    /// would resolve without notes the profile cannot read.
+    pub hides_gm_notes: bool,
+    pub dry_run: bool,
+    pub no_commit: bool,
+}
+
+/// `vulcan wb refresh`: writes `sort_derived` on every `era` and `relative`
+/// time value where it is missing or stale (spec 5.4), as every writer does
+/// for the notes it writes; dependants of an edited note keep
+/// `time.staleSortDerived` until such a refresh. Each note is written
+/// through the mdbase transaction on its own, editing only the top-level
+/// keys that hold a refreshed value; a note that cannot be written is
+/// reported and the others are still written. Nothing else is added (no
+/// `id`, no `schema`).
+///
+/// # Errors
+///
+/// Fails when the vault is not a worldbuilding collection, `path` is denied
+/// or not a record, or the auto-commit fails.
+pub fn refresh_wb_sort_derived(
+    paths: &VaultPaths,
+    request: &WbRefreshRequest<'_>,
+) -> Result<WbRefreshReport, AppError> {
+    use vulcan_core::worldbuilding::check::sort_derived_refreshes;
+
+    let filter = request.filter;
+    if request.hides_gm_notes {
+        return Err(AppError::operation(
+            "the permission profile cannot read every GM note, so values would resolve without them; refresh with a profile that reads the whole collection",
+        ));
+    }
+    if let Some(path) = request.path {
+        if filter.is_some_and(|filter| !filter.is_allowed(path)) {
+            return Err(AppError::operation(format!("permission denied: {path}")));
+        }
+    }
+    let (collection, types, records, files) =
+        crate::mdbase::load_worldbuilding_inputs(paths, filter)?;
+    if let Some(path) = request.path {
+        if records.get(path).is_none() {
+            return Err(AppError::operation(format!(
+                "not a collection record: {path}"
+            )));
+        }
+    }
+    let pack = WbPack::load(&collection.root)
+        .map_err(|error| AppError::operation(format!("not a worldbuilding collection: {error}")))?;
+    let refreshes: Vec<_> = sort_derived_refreshes(&WbCheckInput {
+        types: &types,
+        records: &records,
+        pack: &pack,
+        root: &collection.root,
+        files: &files,
+    })
+    .into_iter()
+    .filter(|refresh| request.path.is_none_or(|path| refresh.path == path))
+    .collect();
+    let prefix = collection_prefix(paths, &collection.root);
+    let mut report = WbRefreshReport {
+        dry_run: request.dry_run,
+        changes: Vec::new(),
+        changed_paths: Vec::new(),
+        skipped: Vec::new(),
+        auto_commit: None,
+    };
+    let notes: BTreeSet<&str> = refreshes
+        .iter()
+        .map(|refresh| refresh.path.as_str())
+        .collect();
+    for note in notes {
+        let vault_path = format!("{prefix}{note}");
+        match refresh_note(
+            paths,
+            &collection.root,
+            note,
+            &vault_path,
+            &refreshes,
+            request,
+        ) {
+            Ok(true) => {
+                report.changed_paths.push(vault_path);
+                report
+                    .changes
+                    .extend(refreshes.iter().filter(|refresh| refresh.path == note).map(
+                        |refresh| WbRefreshChange {
+                            path: note.to_string(),
+                            at: refresh.at.clone(),
+                            before: refresh.written,
+                            after: refresh.core,
+                        },
+                    ));
+            }
+            Ok(false) => {}
+            Err(reason) => report.skipped.push(WbRefreshSkip {
+                path: note.to_string(),
+                reason,
+            }),
+        }
+    }
+    if !request.dry_run && !report.changed_paths.is_empty() {
+        report.auto_commit =
+            crate::commit::AutoCommitPolicy::for_mutation(paths, request.no_commit)
+                .commit(
+                    paths,
+                    "wb-refresh",
+                    &report.changed_paths,
+                    request.permission_profile,
+                    vulcan_core::Verbosity::Quiet,
+                )
+                .map_err(AppError::operation)?;
+    }
+    Ok(report)
+}
+
+/// The collection root relative to the vault, with a trailing slash, or
+/// empty when they are the same.
+fn collection_prefix(paths: &VaultPaths, root: &std::path::Path) -> String {
+    let vault = std::fs::canonicalize(paths.vault_root());
+    let root = std::fs::canonicalize(root);
+    match (vault, root) {
+        (Ok(vault), Ok(root)) => root
+            .strip_prefix(&vault)
+            .ok()
+            .and_then(std::path::Path::to_str)
+            .filter(|prefix| !prefix.is_empty())
+            .map_or_default(|prefix| {
+                format!("{}/", prefix.replace(std::path::MAIN_SEPARATOR, "/"))
+            }),
+        _ => String::new(),
+    }
+}
+
+/// Writes one note's refreshed values; `Ok(false)` when nothing changes.
+fn refresh_note(
+    paths: &VaultPaths,
+    root: &std::path::Path,
+    note: &str,
+    vault_path: &str,
+    refreshes: &[vulcan_core::worldbuilding::check::WbSortRefresh],
+    request: &WbRefreshRequest<'_>,
+) -> Result<bool, String> {
+    use crate::mdbase::{
+        apply_managed_mdbase_note_write, MdbaseManagedNoteWriteRequest, MdbaseManagedWriteMode,
+        MdbaseWriteOperation,
+    };
+
+    let source = std::fs::read_to_string(root.join(note)).map_err(|error| error.to_string())?;
+    let Some(updated) =
+        vulcan_core::worldbuilding::check::refresh_sort_derived(&source, note, refreshes)
+            .map_err(|error| error.to_string())?
+    else {
+        return Ok(false);
+    };
+    apply_managed_mdbase_note_write(
+        paths,
+        &MdbaseManagedNoteWriteRequest {
+            path: vault_path,
+            before: Some(&source),
+            after: Some(&updated),
+            operation: MdbaseWriteOperation::Update,
+            mode: MdbaseManagedWriteMode::Validated,
+            dry_run: request.dry_run,
+            permission_profile: request.permission_profile,
+            verbosity: vulcan_core::Verbosity::Quiet,
+        },
+    )
+    .map_err(|error| error.to_string())?
+    .ok_or_else(|| "not a collection record".to_string())?;
+    Ok(true)
+}

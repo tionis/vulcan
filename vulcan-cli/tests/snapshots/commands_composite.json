@@ -844,6 +844,52 @@
               }
             ],
             "subcommands": []
+          },
+          {
+            "about": "Write the derived sort number of era and relative time values",
+            "name": "refresh",
+            "options": [
+              {
+                "help": "Refresh only this collection-relative note",
+                "id": "path",
+                "long": null,
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "PATH"
+                ]
+              },
+              {
+                "help": "Report the values without writing them",
+                "id": "dry_run",
+                "long": "dry-run",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "DRY_RUN"
+                ]
+              },
+              {
+                "help": "Do not auto-commit the written notes",
+                "id": "no_commit",
+                "long": "no-commit",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NO_COMMIT"
+                ]
+              }
+            ],
+            "subcommands": []
           }
         ]
       },

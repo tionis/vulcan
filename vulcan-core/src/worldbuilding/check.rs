@@ -251,11 +251,13 @@ pub struct WbDiagnostic {
 }
 
 pub use explain_input::{explain, WbExplainError, WbExplainRequest, WbExplanation, WB_EXPLAIN_OPS};
+pub use refresh::{refresh_sort_derived, WbRefreshError};
 pub use rows::{wb_rows, WbRow, WbRowQuery, WbRows, WbRowsError, WbRowsRequest};
 pub use view::{wb_closure, wb_view_answer, WbView, WbViewOp, UNRESOLVED};
 
 /// Codes downgraded to warnings on drafts (`canon: idea`).
 mod explain_input;
+mod refresh;
 mod relation_rules;
 mod rows;
 mod space_rules;
@@ -301,6 +303,44 @@ pub fn check(input: &WbCheckInput<'_>) -> Vec<WbDiagnostic> {
     });
     diagnostics.dedup();
     diagnostics
+}
+
+/// A time value whose `sort_derived` a refresh writes (spec 5.4): missing,
+/// or different from the value's resolved core.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WbSortRefresh {
+    /// The note's collection-relative path.
+    pub path: String,
+    /// The time value's path, such as `span.from` or `placements[1].to`.
+    pub at: String,
+    /// The `sort_derived` written now, if it is a number.
+    pub written: Option<f64>,
+    /// The resolved core on the value's own timeline.
+    pub core: f64,
+}
+
+/// Every `era` and `relative` time value whose `sort_derived` is missing or
+/// stale, sorted by path, then value. Values that do not resolve to a core
+/// are left alone, as the check leaves them.
+#[must_use]
+pub fn sort_derived_refreshes(input: &WbCheckInput<'_>) -> Vec<WbSortRefresh> {
+    let world = World::new(input);
+    let time = time_rules::TimeModel::new(&world);
+    let mut refreshes = Vec::new();
+    for note in &world.notes {
+        let mut found = Vec::new();
+        for (at, written, core) in world.time_rules(&time, note, &mut found) {
+            refreshes.push(WbSortRefresh {
+                path: note.path().to_string(),
+                at,
+                written,
+                core,
+            });
+        }
+    }
+    refreshes.sort_by(|a, b| (&a.path, &a.at).cmp(&(&b.path, &b.at)));
+    refreshes.dedup_by(|a, b| a.path == b.path && a.at == b.at);
+    refreshes
 }
 
 /// A model note with its normalised frontmatter.
@@ -760,7 +800,7 @@ impl<'a> World<'a> {
         }
         self.items(note, &mut found);
         self.links(note, &mut found);
-        self.time_rules(time, note, &mut found);
+        let _ = self.time_rules(time, note, &mut found);
 
         if note.is_draft() {
             for item in &mut found {

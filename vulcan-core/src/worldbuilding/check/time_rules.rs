@@ -481,19 +481,21 @@ impl World<'_> {
         }
     }
 
-    /// The time rules of one note.
+    /// The time rules of one note, and the `sort_derived` values a refresh
+    /// writes.
     pub(super) fn time_rules(
         &self,
         model: &TimeModel,
         note: &Note<'_>,
         found: &mut Vec<WbDiagnostic>,
-    ) {
+    ) -> Vec<SortRefresh> {
         let note_timeline = model.note_timeline(self, note);
         let mut rules = Rules {
             model,
             note,
             found,
             implicit: serde_json::from_value(json!({"unit": "a"})).unwrap_or_default(),
+            refresh: Vec::new(),
         };
         let validities = validities(model, note, note_timeline.as_ref());
         rules.continuity(TimeModel::universe(self, note));
@@ -543,6 +545,7 @@ impl World<'_> {
         if !has_world && note.value.contains_key("span") {
             rules.timeline_disagrees(note_timeline.as_ref(), &validities);
         }
+        rules.refresh
     }
 
     /// Relative values whose spans refer to each other in a cycle
@@ -677,7 +680,14 @@ struct Rules<'r, 'n> {
     found: &'r mut Vec<WbDiagnostic>,
     /// The rules of a universe's implicit timeline.
     implicit: Timeline,
+    /// `sort_derived` values to write: value path, the written number, the
+    /// resolved core (spec 5.4).
+    refresh: Vec<SortRefresh>,
 }
+
+/// A `sort_derived` that is missing or differs from its value's resolved
+/// core: the value's path, what is written, and the core.
+pub(super) type SortRefresh = (String, Option<f64>, f64);
 
 const NO_ERA: &str = "does not exist on this timeline";
 
@@ -856,17 +866,17 @@ impl Rules<'_, '_> {
             self.push("time.fractionWithoutCalendar", at, message);
         }
         let context = self.model.context(name, &timeline);
-        if let (Some(written), Some("era" | "relative")) =
-            (value.get("sort_derived").and_then(Value::as_f64), kind)
-        {
+        if matches!(kind, Some("era" | "relative")) {
+            let written = value.get("sort_derived").and_then(Value::as_f64);
             let core = match parse(value).map(|value| context.resolve(&value)) {
                 Some(Resolution::Bounds(bounds)) => bounds.core,
                 _ => None,
             };
             if let Some(core) = core {
                 #[allow(clippy::float_cmp)] // Tools write the core itself.
-                let stale = written != core;
+                let stale = written.is_some_and(|written| written != core);
                 if stale {
+                    let written = written.unwrap_or_default();
                     let message =
                         format!("`sort_derived` is {written}, but the value resolves to {core}");
                     self.push(
@@ -874,6 +884,10 @@ impl Rules<'_, '_> {
                         &format!("{at}.sort_derived"),
                         message,
                     );
+                }
+                #[allow(clippy::float_cmp)]
+                if written != Some(core) {
+                    self.refresh.push((at.to_string(), written, core));
                 }
             }
         }

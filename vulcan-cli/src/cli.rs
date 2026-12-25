@@ -2366,6 +2366,18 @@ pub enum WbCommand {
         )]
         prepared: bool,
     },
+    #[command(
+        about = "Write the derived sort number of era and relative time values",
+        long_about = "Writes `sort_derived` (the value's resolved core on its own timeline, spec 5.4) on every era and relative time value where it is missing or differs, so Bases tables can sort them; `wb check` warns `time.staleSortDerived` until then. Only the top-level keys holding a refreshed value are rewritten, nothing else is added, and each note is written through the mdbase transaction. Refuses when the permission profile cannot read every GM note."
+    )]
+    Refresh {
+        #[arg(help = "Refresh only this collection-relative note")]
+        path: Option<String>,
+        #[arg(long, help = "Report the values without writing them")]
+        dry_run: bool,
+        #[arg(long, help = "Do not auto-commit the written notes")]
+        no_commit: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]

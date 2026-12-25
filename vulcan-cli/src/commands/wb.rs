@@ -4,7 +4,8 @@ use crate::output::print_json;
 use crate::{selected_permission_guard, Cli, CliError, OutputFormat, WbCommand};
 use serde_json::Value;
 use vulcan_app::worldbuilding::{
-    build_wb_check_report, build_wb_explanation, wb_read_scope, WbCheckReport,
+    build_wb_check_report, build_wb_explanation, refresh_wb_sort_derived, wb_read_scope,
+    WbCheckReport, WbRefreshReport, WbRefreshRequest,
 };
 use vulcan_core::worldbuilding::check::{WbExplainRequest, WbExplanation, WbLabels, WbSeverity};
 use vulcan_core::worldbuilding::overlay::Audience;
@@ -29,6 +30,32 @@ pub(crate) fn handle_wb_command(
                 Err(CliError::issues(format!(
                     "{} worldbuilding error(s) found",
                     report.errors
+                )))
+            }
+        }
+        WbCommand::Refresh {
+            path,
+            dry_run,
+            no_commit,
+        } => {
+            let report = refresh_wb_sort_derived(
+                paths,
+                &WbRefreshRequest {
+                    path: path.as_deref(),
+                    filter,
+                    permission_profile: cli.permissions.as_deref(),
+                    hides_gm_notes: scope.hides_gm_notes,
+                    dry_run: *dry_run,
+                    no_commit: *no_commit,
+                },
+            )?;
+            print_refresh(cli.output, &report)?;
+            if report.skipped.is_empty() {
+                Ok(())
+            } else {
+                Err(CliError::issues(format!(
+                    "{} note(s) could not be refreshed",
+                    report.skipped.len()
                 )))
             }
         }
@@ -366,6 +393,35 @@ fn print_explanation(explanation: &WbExplanation, at: &str, lang: &str) {
             println!("  {item}");
         }
     }
+}
+
+fn print_refresh(output: OutputFormat, report: &WbRefreshReport) -> Result<(), CliError> {
+    if output == OutputFormat::Json {
+        return print_json(report);
+    }
+    for change in &report.changes {
+        let before = change
+            .before
+            .map_or_else(|| "missing".to_string(), |before| before.to_string());
+        println!(
+            "{} {}.sort_derived: {before} -> {}",
+            change.path, change.at, change.after
+        );
+    }
+    for skip in &report.skipped {
+        println!("{}: not refreshed: {}", skip.path, skip.reason);
+    }
+    let verb = if report.dry_run {
+        "would be refreshed"
+    } else {
+        "refreshed"
+    };
+    println!(
+        "{} value(s) in {} note(s) {verb}",
+        report.changes.len(),
+        report.changed_paths.len()
+    );
+    Ok(())
 }
 
 fn print_check(output: OutputFormat, report: &WbCheckReport) -> Result<(), CliError> {

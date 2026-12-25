@@ -1673,6 +1673,13 @@ fn build_file_plan(
     })
 }
 
+/// The parsed YAML of `source`'s frontmatter block, if it has one that
+/// parses.
+pub(crate) fn frontmatter_yaml_value(source: &str) -> Option<YamlValue> {
+    let block = find_frontmatter_block(source)?;
+    yaml_serde::from_str(&source[block.yaml_start..block.yaml_end]).ok()
+}
+
 fn find_frontmatter_block(source: &str) -> Option<FrontmatterBlock> {
     let mut lines = source.split_inclusive('\n');
     let first_line = lines.next()?;

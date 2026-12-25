@@ -1,7 +1,7 @@
 ---
 name: mdbase-collections
 description: Inspect, query, and safely edit an mdbase typed-Markdown collection (a folder with mdbase.yaml), including saved views and effective schemas.
-version: 21
+version: 22
 tools:
   - help
   - wb_check
@@ -65,6 +65,10 @@ the collection keep their normal Vulcan behavior; use the other skills for them.
    missing data. Over MCP the same check is the `wb_check` tool, listed only in worldbuilding collections: pass `path` for one note,
    `severity: "error"` or a code family such as `code: "time"` to narrow the list, and follow
    `page.next_cursor`; `errors` and `warnings` always count every diagnostic.
+   `time.staleSortDerived` (and a missing `sort_derived` on `era` and `relative` values) is fixed
+   by `vulcan wb refresh [path] [--dry-run]`, never by hand: it writes each value's resolved core,
+   rewriting only the top-level keys that hold one. Run it after editing a note other notes'
+   relative dates point at; it refuses under a profile that cannot read every GM note.
 8. To answer a question about a worldbuilding entity with its reasons, use
    `vulcan wb explain <note> --at <time> [--op exists|value|position|shape] [--field status]
    [--frame <frame or map>]

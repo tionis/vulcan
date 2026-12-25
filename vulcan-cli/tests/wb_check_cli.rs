@@ -395,3 +395,66 @@ fn bases_eval_follows_the_profile_and_leaves_other_vaults_alone() {
     assert_ne!(code, Some(0));
     assert!(out.contains("need a worldbuilding collection"), "{out}");
 }
+
+#[test]
+fn refresh_writes_missing_and_stale_sort_numbers() {
+    let vault = vault();
+    let stale = vault.path().join("pilot/ERA-70 – Kontaktzeitalter.md");
+    let missing = vault.path().join("pilot/ERA-60 – Stabilitätszeitalter.md");
+    let source = fs::read_to_string(&stale).unwrap();
+    fs::write(
+        &stale,
+        source.replace("sort_derived: 1000", "sort_derived: 7"),
+    )
+    .unwrap();
+    let source = fs::read_to_string(&missing).unwrap();
+    fs::write(&missing, source.replace("    sort_derived: 1000\n", "")).unwrap();
+    let stale_before = fs::read_to_string(&stale).unwrap();
+
+    let (_, report) = check(vault.path(), &[]);
+    let codes: Vec<&str> = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|diagnostic| diagnostic["code"].as_str())
+        .collect();
+    assert_eq!(codes, ["time.staleSortDerived"], "{report}");
+
+    let (code, out) = vulcan(
+        vault.path(),
+        &["--output", "json", "wb", "refresh", "--dry-run"],
+    );
+    assert_eq!(code, Some(0), "{out}");
+    let report: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
+    assert_eq!(report["dry_run"], true);
+    let changes = report["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 2, "{report}");
+    assert_eq!(changes[0]["path"], "pilot/ERA-60 – Stabilitätszeitalter.md");
+    assert_eq!(changes[0]["at"], "span.to");
+    assert_eq!(changes[0]["before"], Value::Null);
+    assert_eq!(changes[0]["after"], 1000.0);
+    assert_eq!(changes[1]["at"], "span.from");
+    assert_eq!(changes[1]["before"], 7.0);
+    assert_eq!(fs::read_to_string(&stale).unwrap(), stale_before);
+
+    let (code, out) = vulcan(
+        vault.path(),
+        &["--output", "json", "wb", "refresh", "--no-commit"],
+    );
+    assert_eq!(code, Some(0), "{out}");
+    let written = fs::read_to_string(&stale).unwrap();
+    assert_eq!(
+        written,
+        stale_before.replace("sort_derived: 7", "sort_derived: 1000")
+    );
+    assert!(fs::read_to_string(&missing)
+        .unwrap()
+        .contains("    sort_derived: 1000\n"));
+    let (code, report) = check(vault.path(), &[]);
+    assert_eq!(code, Some(0), "{report}");
+    assert_eq!(report["warnings"], 0, "{report}");
+
+    let (_, out) = vulcan(vault.path(), &["--output", "json", "wb", "refresh"]);
+    let report: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
+    assert_eq!(report["changes"], Value::Array(Vec::new()), "{report}");
+}
