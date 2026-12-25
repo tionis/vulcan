@@ -50,7 +50,10 @@ CodeMirror 6 (§3). Steps, each mergeable on its own with its tests:
 closes none). Two findings changed the design in detail, recorded in its §18: server diffs and
 merges are line-aware instead of `hedgesync_core::diff` (the property test found the character diff
 losing text under a concurrent delete), and the provider must hold local updates until it answered
-the server's sync step 1. Next: step 2, the update log and crash recovery.
+the server's sync step 1. Step 2 (the update log and crash recovery) is implemented too and ticks
+14.1's session persistence; the property test with restarts found recovery re-resolving a flush
+intent it had settled only in memory, and the intent resolution was changed so a stale flush cut off
+before its outcome cannot drop text (design §18). Next: step 3, the daemon transport.
 
 1. **Server core, no transport (M).** `vulcan-app::collab`: `CollabDoc` (UTF-16 offsets,
    normalization, epoch, per-run client ids, `LiveDocument`), the v1 update pre-parser with the

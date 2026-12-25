@@ -172,8 +172,11 @@ screen.
   read-only in the app while that share lasts, and vice versa.
 - **Agents in the room:** an agent's note write to an open note goes through the same path, so
   people watching see it arrive as an edit.
-- **Crash recovery:** the Yjs update log of an open document is kept in device-local state, never
-  synced, and discarded after a successful flush.
+- **Crash recovery:** each document epoch's Yjs update log is kept in device-local state, never
+  synced; an editor's update is acknowledged only once logged. The log is compacted after each
+  flush and deleted when the epoch ends; text that cannot reach its note becomes a recovery record
+  (`vulcan web collab recoveries`, `vulcan doctor`). See
+  [`docs/design/web-coediting.md`](../design/web-coediting.md) §6.6 and §18.
 - Replaces the Automerge plan of roadmap 14.1 and 16.5. rpg-engine's Automerge documents are a
   different system and stay so; nothing crosses between them.
 

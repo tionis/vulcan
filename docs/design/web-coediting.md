@@ -1,7 +1,8 @@
 # Web co-editing design (R2: roadmap 14.1, 16.5)
 
-Status: design, 2026-12-25, revised after two independent adversarial reviews (§15). Step 1 (the
-server core, no transport) is implemented; §18 records how it settled what this design left open.
+Status: design, 2026-12-25, revised after two independent adversarial reviews (§15). Steps 1 (the
+server core, no transport) and 2 (the update log and crash recovery) are implemented; §18 records
+how they settled what this design left open.
 This is the design step of package R2 in [`docs/roadmap-ready.md`](../roadmap-ready.md); it refines
 [`docs/specs/web-app.md`](../specs/web-app.md) §6 against the code as it stands. Where it settles
 something §6 left open, the spec is updated when the matching step lands, not before. The
@@ -830,3 +831,97 @@ position, limits, orphans, keep-alive), the exclusion tests in `integrations::se
 `hedgedoc`, and the property test (three simulated providers typing and deleting, disconnecting
 and resuming, outside writes adding and removing lines, flushes racing them; 60 seeds by default,
 `VULCAN_COLLAB_SEEDS` for more; 3,000 seeds of 400 steps passed).
+
+### Step 2: update log and crash recovery (2026-12-25)
+
+`vulcan-app/src/collab/`: `log.rs` (records, `CollabLog`, `CollabStore`, `EpochIndex`),
+`recovery.rs` (replay, intent resolution, `open`, `recover`, `pending`, `expire_parked`, and
+recovery records with their list, restore and discard service) and `doctor.rs` (doctor's `collab`
+section). `CollabHost` keeps the log when `HostParams::store` names one (`None` keeps the host-only
+tests of step 1) and gains `recovered`, `parkable` and `park`, `expired` and `discard`, and the
+forced rollover. The new numbers join `CollabSettings` (log sync every 250 ms, compaction every
+1,000 records, parking after 60 s, 24 h parked and unflushed retention, rollover at 4 times the
+text, 256 MiB per vault), still unwired to `[web]`. What drives them is step 3's: `recovery::open`
+under the note's claim, `pending` when a listener starts serving a vault, `expire_parked` now and
+then, `park` once `parkable`, `discard` once `expired` or on a delete.
+
+What the implementation settled or changed:
+
+- **Format.** A magic line, then the header as a framed JSON record (version, the path at seeding,
+  epoch, seed client id, style), then records `u32 length | u32 crc32 | kind | payload` with
+  length-prefixed binary fields and small JSON metadata (principals). A torn or checksum-failing
+  tail ends the log at the last whole record; a record that passes its checksum but does not
+  decode, a bad header or another version make the log broken (§6.6 step 5). Every log starts with
+  a snapshot (seeding writes the seed state as one); compaction writes the snapshot, then this
+  run's record. The snapshot also carries the contributors since the last completed flush, the
+  client-id owners (so step 1's ownership survives restarts), every run id (all stay reserved),
+  and the last flush's writer and whether it committed, so a recovered document commits as the
+  lost run would have.
+- **What is synced when.** Editor updates in groups, at most every 250 ms (the first after a quiet
+  spell at once); `ack` reports the state vector of the last sync. Synced at once: merges (before
+  their broadcast), flush intents (before the write can happen, so the file never holds a write
+  whose intent a power loss took), flush outcomes (shrinking the window in which recovery has to
+  guess), and the log before any sync step 2 is answered, so no client ever holds items a power
+  loss could take from the server other than its own, which it sends again.
+- **A merge always moves the base in the log**, also when it changed nothing in the document (both
+  sides made the same change): recovering from the older base would merge that change again.
+- **`flushed` sets the base to T, with T's hash**, not to W. An mdbase extension follows as the
+  merge record (as §6.2 step 3 does in memory); if a crash takes that record, recovery sees the
+  file differ from T and merges W in.
+- **Intent resolution (§6.6 step 2) changed.** Taking T as the base whenever the file is neither the
+  old hash nor T loses text when the write never happened: a stale flush (someone wrote the file
+  between the intent and the write) whose `flush_aborted` was not yet logged; merging that file
+  from T removes what T added. Now: the old hash means not written, exactly T means written, and
+  anything else is decided by the file's lines (how far it moved each line the flush added or
+  removed the flush's way, against how far not); the base becomes T when they say written (ties
+  included), else stays. Either way the document's text is also kept as a recovery record
+  (`ambiguous_flush`), so a wrong guess loses nothing. The mdbase rerun is not needed: lifecycle
+  values that depend on the time could not be reproduced anyway, and an extended write reads as
+  written by its lines.
+- **Recovery logs how it settled the intent** (`flush_aborted`, then a `merge` moving the base to T
+  when written). The property test with restarts found that otherwise a second crash replays the
+  old intent and resolves it again against a file that moved on, doubling text.
+- **The fresh run id** avoids every logged run id and owned client id, and the rebuilt document is
+  checked to hold nothing under it.
+- **Orphans at recovery.** With nobody connected to recreate the note, a recovered document whose
+  file is gone becomes a recovery record at once and its epoch ends `flushed: false`; so does one
+  whose file stopped being UTF-8 (`open` then answers `not_coeditable`). A live document whose file
+  disappears stays blocked as in step 1 and becomes a recovery record when discarded; rename
+  detection and "Recreate here" come with step 3.
+- **Parking** needs 60 s without connections and nothing dirty, uncommitted, in flight, refused or
+  blocked; it compacts and marks the index entry parked. A rollover at parking compares the state
+  with 4 times the larger of the text and 4 KiB, or small notes would roll over on every park.
+  Revival is recovery (a parked log is a compacted log), so an outside write while parked is
+  merged before the first sync.
+- **The forced rollover at the encoded cap** does not apply the update that would cross the cap and
+  does not close its sender: the host stops applying updates, flushes, and once the file holds the
+  text seeds a fresh epoch from the base, ends the old one `flushed: true`, and sends every
+  connection `hello {epoch: <new>, settled: "stale", flushed: true}`; connections stay open, and
+  each client reloads fresh or saves a copy as §6.5 says.
+- **Unflushed documents** record the refusal (or the block) in the index for doctor; after 24 h
+  `expired` holds and `discard` writes the recovery record and ends the epoch (`flushed` as the
+  caller says: true for a Vulcan delete, false for expiry).
+- **A log that cannot be written** turns editors into readers (`reason: "log_failed"`) and stops
+  acknowledgments; the document keeps flushing and keeps the log's lock, so no other process
+  recovers it meanwhile.
+- **The index** takes a blocking OS lock for its short updates; ended epochs are kept 30 days.
+  `pending` also finds logs the index lost (a crash between writing a new log and indexing it) by
+  their header's path, and deletes logs of ended epochs.
+- **Recovery records** are JSON files (`collab/recovery/<ulid>.json`) holding the text as the file
+  would (its line endings and BOM). Restoring goes through note-create at the record's path, or
+  as `<name> (recovered <date>).md` beside a note already there. Doctor's codes are hyphenated like
+  its others: `collab-unflushed`, `collab-recovery`, `collab-recovery-failed`, plus `collab-quota`.
+- **The quota** refuses new documents (`collab_busy`) once logs, broken logs and recovery records
+  reach 256 MiB; documents with an epoch already are still revived.
+
+Tests: `log.rs` unit tests (round trips, every cut of a log, corruption, bad headers, locks,
+compaction, resuming after a torn tail, the index); `recovery_tests.rs`: a crash at every record
+boundary and inside each new record across a scenario with flushes, an mdbase extension, an outside
+write, a stale flush and the last leave (each state recovered in a fresh store and the client
+resumed: nothing acknowledged lost, nothing doubled), group sync, compaction, `hello.flushed` from
+the index, fresh run ids after a power loss (A5), a locked log (A8), an outside revert (A4c), each
+intent outcome, the settled intent, broken logs, orphans, epoch-keyed recreation (A12), parking and
+revival, both rollovers, unflushed expiry, parked expiry and lost logs, the quota, and recovery
+records against a real vault; `doctor.rs`; `vulcan-cli/tests/collab_cli.rs`; and the property test
+with restarts (a process crash or a power loss at random points, flushes cut before or after the
+write; 60 seeds by default, 400 passed).
