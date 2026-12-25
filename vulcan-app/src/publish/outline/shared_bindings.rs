@@ -11,6 +11,7 @@ use super::state::{OutlineDocumentMapping, OutlinePublishState};
 use crate::AppError;
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use vulcan_core::VaultPaths;
@@ -199,8 +200,11 @@ pub(crate) fn load_shared_bindings(
     Ok(report)
 }
 
-/// Atomically replaces `path` with `text` unless it already holds exactly
-/// that; whether it wrote.
+/// Atomically and durably replaces `path` with `text` unless it already
+/// holds exactly that; whether it wrote. The file is committable vault
+/// content, so it keeps ordinary permissions rather than the owner-only mode
+/// of device state, but it is synced and so is its directory, like the route
+/// state it mirrors.
 pub(crate) fn write_if_changed(path: &Path, text: &str) -> Result<bool, AppError> {
     if fs::read_to_string(path).ok().as_deref() == Some(text) {
         return Ok(false);
@@ -210,9 +214,32 @@ pub(crate) fn write_if_changed(path: &Path, text: &str) -> Result<bool, AppError
         .ok_or_else(|| AppError::operation("shared bindings path has no parent"))?;
     fs::create_dir_all(parent).map_err(AppError::operation)?;
     let temporary = path.with_extension("json.tmp");
-    fs::write(&temporary, text.as_bytes()).map_err(AppError::operation)?;
-    fs::rename(&temporary, path).map_err(AppError::operation)?;
+    let written = (|| {
+        let mut file = fs::File::create(&temporary)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temporary, path)?;
+        sync_directory(parent)
+    })();
+    if let Err(error) = written {
+        let _ = fs::remove_file(&temporary);
+        return Err(AppError::operation(error));
+    }
     Ok(true)
+}
+
+#[cfg(unix)]
+fn sync_directory(directory: &Path) -> std::io::Result<()> {
+    fs::File::open(directory)?.sync_all()
+}
+
+/// Windows cannot open a directory to sync it; the rename is durable once
+/// `MoveFileEx` returns.
+#[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)] // One fallible contract across platforms.
+fn sync_directory(_directory: &Path) -> std::io::Result<()> {
+    Ok(())
 }
 
 /// Rewrites the shared bindings after a successful live run, when they
@@ -251,6 +278,23 @@ mod tests {
             pending_create: false,
             pending_archive: false,
             attachments: std::collections::BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn write_if_changed_replaces_durably_and_skips_identical_text() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let path = temp.path().join("nested/bindings.json");
+        assert!(write_if_changed(&path, "{\"a\":1}\n").expect("first write"));
+        assert!(!write_if_changed(&path, "{\"a\":1}\n").expect("unchanged"));
+        assert!(write_if_changed(&path, "{\"a\":2}\n").expect("second write"));
+        assert_eq!(fs::read_to_string(&path).expect("read"), "{\"a\":2}\n");
+        assert!(!path.with_extension("json.tmp").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).expect("metadata").permissions().mode();
+            assert_ne!(mode & 0o044, 0, "committable file stays readable: {mode:o}");
         }
     }
 
