@@ -61,8 +61,12 @@ impl Vault {
     }
 
     fn vulcan(&self, args: &[&str]) -> Output {
+        self.vulcan_with_token("sb-test-token", args)
+    }
+
+    fn vulcan_with_token(&self, token: &str, args: &[&str]) -> Output {
         Command::new(assert_cmd::cargo::cargo_bin("vulcan"))
-            .env(SB_TOKEN_ENV, "sb-test-token")
+            .env(SB_TOKEN_ENV, token)
             .env("XDG_CONFIG_HOME", &self.config_home)
             .env_remove("VULCAN_RUNNER")
             .env_remove("VULCAN_ROUTE")
@@ -354,4 +358,252 @@ authority = "remote"
         space_get(&garden, "Garden/A.md").unwrap(),
         "one\ntwo\nremote\n"
     );
+}
+
+/// Every file of the vault but the rebuildable cache and lock files, with
+/// its bytes: what a dry run must leave as it found it.
+fn snapshot(root: &std::path::Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    fn walk(
+        root: &std::path::Path,
+        directory: &std::path::Path,
+        out: &mut std::collections::BTreeMap<String, Vec<u8>>,
+    ) {
+        for entry in fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            let relative = path
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            let name = path.file_name().unwrap().to_string_lossy().to_string();
+            // Bookkeeping any first command creates, not content.
+            if name.starts_with("cache.db")
+                || name.contains("lock")
+                || name == "write.intent"
+                || relative == ".vulcan/.gitignore"
+            {
+                continue;
+            }
+            if path.is_dir() {
+                walk(root, &path, out);
+            } else {
+                out.insert(relative, fs::read(&path).unwrap());
+            }
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    walk(root, root, &mut out);
+    out
+}
+
+/// The paths whose bytes differ between two snapshots.
+fn differing(
+    left: &std::collections::BTreeMap<String, Vec<u8>>,
+    right: &std::collections::BTreeMap<String, Vec<u8>>,
+) -> Vec<String> {
+    left.keys()
+        .chain(right.keys())
+        .filter(|path| left.get(*path) != right.get(*path))
+        .cloned()
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+fn space_snapshot(space: &SpaceFiles) -> std::collections::BTreeMap<String, Vec<u8>> {
+    space
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(path, (_, bytes))| (path.clone(), bytes.clone()))
+        .collect()
+}
+
+/// SB.8's contract sweep over pull, push, and mirror routes: one JSON
+/// document per command, deterministic plans, dry runs that change neither
+/// the vault, the route state, nor the space, permission denials that stop
+/// before writing, errors that never carry the token, repeat runs that stay
+/// unchanged after the cache is deleted, and no `.obsidian/` anywhere.
+#[test]
+fn silverbullet_surfaces_keep_their_json_permission_and_dry_run_contracts() {
+    let vault = Vault::new();
+    vault.write("Garden/Local.md", "# Local\n");
+    vault.write("Publish/Tulips.md", "# Tulips\n\n> [!tip] Water weekly\n");
+    let garden = space(&[
+        ("Garden/Remote.md", "# Remote\n"),
+        ("Inbox/News.md", "# News\n\n> **note** Fresh\n"),
+        ("Elsewhere.md", "not ours\n"),
+    ]);
+    let space_url = spawn_silverbullet_space(Arc::clone(&garden));
+    vault.config(&mirror_config(
+        &space_url,
+        &format!(
+            r#"
+[integrations.silverbullet.profiles.inbox]
+space_url = "{space_url}"
+token_env = "{SB_TOKEN_ENV}"
+remote_root = "Inbox"
+max_retries = 0
+
+[integrations.routes.inbox]
+connector = "silverbullet"
+profile = "inbox"
+direction = "pull"
+authority = "remote"
+local_root = "Imported/Inbox"
+
+[integrations.silverbullet.profiles.public]
+space_url = "{space_url}"
+token_env = "{SB_TOKEN_ENV}"
+remote_root = "Public"
+max_retries = 0
+
+[integrations.routes.public]
+connector = "silverbullet"
+profile = "public"
+direction = "push"
+authority = "local"
+local_root = "Publish"
+
+[permissions.profiles.readonly]
+read = "all"
+write = {{ allow = [] }}
+"#
+        ),
+    ));
+    let routes = [
+        ("garden", vec!["pull", "publish"]),
+        ("inbox", vec!["pull"]),
+        ("public", vec!["publish"]),
+    ];
+    assert!(vault.json(&["integration", "validate"])["valid"]
+        .as_bool()
+        .unwrap());
+
+    // Plans and dry runs: one document each, the same every time, and
+    // nothing changes anywhere.
+    let before = (snapshot(&vault.root), space_snapshot(&garden));
+    for (route, steps) in &routes {
+        let plan = vault.json(&["integration", "plan", route]);
+        assert_eq!(plan["route"], *route);
+        assert_eq!(plan["dry_run"], true);
+        assert_eq!(plan["steps"], serde_json::json!(steps));
+        for step in ["folder_pull", "folder_push"] {
+            if let Some(section) = plan.get(step) {
+                assert_eq!(section["dry_run"], true, "{route} {step}");
+                assert_eq!(section["applied"], false, "{route} {step}");
+                assert_eq!(section["system"], "silverbullet");
+            }
+        }
+        assert_eq!(vault.json(&["integration", "plan", route]), plan, "{route}");
+        assert_eq!(
+            vault.json(&["integration", "run", route, "--dry-run"]),
+            plan,
+            "{route}"
+        );
+    }
+    assert_eq!(
+        differing(&snapshot(&vault.root), &before.0),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        differing(&space_snapshot(&garden), &before.1),
+        Vec::<String>::new()
+    );
+
+    // A profile that may not write refuses the pull before writing.
+    let denied = vault.error(&["--permissions", "readonly", "integration", "run", "inbox"]);
+    assert!(
+        denied["error"]
+            .as_str()
+            .unwrap()
+            .contains("Imported/Inbox/News.md"),
+        "{denied}"
+    );
+    // Only the route's history changed, recording the failed run.
+    assert_eq!(
+        differing(&snapshot(&vault.root), &before.0),
+        vec![".vulcan/integrations/routes/inbox.json".to_string()]
+    );
+    let status = vault.json(&["integration", "status", "inbox"]);
+    assert_eq!(
+        status["runtime"]["last_run"]["outcome"], "failed",
+        "{status}"
+    );
+    assert_eq!(status["binding_count"], 0);
+    assert_eq!(
+        differing(&space_snapshot(&garden), &before.1),
+        Vec::<String>::new()
+    );
+
+    // A refused token: a coded error that names neither token.
+    let output = vault.vulcan_with_token(
+        "sb-secret-wrong-token-7f3a",
+        &["integration", "plan", "inbox"],
+    );
+    assert!(!output.status.success());
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!text.contains("sb-secret-wrong-token-7f3a"), "{text}");
+    assert!(!text.contains("sb-test-token"), "{text}");
+    let refused: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(refused["code"], "remote_unauthorized", "{refused}");
+
+    // Live runs, then repeats that change nothing, also without the cache.
+    for (route, _) in &routes {
+        vault.json(&["integration", "run", route]);
+    }
+    assert_eq!(
+        vault.read("Imported/Inbox/News.md").unwrap(),
+        "# News\n\n> [!note] Fresh\n"
+    );
+    assert_eq!(vault.read("Garden/Remote.md").unwrap(), "# Remote\n");
+    assert_eq!(space_get(&garden, "Garden/Local.md").unwrap(), "# Local\n");
+    assert_eq!(
+        space_get(&garden, "Public/Tulips.md").unwrap(),
+        "# Tulips\n\n> **tip** Water weekly\n"
+    );
+    assert_eq!(space_get(&garden, "Elsewhere.md").unwrap(), "not ours\n");
+    // Pushed pages learn their `lastModified` from the next listing, so the
+    // state settles after one more run.
+    for (route, _) in &routes {
+        vault.json(&["integration", "run", route]);
+    }
+    let settled = (snapshot(&vault.root), space_snapshot(&garden));
+    for drop_cache in [false, true] {
+        if drop_cache {
+            for suffix in ["", "-wal", "-shm"] {
+                let _ = fs::remove_file(vault.root.join(format!(".vulcan/cache.db{suffix}")));
+            }
+        }
+        for (route, _) in &routes {
+            let plan = vault.json(&["integration", "plan", route]);
+            for step in ["folder_pull", "folder_push"] {
+                if let Some(section) = plan.get(step) {
+                    let actions = section["actions"].as_array().unwrap();
+                    assert!(actions.is_empty(), "{route} {step}: {section}");
+                }
+            }
+            vault.json(&["integration", "run", route]);
+        }
+        let now = (snapshot(&vault.root), space_snapshot(&garden));
+        // Route history grows with each run; files and route state do not.
+        let strip = |files: &std::collections::BTreeMap<String, Vec<u8>>| {
+            files
+                .iter()
+                .filter(|(path, _)| !path.starts_with(".vulcan/integrations/routes/"))
+                .map(|(path, bytes)| (path.clone(), bytes.clone()))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        assert_eq!(
+            differing(&strip(&now.0), &strip(&settled.0)),
+            Vec::<String>::new(),
+            "drop_cache={drop_cache}"
+        );
+        assert_eq!(differing(&now.1, &settled.1), Vec::<String>::new());
+    }
+    assert!(!vault.root.join(".obsidian").exists());
 }
