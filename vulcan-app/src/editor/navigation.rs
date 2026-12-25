@@ -366,6 +366,23 @@ impl EditorSession {
             return Ok(None);
         };
         let view = self.view(&target);
+        // A SilverBullet reference's `#header`, `$name`, or position.
+        if let Some(detail) = resolver
+            .space()
+            .and_then(|space| space.resolve_raw(path, link))
+            .and_then(|resolution| resolution.reference)
+            .and_then(|reference| reference.detail)
+        {
+            let start = view
+                .as_ref()
+                .and_then(|view| vulcan_core::silverbullet::detail_offset(&view.text, &detail))
+                .unwrap_or(0);
+            return Ok(Some(LinkTarget {
+                path: target,
+                range: start..start,
+                view,
+            }));
+        }
         let range = view
             .as_ref()
             .and_then(|view| {

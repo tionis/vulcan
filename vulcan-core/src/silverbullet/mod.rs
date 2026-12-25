@@ -33,8 +33,8 @@ pub mod resolve;
 pub mod scope;
 
 pub use anchors::{
-    is_valid_anchor_name, page_targets, position_in_page, AnchorDefinition, AnchorHost,
-    HeaderTarget, PageTargets,
+    detail_offset, is_valid_anchor_name, page_targets, position_in_page, AnchorDefinition,
+    AnchorHost, HeaderTarget, PageTargets,
 };
 pub use cache::{load_space_anchors, replace_anchors, space_links, space_links_from_cache};
 pub use links::{

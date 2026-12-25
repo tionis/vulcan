@@ -61,7 +61,7 @@ impl EditorSession {
         };
         let range = self.range(&document.text, &document.line_index, context.range());
         let items = match &context {
-            CompletionContext::LinkTarget { query, .. } => self.link_target_items(query)?,
+            CompletionContext::LinkTarget { query, .. } => self.link_target_items(path, query)?,
             CompletionContext::LinkHeading { note, query, .. } => {
                 self.heading_items(path, note, query)?
             }
@@ -99,8 +99,15 @@ impl EditorSession {
         }))
     }
 
-    fn link_target_items(&self, query: &str) -> Result<Vec<EditorCompletionItem>, AppError> {
+    fn link_target_items(
+        &self,
+        path: &str,
+        query: &str,
+    ) -> Result<Vec<EditorCompletionItem>, AppError> {
         let resolver = self.resolver()?;
+        if let Some(space) = resolver.space().filter(|space| space.covers(path)) {
+            return Ok(space_target_items(space, path, query));
+        }
         let documents = resolver.documents();
         // A file name shared by several files needs its path to be unique.
         let mut name_counts = HashMap::<String, usize>::new();
@@ -160,6 +167,23 @@ impl EditorSession {
         let Some(view) = self.subpath_target(path, note)? else {
             return Ok(Vec::new());
         };
+        if vulcan_core::dialect_at(self.config(), path)
+            == vulcan_core::MarkdownDialect::SilverBullet
+        {
+            // SilverBullet matches ATX header text exactly.
+            return Ok(vulcan_core::silverbullet::page_targets(&view.text)
+                .headers
+                .into_iter()
+                .filter(|header| matches_query(query, &header.text))
+                .map(|header| EditorCompletionItem {
+                    label: header.text.clone(),
+                    kind: EditorCompletionKind::Heading,
+                    insert_text: header.text,
+                    filter_text: None,
+                    detail: Some(format!("line {}", header.line)),
+                })
+                .collect());
+        }
         Ok(view
             .parsed
             .headings
@@ -421,6 +445,41 @@ fn rank(query: &str, label: &str) -> u8 {
     } else {
         2
     }
+}
+
+/// Link targets for a note in a SilverBullet space: the files of its own
+/// space, each inserted as SilverBullet writes it (the bare page name when
+/// that reaches it unambiguously, else its space path without `.md`).
+fn space_target_items(
+    space: &vulcan_core::silverbullet::SpaceLinks,
+    path: &str,
+    query: &str,
+) -> Vec<EditorCompletionItem> {
+    let mut items = space
+        .files_beside(path)
+        .into_iter()
+        .filter(|(_, space_path)| matches_query(query, space_path))
+        .filter_map(|(vault_path, space_path)| {
+            let insert_text = space.wiki_target(path, &vault_path, true)?;
+            Some(EditorCompletionItem {
+                label: link_name(&vault_path),
+                kind: if is_markdown_path(&vault_path) {
+                    EditorCompletionKind::Note
+                } else {
+                    EditorCompletionKind::Attachment
+                },
+                insert_text,
+                filter_text: Some(space_path),
+                detail: Some(vault_path),
+            })
+        })
+        .collect::<Vec<_>>();
+    items.sort_by(|left, right| {
+        rank(query, &left.label)
+            .cmp(&rank(query, &right.label))
+            .then_with(|| left.label.cmp(&right.label))
+    });
+    items
 }
 
 #[cfg(test)]

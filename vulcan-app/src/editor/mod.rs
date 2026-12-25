@@ -38,10 +38,10 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
 use vulcan_core::editor::{
-    load_vault_identities, store_clock_version, EditorResolver, LineIndex, OverlayIdentity,
-    PositionEncoding, TextPosition, VaultIdentities,
+    load_vault_identities, store_clock_version, EditorResolver, EditorSpaces, LineIndex,
+    OverlayIdentity, PositionEncoding, TextPosition, VaultIdentities,
 };
-use vulcan_core::{load_vault_config, parse_document, ParsedDocument, VaultConfig, VaultPaths};
+use vulcan_core::{load_vault_config, parse_document_at, ParsedDocument, VaultConfig, VaultPaths};
 
 /// A range in one document, in the session's position encoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,10 +75,10 @@ pub struct OpenDocument {
 }
 
 impl OpenDocument {
-    fn new(version: i32, text: String, config: &VaultConfig) -> Self {
+    fn new(path: &str, version: i32, text: String, config: &VaultConfig) -> Self {
         Self {
             version,
-            parsed: parse_document(&text, config),
+            parsed: parse_document_at(&text, config, path),
             line_index: LineIndex::new(&text),
             text,
         }
@@ -253,8 +253,9 @@ impl EditorSession {
     /// Reload the vault configuration and re-parse open documents.
     pub fn reload_config(&mut self) {
         self.config = Arc::new(load_vault_config(&self.paths).config);
-        for document in self.documents.values_mut() {
+        for (path, document) in &mut self.documents {
             *document = Arc::new(OpenDocument::new(
+                path,
                 document.version,
                 document.text.clone(),
                 &self.config,
@@ -287,7 +288,7 @@ impl EditorSession {
     pub fn open(&mut self, path: &str, version: i32, text: String) {
         self.documents.insert(
             path.to_string(),
-            Arc::new(OpenDocument::new(version, text, &self.config)),
+            Arc::new(OpenDocument::new(path, version, text, &self.config)),
         );
         self.overlay_generation += 1;
     }
@@ -323,7 +324,7 @@ impl EditorSession {
                 }
             }
         }
-        *document = Arc::new(OpenDocument::new(version, text, &self.config));
+        *document = Arc::new(OpenDocument::new(path, version, text, &self.config));
         self.overlay_generation += 1;
         Ok(cursor.map(|offset| {
             document
@@ -460,7 +461,9 @@ impl EditorSession {
                 .collect::<Vec<_>>(),
             None => identities.documents.clone(),
         };
-        let resolver = Arc::new(EditorResolver::new(&readable, &overlays));
+        let resolver = Arc::new(
+            EditorResolver::new(&readable, &overlays).with_spaces(self.spaces(&readable)?),
+        );
         // An older snapshot must not replace a newer snapshot's resolver.
         if state
             .as_ref()
@@ -473,6 +476,38 @@ impl EditorSession {
             });
         }
         Ok(resolver)
+    }
+
+    /// The SilverBullet space folders, with the files the session may read
+    /// and open buffers' current anchors.
+    fn spaces(&self, readable: &[vulcan_core::ResolverDocument]) -> Result<EditorSpaces, AppError> {
+        let mut spaces =
+            EditorSpaces::load(&self.paths, &self.config).map_err(AppError::operation)?;
+        if spaces.scopes.is_empty() {
+            return Ok(spaces);
+        }
+        if self.guard().is_some() {
+            let readable = readable
+                .iter()
+                .map(|document| document.path.as_str())
+                .collect::<std::collections::HashSet<_>>();
+            spaces
+                .files
+                .retain(|path| readable.contains(path.as_str()) || self.readable(path));
+            spaces
+                .anchors
+                .retain(|(path, _)| readable.contains(path.as_str()));
+        }
+        for (path, document) in &self.documents {
+            if spaces.scopes.scope_of(path).is_some() {
+                vulcan_core::silverbullet::replace_anchors(
+                    &mut spaces.anchors,
+                    path,
+                    &document.text,
+                );
+            }
+        }
+        Ok(spaces)
     }
 
     /// A document's current text: the open buffer, else the file on disk.
@@ -489,7 +524,7 @@ impl EditorSession {
         }
         let text = std::fs::read_to_string(self.paths.vault_root().join(path)).ok()?;
         Some(DocumentView {
-            parsed: parse_document(&text, &self.config),
+            parsed: parse_document_at(&text, &self.config, path),
             line_index: LineIndex::new(&text),
             text,
         })
@@ -657,7 +692,7 @@ mod tests {
     #[test]
     fn resolver_follows_overlay_and_cache_changes() {
         let (dir, mut session) = vault(&[("Alpha.md", "# Alpha\n")]);
-        let link = parse_document("[[Draft]]", session.config())
+        let link = vulcan_core::parse_document("[[Draft]]", session.config())
             .links
             .remove(0);
         let mode = session.config().link_resolution;
@@ -702,7 +737,7 @@ mod tests {
         assert_eq!(snapshot.document("Draft.md").unwrap().text, "one");
         assert_eq!(session.document("Draft.md").unwrap().text, "two");
         // Clones share the cached identities but resolve their own overlay.
-        let link = parse_document("[[Draft]]", session.config())
+        let link = vulcan_core::parse_document("[[Draft]]", session.config())
             .links
             .remove(0);
         let mode = session.config().link_resolution;
@@ -850,5 +885,90 @@ mod tests {
         )
         .is_err());
         assert!(!dir.path().join(".vulcan").exists());
+    }
+
+    #[test]
+    fn silverbullet_space_folders_follow_silverbullet_rules() {
+        let page =
+            "[[Notes]] [[notes]] [[$top]] [[$gone]] [[Notes#Plan]] [[Anchors@L1C6]] [[New]]\n";
+        let (_dir, mut session) = vault(&[
+            (
+                ".vulcan/config.toml",
+                "[silverbullet]\nspaces = [\"Space\"]\n",
+            ),
+            ("Space/Notes.md", "# Plan\n"),
+            ("Space/docs/Notes.md", "near\n"),
+            ("Space/Anchors.md", "Pete $top\n"),
+            ("Space/img.png", "x"),
+            ("Outside.md", "x"),
+        ]);
+        session.open("Space/docs/Page.md", 1, page.into());
+
+        let mut codes = session
+            .diagnostics("Space/docs/Page.md", None)
+            .unwrap()
+            .unwrap()
+            .into_iter()
+            .map(|diagnostic| (diagnostic.range.start.column, diagnostic.code))
+            .collect::<Vec<_>>();
+        codes.sort_unstable();
+        assert_eq!(
+            codes,
+            [
+                (10, "ambiguous-link"),
+                (29, "missing-anchor"),
+                (71, "unresolved-link"),
+            ]
+        );
+
+        let definition = |needle: &str| {
+            session
+                .definition("Space/docs/Page.md", position_of(page, needle, 3))
+                .unwrap()
+                .map(|location| (location.path, location.range.start))
+        };
+        // The exact path from the space root wins over the nearer note.
+        assert_eq!(
+            definition("[[Notes]]"),
+            Some(("Space/Notes.md".into(), TextPosition { line: 0, column: 0 }))
+        );
+        assert_eq!(
+            definition("[[$top]]"),
+            Some((
+                "Space/Anchors.md".into(),
+                TextPosition { line: 0, column: 5 }
+            ))
+        );
+        assert_eq!(
+            definition("[[Anchors@L1C6]]"),
+            Some((
+                "Space/Anchors.md".into(),
+                TextPosition { line: 0, column: 5 }
+            ))
+        );
+
+        // Completion offers the space's own files as SilverBullet writes them.
+        session
+            .change(
+                "Space/docs/Page.md",
+                2,
+                vec![EditorTextChange {
+                    range: None,
+                    text: "[[Note".into(),
+                }],
+            )
+            .unwrap();
+        let completion = session
+            .completion("Space/docs/Page.md", TextPosition { line: 0, column: 6 })
+            .unwrap()
+            .unwrap();
+        let inserts = completion
+            .items
+            .iter()
+            .map(|item| item.insert_text.as_str())
+            .collect::<Vec<_>>();
+        assert!(inserts.contains(&"Notes"), "{inserts:?}");
+        assert!(inserts.contains(&"docs/Notes"), "{inserts:?}");
+        assert!(!inserts.iter().any(|insert| insert.contains("Outside")));
     }
 }

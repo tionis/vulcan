@@ -353,9 +353,83 @@ pub fn position_in_page(source: &str, detail: &RefDetail) -> bool {
     }
 }
 
+/// The byte offset in `source` a reference detail points to: the header
+/// or `$name` it names, or the position, clamped to the page as
+/// SilverBullet clamps it. `None` for a header or anchor the page lacks.
+#[must_use]
+pub fn detail_offset(source: &str, detail: &RefDetail) -> Option<usize> {
+    let utf16_to_byte = |text: &str, units: usize| {
+        let mut count = 0;
+        for (at, character) in text.char_indices() {
+            if count >= units {
+                return at;
+            }
+            count += character.len_utf16();
+        }
+        text.len()
+    };
+    match detail {
+        RefDetail::Header(header) => {
+            let targets = page_targets(source);
+            let wanted = header.trim_matches(is_js_whitespace);
+            targets
+                .headers
+                .iter()
+                .find(|candidate| candidate.text == wanted)
+                .map(|candidate| candidate.byte_offset)
+        }
+        RefDetail::Anchor(name) => page_targets(source)
+            .anchors
+            .iter()
+            .find(|anchor| &anchor.name == name)
+            .map(|anchor| anchor.byte_offset),
+        RefDetail::Position(offset) => Some(utf16_to_byte(
+            source,
+            usize::try_from(*offset).unwrap_or(usize::MAX),
+        )),
+        RefDetail::LineColumn { line, column } => {
+            let index = usize::try_from(*line)
+                .unwrap_or(usize::MAX)
+                .saturating_sub(1);
+            let mut start = 0;
+            for (number, text) in source.split('\n').enumerate() {
+                if number == index {
+                    let column = usize::try_from(*column)
+                        .unwrap_or(usize::MAX)
+                        .saturating_sub(1);
+                    return Some(start + utf16_to_byte(text, column));
+                }
+                start += text.len() + 1;
+            }
+            Some(source.len())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_where_a_detail_points() {
+        let source = "# Top\nPete $pete\n😀x\n";
+        let offset = |detail: RefDetail| detail_offset(source, &detail);
+        assert_eq!(offset(RefDetail::Header("Top".into())), Some(0));
+        assert_eq!(offset(RefDetail::Header("top".into())), None);
+        assert_eq!(offset(RefDetail::Anchor("pete".into())), Some(11));
+        assert_eq!(offset(RefDetail::Anchor("gone".into())), None);
+        assert_eq!(offset(RefDetail::Position(6)), Some(6));
+        // Columns count UTF-16 units: the emoji takes two.
+        assert_eq!(
+            offset(RefDetail::LineColumn { line: 3, column: 3 }),
+            Some(21)
+        );
+        assert_eq!(
+            offset(RefDetail::LineColumn { line: 9, column: 1 }),
+            Some(source.len())
+        );
+        assert_eq!(offset(RefDetail::Position(999)), Some(source.len()));
+    }
 
     fn names(source: &str) -> Vec<String> {
         page_targets(source)

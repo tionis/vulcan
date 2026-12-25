@@ -495,6 +495,10 @@ impl EditorSession {
                 .collect::<Vec<_>>(),
             _ => Vec::new(),
         };
+        let space_after = match rewrite {
+            Rewrite::Move { from, to } => resolver.space_after_move(from, to),
+            _ => None,
+        };
         for link in &document.parsed.links {
             if matches!(link.link_kind, LinkKind::External) {
                 continue;
@@ -504,18 +508,22 @@ impl EditorSession {
             };
             let range = vulcan_core::editor::link_range(link);
             let replacement = match rewrite {
-                Rewrite::Move { from, to } if &target == from => {
-                    Some(vulcan_core::move_rewrite::rewrite_link_destination(
-                        link,
-                        path,
-                        Some(to),
-                        link.target_heading.as_deref(),
-                        link.target_block.as_deref(),
-                        &documents_after,
-                        mode,
-                        self.config().link_style,
-                    ))
-                }
+                // Pages in SilverBullet spaces keep SilverBullet syntax.
+                Rewrite::Move { from, to } if &target == from => space_after
+                    .as_ref()
+                    .and_then(|space| space.rewrite_link(link, path, to))
+                    .or_else(|| {
+                        Some(vulcan_core::move_rewrite::rewrite_link_destination(
+                            link,
+                            path,
+                            Some(to),
+                            link.target_heading.as_deref(),
+                            link.target_block.as_deref(),
+                            &documents_after,
+                            mode,
+                            self.config().link_style,
+                        ))
+                    }),
                 Rewrite::Heading { note, old, new } if &target == note => link
                     .target_heading
                     .as_deref()
@@ -742,6 +750,39 @@ mod tests {
             .range;
         assert_eq!(range.start, position_of(HOME, "Alpha]]", 0));
         assert_eq!(range.end, position_of(HOME, "]] and", 0));
+    }
+
+    #[test]
+    fn renames_in_silverbullet_spaces_keep_silverbullet_syntax() {
+        let home = "[[Projects/Alpha]] [[Alpha#Goal|g]] [a](Projects/Alpha.md)\n";
+        let (dir, mut session) = vault(&[
+            (
+                ".vulcan/config.toml",
+                "[silverbullet]\nspaces = [\"Space\"]\n",
+            ),
+            ("Space/Home.md", home),
+            ("Space/Projects/Alpha.md", "# Goal\n"),
+            ("Space/Other.md", "[x](Projects/Alpha.md#Goal)\n"),
+        ]);
+        session.open("Space/Home.md", 1, home.to_string());
+        let plan = session
+            .plan_rename(
+                "Space/Home.md",
+                position_of(home, "[[Projects", 3),
+                "Beta Two",
+            )
+            .unwrap();
+        assert_eq!(
+            apply(home, &plan.open[0].edits),
+            "[[Projects/Beta Two]] [[Beta Two#Goal|g]] [a](Projects/Beta%20Two.md)\n"
+        );
+        session
+            .apply_disk_changes(&plan.disk, &plan.disk_renames)
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("Space/Other.md")).unwrap(),
+            "[x](Projects/Beta%20Two.md#Goal)\n"
+        );
     }
 
     #[test]

@@ -10,6 +10,7 @@ use crate::cache::CacheError;
 use crate::config::LinkResolutionMode;
 use crate::parser::RawLink;
 use crate::resolver::{LinkResolutionResult, ResolverDocument, ResolverIndex, ResolverLink};
+use crate::silverbullet::{SpaceLinks, SpaceScopes};
 use crate::{CacheDatabase, VaultPaths};
 use std::collections::HashMap;
 use std::path::Path;
@@ -86,6 +87,50 @@ pub struct OverlayIdentity {
 pub struct EditorResolver {
     documents: Vec<ResolverDocument>,
     index: ResolverIndex,
+    /// SilverBullet resolution for notes in `[silverbullet]` space folders.
+    space: Option<SpaceLinks>,
+    /// What `space` was built from, for [`Self::space_after_move`].
+    spaces: EditorSpaces,
+}
+
+/// What an [`EditorResolver`] needs to resolve links in SilverBullet space
+/// folders: the scopes, every indexed file inside them (attachments
+/// included), and the anchors notes there declare, open buffers' current
+/// anchors substituted.
+#[derive(Debug, Clone, Default)]
+pub struct EditorSpaces {
+    pub scopes: SpaceScopes,
+    pub files: Vec<String>,
+    pub anchors: Vec<(String, String)>,
+}
+
+impl EditorSpaces {
+    /// The scopes `config` declares, with the files and anchors the cache
+    /// stores; empty, without opening the cache, when there are none.
+    pub fn load(paths: &VaultPaths, config: &crate::VaultConfig) -> Result<Self, CacheError> {
+        let scopes = SpaceScopes::from_config(config);
+        if scopes.is_empty() || !paths.cache_db().exists() {
+            return Ok(Self {
+                scopes,
+                ..Self::default()
+            });
+        }
+        let database = CacheDatabase::open(paths)?;
+        let connection = database.connection();
+        let mut statement = connection.prepare("SELECT path FROM documents ORDER BY path")?;
+        let files = statement
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter(|path| scopes.scope_of(path).is_some())
+            .collect();
+        let anchors = crate::silverbullet::load_space_anchors(connection)?;
+        Ok(Self {
+            scopes,
+            files,
+            anchors,
+        })
+    }
 }
 
 impl EditorResolver {
@@ -111,7 +156,39 @@ impl EditorResolver {
         let mut documents = by_path.into_values().collect::<Vec<_>>();
         documents.sort_by(|left, right| left.path.cmp(&right.path));
         let index = ResolverIndex::build(&documents);
-        Self { documents, index }
+        Self {
+            documents,
+            index,
+            space: None,
+            spaces: EditorSpaces::default(),
+        }
+    }
+
+    /// Resolves links of notes in SilverBullet space folders the way
+    /// SilverBullet does, over this resolver's documents and the spaces'
+    /// other files and anchors.
+    #[must_use]
+    pub fn with_spaces(mut self, spaces: EditorSpaces) -> Self {
+        if spaces.scopes.is_empty() {
+            return self;
+        }
+        self.space = space_links(&self.documents, &spaces, None);
+        self.spaces = spaces;
+        self
+    }
+
+    /// SilverBullet resolution as it would stand after moving the file at
+    /// `from` to `to`, or `None` without space folders.
+    #[must_use]
+    pub fn space_after_move(&self, from: &str, to: &str) -> Option<SpaceLinks> {
+        self.space.as_ref()?;
+        space_links(&self.documents, &self.spaces, Some((from, to)))
+    }
+
+    /// SilverBullet resolution, when the vault has space folders.
+    #[must_use]
+    pub fn space(&self) -> Option<&SpaceLinks> {
+        self.space.as_ref()
     }
 
     #[must_use]
@@ -128,6 +205,11 @@ impl EditorResolver {
         link: &RawLink,
         mode: LinkResolutionMode,
     ) -> LinkResolutionResult {
+        if let Some(space) = &self.space {
+            if let Some(resolution) = space.resolve_raw(source_path, link) {
+                return space.link_resolution(&resolution);
+            }
+        }
         self.resolve_target(
             source_path,
             link.target_path_candidate.as_deref(),
@@ -146,6 +228,20 @@ impl EditorResolver {
         link_kind: crate::parser::LinkKind,
         mode: LinkResolutionMode,
     ) -> LinkResolutionResult {
+        if let Some(space) = &self.space {
+            // A bare target is the page part of a wiki link.
+            let raw_text = format!("[[{}]]", target.unwrap_or_default());
+            if let Some(resolution) = space.resolve(&crate::silverbullet::SpaceLinkInput {
+                source_path,
+                link_kind,
+                raw_text: &raw_text,
+                target,
+                heading: None,
+                block: None,
+            }) {
+                return space.link_resolution(&resolution);
+            }
+        }
         self.index.resolve(
             &ResolverLink {
                 source_document_id: source_path.to_string(),
@@ -156,6 +252,39 @@ impl EditorResolver {
             mode,
         )
     }
+}
+
+/// SilverBullet resolution over `documents` plus the spaces' other files,
+/// with one file optionally moved.
+fn space_links(
+    documents: &[ResolverDocument],
+    spaces: &EditorSpaces,
+    moved: Option<(&str, &str)>,
+) -> Option<SpaceLinks> {
+    let rename = |path: &str| match moved {
+        Some((from, to)) if path == from => to.to_string(),
+        _ => path.to_string(),
+    };
+    let mut paths = documents
+        .iter()
+        .map(|document| rename(&document.path))
+        .collect::<std::collections::BTreeSet<_>>();
+    paths.extend(spaces.files.iter().map(|path| rename(path)));
+    let documents = paths
+        .into_iter()
+        .map(|path| ResolverDocument {
+            id: path.clone(),
+            filename: file_stem(&path),
+            path,
+            aliases: Vec::new(),
+        })
+        .collect::<Vec<_>>();
+    let anchors = spaces
+        .anchors
+        .iter()
+        .map(|(path, name)| (rename(path), name.clone()))
+        .collect::<Vec<_>>();
+    crate::silverbullet::space_links(spaces.scopes.clone(), &documents, &anchors)
 }
 
 fn file_stem(path: &str) -> String {

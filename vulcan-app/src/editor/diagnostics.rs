@@ -9,7 +9,9 @@ use std::collections::HashMap;
 use std::ops::Range;
 use vulcan_core::editor::LineIndex;
 use vulcan_core::editor::{completion_context, link_range, CompletionContext};
-use vulcan_core::link_diagnostics::{diagnose_link, LinkDiagnostic, LinkOutcome, TargetAnchors};
+use vulcan_core::link_diagnostics::{
+    diagnose_link, diagnose_space_link, LinkDiagnostic, LinkOutcome, TargetAnchors,
+};
 use vulcan_core::resolver::LinkResolutionProblem;
 use vulcan_core::ParsedDocument;
 use vulcan_core::{LinkKind, ParseDiagnosticKind, RawLink};
@@ -150,6 +152,17 @@ impl EditorSession {
             if typing.is_some_and(|typing| range.start <= typing.start && typing.end <= range.end) {
                 continue;
             }
+            // Links in SilverBullet space folders follow SilverBullet's rules.
+            if let Some(found) = self.space_diagnostic(&resolver, path, link) {
+                diagnostics.extend(found.into_iter().map(|diagnostic| EditorDiagnostic {
+                    range: self.range(text, index, range.clone()),
+                    severity: EditorDiagnosticSeverity::Warning,
+                    code: diagnostic.code.as_str(),
+                    message: diagnostic.message,
+                    candidates: diagnostic.matches,
+                }));
+                continue;
+            }
             let target = link.target_path_candidate.as_deref().unwrap_or_default();
             let resolution = resolver.resolve(path, link, self.config().link_resolution);
             let (code, message, candidates) = match resolution.problem {
@@ -193,6 +206,25 @@ impl EditorSession {
         }
         diagnostics.sort_by_key(|diagnostic| diagnostic.range.start);
         Ok(diagnostics)
+    }
+
+    /// The problem with a link of a note in a SilverBullet space, by
+    /// SilverBullet's rules (empty when it is fine), or `None` when the note
+    /// is outside every space.
+    fn space_diagnostic(
+        &self,
+        resolver: &vulcan_core::editor::EditorResolver,
+        path: &str,
+        link: &RawLink,
+    ) -> Option<Vec<LinkDiagnostic>> {
+        let space = resolver.space()?;
+        let resolution = space.resolve_raw(path, link)?;
+        let mut page = |target: &str| self.view(target).map(|view| view.text);
+        Some(
+            diagnose_space_link(space, link, &resolution, &mut page)
+                .into_iter()
+                .collect(),
+        )
     }
 
     /// The missing heading or block, or malformed subpath, of a link that

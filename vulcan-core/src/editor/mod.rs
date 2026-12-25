@@ -14,5 +14,6 @@ pub use element::{
 };
 pub use line_index::{LineIndex, PositionEncoding, TextPosition};
 pub use resolution::{
-    load_vault_identities, store_clock_version, EditorResolver, OverlayIdentity, VaultIdentities,
+    load_vault_identities, store_clock_version, EditorResolver, EditorSpaces, OverlayIdentity,
+    VaultIdentities,
 };
