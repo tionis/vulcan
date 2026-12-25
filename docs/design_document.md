@@ -604,6 +604,7 @@ Recommended logical entities:
 - `diagnostics`: unresolved links, parse errors, type mismatches, unsupported syntax.
 - `vectors`: chunk embeddings keyed by chunk identity and model identity.
 - `canvas_nodes` and `canvas_edges`: structured data from `.canvas` files (JSON Canvas format). Canvas files are a distinct document type — they are JSON, not Markdown. Text node content is chunked and indexed in FTS5; file node references create link edges in the vault graph. See §5.1 and Roadmap Phase 18.
+- `excalidraw_drawings` and `excalidraw_elements`: Excalidraw drawings (`.excalidraw` files and `.excalidraw.md` notes) and their live elements. See §5.1 and Roadmap 18.8.
 - `list_items`: all list items (task and non-task) extracted from note body text, with text, line number, nesting, section context, block ID, and where Obsidian places the item (the line its list starts on and its UTF-16 position, computed from the source at scan time so `file.lists` never re-reads the note; rows from before schema 41 hold NULL there and fall back to reading it). Tasks are a subset (`is_task = true`). Required for Dataview's `file.lists` metadata. See §12b and Roadmap Phase 9.8.
 - `tasks`: structured task items (`- [ ]`, `- [x]`, etc.) referencing `list_items`, with status char and task-specific computed fields (`checked`, `completed`, `fullyCompleted`). See §12b and Roadmap Phase 9.8.
 - `task_properties`: inline fields extracted from within task text (e.g., `[due:: 2026-04-01]`), plus Tasks plugin emoji shorthand fields. See §12b and Roadmap Phase 9.8.
@@ -626,6 +627,8 @@ Key design points:
 - **Move/rename rewriting applies.** When a note referenced by a canvas file node is moved, the rewrite engine updates the canvas JSON `file` field, matching the existing wikilink rewrite mechanism.
 
 See `references/obsidian-skills/skills/json-canvas/SKILL.md` for the JSON Canvas spec and `docs/ROADMAP.md` Phase 18 for the full implementation plan.
+
+**Excalidraw drawings (Roadmap 18.8).** Drawings come in two forms. A `.excalidraw` file is the scene as JSON and is its own document kind, like a canvas. A `.excalidraw.md` note (or any note with the plugin's `excalidraw-plugin` frontmatter key) stays a note, with frontmatter, tags, and the links and text of its visible sections, and its `## Drawing` block (` ```json `, or LZ-String base64 in ` ```compressed-json `, decoded in-tree by `vulcan-core::lz_string`) is parsed in addition. `excalidraw_drawings` records each drawing's format or why it could not be read (also a `parse_error` diagnostic); `excalidraw_elements` holds its live elements in scene order (deleted ones dropped): type, geometry, text, link, image file id and the `## Embedded Files` link for it, frame, and arrow bindings. Text elements and frame names become `excalidraw_text` chunks, except in a note whose `## Text Elements` section is visible and so already searched. Element links and embedded images become ordinary links (wikilinks resolve as in notes), skipping targets the note's own sections already link, so a drawing's references reach backlinks, the graph, and doctor without duplicates.
 
 ## 6. Incremental indexing and correctness
 

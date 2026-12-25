@@ -107,11 +107,9 @@ impl std::error::Error for ExcalidrawError {}
 /// `.excalidraw.md`, or its frontmatter has the plugin's
 /// `excalidraw-plugin` key, as the plugin itself decides.
 #[must_use]
-pub fn is_drawing_note(path: &str, frontmatter: Option<&Value>) -> bool {
+pub fn is_drawing_note(path: &str, frontmatter: Option<&yaml_serde::Value>) -> bool {
     path.to_ascii_lowercase().ends_with(".excalidraw.md")
-        || frontmatter
-            .and_then(Value::as_object)
-            .is_some_and(|map| map.contains_key("excalidraw-plugin"))
+        || frontmatter.is_some_and(|frontmatter| frontmatter.get("excalidraw-plugin").is_some())
 }
 
 /// Parses a `.excalidraw` file.
@@ -207,6 +205,128 @@ pub fn embedded_files(source: &str) -> Vec<EmbeddedFile> {
         .collect()
 }
 
+static TEXT_ELEMENTS_HEADING: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)^##? Text Elements[ \t]*\r?$").expect("text elements pattern should compile")
+});
+
+/// Whether a `.excalidraw.md` note shows its `## Text Elements` section,
+/// which the plugin can also write inside a `%%` comment. A shown section
+/// is searched as the note's text; otherwise the drawing's text is.
+#[must_use]
+pub(crate) fn text_elements_visible(source: &str) -> bool {
+    TEXT_ELEMENTS_HEADING.is_match(&crate::parser::strip_comments(source))
+}
+
+/// Where a drawing's scene starts in its file: the `## Drawing` heading
+/// of a note (0 for a `.excalidraw` file or a note without one).
+#[must_use]
+pub(crate) fn scene_offset(source: &str) -> usize {
+    DRAWING_BLOCK
+        .find(source)
+        .map_or(0, |found| found.start() + 1)
+}
+
+/// The vault links a drawing makes: each image's embedded file and each
+/// element's `[[wikilink]]` or Markdown link (URLs aside), in scene order,
+/// skipping targets `known` already holds (in a note, the links its
+/// visible sections make). Element links sit at `scene_offset`, or at
+/// their element's id in a `.excalidraw` file's `source`.
+#[must_use]
+pub(crate) fn drawing_links(
+    drawing: &Drawing,
+    embedded: &[EmbeddedFile],
+    source: &str,
+    config: &crate::VaultConfig,
+    known: &[crate::RawLink],
+) -> Vec<crate::RawLink> {
+    let anchor = scene_offset(source);
+    let key = |link: &crate::RawLink| {
+        (
+            link.target_path_candidate.clone(),
+            link.target_heading.clone(),
+            link.target_block.clone(),
+        )
+    };
+    let mut seen = known
+        .iter()
+        .map(key)
+        .collect::<std::collections::HashSet<_>>();
+    let mut links = Vec::new();
+    for element in &drawing.elements {
+        let file = element.file_id.as_ref().and_then(|id| {
+            embedded
+                .iter()
+                .find(|file| &file.file_id == id)
+                .map(|file| (file.link.as_str(), file.byte_offset))
+        });
+        let link = element.link.as_deref().map(|link| {
+            let offset = if drawing.format == DrawingFormat::Excalidraw {
+                crate::canvas::id_offset(source, &element.id)
+            } else {
+                anchor
+            };
+            (link, offset)
+        });
+        for (text, offset) in file.into_iter().chain(link) {
+            for found in crate::parser::parse_document_fragment(text, config, offset).links {
+                if found.link_kind != crate::LinkKind::External && seen.insert(key(&found)) {
+                    links.push(found);
+                }
+            }
+        }
+    }
+    links
+}
+
+/// A search chunk per text element and frame name, under the drawing's
+/// file name and the element's frame name, numbered from `first_index`.
+#[must_use]
+pub(crate) fn drawing_chunks(
+    drawing: &Drawing,
+    document_path: &str,
+    source: &str,
+    first_index: usize,
+) -> Vec<crate::ChunkText> {
+    let name = document_path
+        .rsplit_once('/')
+        .map_or(document_path, |(_, name)| name);
+    let anchor = scene_offset(source);
+    drawing
+        .elements
+        .iter()
+        .filter_map(|element| {
+            let text = element.text.as_ref()?.trim();
+            (!text.is_empty()).then_some((element, text))
+        })
+        .enumerate()
+        .map(|(index, (element, text))| {
+            let mut heading_path = vec![name.to_string()];
+            let frame = element.frame_id.as_ref().and_then(|frame| {
+                drawing
+                    .elements
+                    .iter()
+                    .find(|candidate| &candidate.id == frame)
+                    .and_then(|frame| frame.text.clone())
+            });
+            heading_path.extend(frame);
+            let start = if drawing.format == DrawingFormat::Excalidraw {
+                crate::canvas::id_offset(source, &element.id)
+            } else {
+                anchor
+            };
+            crate::ChunkText::new(
+                text.to_string(),
+                first_index + index,
+                heading_path,
+                start,
+                start,
+                "excalidraw_text".to_string(),
+                EXCALIDRAW_INDEX_VERSION,
+            )
+        })
+        .collect()
+}
+
 fn parse_scene(content: &str, format: DrawingFormat) -> Result<Drawing, ExcalidrawError> {
     // The plugin cuts what follows the scene's last brace, left behind
     // when sync merged two versions of a file.
@@ -281,7 +401,10 @@ fn invalid(at: &str, message: &str) -> ExcalidrawError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+
+    fn yaml(source: &str) -> yaml_serde::Value {
+        yaml_serde::from_str(source).unwrap()
+    }
 
     const SCENE: &str = r##"{
         "type": "excalidraw",
@@ -449,9 +572,9 @@ mod tests {
         assert!(is_drawing_note("Drawings/Map.Excalidraw.md", None));
         assert!(is_drawing_note(
             "Map.md",
-            Some(&json!({"excalidraw-plugin": "parsed"}))
+            Some(&yaml("excalidraw-plugin: parsed"))
         ));
-        assert!(!is_drawing_note("Map.md", Some(&json!({"tags": ["x"]}))));
+        assert!(!is_drawing_note("Map.md", Some(&yaml("tags: [x]"))));
         assert!(!is_drawing_note("Map.md", None));
     }
 }

@@ -18,6 +18,7 @@ use rayon::prelude::*;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::error::Error;
 use std::fmt::{Display, Formatter};
@@ -46,6 +47,9 @@ pub enum DocumentKind {
     Attachment,
     /// A JSON Canvas file (`.canvas`).
     Canvas,
+    /// An Excalidraw drawing stored as JSON (`.excalidraw`); drawings in
+    /// `.excalidraw.md` notes are notes.
+    Excalidraw,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -259,6 +263,115 @@ struct PreparedNoteContent {
     source: String,
     parsed: Box<ParsedDocument>,
     periodic: Option<crate::PeriodicNoteMatch>,
+    /// The note's Excalidraw drawing, when it is one.
+    drawing: Option<Box<PreparedDrawing>>,
+}
+
+impl PreparedNoteContent {
+    fn new(file: &DiscoveredFile, source: String, config: &crate::VaultConfig) -> Self {
+        let parsed = parse_document(&source, config);
+        let drawing =
+            crate::excalidraw::is_drawing_note(&file.relative_path, parsed.frontmatter.as_ref())
+                .then(|| {
+                    Box::new(PreparedDrawing::of_note(
+                        &file.relative_path,
+                        &source,
+                        &parsed,
+                        config,
+                    ))
+                });
+        Self {
+            periodic: match_periodic_note_path(&config.periodic, &file.relative_path),
+            parsed: Box::new(parsed),
+            source,
+            drawing,
+        }
+    }
+}
+
+/// An Excalidraw drawing as read for indexing: its scene, or why it could
+/// not be read, and the links and search chunks it adds to its document.
+#[derive(Debug, Clone, PartialEq)]
+struct PreparedDrawing {
+    drawing: Result<crate::excalidraw::Drawing, String>,
+    embedded: Vec<crate::excalidraw::EmbeddedFile>,
+    links: Vec<crate::RawLink>,
+    chunks: Vec<crate::ChunkText>,
+}
+
+impl PreparedDrawing {
+    /// A `.excalidraw.md` note's drawing. Its visible sections already
+    /// give the note the plugin's text and links; the drawing adds the
+    /// links they lack, and its text when `## Text Elements` is hidden.
+    fn of_note(
+        path: &str,
+        source: &str,
+        parsed: &ParsedDocument,
+        config: &crate::VaultConfig,
+    ) -> Self {
+        let drawing =
+            crate::excalidraw::parse_excalidraw_markdown(source).map_err(|error| error.to_string());
+        let embedded = crate::excalidraw::embedded_files(source);
+        let (links, chunks) = match &drawing {
+            Ok(drawing) => (
+                crate::excalidraw::drawing_links(drawing, &embedded, source, config, &parsed.links),
+                if crate::excalidraw::text_elements_visible(source) {
+                    Vec::new()
+                } else {
+                    crate::excalidraw::drawing_chunks(
+                        drawing,
+                        path,
+                        source,
+                        parsed.chunk_texts.len(),
+                    )
+                },
+            ),
+            Err(_) => (Vec::new(), Vec::new()),
+        };
+        Self {
+            drawing,
+            embedded,
+            links,
+            chunks,
+        }
+    }
+
+    /// A `.excalidraw` file's drawing.
+    fn of_file(path: &str, bytes: Vec<u8>, config: &crate::VaultConfig) -> Self {
+        let drawing = String::from_utf8(bytes)
+            .map_err(|error| format!("not UTF-8: {error}"))
+            .and_then(|source| {
+                let drawing = crate::excalidraw::parse_excalidraw(&source)
+                    .map_err(|error| error.to_string())?;
+                Ok((source, drawing))
+            });
+        match drawing {
+            Ok((source, drawing)) => Self {
+                links: crate::excalidraw::drawing_links(&drawing, &[], &source, config, &[]),
+                chunks: crate::excalidraw::drawing_chunks(&drawing, path, &source, 0),
+                drawing: Ok(drawing),
+                embedded: Vec::new(),
+            },
+            Err(error) => Self {
+                drawing: Err(error),
+                embedded: Vec::new(),
+                links: Vec::new(),
+                chunks: Vec::new(),
+            },
+        }
+    }
+
+    /// The `parse_error` diagnostic of a drawing that could not be read.
+    fn diagnostic(&self) -> Option<crate::ParseDiagnostic> {
+        self.drawing
+            .as_ref()
+            .err()
+            .map(|message| crate::ParseDiagnostic {
+                kind: ParseDiagnosticKind::MalformedFrontmatter,
+                message: format!("Invalid Excalidraw drawing: {message}"),
+                byte_range: None,
+            })
+    }
 }
 
 /// A canvas as read: its source and the parsed canvas, or why it could
@@ -290,6 +403,7 @@ enum PreparedDerivedContent {
     Note(PreparedNoteContent),
     Attachment(Vec<crate::ChunkText>),
     Canvas(PreparedCanvasContent),
+    Drawing(Box<PreparedDrawing>),
 }
 
 #[must_use]
@@ -303,6 +417,7 @@ pub fn detect_document_kind(path: &Path) -> DocumentKind {
         Some("md") => DocumentKind::Note,
         Some("base") => DocumentKind::Base,
         Some("canvas") => DocumentKind::Canvas,
+        Some("excalidraw") => DocumentKind::Excalidraw,
         _ => DocumentKind::Attachment,
     }
 }
@@ -1018,11 +1133,9 @@ fn prepare_derived_content(
                 None => fs::read(&file.absolute_path)?,
             };
             let source = decode_note_source(bytes, &file.absolute_path)?;
-            Ok(PreparedDerivedContent::Note(PreparedNoteContent {
-                periodic: match_periodic_note_path(&config.periodic, &file.relative_path),
-                parsed: Box::new(parse_document(&source, config)),
-                source,
-            }))
+            Ok(PreparedDerivedContent::Note(PreparedNoteContent::new(
+                file, source, config,
+            )))
         }
         DocumentKind::Attachment => Ok(PreparedDerivedContent::Attachment(
             extract_attachment_chunks(config, &file.absolute_path, &file.relative_path)?,
@@ -1032,6 +1145,16 @@ fn prepare_derived_content(
                 Some(bytes) => bytes,
                 None => fs::read(&file.absolute_path)?,
             },
+        ))),
+        DocumentKind::Excalidraw => Ok(PreparedDerivedContent::Drawing(Box::new(
+            PreparedDrawing::of_file(
+                &file.relative_path,
+                match content_bytes {
+                    Some(bytes) => bytes,
+                    None => fs::read(&file.absolute_path)?,
+                },
+                config,
+            ),
         ))),
         DocumentKind::Base => Ok(PreparedDerivedContent::None),
     }
@@ -1145,6 +1268,7 @@ fn apply_incremental_scan(
     let attachment_version = document_index_version(DocumentKind::Attachment, config);
     let base_version = document_index_version(DocumentKind::Base, config);
     let canvas_version = document_index_version(DocumentKind::Canvas, config);
+    let drawing_version = document_index_version(DocumentKind::Excalidraw, config);
 
     let mut work_items: Vec<IncrementalWorkItem<'_>> = Vec::new();
     for file in discovered {
@@ -1153,6 +1277,7 @@ fn apply_incremental_scan(
             DocumentKind::Attachment => attachment_version,
             DocumentKind::Base => base_version,
             DocumentKind::Canvas => canvas_version,
+            DocumentKind::Excalidraw => drawing_version,
         };
         match existing.get(&file.relative_path) {
             Some(cached)
@@ -1304,12 +1429,14 @@ fn apply_incremental_scan(
                             }
                             PreparedDerivedContent::Attachment(_)
                             | PreparedDerivedContent::Canvas(_)
+                            | PreparedDerivedContent::Drawing(_)
                             | PreparedDerivedContent::None => None,
                         },
                         match &derived {
                             PreparedDerivedContent::Note(note) => note.periodic.as_ref(),
                             PreparedDerivedContent::Attachment(_)
                             | PreparedDerivedContent::Canvas(_)
+                            | PreparedDerivedContent::Drawing(_)
                             | PreparedDerivedContent::None => None,
                         },
                         current_version,
@@ -1367,6 +1494,17 @@ fn apply_incremental_scan(
                                 &item.file.filename,
                                 is_new,
                                 canvas,
+                            )?;
+                            result.requires_link_resolution = true;
+                        }
+                        PreparedDerivedContent::Drawing(drawing) => {
+                            replace_drawing_rows(
+                                transaction,
+                                &id,
+                                &item.file.relative_path,
+                                &item.file.filename,
+                                is_new,
+                                drawing,
                             )?;
                             result.requires_link_resolution = true;
                         }
@@ -1843,11 +1981,7 @@ fn prepare_full_scan_document(
     let derived = match file.kind {
         DocumentKind::Note => {
             let source = decode_note_source(bytes, &file.absolute_path)?;
-            PreparedDerivedContent::Note(PreparedNoteContent {
-                periodic: match_periodic_note_path(&config.periodic, &file.relative_path),
-                parsed: Box::new(parse_document(&source, config)),
-                source,
-            })
+            PreparedDerivedContent::Note(PreparedNoteContent::new(file, source, config))
         }
         DocumentKind::Attachment => PreparedDerivedContent::Attachment(extract_attachment_chunks(
             config,
@@ -1855,6 +1989,9 @@ fn prepare_full_scan_document(
             &file.relative_path,
         )?),
         DocumentKind::Canvas => PreparedDerivedContent::Canvas(PreparedCanvasContent::new(bytes)),
+        DocumentKind::Excalidraw => PreparedDerivedContent::Drawing(Box::new(
+            PreparedDrawing::of_file(&file.relative_path, bytes, config),
+        )),
         DocumentKind::Base => PreparedDerivedContent::None,
     };
 
@@ -2016,12 +2153,14 @@ fn apply_prepared_full_scan_document(
             PreparedDerivedContent::Note(note) => note.parsed.raw_frontmatter.as_deref(),
             PreparedDerivedContent::Attachment(_)
             | PreparedDerivedContent::Canvas(_)
+            | PreparedDerivedContent::Drawing(_)
             | PreparedDerivedContent::None => None,
         },
         match &prepared.derived {
             PreparedDerivedContent::Note(note) => note.periodic.as_ref(),
             PreparedDerivedContent::Attachment(_)
             | PreparedDerivedContent::Canvas(_)
+            | PreparedDerivedContent::Drawing(_)
             | PreparedDerivedContent::None => None,
         },
         document_index_version(prepared.file.kind, config),
@@ -2049,6 +2188,16 @@ fn apply_prepared_full_scan_document(
                 &prepared.file.filename,
                 true,
                 canvas,
+            )?;
+        }
+        PreparedDerivedContent::Drawing(drawing) => {
+            replace_drawing_rows(
+                transaction,
+                id,
+                &prepared.file.relative_path,
+                &prepared.file.filename,
+                true,
+                drawing,
             )?;
         }
         PreparedDerivedContent::None => {}
@@ -2115,7 +2264,27 @@ fn replace_derived_rows(
     let parsed = note.parsed.as_ref();
     insert_headings(transaction, document_id, &parsed.headings)?;
     insert_block_refs(transaction, document_id, &parsed.block_refs)?;
-    insert_links(transaction, document_id, document_path, &parsed.links)?;
+    // A drawing note's drawing adds links and text its sections lack.
+    let (links, chunks, diagnostics) = match &note.drawing {
+        Some(drawing) => (
+            Cow::Owned([parsed.links.as_slice(), &drawing.links].concat()),
+            Cow::Owned([parsed.chunk_texts.as_slice(), &drawing.chunks].concat()),
+            Cow::Owned(
+                parsed
+                    .diagnostics
+                    .iter()
+                    .cloned()
+                    .chain(drawing.diagnostic())
+                    .collect::<Vec<_>>(),
+            ),
+        ),
+        None => (
+            Cow::Borrowed(parsed.links.as_slice()),
+            Cow::Borrowed(parsed.chunk_texts.as_slice()),
+            Cow::Borrowed(parsed.diagnostics.as_slice()),
+        ),
+    };
+    insert_links(transaction, document_id, document_path, &links)?;
     insert_aliases(transaction, document_id, &parsed.aliases)?;
     insert_tags(transaction, document_id, &parsed.tags)?;
     let aliases_text = parsed.aliases.join(" ");
@@ -2124,10 +2293,13 @@ fn replace_derived_rows(
         document_id,
         document_title,
         &aliases_text,
-        &parsed.chunk_texts,
+        &chunks,
         reusable_chunk_ids,
     )?;
-    insert_diagnostics(transaction, document_id, &parsed.diagnostics)?;
+    insert_diagnostics(transaction, document_id, &diagnostics)?;
+    if let Some(drawing) = &note.drawing {
+        insert_drawing(transaction, document_id, drawing)?;
+    }
     let indexed_properties = extract_indexed_properties(parsed, config)
         .map_err(|error| ScanError::Io(std::io::Error::other(error)))?;
     if let Some(properties) = indexed_properties.as_ref() {
@@ -2205,6 +2377,97 @@ fn replace_attachment_rows(
         chunks,
         reusable_chunk_ids,
     )?;
+    Ok(())
+}
+
+/// A `.excalidraw` file's rows: the drawing and its elements, a search
+/// chunk per text element, its links, and a `parse_error` diagnostic when
+/// it cannot be read.
+fn replace_drawing_rows(
+    transaction: &Transaction<'_>,
+    document_id: &str,
+    document_path: &str,
+    document_title: &str,
+    is_new: bool,
+    drawing: &PreparedDrawing,
+) -> Result<(), ScanError> {
+    let reusable_chunk_ids = if is_new {
+        HashMap::new()
+    } else {
+        load_reusable_chunk_ids(transaction, document_id)?
+    };
+    if !is_new {
+        clear_derived_rows(transaction, document_id)?;
+    }
+    insert_drawing(transaction, document_id, drawing)?;
+    insert_links(transaction, document_id, document_path, &drawing.links)?;
+    insert_diagnostics(
+        transaction,
+        document_id,
+        &drawing.diagnostic().into_iter().collect::<Vec<_>>(),
+    )?;
+    insert_chunks_with_search(
+        transaction,
+        document_id,
+        document_title,
+        "",
+        &drawing.chunks,
+        reusable_chunk_ids,
+    )?;
+    Ok(())
+}
+
+/// A drawing's `excalidraw_drawings` row and its elements.
+fn insert_drawing(
+    transaction: &Transaction<'_>,
+    document_id: &str,
+    prepared: &PreparedDrawing,
+) -> Result<(), ScanError> {
+    let (format, error) = match &prepared.drawing {
+        Ok(drawing) => (Some(drawing.format.as_str()), None),
+        Err(error) => (None, Some(error.as_str())),
+    };
+    transaction
+        .prepare_cached(
+            "INSERT INTO excalidraw_drawings (document_id, format, error) VALUES (?1, ?2, ?3)",
+        )?
+        .execute(params![document_id, format, error])?;
+    let Ok(drawing) = &prepared.drawing else {
+        return Ok(());
+    };
+    let mut statement = transaction.prepare_cached(
+        "INSERT INTO excalidraw_elements (drawing_document_id, position, id, element_type, x, y,
+             width, height, text, container_id, link, file_id, file_link, frame_id, start_id,
+             end_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+    )?;
+    for (position, element) in drawing.elements.iter().enumerate() {
+        let file_link = element.file_id.as_ref().and_then(|id| {
+            prepared
+                .embedded
+                .iter()
+                .find(|file| &file.file_id == id)
+                .map(|file| file.link.as_str())
+        });
+        statement.execute(params![
+            document_id,
+            i64::try_from(position).unwrap_or(i64::MAX),
+            &element.id,
+            &element.element_type,
+            element.x,
+            element.y,
+            element.width,
+            element.height,
+            element.text.as_deref(),
+            element.container_id.as_deref(),
+            element.link.as_deref(),
+            element.file_id.as_deref(),
+            file_link,
+            element.frame_id.as_deref(),
+            element.start_id.as_deref(),
+            element.end_id.as_deref(),
+        ])?;
+    }
     Ok(())
 }
 
@@ -3805,6 +4068,8 @@ fn clear_derived_rows(
         "DELETE FROM diagnostics WHERE document_id = ?1",
         "DELETE FROM canvas_nodes WHERE canvas_document_id = ?1",
         "DELETE FROM canvas_edges WHERE canvas_document_id = ?1",
+        "DELETE FROM excalidraw_drawings WHERE document_id = ?1",
+        "DELETE FROM excalidraw_elements WHERE drawing_document_id = ?1",
     ];
     for sql in CLEAR_STATEMENTS {
         transaction.prepare_cached(sql)?.execute([document_id])?;
@@ -4145,6 +4410,9 @@ fn document_index_version(kind: DocumentKind, config: &crate::VaultConfig) -> u3
         // Distinct from every parser version, so canvases indexed as
         // attachments before are re-read.
         DocumentKind::Canvas => 0x4356_0000 | crate::canvas::CANVAS_INDEX_VERSION,
+        // Likewise for drawings, which were attachments before. Drawings in
+        // notes follow PARSER_VERSION.
+        DocumentKind::Excalidraw => 0x4558_0000 | crate::excalidraw::EXCALIDRAW_INDEX_VERSION,
     }
 }
 
@@ -5244,6 +5512,278 @@ mod tests {
         assert_eq!(count_rows(database.connection(), "canvas_nodes"), 1);
     }
 
+    fn drawing_rows(connection: &Connection) -> Vec<(String, Option<String>, Option<String>)> {
+        connection
+            .prepare(
+                "SELECT documents.path, format, error FROM excalidraw_drawings
+                 JOIN documents ON documents.id = document_id ORDER BY documents.path",
+            )
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    fn links_from(connection: &Connection, path: &str) -> Vec<(String, String, Option<String>)> {
+        connection
+            .prepare(
+                "SELECT links.raw_text, links.link_kind, target.path FROM links
+                 JOIN documents AS source ON source.id = links.source_document_id
+                 LEFT JOIN documents AS target ON target.id = links.resolved_target_id
+                 WHERE source.path = ?1 ORDER BY links.byte_offset, links.raw_text",
+            )
+            .unwrap()
+            .query_map([path], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn excalidraw_drawings_are_indexed_as_elements_chunks_and_links() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let vault_root = temp_dir.path().join("vault");
+        copy_fixture_vault("excalidraw", &vault_root);
+        let paths = VaultPaths::new(&vault_root);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+        let database = CacheDatabase::open(&paths).expect("database should open");
+        let connection = database.connection();
+        let text = |value: &str| Some(value.to_string());
+
+        assert_eq!(
+            drawing_rows(connection),
+            vec![
+                (
+                    "Drawings/Broken.excalidraw".to_string(),
+                    None,
+                    text("elements[0]: no string `id`")
+                ),
+                (
+                    "Drawings/Hidden.excalidraw.md".to_string(),
+                    text("json"),
+                    None
+                ),
+                (
+                    "Drawings/Map.excalidraw.md".to_string(),
+                    text("compressed-json"),
+                    None
+                ),
+                (
+                    "Drawings/Sketch.excalidraw".to_string(),
+                    text("excalidraw"),
+                    None
+                ),
+            ]
+        );
+
+        let elements = connection
+            .prepare(
+                "SELECT excalidraw_elements.id, element_type, text, link, file_link, frame_id,
+                     start_id, end_id
+                 FROM excalidraw_elements JOIN documents ON documents.id = drawing_document_id
+                 WHERE documents.path = 'Drawings/Map.excalidraw.md' ORDER BY position",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                Ok([0, 1, 2, 3, 4, 5, 6, 7]
+                    .map(|index| row.get::<_, Option<String>>(index).unwrap()))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let kinds = elements
+            .iter()
+            .map(|row| (row[0].clone().unwrap(), row[1].clone().unwrap()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            kinds,
+            [
+                ("frame1", "frame"),
+                ("box", "rectangle"),
+                ("label", "text"),
+                ("pic", "image"),
+                ("arrow", "arrow"),
+                ("lost", "ellipse"),
+            ]
+            .map(|(id, kind)| (id.to_string(), kind.to_string()))
+        );
+        assert_eq!(elements[0][2], text("Overview"));
+        assert_eq!(elements[1][3], text("[[Alpha]]"));
+        assert_eq!(elements[2][2], text("Quokka habitats"));
+        assert_eq!(elements[2][5], text("frame1"));
+        assert_eq!(elements[3][4], text("[[backdrop.png]]"));
+        assert_eq!(
+            (&elements[4][6], &elements[4][7]),
+            (&text("box"), &text("pic"))
+        );
+
+        // The note's sections give [[Alpha]] and the image; the drawing adds
+        // the element link the sections lack.
+        assert_eq!(
+            links_from(connection, "Drawings/Map.excalidraw.md"),
+            vec![
+                (
+                    "[[Alpha]]".to_string(),
+                    "wikilink".to_string(),
+                    text("Projects/Alpha.md")
+                ),
+                (
+                    "[[backdrop.png]]".to_string(),
+                    "wikilink".to_string(),
+                    text("Assets/backdrop.png")
+                ),
+                ("[[Gone]]".to_string(), "wikilink".to_string(), None),
+            ]
+        );
+        // Its sections are commented out, so the drawing gives its links.
+        assert_eq!(
+            links_from(connection, "Drawings/Hidden.excalidraw.md"),
+            vec![(
+                "[[Projects/Beta]]".to_string(),
+                "wikilink".to_string(),
+                text("Projects/Beta.md")
+            )]
+        );
+        assert_eq!(
+            links_from(connection, "Drawings/Sketch.excalidraw"),
+            vec![(
+                "[[Beta]]".to_string(),
+                "wikilink".to_string(),
+                text("Projects/Beta.md")
+            )]
+        );
+
+        assert_eq!(
+            search_chunk_paths(connection, "quokka"),
+            vec!["Drawings/Map.excalidraw.md".to_string()]
+        );
+        assert_eq!(
+            search_chunk_paths(connection, "wombat"),
+            vec!["Drawings/Hidden.excalidraw.md".to_string()]
+        );
+        assert_eq!(
+            search_chunk_paths(connection, "kangaroo"),
+            vec!["Drawings/Sketch.excalidraw".to_string()]
+        );
+        assert!(search_chunk_paths(connection, "erased").is_empty());
+        let sketch_chunk: (String, String) = connection
+            .query_row(
+                "SELECT heading_path, chunk_strategy FROM chunks
+                 JOIN documents ON documents.id = chunks.document_id
+                 WHERE documents.path = 'Drawings/Sketch.excalidraw'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            sketch_chunk,
+            (
+                "[\"Sketch.excalidraw\"]".to_string(),
+                "excalidraw_text".to_string()
+            )
+        );
+
+        let invalid: (String, String) = connection
+            .query_row(
+                "SELECT kind, message FROM diagnostics
+                 JOIN documents ON documents.id = diagnostics.document_id
+                 WHERE documents.path = 'Drawings/Broken.excalidraw'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            invalid,
+            (
+                "parse_error".to_string(),
+                "Invalid Excalidraw drawing: elements[0]: no string `id`".to_string()
+            )
+        );
+        // Drawing notes keep their frontmatter as properties.
+        let tags: String = connection
+            .query_row(
+                "SELECT raw_frontmatter FROM documents WHERE path = 'Drawings/Map.excalidraw.md'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(tags.contains("excalidraw-plugin: parsed"), "{tags}");
+    }
+
+    #[test]
+    fn excalidraw_rows_follow_edits_and_deletions_incrementally() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let vault_root = temp_dir.path().join("vault");
+        copy_fixture_vault("excalidraw", &vault_root);
+        let paths = VaultPaths::new(&vault_root);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+        let unchanged = scan_vault(&paths, ScanMode::Incremental).expect("rescan should succeed");
+        assert_eq!(unchanged.updated + unchanged.added, 0);
+
+        fs::write(
+            vault_root.join("Drawings/Sketch.excalidraw"),
+            r#"{"type":"excalidraw","elements":[{"id":"n","type":"text","text":"echidna"}]}"#,
+        )
+        .unwrap();
+        fs::write(
+            vault_root.join("Drawings/Broken.excalidraw"),
+            r#"{"type":"excalidraw","elements":[]}"#,
+        )
+        .unwrap();
+        // A note that stops being a drawing loses its drawing rows.
+        fs::write(
+            vault_root.join("Drawings/Hidden.excalidraw.md"),
+            "# Plain now\n",
+        )
+        .unwrap();
+        fs::rename(
+            vault_root.join("Drawings/Hidden.excalidraw.md"),
+            vault_root.join("Drawings/Hidden.md"),
+        )
+        .unwrap();
+        scan_vault(&paths, ScanMode::Incremental).expect("rescan should succeed");
+        let database = CacheDatabase::open(&paths).expect("database should open");
+        let connection = database.connection();
+        assert_eq!(
+            drawing_rows(connection)
+                .into_iter()
+                .map(|(path, format, error)| (path, format, error.is_some()))
+                .collect::<Vec<_>>(),
+            vec![
+                (
+                    "Drawings/Broken.excalidraw".to_string(),
+                    Some("excalidraw".to_string()),
+                    false
+                ),
+                (
+                    "Drawings/Map.excalidraw.md".to_string(),
+                    Some("compressed-json".to_string()),
+                    false
+                ),
+                (
+                    "Drawings/Sketch.excalidraw".to_string(),
+                    Some("excalidraw".to_string()),
+                    false
+                ),
+            ]
+        );
+        assert!(search_chunk_paths(connection, "kangaroo").is_empty());
+        assert_eq!(
+            search_chunk_paths(connection, "echidna"),
+            vec!["Drawings/Sketch.excalidraw".to_string()]
+        );
+        assert!(links_from(connection, "Drawings/Sketch.excalidraw").is_empty());
+        drop(database);
+
+        fs::remove_file(vault_root.join("Drawings/Map.excalidraw.md")).unwrap();
+        scan_vault(&paths, ScanMode::Incremental).expect("rescan should succeed");
+        let database = CacheDatabase::open(&paths).expect("database should open");
+        assert_eq!(count_rows(database.connection(), "excalidraw_elements"), 1);
+        assert_eq!(count_rows(database.connection(), "excalidraw_drawings"), 2);
+    }
+
     #[test]
     fn canvases_indexed_as_attachments_are_reindexed_as_canvases() {
         let temp_dir = TempDir::new().expect("temp dir should be created");
@@ -5284,6 +5824,14 @@ mod tests {
         assert_eq!(
             detect_document_kind(Path::new("Board.Canvas")),
             DocumentKind::Canvas
+        );
+        assert_eq!(
+            detect_document_kind(Path::new("Sketch.excalidraw")),
+            DocumentKind::Excalidraw
+        );
+        assert_eq!(
+            detect_document_kind(Path::new("Map.excalidraw.md")),
+            DocumentKind::Note
         );
     }
 

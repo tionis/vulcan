@@ -7910,14 +7910,14 @@ A visual canvas editor in the web interface, completing the Obsidian canvas expe
 
 #### 18.8.1 Parsing and indexing
 
-- [ ] Detect Excalidraw files: `.excalidraw` (plain JSON) and `.excalidraw.md` (Markdown wrapper with LZ-String compressed JSON in a code block)
-- [ ] `.excalidraw.md` format parsing: extract the LZ-String compressed JSON from the `excalidraw-json` or `drawing` code fence, decompress, parse as Excalidraw JSON
-- [ ] `.excalidraw` format parsing: direct JSON parse
-- [ ] Extract text content from Excalidraw elements (text elements, labels on shapes, embedded links) for FTS indexing
-- [ ] Extract embedded file references: Excalidraw supports embedding vault images and notes — register these as links in the `links` table
-- [ ] Extract frontmatter from `.excalidraw.md` files (Excalidraw plugin stores metadata like `excalidraw-plugin`, `excalidraw-link-prefix`, etc.)
-- [ ] Store Excalidraw metadata in cache: reuse `canvas_nodes` pattern or add `excalidraw_elements` table
-- [ ] Incremental rescan on file change
+- [x] Detect Excalidraw files: `.excalidraw` (plain JSON) and `.excalidraw.md` (Markdown wrapper with LZ-String compressed JSON in a code block) (2026-12-25): `.excalidraw` is a new `DocumentKind::Excalidraw`; a note is a drawing by its `.excalidraw.md` name or the plugin's `excalidraw-plugin` frontmatter key, as the plugin decides, and stays a note.
+- [x] `.excalidraw.md` format parsing: extract the LZ-String compressed JSON from the `excalidraw-json` or `drawing` code fence, decompress, parse as Excalidraw JSON (2026-12-25): the plugin writes a `# Drawing`/`## Drawing` heading with a ` ```json ` or ` ```compressed-json ` block; `vulcan-core::lz_string` is an in-tree port of lz-string's `decompressFromBase64` (MIT), since the `lz-str` crate has had no release since 2022.
+- [x] `.excalidraw` format parsing: direct JSON parse (2026-12-25): `excalidraw::parse_excalidraw`; deleted elements are dropped, errors name the element (`elements[0]: no string `id``).
+- [x] Extract text content from Excalidraw elements (text elements, labels on shapes, embedded links) for FTS indexing (2026-12-25): text elements (`originalText`, so bound labels too) and frame names become `excalidraw_text` chunks under the file name and frame name; a note whose `## Text Elements` section is visible is searched through that section instead, so text is not indexed twice. Element links are links, not text.
+- [x] Extract embedded file references: Excalidraw supports embedding vault images and notes — register these as links in the `links` table (2026-12-25): images through the note's `## Embedded Files` lines, element links (`[[wikilinks]]`, Markdown links; URLs aside) from the scene, as ordinary links resolved like a note's; targets the note's visible sections already link are not added again.
+- [x] Extract frontmatter from `.excalidraw.md` files (Excalidraw plugin stores metadata like `excalidraw-plugin`, `excalidraw-link-prefix`, etc.) (2026-12-25): drawing notes are notes, so their frontmatter is properties and tags as for any note.
+- [x] Store Excalidraw metadata in cache: reuse `canvas_nodes` pattern or add `excalidraw_elements` table (2026-12-25): schema v44, `excalidraw_drawings` (format, or the error; also a `parse_error` diagnostic) and `excalidraw_elements` (type, geometry, text, container, link, file id and its embedded-file link, frame, arrow bindings), keyed by position since the plugin tolerates duplicate ids.
+- [x] Incremental rescan on file change (2026-12-25): `.excalidraw` files indexed as attachments before are re-read (their index version is new); `PARSER_VERSION` 22 re-reads drawing notes. `type:excalidraw` in search selects drawings by name.
 
 #### 18.8.2 CLI commands
 

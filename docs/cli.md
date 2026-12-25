@@ -789,7 +789,7 @@ Supported inline filters inside the query text:
 - `/pattern/`: match note content with a Rust `regex` pattern
 - `path:/pattern/`: match note paths with a Rust `regex` pattern
 - `file:<filename-fragment>`: match the filename only, not the full path
-- `type:canvas` or `type:note`: only JSON Canvas files (text nodes are searchable) or only Markdown notes
+- `type:canvas`, `type:excalidraw`, or `type:note`: only JSON Canvas files (text nodes are searchable), only Excalidraw drawings (`.excalidraw` files and `.excalidraw.md` notes, by name; their text is searchable), or only Markdown notes (drawing notes included)
 - `content:<term>`: restrict the term to note body content, excluding title, aliases, and headings
 - `match-case:<term>`: require an exact-case match after the normal FTS candidate search
 - `ignore-case:<term>`: override a global case-sensitive search for one term

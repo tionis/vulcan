@@ -1,5 +1,41 @@
 use rusqlite::Transaction;
 
+/// Excalidraw drawings: one row per drawing (`.excalidraw` files and
+/// `.excalidraw.md` notes) with how it was stored, or why it could not be
+/// read, and its live elements in scene order. An element's `text` is a
+/// text element's text or a frame's name; `file_link` is the link the
+/// note's `## Embedded Files` section gives an image. Element ids are not
+/// always unique (the plugin repairs duplicates when it opens a drawing),
+/// so elements are keyed by position.
+pub fn apply_schema_v44(transaction: &Transaction<'_>) -> Result<(), rusqlite::Error> {
+    transaction.execute_batch(
+        "CREATE TABLE excalidraw_drawings (
+            document_id TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+            format TEXT,
+            error TEXT
+         ) WITHOUT ROWID;
+         CREATE TABLE excalidraw_elements (
+            drawing_document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+            position INTEGER NOT NULL,
+            id TEXT NOT NULL,
+            element_type TEXT NOT NULL,
+            x REAL NOT NULL,
+            y REAL NOT NULL,
+            width REAL NOT NULL,
+            height REAL NOT NULL,
+            text TEXT,
+            container_id TEXT,
+            link TEXT,
+            file_id TEXT,
+            file_link TEXT,
+            frame_id TEXT,
+            start_id TEXT,
+            end_id TEXT,
+            PRIMARY KEY (drawing_document_id, position)
+         ) WITHOUT ROWID;",
+    )
+}
+
 /// JSON Canvas files' nodes and edges, in file order (`position`), so
 /// canvases can be listed and inspected without reading them. Geometry is
 /// REAL: other tools write fractional positions. A node's `content` is its

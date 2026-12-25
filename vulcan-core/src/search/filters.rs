@@ -156,8 +156,17 @@ impl FilterContext<'_> {
                 self.documents_matching(|path, _| regex.regex.is_match(path))?
             }
             NoteFilter::Type(value) => {
-                let extension = if value == "canvas" { ".canvas" } else { ".md" };
-                self.documents_matching(|path, _| path.to_ascii_lowercase().ends_with(extension))?
+                // Drawings by name: `.excalidraw` files and `.excalidraw.md`
+                // notes, which are notes as well.
+                let extensions: &[&str] = match value.as_str() {
+                    "canvas" => &[".canvas"],
+                    "excalidraw" => &[".excalidraw", ".excalidraw.md"],
+                    _ => &[".md"],
+                };
+                self.documents_matching(|path, _| {
+                    let path = path.to_ascii_lowercase();
+                    extensions.iter().any(|extension| path.ends_with(extension))
+                })?
             }
             NoteFilter::File(value) => {
                 let value = value.to_lowercase();
@@ -255,7 +264,7 @@ impl FilterContext<'_> {
             let mut sql = permission_sql.cte;
             sql.push_str(
                 "SELECT documents.path, documents.filename FROM documents
-                 WHERE documents.extension IN ('md', 'canvas')",
+                 WHERE documents.extension IN ('md', 'canvas', 'excalidraw')",
             );
             sql.push_str(&permission_sql.clause);
             let params = permission_sql

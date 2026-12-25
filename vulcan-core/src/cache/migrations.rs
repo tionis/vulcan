@@ -233,6 +233,11 @@ impl MigrationRegistry {
                 schema::apply_schema_v42,
             ),
             Migration::new(43, "store canvas nodes and edges", schema::apply_schema_v43),
+            Migration::new(
+                44,
+                "store Excalidraw drawings and their elements",
+                schema::apply_schema_v44,
+            ),
         ])
     }
 
@@ -953,6 +958,33 @@ mod tests {
             .unwrap();
         assert_eq!(count(&connection, "canvas_nodes"), 0);
         assert_eq!(count(&connection, "canvas_edges"), 0);
+    }
+
+    #[test]
+    fn excalidraw_tables_follow_their_document() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        connection
+            .pragma_update(None, "foreign_keys", "ON")
+            .unwrap();
+        MigrationRegistry::schema_v1()
+            .migrate(&mut connection)
+            .unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO documents (id, path, filename, extension, content_hash,
+                     raw_frontmatter, file_size, file_mtime, parser_version, indexed_at)
+                 VALUES ('d1', 'Sketch.excalidraw', 'Sketch', 'excalidraw', X'01', NULL, 2, 3,
+                     1, '1');
+                 INSERT INTO excalidraw_drawings (document_id, format) VALUES ('d1', 'excalidraw');
+                 INSERT INTO excalidraw_elements (drawing_document_id, position, id, element_type,
+                     x, y, width, height, text)
+                 VALUES ('d1', 0, 'a', 'text', 0, 0, 1.5, 1, 'hi'),
+                        ('d1', 1, 'a', 'rectangle', 0, 0, 1, 1, NULL);
+                 DELETE FROM documents WHERE id = 'd1';",
+            )
+            .unwrap();
+        assert_eq!(count(&connection, "excalidraw_drawings"), 0);
+        assert_eq!(count(&connection, "excalidraw_elements"), 0);
     }
 
     fn count(connection: &Connection, table: &str) -> i64 {

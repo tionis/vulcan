@@ -86,7 +86,7 @@ pub(crate) enum NoteFilter {
     PathRegex(SearchRegexTerm),
     /// A case-insensitive substring of the file name.
     File(String),
-    /// The document type: `note` or `canvas`.
+    /// The document type: `note`, `canvas`, or `excalidraw`.
     Type(String),
     /// The tag or one nested under it, without `#`, case-insensitive.
     Tag(String),
@@ -200,7 +200,7 @@ pub const SEARCH_OPERATORS: &[SearchOperator] = &[
         "type",
         "type:",
         "type:canvas",
-        "Document type: `note` or `canvas`",
+        "Document type: `note`, `canvas`, or `excalidraw`",
         "filter",
         None,
     ),
@@ -568,8 +568,9 @@ impl Operator {
     }
 }
 
-/// What `type:` selects: Markdown notes or JSON Canvas files.
-const DOCUMENT_TYPES: &[&str] = &["note", "canvas"];
+/// What `type:` selects: Markdown notes, JSON Canvas files, or Excalidraw
+/// drawings.
+const DOCUMENT_TYPES: &[&str] = &["note", "canvas", "excalidraw"];
 
 /// Every prefix the grammar knows, for unknown-operator suggestions.
 const KNOWN_PREFIXES: &[&str] = &[
@@ -1008,7 +1009,7 @@ fn filter_operator(operator: Operator, value: SearchExpr) -> Result<SearchExpr, 
             if operator == Operator::Type && !DOCUMENT_TYPES.contains(&text.to_lowercase().as_str())
             {
                 return Err(SearchParseError::new(format!(
-                    "`type:` is `note` or `canvas`, not `{text}`"
+                    "`type:` is `note`, `canvas`, or `excalidraw`, not `{text}`"
                 ))
                 .suggest(format!("for example `{}`", operator.example())));
             }

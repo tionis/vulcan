@@ -1698,5 +1698,60 @@ fn type_filters_select_canvases_or_notes() {
         },
     )
     .expect_err("unknown type");
-    assert!(error.to_string().contains("`note` or `canvas`"), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("`note`, `canvas`, or `excalidraw`"),
+        "{error}"
+    );
+}
+
+#[test]
+fn search_filters_select_excalidraw_drawings_by_type() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path().join("vault");
+    copy_fixture_vault("excalidraw", &vault_root);
+    fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
+    fs::write(
+        vault_root.join("Wombats.md"),
+        "# Wombats\n\nwombat kangaroo quokka\n",
+    )
+    .unwrap();
+    let paths = VaultPaths::new(&vault_root);
+    scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+    let hit_paths = |text: &str| {
+        let mut paths = search_vault(
+            &paths,
+            &SearchQuery {
+                text: text.to_string(),
+                ..SearchQuery::default()
+            },
+        )
+        .expect("search should succeed")
+        .hits
+        .into_iter()
+        .map(|hit| hit.document_path)
+        .collect::<Vec<_>>();
+        paths.sort();
+        paths.dedup();
+        paths
+    };
+    assert_eq!(
+        hit_paths("kangaroo type:excalidraw"),
+        ["Drawings/Sketch.excalidraw"]
+    );
+    assert_eq!(
+        hit_paths("quokka type:excalidraw"),
+        ["Drawings/Map.excalidraw.md"]
+    );
+    assert_eq!(hit_paths("kangaroo -type:excalidraw"), ["Wombats.md"]);
+    assert_eq!(
+        hit_paths("kangaroo path:Drawings"),
+        ["Drawings/Sketch.excalidraw"]
+    );
+    // Drawing notes are notes too.
+    assert_eq!(
+        hit_paths("wombat type:note"),
+        ["Drawings/Hidden.excalidraw.md", "Wombats.md"]
+    );
 }

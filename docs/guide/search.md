@@ -16,7 +16,7 @@ parentheses.
 | `/\d{4}-\d{2}/` | a regular expression over the body (it ends at a `/` before a space, `)` or the end, so `/usr/bin` is text) |
 | `path:wiki/Arch` | notes whose vault path contains the text (case-insensitive) |
 | `file:roadmap` | notes whose file name contains the text |
-| `type:canvas`, `type:note` | only canvases (their text nodes) or only Markdown notes; filters such as `path:` cover canvases too |
+| `type:canvas`, `type:excalidraw`, `type:note` | only canvases (their text nodes), only Excalidraw drawings (`.excalidraw` files and `.excalidraw.md` notes, by name), or only Markdown notes (drawing notes included); filters such as `path:` cover canvases and drawings too |
 | `tag:project` or `tag:#project` | notes with the tag or one nested under it (`project/alpha`) |
 | `[status]` | notes that have the property |
 | `[status:done]`, `[status:done OR draft]` | notes whose property has the value |
