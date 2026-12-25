@@ -26,7 +26,7 @@ impl FileMetadataResolver {
             "outlinks" | "links" => json_string_array(note.links.clone()),
             "inlinks" => json_string_array(note.inlinks.clone()),
             "aliases" => json_string_array(note.aliases.clone()),
-            "tasks" => Value::Array(task_objects(note)),
+            "tasks" => Value::Array(Self::tasks(note).as_ref().clone()),
             "lists" => Value::Array(list_item_objects(note)),
             "frontmatter" => note.frontmatter.clone(),
             "properties" => note.properties.clone(),
@@ -34,6 +34,12 @@ impl FileMetadataResolver {
             "starred" => Value::Bool(note.starred),
             _ => Value::Null,
         }
+    }
+
+    /// The note's task objects (`file.tasks`), built once per record.
+    #[must_use]
+    pub fn tasks(note: &NoteRecord) -> std::sync::Arc<Vec<Value>> {
+        crate::properties::NoteDerived::tasks(note, || task_objects(note))
     }
 
     #[must_use]
@@ -906,6 +912,7 @@ mod tests {
 
     fn note_record() -> NoteRecord {
         NoteRecord {
+            derived: crate::properties::NoteDerived::default(),
             document_id: "note-id".to_string(),
             document_path: "projects/2026-04-18-note.md".to_string(),
             file_name: "2026-04-18-note".to_string(),

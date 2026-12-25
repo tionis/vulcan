@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 fn note(properties: Value, path: &str, name: &str, ext: &str) -> NoteRecord {
     NoteRecord {
+        derived: crate::properties::NoteDerived::default(),
         document_id: "id".to_string(),
         document_path: path.to_string(),
         file_name: name.to_string(),

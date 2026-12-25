@@ -219,6 +219,68 @@ pub struct NoteRecord {
     /// [`IndexedProperties::key_order`]); `properties` itself is sorted.
     #[serde(skip)]
     pub property_order: Vec<String>,
+    /// Values derived from the record, computed on first use; a host's
+    /// note session keeps them as long as it keeps the record.
+    #[serde(skip)]
+    pub derived: NoteDerived,
+}
+
+/// Values a [`NoteRecord`] derives from its own fields, memoized so that
+/// renders over a host's retained records build them once per note (QRY.10).
+/// Kept only once the note's tasks are loaded, which later hydration does
+/// not change, and never copied: a clone starts empty, since its fields may
+/// be changed.
+#[derive(Default)]
+pub struct NoteDerived {
+    tasks: std::sync::OnceLock<Arc<Vec<Value>>>,
+    task_rows: std::sync::OnceLock<Arc<Vec<crate::tasks::TaskRow>>>,
+}
+
+impl NoteDerived {
+    /// `build`'s value, kept when `keep` holds.
+    fn memo<T>(
+        cell: &std::sync::OnceLock<Arc<T>>,
+        keep: bool,
+        build: impl FnOnce() -> T,
+    ) -> Arc<T> {
+        if !keep {
+            return Arc::new(build());
+        }
+        Arc::clone(cell.get_or_init(|| Arc::new(build())))
+    }
+
+    /// The note's task objects (`file.tasks`).
+    pub(crate) fn tasks(note: &NoteRecord, build: impl FnOnce() -> Vec<Value>) -> Arc<Vec<Value>> {
+        Self::memo(&note.derived.tasks, !note.tasks.is_empty(), build)
+    }
+
+    /// The note's Tasks query rows.
+    pub(crate) fn task_rows(
+        note: &NoteRecord,
+        build: impl FnOnce() -> Vec<crate::tasks::TaskRow>,
+    ) -> Arc<Vec<crate::tasks::TaskRow>> {
+        Self::memo(&note.derived.task_rows, !note.tasks.is_empty(), build)
+    }
+}
+
+impl Clone for NoteDerived {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for NoteDerived {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for NoteDerived {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("NoteDerived")
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1876,6 +1938,7 @@ fn stored_note_record(
     (
         document_id.clone(),
         NoteRecord {
+            derived: crate::properties::NoteDerived::default(),
             document_id,
             document_path: path.clone(),
             file_name,

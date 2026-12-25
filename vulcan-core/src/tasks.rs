@@ -20,6 +20,7 @@ pub use ast::{
     TasksDateField, TasksDateRelation, TasksFilter, TasksQuery, TasksQueryCommand, TasksTextField,
 };
 pub use eval::evaluate_tasks_query_with_note_index;
+pub(crate) use eval::TaskRow;
 pub use eval::{
     evaluate_parsed_tasks_query, evaluate_parsed_tasks_query_with_filter, evaluate_tasks_query,
     evaluate_tasks_query_with_filter, shape_tasks_query_result, TaskRowIndex, TasksQueryGroup,

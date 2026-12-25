@@ -1,6 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::hash::BuildHasher;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -42,7 +43,7 @@ pub struct TasksQueryGroup {
 }
 
 #[derive(Debug, Clone)]
-struct TaskRow {
+pub(crate) struct TaskRow {
     task: Map<String, Value>,
     path: String,
     line: i64,
@@ -53,22 +54,22 @@ impl TaskRow {
         Value::Object(self.task.clone())
     }
 
-    fn field(&self, field: &str) -> Value {
-        match field {
-            "source" => self.task.get("taskSource").cloned().unwrap_or(Value::Null),
+    fn field(&self, field: &str) -> &Value {
+        static NULL: Value = Value::Null;
+        let key = match field {
+            "source" => "taskSource",
             // The Tasks plugin calls a task's text its description, as the
             // `description includes` filter does.
-            "description" => self.task.get("text").cloned().unwrap_or(Value::Null),
-            "status.name" => self.task.get("statusName").cloned().unwrap_or(Value::Null),
-            "status.type" => self.task.get("statusType").cloned().unwrap_or(Value::Null),
-            "status.next" | "status.nextSymbol" => {
-                self.task.get("statusNext").cloned().unwrap_or(Value::Null)
-            }
+            "description" => "text",
+            "status.name" => "statusName",
+            "status.type" => "statusType",
+            "status.next" | "status.nextSymbol" => "statusNext",
             // The Tasks plugin's done date; the index stores it as
             // `completion` for inline and file tasks alike.
-            "done" => self.task.get("completion").cloned().unwrap_or(Value::Null),
-            other => self.task.get(other).cloned().unwrap_or(Value::Null),
-        }
+            "done" => "completion",
+            other => other,
+        };
+        self.task.get(key).unwrap_or(&NULL)
     }
 }
 
@@ -143,7 +144,8 @@ pub fn shape_tasks_query_result(tasks: Vec<Value>, query: &TasksQuery) -> TasksQ
 /// answer many Tasks queries without rebuilding them: each query filters,
 /// sorts, and limits borrowed rows and copies only the tasks it returns.
 pub struct TaskRowIndex {
-    rows: Vec<TaskRow>,
+    /// Each note's rows, in path order; shared with the notes' records.
+    rows: Vec<Arc<Vec<TaskRow>>>,
     completion_by_id: HashMap<String, bool>,
 }
 
@@ -157,7 +159,7 @@ impl TaskRowIndex {
     #[must_use]
     pub fn from_notes<'n>(notes: impl IntoIterator<Item = &'n NoteRecord>) -> Self {
         let rows = task_rows(notes);
-        let completion_by_id = task_completion_by_id(&rows);
+        let completion_by_id = task_completion_by_id(rows.iter().flat_map(|rows| rows.iter()));
         Self {
             rows,
             completion_by_id,
@@ -167,12 +169,12 @@ impl TaskRowIndex {
     /// How many tasks the index holds.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.rows.len()
+        self.rows.iter().map(|rows| rows.len()).sum()
     }
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.rows.is_empty()
+        self.rows.iter().all(|rows| rows.is_empty())
     }
 
     /// Evaluate the Tasks query `source` over the indexed rows, as
@@ -184,7 +186,7 @@ impl TaskRowIndex {
 
     fn evaluate_parsed(&self, query: &TasksQuery) -> TasksQueryResult {
         build_tasks_query_result(
-            self.rows.iter().collect(),
+            self.rows.iter().flat_map(|rows| rows.iter()).collect(),
             &self.completion_by_id,
             query,
             true,
@@ -193,7 +195,7 @@ impl TaskRowIndex {
     }
 }
 
-fn task_rows<'n>(notes: impl IntoIterator<Item = &'n NoteRecord>) -> Vec<TaskRow> {
+fn task_rows<'n>(notes: impl IntoIterator<Item = &'n NoteRecord>) -> Vec<Arc<Vec<TaskRow>>> {
     // Only notes with tasks yield rows; an index also holds every other
     // note of the vault, which cloning cost more than reading the tasks.
     let mut notes = notes
@@ -201,34 +203,33 @@ fn task_rows<'n>(notes: impl IntoIterator<Item = &'n NoteRecord>) -> Vec<TaskRow
         .filter(|note| !note.tasks.is_empty())
         .collect::<Vec<_>>();
     notes.sort_by(|left, right| left.document_path.cmp(&right.document_path));
+    // A note's rows are kept with its record, so a host's retained notes
+    // build them once.
+    notes
+        .into_iter()
+        .map(|note| crate::properties::NoteDerived::task_rows(note, || note_task_rows(note)))
+        .collect()
+}
 
+/// One note's rows, in line order.
+fn note_task_rows(note: &NoteRecord) -> Vec<TaskRow> {
+    let tasks = FileMetadataResolver::tasks(note);
     let mut rows = Vec::new();
-    for note in notes {
-        let tasks = match FileMetadataResolver::field(note, "tasks") {
-            Value::Array(tasks) => tasks,
-            _ => Vec::new(),
+    for (task_record, task_value) in note.tasks.iter().zip(tasks.iter()) {
+        let Value::Object(task) = task_value else {
+            continue;
         };
-
-        for (task_record, task_value) in note.tasks.iter().zip(tasks) {
-            let Value::Object(mut task) = task_value else {
-                continue;
-            };
-            if let Some(heading) = &task_record.section_heading {
-                task.insert("heading".to_string(), Value::String(heading.clone()));
-            }
-            rows.push(TaskRow {
-                task,
-                path: note.document_path.clone(),
-                line: task_record.line_number,
-            });
+        let mut task = task.clone();
+        if let Some(heading) = &task_record.section_heading {
+            task.insert("heading".to_string(), Value::String(heading.clone()));
         }
+        rows.push(TaskRow {
+            task,
+            path: note.document_path.clone(),
+            line: task_record.line_number,
+        });
     }
-
-    rows.sort_by(|left, right| {
-        left.path
-            .cmp(&right.path)
-            .then_with(|| left.line.cmp(&right.line))
-    });
+    rows.sort_by_key(|row| row.line);
     rows
 }
 
@@ -314,11 +315,11 @@ fn build_tasks_query_result(
     }
 }
 
-fn task_completion_by_id(rows: &[TaskRow]) -> HashMap<String, bool> {
+fn task_completion_by_id<'r>(rows: impl IntoIterator<Item = &'r TaskRow>) -> HashMap<String, bool> {
     let mut completion_by_id = HashMap::new();
     for row in rows {
-        if let Some(id) = non_empty_string(&row.field("id")) {
-            completion_by_id.insert(id.to_string(), bool_field(&row.field("completed")));
+        if let Some(id) = non_empty_string(row.field("id")) {
+            completion_by_id.insert(id.to_string(), bool_field(row.field("completed")));
         }
     }
     completion_by_id
@@ -399,7 +400,7 @@ impl TaskDate {
 
 fn task_day(row: &TaskRow, name: &str) -> TaskDate {
     let value = row.field(name);
-    let Some(text) = non_empty_string(&value) else {
+    let Some(text) = non_empty_string(value) else {
         return TaskDate::Missing;
     };
     // A date may carry a time after it, never other text.
@@ -440,10 +441,10 @@ fn date_matches(
 fn task_matches_filter(row: &TaskRow, filter: &TasksFilter, context: &FilterContext<'_>) -> bool {
     let completion_by_id = context.completion_by_id;
     match filter {
-        TasksFilter::Done { value } => bool_field(&row.field("completed")) == *value,
+        TasksFilter::Done { value } => bool_field(row.field("completed")) == *value,
         TasksFilter::StatusIs { value } => task_status_matches(row, value),
         TasksFilter::StatusNameIncludes { value } => {
-            string_contains(&row.field("statusName"), value)
+            string_contains(row.field("statusName"), value)
         }
         TasksFilter::StatusTypeIs { value } => row
             .field("statusType")
@@ -460,14 +461,14 @@ fn task_matches_filter(row: &TaskRow, filter: &TasksFilter, context: &FilterCont
         TasksFilter::HasDate { field, value } => {
             let has_value = date_field_names(*field)
                 .iter()
-                .any(|name| non_empty_string(&row.field(name)).is_some());
+                .any(|name| non_empty_string(row.field(name)).is_some());
             has_value == *value
         }
         TasksFilter::DateInvalid { field } => date_field_names(*field)
             .iter()
             .any(|name| task_day(row, name) == TaskDate::Invalid),
         TasksFilter::TextIncludes { field, value } => {
-            string_contains(&row.field(text_field_name(*field)), value)
+            string_contains(row.field(text_field_name(*field)), value)
         }
         TasksFilter::TagIncludes { value } => row
             .field("tags")
@@ -489,13 +490,13 @@ fn task_matches_filter(row: &TaskRow, filter: &TasksFilter, context: &FilterCont
             .field("source")
             .as_str()
             .is_some_and(|source| source.eq_ignore_ascii_case(value)),
-        TasksFilter::Archived { value } => bool_field(&row.field("archived")) == *value,
+        TasksFilter::Archived { value } => bool_field(row.field("archived")) == *value,
         TasksFilter::Recurring { value } => {
-            let recurring = non_empty_string(&row.field("recurrence")).is_some();
+            let recurring = non_empty_string(row.field("recurrence")).is_some();
             recurring == *value
         }
         TasksFilter::Blocked { value } => task_is_blocked(row, completion_by_id) == *value,
-        TasksFilter::HasId => non_empty_string(&row.field("id")).is_some(),
+        TasksFilter::HasId => non_empty_string(row.field("id")).is_some(),
         TasksFilter::Not { filter } => !task_matches_filter(row, filter, context),
         TasksFilter::And { filters } => filters
             .iter()
@@ -507,7 +508,7 @@ fn task_matches_filter(row: &TaskRow, filter: &TasksFilter, context: &FilterCont
 }
 
 fn task_is_blocked(row: &TaskRow, completion_by_id: &HashMap<String, bool>) -> bool {
-    let blocker_ids = dependency_ids(&row.field("blocked-by"));
+    let blocker_ids = dependency_ids(row.field("blocked-by"));
     if blocker_ids.is_empty() {
         return false;
     }
@@ -523,8 +524,8 @@ fn task_is_blocked(row: &TaskRow, completion_by_id: &HashMap<String, bool>) -> b
 fn compare_task_rows(left: &TaskRow, right: &TaskRow, field: &str, reverse: bool) -> Ordering {
     let left_value = left.field(field);
     let right_value = right.field(field);
-    let ordering = compare_values(&left_value, &right_value)
-        .unwrap_or_else(|| stringify_value(&left_value).cmp(&stringify_value(&right_value)));
+    let ordering = compare_values(left_value, right_value)
+        .unwrap_or_else(|| stringify_value(left_value).cmp(&stringify_value(right_value)));
     let ordering = if reverse {
         ordering.reverse()
     } else {
@@ -546,7 +547,7 @@ fn build_groups(
     let mut buckets: Vec<(Value, Vec<Value>)> = Vec::new();
 
     for row in rows {
-        let key = row.field(field);
+        let key = row.field(field).clone();
         if let Some((_, tasks)) = buckets.iter_mut().find(|(existing, _)| existing == &key) {
             tasks.push(row.value());
         } else {
@@ -832,7 +833,7 @@ mod tests {
             let query =
                 parse_tasks_query(source).unwrap_or_else(|error| panic!("{source}: {error}"));
             let result = build_tasks_query_result(
-                index.rows.iter().collect(),
+                index.rows.iter().flat_map(|rows| rows.iter()).collect(),
                 &index.completion_by_id,
                 &query,
                 true,
@@ -1278,5 +1279,61 @@ mod tests {
                 fs::copy(entry.path(), target).expect("file should be copied");
             }
         }
+    }
+
+    /// Task rows are built once per note record and shared by every index
+    /// over it, as a host's retained notes are (QRY.10); a copy of a record,
+    /// whose fields may change, builds its own.
+    #[test]
+    fn task_rows_are_kept_with_their_note_record() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let vault_root = temp_dir.path().join("vault");
+        fs::create_dir_all(vault_root.join(".vulcan")).expect("vault dir should exist");
+        fs::write(
+            vault_root.join("Tasks.md"),
+            "## Today\n- [ ] One 📅 2024-03-11\n- [x] Two\n",
+        )
+        .expect("note should be written");
+        fs::write(vault_root.join("Plain.md"), "No tasks.\n").expect("note should be written");
+        let paths = VaultPaths::new(&vault_root);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+        let index = load_note_index(&paths).expect("index");
+        let notes = index
+            .values()
+            .map(|note| Arc::new(note.clone()))
+            .collect::<Vec<_>>();
+        let first = TaskRowIndex::from_notes(notes.iter().map(AsRef::as_ref));
+        let second = TaskRowIndex::from_notes(notes.iter().map(AsRef::as_ref));
+        assert_eq!(first.len(), 2);
+        assert_eq!(first.rows.len(), 1, "notes without tasks have no rows");
+        assert!(Arc::ptr_eq(&first.rows[0], &second.rows[0]));
+
+        let copies = notes
+            .iter()
+            .map(|note| (**note).clone())
+            .collect::<Vec<_>>();
+        let from_copies = TaskRowIndex::from_notes(&copies);
+        assert!(!Arc::ptr_eq(&first.rows[0], &from_copies.rows[0]));
+        let answer = |index: &TaskRowIndex| {
+            serde_json::to_value(index.evaluate("not done\ngroup by heading").expect("query"))
+                .expect("json")
+        };
+        assert_eq!(answer(&from_copies), answer(&first));
+        assert_eq!(
+            answer(&first),
+            answer(&TaskRowIndex::from_note_index(&index))
+        );
+
+        // A record whose tasks are not loaded yet keeps nothing, so loading
+        // them later is seen.
+        let mut stored: NoteRecord = notes
+            .iter()
+            .find(|note| !note.tasks.is_empty())
+            .map(|note| (**note).clone())
+            .expect("a note with tasks");
+        let tasks = std::mem::take(&mut stored.tasks);
+        assert!(FileMetadataResolver::tasks(&stored).is_empty());
+        stored.tasks = tasks;
+        assert_eq!(FileMetadataResolver::tasks(&stored).len(), 2);
     }
 }

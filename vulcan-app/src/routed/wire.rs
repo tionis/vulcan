@@ -104,6 +104,7 @@ impl NoteRecordWire {
 impl From<NoteRecordWire> for NoteRecord {
     fn from(note: NoteRecordWire) -> Self {
         Self {
+            derived: vulcan_core::properties::NoteDerived::default(),
             document_id: note.document_id,
             document_path: note.document_path,
             file_name: note.file_name,
@@ -222,6 +223,7 @@ mod tests {
             properties: task_properties,
         };
         let note = NoteRecord {
+            derived: vulcan_core::properties::NoteDerived::default(),
             document_id: "id".into(),
             document_path: "A.md".into(),
             file_name: "A".into(),

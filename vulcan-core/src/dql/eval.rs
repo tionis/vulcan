@@ -1001,6 +1001,9 @@ struct ExecutionRow {
     /// the note's properties, so page rows copy nothing until a command
     /// changes them.
     fields: Option<Value>,
+    /// A task row's fields while unchanged: the note record's task objects
+    /// and this task's position among them, shared rather than copied.
+    task: Option<(Arc<Vec<Value>>, usize)>,
     ordinal: i64,
     kind: RowKind,
 }
@@ -1010,16 +1013,22 @@ impl ExecutionRow {
         Self {
             note: Arc::clone(note),
             fields: None,
+            task: None,
             ordinal: 0,
             kind: RowKind::Page,
         }
     }
 
-    fn task(note: &Arc<NoteRecord>, fields: Map<String, Value>) -> Self {
-        let ordinal = fields.get("line").and_then(Value::as_i64).unwrap_or(0);
+    /// The row of `tasks[index]`, an object.
+    fn task(note: &Arc<NoteRecord>, tasks: &Arc<Vec<Value>>, index: usize) -> Self {
+        let ordinal = tasks[index]
+            .get("line")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
         Self {
             note: Arc::clone(note),
-            fields: Some(Value::Object(fields)),
+            fields: None,
+            task: Some((Arc::clone(tasks), index)),
             ordinal,
             kind: RowKind::Task,
         }
@@ -1029,6 +1038,7 @@ impl ExecutionRow {
         Self {
             note: Arc::new(synthetic_group_note(&fields)),
             fields: Some(Value::Object(fields)),
+            task: None,
             ordinal,
             kind: RowKind::Group,
         }
@@ -1044,18 +1054,21 @@ impl ExecutionRow {
     fn fields_value(&self) -> &Value {
         static EMPTY: std::sync::LazyLock<Value> =
             std::sync::LazyLock::new(|| Value::Object(Map::new()));
-        match &self.fields {
-            Some(fields) => fields,
-            None if self.note.properties.is_object() => &self.note.properties,
-            None => &EMPTY,
+        match (&self.fields, &self.task) {
+            (Some(fields), _) => fields,
+            (None, Some((tasks, index))) => &tasks[*index],
+            (None, None) if self.note.properties.is_object() => &self.note.properties,
+            (None, None) => &EMPTY,
         }
     }
 
     fn fields_mut(&mut self) -> &mut Map<String, Value> {
         let note = &self.note;
+        let task = &self.task;
         self.fields
-            .get_or_insert_with(|| {
-                Value::Object(note.properties.as_object().cloned().unwrap_or_default())
+            .get_or_insert_with(|| match task {
+                Some((tasks, index)) => tasks[*index].clone(),
+                None => Value::Object(note.properties.as_object().cloned().unwrap_or_default()),
             })
             .as_object_mut()
             .expect("row fields are an object")
@@ -1152,17 +1165,13 @@ fn shared_copies(notes: &[&NoteRecord]) -> Vec<Arc<NoteRecord>> {
     notes.iter().map(|note| Arc::new((*note).clone())).collect()
 }
 
+/// A note's task rows over the task objects its record keeps.
 fn task_rows_for_note(note: &Arc<NoteRecord>) -> Vec<ExecutionRow> {
-    match FileMetadataResolver::field(note, "tasks") {
-        Value::Array(tasks) => tasks
-            .into_iter()
-            .filter_map(|task| match task {
-                Value::Object(fields) => Some(ExecutionRow::task(note, fields)),
-                _ => None,
-            })
-            .collect(),
-        _ => Vec::new(),
-    }
+    let tasks = FileMetadataResolver::tasks(note);
+    (0..tasks.len())
+        .filter(|index| tasks[*index].is_object())
+        .map(|index| ExecutionRow::task(note, &tasks, index))
+        .collect()
 }
 
 /// Returns true if the expression tree contains a reference to `this` (the Dataview identifier
@@ -1541,6 +1550,7 @@ fn group_keys_equal(left: &Value, right: &Value) -> bool {
 
 pub(crate) fn synthetic_group_note(fields: &Map<String, Value>) -> NoteRecord {
     NoteRecord {
+        derived: crate::properties::NoteDerived::default(),
         document_id: String::new(),
         document_path: String::new(),
         file_name: String::new(),

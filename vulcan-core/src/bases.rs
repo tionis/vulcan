@@ -4665,6 +4665,7 @@ SORT file.path ASC"#,
             .to_string();
 
         NoteRecord {
+            derived: crate::properties::NoteDerived::default(),
             document_id: format!("doc-{file_name}"),
             document_path: path.to_string(),
             file_name,

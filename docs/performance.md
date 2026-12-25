@@ -83,8 +83,17 @@ scripts over every page and list item, not into loading the index, and after an 
 loads again. The Rust query routes read through the host's note session
 (`NoteStoreSession`), which keeps hydrated notes across renders and, after a write, re-reads only
 the notes it changed, so their first render after an edit costs what a warm one does. They answer
-the task question seven to eight times faster than DataviewJS; what remains, about a second, is
-building and filtering a row for each of the journal's 92,000 tasks.
+the task question seven to eight times faster than DataviewJS; what remained, about a second, was
+building and filtering a row for each of the journal's 92,000 tasks. Since 2026-12-25 a note record
+keeps its task objects and Tasks rows once built (`NoteDerived`), and the session keeps the records,
+so only the notes a write changed build them again; DQL rows share the task objects until a command
+changes them, and Tasks filters read fields without copying. Then, on a sprite (warm medians;
+the first render after an edit in parentheses):
+
+| Dashboard | Before | After |
+|---|---|---|
+| Due, DQL `TASK` | 1.51 s (1.71 s) | 0.24 s (0.33 s) |
+| Due, Tasks query | 1.21 s (1.26 s) | 0.14 s (0.15 s) |
 
 The "Inline" dashboard has no queries, only inline expressions reading the note and a project
 note, a Meta Bind view, and an embed of that project. Renders without a note session load every

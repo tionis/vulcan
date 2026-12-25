@@ -5,6 +5,7 @@ use std::cell::RefCell;
 fn note(path: &str) -> NoteRecord {
     let name = path.trim_end_matches(".md").to_string();
     NoteRecord {
+        derived: crate::properties::NoteDerived::default(),
         document_id: format!("id-{name}"),
         document_path: path.to_string(),
         file_name: name,

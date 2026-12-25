@@ -266,6 +266,7 @@ fn row(path: String, file_name: String, file_ext: &str, properties: Value) -> No
             map.keys().cloned().collect()
         });
     NoteRecord {
+        derived: crate::properties::NoteDerived::default(),
         document_id: path.clone(),
         document_path: path,
         file_name,

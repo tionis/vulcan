@@ -37,6 +37,7 @@ const KNOWN_DIVERGENCES: &[(&str, &str)] = &[(
 
 fn empty_note() -> NoteRecord {
     NoteRecord {
+        derived: crate::properties::NoteDerived::default(),
         document_id: "reference".to_string(),
         document_path: "reference.md".to_string(),
         file_name: "reference".to_string(),

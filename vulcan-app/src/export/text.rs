@@ -214,6 +214,7 @@ mod tests {
     fn note(path: &str, content: &str) -> ExportedNoteDocument {
         ExportedNoteDocument {
             note: NoteRecord {
+                derived: vulcan_core::properties::NoteDerived::default(),
                 document_id: format!("id-{path}"),
                 document_path: path.to_string(),
                 file_name: path.trim_end_matches(".md").to_string(),
