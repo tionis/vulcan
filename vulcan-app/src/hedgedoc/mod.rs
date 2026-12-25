@@ -2312,6 +2312,27 @@ mod tests {
     }
 
     #[test]
+    fn routes_defer_a_note_the_web_app_co_edits() {
+        let (_dir, paths) = vault();
+        let api = MemoryHedgeDoc::default();
+        api.add("plan", "remote\n");
+        write(&paths, "Plan.md", &bound("plan", ""));
+        let claim = sessions::claim_app(&paths, "Plan.md", "daemon").unwrap();
+        for direction in [HedgeDocDirection::Pull, HedgeDocDirection::Mirror] {
+            let report = run(
+                &paths,
+                &api,
+                direction,
+                HedgeDocAuthority::Review,
+                &["Plan.md"],
+            );
+            assert_eq!(kinds(&report), [HedgeDocActionKind::Skipped]);
+        }
+        assert_eq!(read(&paths, "Plan.md"), bound("plan", ""));
+        drop(claim);
+    }
+
+    #[test]
     fn routes_skip_a_note_a_live_session_holds() {
         let (_dir, paths) = vault();
         let api = MemoryHedgeDoc::default();

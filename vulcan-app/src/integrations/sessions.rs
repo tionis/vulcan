@@ -91,6 +91,43 @@ pub fn claim(paths: &VaultPaths, record: &SessionRecord) -> Result<SessionClaim,
     })
 }
 
+/// The connector name web co-editing claims notes under.
+pub const APP_CONNECTOR: &str = "app";
+
+/// Claims `path` for web co-editing (design §6.1): the app, `vulcan
+/// hedgedoc share`, an editor's live session and another listener process
+/// then exclude each other per note, whichever comes first. `holder` is
+/// `app` (a `vulcan mcp --transport http` listener) or `daemon`. Pass the
+/// note's resolved path, so two spellings of one file share one claim.
+///
+/// # Errors
+///
+/// `state_locked` when another session holds the note (read its record with
+/// [`holder`]); I/O errors.
+pub fn claim_app(paths: &VaultPaths, path: &str, holder: &str) -> Result<SessionClaim, AppError> {
+    claim(
+        paths,
+        &SessionRecord {
+            path: path.to_string(),
+            connector: APP_CONNECTOR.to_string(),
+            remote_url: String::new(),
+            holder: holder.to_string(),
+            pid: std::process::id(),
+            started_unix_ms: super::live::now_unix_ms(),
+        },
+    )
+}
+
+/// The record of the session holding `path`, if one holds it.
+#[must_use]
+pub fn holder(paths: &VaultPaths, path: &str) -> Option<SessionRecord> {
+    if !is_held(paths, path) {
+        return None;
+    }
+    let bytes = std::fs::read(session_file(paths, path, "json").ok()?).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
 /// Whether a live session holds `path`.
 #[must_use]
 pub fn is_held(paths: &VaultPaths, path: &str) -> bool {
@@ -213,5 +250,42 @@ mod tests {
         // A leftover stop request does not end the next session.
         let again = super::claim(&paths, &record("Plan.md")).unwrap();
         assert!(!again.stop_requested());
+    }
+
+    #[test]
+    fn an_app_claim_and_a_hedgedoc_share_exclude_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = VaultPaths::new(dir.path());
+        std::fs::create_dir_all(paths.vulcan_dir()).unwrap();
+
+        // The app first: a HedgeDoc share is refused and sees who holds it.
+        let app = claim_app(&paths, "Plan.md", "daemon").unwrap();
+        let refused = claim(&paths, &record("Plan.md")).unwrap_err();
+        assert_eq!(refused.code(), Some(STATE_LOCKED));
+        let held = holder(&paths, "Plan.md").unwrap();
+        assert_eq!(
+            (held.connector.as_str(), held.holder.as_str()),
+            (APP_CONNECTOR, "daemon")
+        );
+        assert!(held.remote_url.is_empty());
+        // `vulcan hedgedoc sessions` lists app claims too.
+        assert_eq!(active_sessions(&paths).unwrap(), [held]);
+        // A second listener process cannot co-edit it either.
+        assert_eq!(
+            claim_app(&paths, "Plan.md", "app").unwrap_err().code(),
+            Some(STATE_LOCKED)
+        );
+        drop(app);
+        assert!(holder(&paths, "Plan.md").is_none());
+
+        // A HedgeDoc share first: the app is refused and learns the holder.
+        let share = claim(&paths, &record("Plan.md")).unwrap();
+        assert_eq!(
+            claim_app(&paths, "Plan.md", "daemon").unwrap_err().code(),
+            Some(STATE_LOCKED)
+        );
+        assert_eq!(holder(&paths, "Plan.md").unwrap().connector, "hedgedoc");
+        drop(share);
+        assert!(claim_app(&paths, "Plan.md", "daemon").is_ok());
     }
 }
