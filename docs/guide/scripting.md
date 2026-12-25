@@ -123,7 +123,8 @@ contracts, and compatibility checks.
 Plugins are JavaScript files registered in Vulcan configuration. They may expose `main` for manual
 execution and hooks such as `on_note_write`, `on_scan_complete`, `on_pre_commit`, or the blocking
 `on_pre_publish`, which can refuse a publication bound to a permission profile (see
-[Outline publishing](outline-publishing.md#audience-safe-publication)). Plugin
+[Outline publishing](outline-publishing.md#audience-safe-publication)), or `on_source_change`,
+which runs on the owner device after a calendar or contact source changed. Plugin
 execution requires a trusted vault and remains constrained by the effective sandbox and permission
 profile. See `vulcan help js.plugins`.
 

@@ -510,20 +510,38 @@ sources = { read = "all", write = ["personal", "shopping"], operations = { perso
 - Fan-out happens in the process that ran the refresh, after the replica commit, and only if that
   device is the route's `owner_device` (or the route has none and the vault has one daemon).
   Other devices refresh their replicas silently.
+- Implemented (2026-12-25) in `vulcan-app/src/pim/fanout.rs`, called by `refresh_route` after the
+  route run finishes, so hooks run outside the route lock. The owner check is
+  `ensure_route_owner`: a route without `owner_device` is the single-device case and fans out
+  wherever it refreshes (validation already warns about multi-device routes without an owner).
+  `RefreshReport.fan_out` (in `calendar refresh --output json`) reports the hub record, each hook's
+  outcome (`ran`, `failed`, `skipped` with the reason) and diagnostics; fan-out never fails the
+  refresh.
 - Hub: add `HubEvent::SourceChanged(SourceChangedData)` beside `WikiChanged` in
   `vulcan-app/src/hub/record.rs`, with `vault`, `source`, `generation`, `baseline` and the three
-  counts, and nothing else. Subscriptions address it as `source:<name>`.
+  counts, and nothing else. Subscriptions address it as `source:<name>`. Implemented as a path
+  term `source:<name>` or `source:*` of `subscribe` (so the MCP tool keeps its arguments); `vault`
+  is the vault's directory name, records are written only when a subscription names the source,
+  and never for baselines (schema `docs/specs/agent-hub-schemas/hub.source.changed.v1.json`).
 - Plugin hook: `on_source_change(event, ctx)` is a post hook. Payload:
   `{ kind: "source_change", source, connector, generation, baseline, added, changed, removed }`,
   each list holding `{ uid, recurrence_id? }`. Registration as for other hooks
   (`events = ["on_source_change"]`), plus `source_change_baseline = true` to also receive
   baseline deltas. The plugin's profile must read the source or the hook is skipped with a
   diagnostic. A thrown error is logged and shown as the plugin's last failure in `vulcan plugin
-  list` (add that column); the refresh still succeeds and the hook is not retried.
+  list` (add that column); the refresh still succeeds and the hook is not retried. Implemented
+  (2026-12-25): failures of every post hook are kept in `plugin-failures.json` in the vault's
+  operational state directory. Hooks need a trusted vault like every plugin, and a trusted
+  scheduled run (pinned files active) skips them, since its digest does not bind plugin scripts.
 - Note creation from hooks goes through `vault.calendar.materialize(source, uid, recurrenceId?,
   { path?, template? })`, which shares `vulcan-app/src/pim/meeting.rs`'s binding check (one note
   per item or occurrence; a second call returns the existing note instead of failing) and needs
-  the `fs` tier.
+  the `fs` tier. Not built yet: it belongs to `vault.calendar` (15.11.8, the JS API), which hooks
+  also need to read the items; until then a hook gets the keys only.
+- Agenda and feed invalidation: neither holds a cache (agenda reads and `agenda.ics` read the
+  replicas per request, served `no-store`), so there is nothing to drop. Every agenda read reports
+  each source's `generation` in `sources[]` (CLI, MCP, REST), which live views compare to know
+  when to refetch (15.11.7, live companion views).
 - Document the hook in `docs/reference/js-api/plugins.md`.
 
 ### Reminders

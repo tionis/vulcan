@@ -1116,6 +1116,9 @@ pub enum PluginEvent {
     /// Before a publication bound to a permission profile writes or sends
     /// anything; blocking.
     OnPrePublish,
+    /// After a refresh changed a calendar or contact source, on the route's
+    /// owner device; a post hook.
+    OnSourceChange,
 }
 
 impl PluginEvent {
@@ -1130,6 +1133,7 @@ impl PluginEvent {
             Self::OnScanComplete => "on_scan_complete",
             Self::OnRefactor => "on_refactor",
             Self::OnPrePublish => "on_pre_publish",
+            Self::OnSourceChange => "on_source_change",
         }
     }
 
@@ -1156,6 +1160,10 @@ pub struct PluginRegistration {
     pub permission_profile: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Also run `on_source_change` for baseline deltas (first loads, full
+    /// resyncs, replaced replicas), which are skipped otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub source_change_baseline: bool,
 }
 
 impl Default for PluginRegistration {
@@ -1167,6 +1175,7 @@ impl Default for PluginRegistration {
             sandbox: None,
             permission_profile: None,
             description: None,
+            source_change_baseline: false,
         }
     }
 }
@@ -7400,6 +7409,9 @@ fn apply_partial_plugin_registration(
     }
     if let Some(description) = overrides.description {
         plugin.description = normalize_optional_text(Some(description));
+    }
+    if let Some(baseline) = overrides.source_change_baseline {
+        plugin.source_change_baseline = baseline;
     }
 }
 

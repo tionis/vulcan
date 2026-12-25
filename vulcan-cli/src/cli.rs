@@ -4269,6 +4269,8 @@ pub enum PluginEventArg {
     OnRefactor,
     #[value(name = "on_pre_publish")]
     OnPrePublish,
+    #[value(name = "on_source_change")]
+    OnSourceChange,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -6873,7 +6875,7 @@ pub enum HubCommand {
         #[arg(
             long = "path",
             value_name = "GLOB",
-            help = "Vault path glob whose changes reach your inbox"
+            help = "Vault path glob whose changes reach your inbox, or `source:<name>` for a calendar or contact source"
         )]
         paths: Vec<String>,
         #[arg(

@@ -101,6 +101,7 @@ pub(super) fn refresh(
                 refreshed_unix_seconds: now,
                 generation: 0,
                 delta: SourceDelta::default(),
+                fan_out: None,
             })
         }
         Fetched::Body {
@@ -140,6 +141,7 @@ pub(super) fn refresh(
                 refreshed_unix_seconds: now,
                 generation: 0,
                 delta: SourceDelta::default(),
+                fan_out: None,
             })
         }
     }

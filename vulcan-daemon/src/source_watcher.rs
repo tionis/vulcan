@@ -300,6 +300,12 @@ impl SourceWatcher {
                 if !report.delta.is_empty() {
                     self.polling.mark_active(&done.key, now);
                 }
+                for problem in fan_out_problems(&report) {
+                    eprintln!(
+                        "level=warning event=source_change_fan_out vault={} source={}; {problem}",
+                        source.vault_id, source.name
+                    );
+                }
                 self.health.observe(&source.vault_id, &name, Some(true));
             }
             // Another process (a CLI refresh) holds the route's run lock and
@@ -310,6 +316,24 @@ impl SourceWatcher {
             }
         }
     }
+}
+
+/// What a change's fan-out could not do: diagnostics and hooks that failed
+/// or were skipped. The refresh itself succeeded.
+fn fan_out_problems(report: &RefreshReport) -> Vec<String> {
+    let Some(fan_out) = &report.fan_out else {
+        return Vec::new();
+    };
+    fan_out
+        .diagnostics
+        .iter()
+        .cloned()
+        .chain(fan_out.hooks.iter().filter_map(|hook| {
+            hook.message
+                .as_ref()
+                .map(|message| format!("plugin `{}`: {message}", hook.plugin))
+        }))
+        .collect()
 }
 
 fn component(source: &str) -> String {
@@ -374,7 +398,38 @@ mod tests {
                 },
                 ..SourceDelta::default()
             },
+            fan_out: None,
         }
+    }
+
+    #[test]
+    fn fan_out_problems_name_diagnostics_and_hooks_that_did_not_run() {
+        use vulcan_app::plugins::{PluginHookOutcome, PluginHookStatus};
+        let mut changed = report(true);
+        assert!(fan_out_problems(&changed).is_empty());
+        changed.fan_out = Some(vulcan_app::pim::SourceFanOut {
+            hub_recorded: false,
+            hooks: vec![
+                PluginHookOutcome {
+                    plugin: "ok".into(),
+                    status: PluginHookStatus::Ran,
+                    message: None,
+                },
+                PluginHookOutcome {
+                    plugin: "blind".into(),
+                    status: PluginHookStatus::Skipped,
+                    message: Some("may not read source `team`".into()),
+                },
+            ],
+            diagnostics: vec!["the hub did not record the change: closed".into()],
+        });
+        assert_eq!(
+            fan_out_problems(&changed),
+            [
+                "the hub did not record the change: closed",
+                "plugin `blind`: may not read source `team`"
+            ]
+        );
     }
 
     fn source(name: &str) -> DesiredSource {

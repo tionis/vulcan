@@ -416,6 +416,7 @@ pub(super) struct PartialPluginRegistration {
     pub(super) sandbox: Option<JsRuntimeSandbox>,
     pub(super) permission_profile: Option<String>,
     pub(super) description: Option<String>,
+    pub(super) source_change_baseline: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Default)]

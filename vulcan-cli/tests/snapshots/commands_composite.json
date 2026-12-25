@@ -18470,7 +18470,7 @@
                 ]
               },
               {
-                "help": "Vault path glob whose changes reach your inbox",
+                "help": "Vault path glob whose changes reach your inbox, or `source:<name>` for a calendar or contact source",
                 "id": "paths",
                 "long": "path",
                 "possible_values": [],
@@ -25184,7 +25184,8 @@
                   "on_post_commit",
                   "on_scan_complete",
                   "on_refactor",
-                  "on_pre_publish"
+                  "on_pre_publish",
+                  "on_source_change"
                 ],
                 "required": false,
                 "short": null,
@@ -25204,7 +25205,8 @@
                   "on_post_commit",
                   "on_scan_complete",
                   "on_refactor",
-                  "on_pre_publish"
+                  "on_pre_publish",
+                  "on_source_change"
                 ],
                 "required": false,
                 "short": null,

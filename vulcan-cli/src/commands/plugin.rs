@@ -431,6 +431,8 @@ fn plugin_descriptor_for_name(paths: &VaultPaths, name: &str) -> plugins::Plugin
             sandbox: None,
             permission_profile: None,
             description: None,
+            source_change_baseline: false,
+            last_failure: None,
         })
 }
 
@@ -444,6 +446,7 @@ fn plugin_event(event: PluginEventArg) -> PluginEvent {
         PluginEventArg::OnScanComplete => PluginEvent::OnScanComplete,
         PluginEventArg::OnRefactor => PluginEvent::OnRefactor,
         PluginEventArg::OnPrePublish => PluginEvent::OnPrePublish,
+        PluginEventArg::OnSourceChange => PluginEvent::OnSourceChange,
     }
 }
 
@@ -502,6 +505,12 @@ fn print_plugin_list_report(
                     plugin.path.display()
                 );
                 println!("  events: {events}");
+                if let Some(failure) = &plugin.last_failure {
+                    println!(
+                        "  last failure: {} at {}: {}",
+                        failure.event, failure.at, failure.message
+                    );
+                }
             }
             Ok(())
         }

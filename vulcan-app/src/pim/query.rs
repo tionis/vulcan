@@ -37,6 +37,9 @@ pub struct SourceFreshness {
     /// Why the last refresh failed, so the data may be older than expected.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// The replica's generation, which grows with every refresh that changed
+    /// something: views that keep what they read refetch when it moves.
+    pub generation: u64,
 }
 
 /// A problem in one source's data.
@@ -113,6 +116,7 @@ pub fn source_agenda(
                 source: name.clone(),
                 refreshed_unix_seconds: None,
                 last_error: None,
+                generation: 0,
             });
             continue;
         };
@@ -122,6 +126,7 @@ pub fn source_agenda(
                 .meta(meta::REFRESHED)?
                 .and_then(|value| value.parse().ok()),
             last_error: replica.meta(meta::LAST_ERROR)?,
+            generation: replica.generation()?,
         });
         for resource in replica.resources()? {
             let Ok(text) = std::str::from_utf8(&resource.body) else {
@@ -605,6 +610,33 @@ mod tests {
             1000,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn agenda_reads_report_each_source_s_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = VaultPaths::new(dir.path());
+        let mut config = VaultConfig::default();
+        for name in ["talks", "never"] {
+            config
+                .integrations
+                .routes
+                .insert(name.into(), route(IntegrationConnectorConfig::Webcal, true));
+        }
+        store(&paths, "talks", FEED);
+        Replica::open(&replica_path(&paths, "talks"))
+            .unwrap()
+            .set_generation(7)
+            .unwrap();
+        let generations: Vec<_> = agenda(&paths, &config, &[])
+            .sources
+            .iter()
+            .map(|source| (source.source.clone(), source.generation))
+            .collect();
+        assert_eq!(
+            generations,
+            [("never".to_string(), 0), ("talks".to_string(), 7)]
+        );
     }
 
     #[test]

@@ -2,7 +2,7 @@ use crate::config::{load_config_file_toml, set_config_toml_value};
 use crate::mdbase::mdbase_js_mutation_committer;
 use crate::tools::build_custom_tool_js_registry;
 use crate::{trust, AppError};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
@@ -15,8 +15,12 @@ use vulcan_core::{
 };
 
 const PLUGINS_DIR: &str = ".vulcan/plugins";
+/// Device-local record of each plugin's last post-hook failure, in the
+/// vault's operational state directory.
+const PLUGIN_FAILURES_FILE: &str = "plugin-failures.json";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[allow(clippy::struct_excessive_bools)] // a report: each flag is one fact
 pub struct PluginDescriptor {
     pub name: String,
     pub path: PathBuf,
@@ -31,6 +35,41 @@ pub struct PluginDescriptor {
     pub permission_profile: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// `on_source_change` also runs for baseline deltas.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub source_change_baseline: bool,
+    /// The plugin's most recent post-hook failure on this device.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_failure: Option<PluginFailure>,
+}
+
+/// A post hook that threw: post hooks never undo or retry what triggered
+/// them, so the failure is kept for `vulcan plugin list` instead.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginFailure {
+    /// The handler that failed, such as `on_source_change`.
+    pub event: String,
+    pub message: String,
+    /// RFC 3339 UTC.
+    pub at: String,
+}
+
+/// What became of one plugin's hook for an event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PluginHookOutcome {
+    pub plugin: String,
+    pub status: PluginHookStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginHookStatus {
+    Ran,
+    Failed,
+    /// Not run, with the reason in `message`.
+    Skipped,
 }
 
 #[derive(Debug, Clone)]
@@ -60,11 +99,15 @@ pub fn list_plugins(paths: &VaultPaths) -> Vec<PluginDescriptor> {
         }
     }
     names.sort();
+    let mut failures = plugin_failures(paths);
     names
         .into_iter()
         .map(|name| {
             let registration = registered.get(&name);
-            resolve_plugin_descriptor(paths, &name, registration, discovered.get(&name))
+            let mut descriptor =
+                resolve_plugin_descriptor(paths, &name, registration, discovered.get(&name));
+            descriptor.last_failure = failures.remove(&name);
+            descriptor
         })
         .collect()
 }
@@ -128,10 +171,146 @@ pub fn dispatch_plugin_event(
             result?;
             continue;
         }
-        let _ = result;
+        if let Err(error) = result {
+            record_plugin_failure(paths, &descriptor.name, event, &error.to_string());
+        }
     }
 
     Ok(())
+}
+
+/// Runs the `on_source_change` post hook of every enabled plugin that
+/// registered it, for a change of `source` on the route's owner device.
+/// Baseline deltas reach only plugins with `source_change_baseline`. A
+/// plugin whose permission profile cannot read the source is skipped, and
+/// so is every plugin in an untrusted vault or inside a trusted scheduled
+/// run, whose approved digest does not bind plugin scripts. A thrown error
+/// is recorded as the plugin's last failure and not retried.
+#[must_use]
+pub fn dispatch_source_change(
+    paths: &VaultPaths,
+    source: &str,
+    baseline: bool,
+    payload: &Value,
+) -> Vec<PluginHookOutcome> {
+    let event = PluginEvent::OnSourceChange;
+    let plugins = list_plugins(paths)
+        .into_iter()
+        .filter(|plugin| {
+            plugin.registered
+                && plugin.enabled
+                && plugin.exists
+                && plugin.events.contains(&event)
+                && (!baseline || plugin.source_change_baseline)
+        })
+        .collect::<Vec<_>>();
+    let skipped = |plugin: &PluginDescriptor, message: String| PluginHookOutcome {
+        plugin: plugin.name.clone(),
+        status: PluginHookStatus::Skipped,
+        message: Some(message),
+    };
+    if !trust::is_trusted(paths.vault_root()) {
+        return plugins
+            .iter()
+            .map(|plugin| {
+                skipped(
+                    plugin,
+                    "plugins require a trusted vault; run `vulcan trust add` first".to_string(),
+                )
+            })
+            .collect();
+    }
+    if vulcan_core::pinned_files::is_active() {
+        return plugins
+            .iter()
+            .map(|plugin| {
+                skipped(
+                    plugin,
+                    "a trusted scheduled run does not run plugin hooks, since its digest does not bind plugin scripts"
+                        .to_string(),
+                )
+            })
+            .collect();
+    }
+    plugins
+        .iter()
+        .map(|plugin| {
+            if let Some(profile) = plugin.permission_profile.as_deref() {
+                match resolve_permission_profile(paths, Some(profile)) {
+                    Ok(resolved) if resolved.grant.sources_read.allows(source) => {}
+                    Ok(_) => {
+                        return skipped(
+                            plugin,
+                            format!(
+                                "permission profile `{profile}` may not read source `{source}`"
+                            ),
+                        )
+                    }
+                    Err(error) => return skipped(plugin, error.to_string()),
+                }
+            }
+            let result = resolve_plugin(paths, &plugin.name).and_then(|resolved| {
+                invoke_plugin(paths, &resolved, None, event.handler_name(), payload)
+            });
+            match result {
+                Ok(_) => PluginHookOutcome {
+                    plugin: plugin.name.clone(),
+                    status: PluginHookStatus::Ran,
+                    message: None,
+                },
+                Err(error) => {
+                    let message = error.to_string();
+                    record_plugin_failure(paths, &plugin.name, event, &message);
+                    PluginHookOutcome {
+                        plugin: plugin.name.clone(),
+                        status: PluginHookStatus::Failed,
+                        message: Some(message),
+                    }
+                }
+            }
+        })
+        .collect()
+}
+
+fn plugin_failures_path(paths: &VaultPaths) -> Option<PathBuf> {
+    paths
+        .operational_state_dir()
+        .ok()
+        .map(|directory| directory.join(PLUGIN_FAILURES_FILE))
+}
+
+fn plugin_failures(paths: &VaultPaths) -> BTreeMap<String, PluginFailure> {
+    plugin_failures_path(paths)
+        .and_then(|path| fs::read_to_string(path).ok())
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+/// Best effort: a failure that cannot be recorded is still reported by the
+/// caller.
+fn record_plugin_failure(paths: &VaultPaths, name: &str, event: PluginEvent, message: &str) {
+    let Some(path) = plugin_failures_path(paths) else {
+        return;
+    };
+    let mut failures = plugin_failures(paths);
+    failures.insert(
+        name.to_string(),
+        PluginFailure {
+            event: event.handler_name().to_string(),
+            message: message.to_string(),
+            at: jiff::Timestamp::now()
+                .strftime("%Y-%m-%dT%H:%M:%SZ")
+                .to_string(),
+        },
+    );
+    if let Ok(text) = serde_json::to_string_pretty(&failures) {
+        if path
+            .parent()
+            .is_some_and(|parent| fs::create_dir_all(parent).is_ok())
+        {
+            let _ = vulcan_core::paths::write_file_atomic(&path, text);
+        }
+    }
 }
 
 pub fn require_trusted_plugin_execution(
@@ -169,6 +348,8 @@ pub fn set_plugin_enabled(
             sandbox: None,
             permission_profile: None,
             description: None,
+            source_change_baseline: false,
+            last_failure: None,
         });
 
     let mut config_value = load_config_file_toml(&config_path)?;
@@ -386,6 +567,8 @@ fn resolve_plugin_descriptor(
         sandbox: registration.and_then(|plugin| plugin.sandbox),
         permission_profile: registration.and_then(|plugin| plugin.permission_profile.clone()),
         description: registration.and_then(|plugin| plugin.description.clone()),
+        source_change_baseline: registration.is_some_and(|plugin| plugin.source_change_baseline),
+        last_failure: None,
     }
 }
 
@@ -484,6 +667,8 @@ shell = "deny"
             sandbox: Some(JsRuntimeSandbox::Strict),
             permission_profile: Some("agent".to_string()),
             description: None,
+            source_change_baseline: false,
+            last_failure: None,
         };
 
         let error = effective_plugin_permission_profile(&paths, Some("readonly"), &descriptor)
@@ -543,6 +728,8 @@ memory_limit_mb = 32
             sandbox: Some(JsRuntimeSandbox::Strict),
             permission_profile: Some("plugin".to_string()),
             description: None,
+            source_change_baseline: false,
+            last_failure: None,
         };
 
         let effective = effective_plugin_permission_profile(&paths, Some("agent"), &descriptor)

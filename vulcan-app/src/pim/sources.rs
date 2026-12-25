@@ -67,6 +67,10 @@ pub struct RefreshReport {
     pub generation: u64,
     /// The items this refresh added, changed and removed.
     pub delta: SourceDelta,
+    /// What the change set off on the route's owner device; absent for an
+    /// empty delta and on other devices.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fan_out: Option<super::fanout::SourceFanOut>,
 }
 
 #[cfg_attr(not(feature = "web"), allow(dead_code))]
@@ -346,7 +350,9 @@ pub fn refresh_for_read(
 
 /// [`refresh_source`] as a route run: under the route's run lock, with the
 /// outcome recorded in its run history, which `integration status` and
-/// `integration run --scheduled` read.
+/// `integration run --scheduled` read. After the replica is committed, a
+/// change fans out on the route's owner device
+/// ([`super::fanout::fan_out_source_change`]).
 pub fn refresh_route(
     paths: &VaultPaths,
     config: &VaultConfig,
@@ -355,8 +361,9 @@ pub fn refresh_route(
 ) -> Result<RefreshReport, AppError> {
     let run = begin_route_run(paths, name, false)?;
     match refresh_source(paths, config, name, env) {
-        Ok(report) => {
+        Ok(mut report) => {
             run.finish("completed", None)?;
+            report.fan_out = super::fanout::fan_out_source_change(paths, config, name, &report);
             Ok(report)
         }
         Err(error) => {

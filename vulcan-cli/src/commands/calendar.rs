@@ -508,6 +508,16 @@ pub(crate) fn run_reference_route(
         return print_json(&report);
     }
     print_refresh_line(&report);
+    if let Some(fan_out) = &report.fan_out {
+        for diagnostic in &fan_out.diagnostics {
+            eprintln!("warning: {diagnostic}");
+        }
+        for hook in &fan_out.hooks {
+            if let Some(message) = &hook.message {
+                eprintln!("warning: plugin `{}`: {message}", hook.plugin);
+            }
+        }
+    }
     Ok(())
 }
 

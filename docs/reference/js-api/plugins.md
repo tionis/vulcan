@@ -53,6 +53,7 @@ Plugins expose global functions. Vulcan looks up handlers by name:
 - `on_scan_complete(event, ctx)`
 - `on_refactor(event, ctx)`
 - `on_pre_publish(event, ctx)`
+- `on_source_change(event, ctx)`
 - `main(event, ctx)` for `vulcan plugin run <name>`
 
 ## Blocking vs post hooks
@@ -75,9 +76,11 @@ Post hooks:
 - `on_post_commit`
 - `on_scan_complete`
 - `on_refactor`
+- `on_source_change`
 
 These run after the action succeeds. Errors are reported as warnings and do not roll back the
-underlying operation.
+underlying operation, and the hook is not retried. Each plugin's last post-hook error is kept on the
+device and shown by `vulcan plugin list` (`last_failure` in `--output json`).
 
 ## Event payloads
 
@@ -101,7 +104,34 @@ Current payload shapes:
   bound to (or run as) a permission profile plans anything; `target` is `outline` or `export`,
   `permissions` the profile it runs as, and `notes` the selected paths. It runs in dry runs too, and
   a thrown error refuses the publication as a gate violation of every selected note
+- `on_source_change`: `{ kind: "source_change", source, connector, generation, baseline, added,
+  changed, removed }`, each list holding `{ uid, recurrence_id? }`, after a refresh changed a
+  calendar or contact source (see below)
 - `main`: `{ kind: "manual", plugin }`
+
+## Source changes
+
+`on_source_change` runs when a refresh of a calendar or contact source (`webcal`, `caldav`,
+`carddav` routes) changed its replica: from the daemon's source watcher, a refresh on read, or
+`vulcan calendar refresh`. It runs only on the route's `owner_device` (or anywhere when the route
+names none), right after the replica is committed, so two devices never both react to one change.
+
+- The payload carries item keys only. Read the items through the calendar and contact surfaces.
+- Only plugins whose permission profile may read the source (`sources.read`) run; others are
+  skipped. A plugin without `permission_profile` reads every source.
+- Baseline deltas (a first load, a full resync, a replaced replica) are not news and skip the hook
+  unless the registration opts in with `source_change_baseline = true`; `event.baseline` tells them
+  apart.
+- A trusted scheduled run (trusted-commit execution) never runs plugin hooks, since its approved
+  digest does not bind plugin scripts.
+
+```toml
+[plugins.meetings]
+enabled = true
+events = ["on_source_change"]
+permission_profile = "calendar-reader"
+source_change_baseline = false
+```
 
 ## Trust and permissions
 

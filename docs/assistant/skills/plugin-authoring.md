@@ -1,6 +1,6 @@
 ---
 name: plugin-authoring
-description: Create, inspect, and troubleshoot Vulcan JavaScript lifecycle plugins. Use when the user asks about plugins, event hooks, on_note_write, on_pre_commit, plugin permissions, plugin trust, or when to use a plugin instead of a skill command.
+description: Create, inspect, and troubleshoot Vulcan JavaScript lifecycle plugins. Use when the user asks about plugins, event hooks, on_note_write, on_pre_commit, plugin permissions, plugin trust, on_source_change (calendar or contact source changes), or when to use a plugin instead of a skill command.
 version: 3
 tools:
   - plugin
@@ -41,6 +41,10 @@ human or LLM explicitly invoked a request/response command.
 - A write hook may write other notes through `vault.*`, but must not edit the note being written:
   that write then fails as stale. Guard against re-triggering itself (check `event.path`), and
   for multi-note mdbase writes read `event.changes`, since `event.path` is absent there.
+- `on_source_change` runs only on the route's owner device, gets item keys (never item content),
+  skips baseline deltas unless the registration sets `source_change_baseline = true`, and needs a
+  `permission_profile` that reads the source. It is a post hook: a thrown error shows as the
+  plugin's `last_failure` in `vulcan plugin list` and is not retried.
 - Prefer `host.exec(argv)` over `host.shell(command)` when host execution is genuinely needed.
 - Keep permissions narrow; plugins should not run with broad shell/network access by default.
 
@@ -48,4 +52,6 @@ human or LLM explicitly invoked a request/response command.
 
 - Add a pre-commit plugin that rejects malformed generated notes.
 - Debug why an `on_note_write` hook did not run.
+- React to a changed calendar source with `on_source_change`; check `vulcan plugin list` for its
+  last failure and `calendar refresh --output json` (`fan_out.hooks`) for skipped hooks.
 - Convert a manually-invoked plugin idea into a skill command when direct invocation is the better model.

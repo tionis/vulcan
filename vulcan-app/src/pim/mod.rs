@@ -9,6 +9,7 @@
 #[cfg(feature = "web")]
 mod dav;
 pub mod delta;
+pub mod fanout;
 pub mod feed;
 pub mod full_calendar;
 #[cfg(feature = "web")]
@@ -23,6 +24,7 @@ pub mod types;
 mod webcal;
 
 pub use delta::{ItemKey, SourceDelta};
+pub use fanout::{fan_out_source_change, SourceFanOut};
 pub use query::{
     birthdays_on, find_contact, find_events, search_contacts, source_agenda, SourceAgenda,
     SourceBirthday, SourceContact, SourceEvent, SourceOccurrence,
