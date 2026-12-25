@@ -16,8 +16,8 @@ use vulcan_core::pim::tz::ZoneSource;
 use serde_json::json;
 use vulcan_app::integrations::{ensure_route_owner, route_applies_on_this_device};
 use vulcan_app::pim::{
-    list_sources, reference_routes, refresh_route, source_agenda, source_free, FreeOptions,
-    ReadScope, RefreshOutcome, SourceAgenda, SourceFree,
+    list_sources, reference_routes, refresh_route, source_agenda, source_free, source_tasks,
+    FreeOptions, ReadScope, RefreshOutcome, SourceAgenda, SourceFree, SourceTask, TaskStatusFilter,
 };
 use vulcan_core::config::IntegrationConnectorConfig;
 use vulcan_core::{load_vault_config, PermissionGuard, VaultConfig, VaultPaths};
@@ -105,6 +105,19 @@ pub(crate) fn handle_calendar_command(
             print_agenda(cli.output, &agenda, &zone)
         }
         CalendarCommand::Free { .. } => free_command(cli, paths, command),
+        CalendarCommand::Tasks {
+            source,
+            status,
+            zone,
+            offline,
+        } => tasks_command(
+            cli,
+            paths,
+            source.as_deref(),
+            status,
+            zone.as_deref(),
+            *offline,
+        ),
         CalendarCommand::Inspect { file } => {
             let text = read_calendar(file)?;
             print_inspection(cli.output, &inspect_calendar(&text))
@@ -179,6 +192,93 @@ fn free_command(cli: &Cli, paths: &VaultPaths, command: &CalendarCommand) -> Res
     print_free(cli.output, &free)
 }
 
+fn tasks_command(
+    cli: &Cli,
+    paths: &VaultPaths,
+    source: Option<&str>,
+    status: &str,
+    zone: Option<&str>,
+    offline: bool,
+) -> Result<(), CliError> {
+    let guard = crate::selected_permission_guard(cli, paths)?;
+    let zone = resolve_zone(zone)?;
+    let status = TaskStatusFilter::parse(status).map_err(CliError::operation)?;
+    let config = load_config(paths)?;
+    let only: Vec<String> = source.map(str::to_string).into_iter().collect();
+    refresh_for_read(paths, &config, &guard, ReadScope::Calendars, &only, offline);
+    let now = Timestamp::from_millisecond(vulcan_core::current_utc_timestamp_ms())
+        .map_err(CliError::operation)?;
+    let report = source_tasks(
+        paths,
+        &config,
+        &guard,
+        source,
+        status,
+        now,
+        &zone,
+        vulcan_core::pim::occurrences::DEFAULT_SERIES_LIMIT,
+    )
+    .map_err(CliError::operation)?;
+    if cli.output == OutputFormat::Json {
+        return print_json(&report);
+    }
+    note_unrefreshed(&report.sources);
+    if report.tasks.is_empty() {
+        println!("No tasks.");
+    }
+    for row in &report.tasks {
+        println!("{}", task_line(row, &zone));
+    }
+    for diagnostic in &report.diagnostics {
+        eprintln!("warning: {}: {}", diagnostic.source, diagnostic.message);
+    }
+    Ok(())
+}
+
+/// Notes on stderr which sources were never refreshed on this device.
+fn note_unrefreshed(sources: &[vulcan_app::pim::query::SourceFreshness]) {
+    for source in sources {
+        if source.refreshed_unix_seconds.is_none() {
+            eprintln!(
+                "note: source `{}` has not been refreshed on this device; run `vulcan calendar refresh {}`",
+                source.source, source.source
+            );
+        }
+    }
+}
+
+/// `[x] Summary · due <when> [source]`.
+fn task_line(row: &SourceTask, zone: &TimeZone) -> String {
+    let task = &row.task;
+    let mark = match task.status.as_str() {
+        "COMPLETED" => "[x]",
+        "CANCELLED" => "[-]",
+        "IN-PROCESS" => "[/]",
+        _ => "[ ]",
+    };
+    let when = |time: &OccurrenceTime| match time {
+        OccurrenceTime::Date(date) => date.to_string(),
+        OccurrenceTime::Floating(local) => local.strftime("%Y-%m-%d %H:%M").to_string(),
+        OccurrenceTime::Instant { at, .. } => at
+            .to_zoned(zone.clone())
+            .strftime("%Y-%m-%d %H:%M")
+            .to_string(),
+    };
+    let mut parts = vec![format!(
+        "{mark} {}",
+        task.summary.as_deref().unwrap_or("(untitled task)")
+    )];
+    if let Some(due) = &task.due {
+        parts.push(format!("due {}", when(due)));
+    } else if let Some(start) = &task.start {
+        parts.push(format!("from {}", when(start)));
+    }
+    if let Some(priority) = task.priority {
+        parts.push(format!("priority {priority}"));
+    }
+    format!("{}\t[{}]", parts.join(" · "), row.source)
+}
+
 fn resolve_zone(name: Option<&str>) -> Result<TimeZone, CliError> {
     match name {
         Some(name) => TimeZone::get(name)
@@ -228,11 +328,17 @@ fn print_agenda(
             );
         }
     }
-    if agenda.occurrences.is_empty() {
+    if agenda.occurrences.is_empty() && agenda.tasks.is_empty() {
         println!("No events between {} and {}.", agenda.from, agenda.to);
     }
     for row in &agenda.occurrences {
         println!("{}\t[{}]", human_line(&row.occurrence, zone), row.source);
+    }
+    if !agenda.tasks.is_empty() {
+        println!("Tasks due:");
+        for row in &agenda.tasks {
+            println!("  {}", task_line(row, zone));
+        }
     }
     for diagnostic in &agenda.diagnostics {
         eprintln!("warning: {}: {}", diagnostic.source, diagnostic.message);
@@ -362,6 +468,9 @@ fn print_inspection(output: OutputFormat, inspection: &CalendarInspection) -> Re
             }
             _ => println!("Zone: {} ({source})", zone.tzid),
         }
+    }
+    if !calendar.todos.is_empty() {
+        println!("Tasks: {}", calendar.todos.len());
     }
     for (name, count) in &calendar.other_components {
         println!("Other: {count} {name}");

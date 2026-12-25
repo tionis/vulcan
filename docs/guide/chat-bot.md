@@ -276,6 +276,9 @@ vulcan daemon config set-bot-user 123456789 --wiki notes --profile bot-capture \
   - the schedule in today's daily note (`periodic.daily.schedule_heading`);
   - the reminders still to come today;
   - tasks due or scheduled later this week;
+  - the open tasks of the task lists (CalDAV `VTODO`) of the calendar sources the profile reads
+    that are late or due within the week, in their own "Task lists" section, since they belong to
+    the server rather than the vault (no Done buttons for them yet);
   - what was completed yesterday;
   - what was captured yesterday: the entries under `bot.daily_heading` in yesterday's daily note
     (when that is set), and inbox entries that carry yesterday's date (when `inbox.format` has

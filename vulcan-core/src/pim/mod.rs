@@ -14,6 +14,7 @@ pub mod plugin_settings;
 pub mod recurrence;
 pub mod replica;
 pub mod report;
+pub mod todos;
 pub mod tz;
 pub mod vcard;
 mod windows_zones;

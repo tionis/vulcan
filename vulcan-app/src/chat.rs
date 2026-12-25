@@ -1523,6 +1523,26 @@ fn agenda_task_line(task: &crate::agenda::AgendaTask, today: Date) -> String {
     format!("• {}{when}{notes}", task.title)
 }
 
+/// The "Task lists" lines: open tasks of task-list sources.
+fn source_task_lines(tasks: &[crate::agenda::AgendaSourceTask], today: Date) -> Vec<String> {
+    let mut items: Vec<String> = tasks
+        .iter()
+        .take(CHAT_LIST_LIMIT)
+        .map(|task| {
+            format!(
+                "• {} · {} [{}]",
+                task.title,
+                friendly_task_date(&task.date, today),
+                task.source
+            )
+        })
+        .collect();
+    if tasks.len() > CHAT_LIST_LIMIT {
+        items.push(format!("... and {} more", tasks.len() - CHAT_LIST_LIMIT));
+    }
+    items
+}
+
 fn push_agenda_sections(
     lines: &mut Vec<String>,
     agenda: &crate::agenda::VaultAgenda,
@@ -1571,6 +1591,10 @@ fn push_agenda_sections(
                 None => format!("• {}", event.title),
             })
             .collect(),
+    );
+    section(
+        format!("Task lists ({}):", agenda.source_tasks.len()),
+        source_task_lines(&agenda.source_tasks, today),
     );
     section(
         format!("Birthdays {when}:"),

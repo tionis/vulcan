@@ -51,6 +51,10 @@ pub struct VaultAgenda {
     pub events: Vec<AgendaEvent>,
     /// Birthdays on `day`, from the contact sources the profile may read.
     pub birthdays: Vec<crate::pim::SourceBirthday>,
+    /// Open tasks of the task-list sources the profile may read, due (else
+    /// starting) up to [`WEEK_DAYS`] days after `day`, latest first. Kept
+    /// apart from the vault's tasks: they belong to the server.
+    pub source_tasks: Vec<AgendaSourceTask>,
     /// Titles of tasks completed yesterday; only on today's agenda.
     pub done_yesterday: Vec<String>,
     /// Open entries in the inbox note, when the profile can read it; only on
@@ -74,6 +78,7 @@ impl VaultAgenda {
             && self.reminders.is_empty()
             && self.events.is_empty()
             && self.birthdays.is_empty()
+            && self.source_tasks.is_empty()
             && self.done_yesterday.is_empty()
             && self.captured_yesterday.is_empty()
             && self.postponed.is_empty()
@@ -106,6 +111,19 @@ pub struct AgendaTask {
     /// without history and for recurring tasks, whose dates move on with
     /// each completion.
     pub postponed: u32,
+}
+
+/// An open task of a task-list source on the agenda.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AgendaSourceTask {
+    pub source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uid: Option<String>,
+    pub title: String,
+    /// The due date, else the start date (`YYYY-MM-DD`, with ` HH:MM` when timed).
+    pub date: String,
+    /// Days from that date to the agenda's day: positive when late.
+    pub days_late: i64,
 }
 
 /// A reminder still to come today.
@@ -235,6 +253,7 @@ pub fn build_vault_agenda_for(
     // Contact sources are device-local replicas; an unreadable one only
     // leaves birthdays out.
     agenda.birthdays = crate::pim::birthdays_on(paths, &config, guard, today).unwrap_or_default();
+    agenda.source_tasks = source_tasks(paths, &config, guard, today, after_week, now_ms, &settings);
 
     agenda.inbox = is_today
         .then(|| crate::inbox::inbox_path(&config.inbox).ok())
@@ -328,6 +347,67 @@ fn source_events(
             }
         })
         .collect()
+}
+
+/// The open source tasks due (else starting) before `until`. A source that
+/// cannot be read only leaves its tasks out.
+fn source_tasks(
+    paths: &VaultPaths,
+    config: &vulcan_core::VaultConfig,
+    guard: &ProfilePermissionGuard,
+    today: Date,
+    until: Date,
+    now_ms: i64,
+    settings: &ReminderSettings,
+) -> Vec<AgendaSourceTask> {
+    use vulcan_core::pim::occurrences::OccurrenceTime;
+    let zone = settings.timezone.time_zone();
+    let Ok(now) = jiff::Timestamp::from_millisecond(now_ms) else {
+        return Vec::new();
+    };
+    let Ok(found) = crate::pim::source_tasks(
+        paths,
+        config,
+        guard,
+        None,
+        crate::pim::TaskStatusFilter::Open,
+        now,
+        zone,
+        vulcan_core::pim::occurrences::DEFAULT_SERIES_LIMIT,
+    ) else {
+        return Vec::new();
+    };
+    let mut tasks: Vec<AgendaSourceTask> = found
+        .tasks
+        .into_iter()
+        .filter_map(|row| {
+            let time = row.task.due.as_ref().or(row.task.start.as_ref())?;
+            let (date, text) = match time {
+                OccurrenceTime::Date(date) => (*date, date.to_string()),
+                OccurrenceTime::Floating(local) => {
+                    (local.date(), local.strftime("%Y-%m-%d %H:%M").to_string())
+                }
+                OccurrenceTime::Instant { at, .. } => {
+                    let local = at.to_zoned(zone.clone());
+                    (local.date(), local.strftime("%Y-%m-%d %H:%M").to_string())
+                }
+            };
+            (date < until).then(|| AgendaSourceTask {
+                source: row.source,
+                uid: row.task.uid,
+                title: row
+                    .task
+                    .summary
+                    .unwrap_or_else(|| "(untitled task)".to_string()),
+                date: text,
+                days_late: date
+                    .until((jiff::Unit::Day, today))
+                    .map_or(0, |span| i64::from(span.get_days())),
+            })
+        })
+        .collect();
+    tasks.sort_by_key(|task| -task.days_late);
+    tasks
 }
 
 /// The entries captured on `day`: see [`VaultAgenda::captured_yesterday`].

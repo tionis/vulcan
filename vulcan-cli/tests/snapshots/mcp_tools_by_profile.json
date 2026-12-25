@@ -2677,6 +2677,35 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
+      "description": "List the tasks (VTODO) of the vault's calendar sources, such as CalDAV task lists shared with phones: summary, status, due and start, priority, categories and parent, once per task (a recurring task as its earliest open instance). `status` is open (default), done or all. These are the server's tasks, not the vault's TaskNotes (use the task tools for those); results come from device-local replicas.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "source": {
+            "description": "Only this calendar (task-list) source.",
+            "type": "string"
+          },
+          "status": {
+            "description": "`open` (default: neither completed nor cancelled), `done`, or `all`.",
+            "type": "string"
+          },
+          "zone": {
+            "description": "IANA zone for all-day and floating times; default the vault's reminder timezone.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "calendar_tasks",
+      "title": "List Task-List Tasks"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
       "description": "Show one event of a calendar source by UID (from `calendar_agenda`): its series master and overrides with times, recurrence, location, organizer, attendees and description.",
       "inputSchema": {
         "additionalProperties": false,

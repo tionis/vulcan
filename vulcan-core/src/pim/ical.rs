@@ -517,6 +517,58 @@ impl Event {
     }
 }
 
+/// One `RELATED-TO` of a to-do: another component's UID and how it relates.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Relation {
+    pub uid: String,
+    /// `RELTYPE`, upper-cased; `PARENT` when absent.
+    pub kind: String,
+}
+
+/// One `VTODO`: a task of a task list, a recurring master, or an override.
+///
+/// The properties it shares with events (UID, SUMMARY, DTSTART, DURATION,
+/// RRULE, RDATE, EXDATE, RECURRENCE-ID, STATUS, CATEGORIES, alarms) are
+/// projected the same way, into `common`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Todo {
+    #[serde(flatten)]
+    pub common: Event,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub due: Option<DateValue>,
+    /// When it was completed (`COMPLETED`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub completed: Option<DateValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub percent_complete: Option<u8>,
+    /// `PRIORITY`: 1 (highest) to 9 (lowest); 0 means undefined and is left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub priority: Option<u8>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub related_to: Vec<Relation>,
+}
+
+impl Todo {
+    /// The UID of its parent task (the first `RELATED-TO;RELTYPE=PARENT`).
+    #[must_use]
+    pub fn parent(&self) -> Option<&str> {
+        self.related_to
+            .iter()
+            .find(|relation| relation.kind == "PARENT")
+            .map(|relation| relation.uid.as_str())
+    }
+
+    /// Whether it is done: `STATUS:COMPLETED`, or a `COMPLETED` time without
+    /// a status.
+    #[must_use]
+    pub fn is_completed(&self) -> bool {
+        match self.common.status.as_deref() {
+            Some(status) => status == "COMPLETED",
+            None => self.completed.is_some(),
+        }
+    }
+}
+
 /// The projection of one iCalendar object.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Calendar {
@@ -531,6 +583,9 @@ pub struct Calendar {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_timezone: Option<String>,
     pub events: Vec<Event>,
+    /// The `VTODO`s, in document order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub todos: Vec<Todo>,
     /// TZIDs of the `VTIMEZONE` definitions in the object.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub timezones: Vec<String>,
@@ -552,6 +607,7 @@ pub fn project(document: &Document) -> (Calendar, Vec<Component>) {
         name: None,
         default_timezone: None,
         events: Vec::new(),
+        todos: Vec::new(),
         timezones: Vec::new(),
         other_components: std::collections::BTreeMap::new(),
         diagnostics: Vec::new(),
@@ -582,6 +638,9 @@ pub fn project(document: &Document) -> (Calendar, Vec<Component>) {
                 "VEVENT" => calendar
                     .events
                     .push(project_event(document, child, &mut diagnostics)),
+                "VTODO" => calendar
+                    .todos
+                    .push(project_todo(document, child, &mut diagnostics)),
                 "VTIMEZONE" => {
                     if let Some(tzid) = child.property(document, "TZID") {
                         calendar.timezones.push(tzid.value.trim().to_string());
@@ -608,6 +667,92 @@ pub fn project(document: &Document) -> (Calendar, Vec<Component>) {
 }
 
 fn project_event(
+    document: &Document,
+    component: &Component,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Event {
+    let event = project_common(document, component, diagnostics);
+    validate_event(&event, diagnostics);
+    event
+}
+
+fn project_todo(
+    document: &Document,
+    component: &Component,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Todo {
+    let mut todo = Todo {
+        common: project_common(document, component, diagnostics),
+        due: None,
+        completed: None,
+        percent_complete: None,
+        priority: None,
+        related_to: Vec::new(),
+    };
+    let mut report = |line: &ContentLine, message: String| {
+        diagnostics.push(Diagnostic {
+            line: line.line,
+            message,
+        });
+    };
+    for (_, line) in component.property_lines(document) {
+        match line.name.as_str() {
+            "DUE" | "COMPLETED" => match DateValue::from_line(line) {
+                Ok(value) if line.name == "DUE" => todo.due = Some(value),
+                Ok(value) => todo.completed = Some(value),
+                Err(message) => report(line, message),
+            },
+            "PERCENT-COMPLETE" => match line.value.trim().parse::<u8>() {
+                Ok(percent) if percent <= 100 => todo.percent_complete = Some(percent),
+                _ => report(line, format!("invalid PERCENT-COMPLETE `{}`", line.value)),
+            },
+            "PRIORITY" => match line.value.trim().parse::<u8>() {
+                Ok(0) => {}
+                Ok(priority) if priority <= 9 => todo.priority = Some(priority),
+                _ => report(line, format!("invalid PRIORITY `{}`", line.value)),
+            },
+            "RELATED-TO" => {
+                let uid = line.value.trim();
+                if !uid.is_empty() {
+                    todo.related_to.push(Relation {
+                        uid: uid.to_string(),
+                        kind: line
+                            .param_value("RELTYPE")
+                            .map_or_else(|| "PARENT".to_string(), str::to_ascii_uppercase),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    validate_todo(&todo, diagnostics);
+    todo
+}
+
+fn validate_todo(todo: &Todo, diagnostics: &mut Vec<Diagnostic>) {
+    let line = todo.common.line;
+    let mut push = |message: &str| {
+        diagnostics.push(Diagnostic {
+            line,
+            message: message.to_string(),
+        });
+    };
+    if todo.common.uid.is_none() {
+        push("VTODO has no UID");
+    }
+    if todo.due.is_some() && todo.common.duration.is_some() {
+        push("VTODO has both DUE and DURATION");
+    }
+    if todo.common.duration.is_some() && todo.common.start.is_none() {
+        push("VTODO has DURATION without DTSTART");
+    }
+    if todo.common.is_recurring() && todo.common.start.is_none() && todo.due.is_none() {
+        push("recurring VTODO has neither DTSTART nor DUE");
+    }
+}
+
+/// The properties events and to-dos share.
+fn project_common(
     document: &Document,
     component: &Component,
     diagnostics: &mut Vec<Diagnostic>,
@@ -687,7 +832,6 @@ fn project_event(
                 .push(project_alarm(document, child, diagnostics));
         }
     }
-    validate_event(&event, diagnostics);
     event
 }
 
@@ -912,7 +1056,8 @@ END:VCALENDAR\r
         );
         assert_eq!(calendar.name.as_deref(), Some("Holidays, Bavaria"));
         assert_eq!(calendar.timezones, ["Europe/Berlin"]);
-        assert_eq!(calendar.other_components.get("VTODO"), Some(&1));
+        assert!(calendar.other_components.is_empty());
+        assert_eq!(calendar.todos.len(), 1);
         assert_eq!(calendar.events.len(), 3);
 
         let master = &calendar.events[0];

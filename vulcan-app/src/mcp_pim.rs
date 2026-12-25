@@ -1,5 +1,5 @@
 //! MCP tools over calendar and contact sources: `calendar_agenda`,
-//! `calendar_free`, `event_show`, `contact_search`, and `contact_show`. They read the
+//! `calendar_free`, `calendar_tasks`, `event_show`, `contact_search`, and `contact_show`. They read the
 //! device-local replicas through the caller's `sources` scopes and never
 //! touch vault files.
 
@@ -56,6 +56,17 @@ pub struct McpCalendarFreeArgs {
     pub day_end: Option<String>,
     #[serde(default)]
     pub all_day_busy: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpCalendarTasksArgs {
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub zone: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -176,6 +187,24 @@ pub fn calendar_free_input_schema() -> Value {
             (
                 "all_day_busy",
                 crate::mcp_schemas::schema_boolean("Let all-day events take up their days (by default they do not)."),
+            ),
+        ],
+        &[],
+    )
+}
+
+#[must_use]
+pub fn calendar_tasks_input_schema() -> Value {
+    schema_object(
+        vec![
+            ("source", schema_string("Only this calendar (task-list) source.")),
+            (
+                "status",
+                schema_string("`open` (default: neither completed nor cancelled), `done`, or `all`."),
+            ),
+            (
+                "zone",
+                schema_string("IANA zone for all-day and floating times; default the vault's reminder timezone."),
             ),
         ],
         &[],
@@ -373,6 +402,46 @@ pub fn calendar_free(
     .map_err(tool_error)?;
     Ok(with_stale(
         serde_json::to_value(free).map_err(tool_error)?,
+        &stale,
+    ))
+}
+
+pub fn calendar_tasks(
+    paths: &VaultPaths,
+    guard: &ProfilePermissionGuard,
+    args: &McpCalendarTasksArgs,
+) -> Result<Value, McpMethodError> {
+    let config = config(paths);
+    let zone = match args.zone.as_deref() {
+        Some(name) => TimeZone::get(name)
+            .map_err(|_| McpMethodError::invalid_params(format!("unknown zone `{name}`")))?,
+        None => crate::pim::vault_time_zone(&config).map_err(tool_error)?,
+    };
+    let status = crate::pim::TaskStatusFilter::parse(args.status.as_deref().unwrap_or("open"))
+        .map_err(|error| McpMethodError::invalid_params(error.to_string()))?;
+    let only: Vec<String> = args.source.iter().cloned().collect();
+    let stale = refresh_for_read(
+        paths,
+        &config,
+        guard,
+        crate::pim::ReadScope::Calendars,
+        &only,
+    );
+    let now =
+        Timestamp::from_millisecond(vulcan_core::current_utc_timestamp_ms()).map_err(tool_error)?;
+    let tasks = crate::pim::source_tasks(
+        paths,
+        &config,
+        guard,
+        args.source.as_deref(),
+        status,
+        now,
+        &zone,
+        DEFAULT_SERIES_LIMIT,
+    )
+    .map_err(tool_error)?;
+    Ok(with_stale(
+        serde_json::to_value(tasks).map_err(tool_error)?,
         &stale,
     ))
 }
@@ -734,6 +803,38 @@ mod tests {
             }
         )
         .is_err());
+    }
+
+    #[test]
+    fn tasks_come_from_readable_task_lists() {
+        let (_dir, paths) = vault();
+        Replica::open(&replica_path(&paths, "team"))
+            .unwrap()
+            .replace_all(
+                &[Resource {
+                    href: "list".into(),
+                    etag: None,
+                    body: b"BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:milk\r\nSUMMARY:Milk\r\nEND:VTODO\r\nEND:VCALENDAR\r\n".to_vec(),
+                }],
+                &[(meta::REFRESHED, Some("1"))],
+            )
+            .unwrap();
+        let args = |status: Option<&str>| McpCalendarTasksArgs {
+            source: None,
+            status: status.map(str::to_string),
+            zone: None,
+        };
+        let all = guard(&paths, "unrestricted");
+        let found = calendar_tasks(&paths, &all, &args(None)).unwrap();
+        assert_eq!(found["tasks"][0]["summary"], "Milk");
+        assert_eq!(found["tasks"][0]["source"], "team");
+        assert_eq!(found["status"], "open");
+        let done = calendar_tasks(&paths, &all, &args(Some("done"))).unwrap();
+        assert_eq!(done["tasks"], json!([]));
+        assert!(calendar_tasks(&paths, &all, &args(Some("soon"))).is_err());
+        let readonly = guard(&paths, "readonly");
+        let hidden = calendar_tasks(&paths, &readonly, &args(None)).unwrap();
+        assert_eq!(hidden["tasks"], json!([]));
     }
 
     #[test]

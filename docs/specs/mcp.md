@@ -256,6 +256,7 @@ skill command tools is listed with the first 64 by name and a diagnostic.
 | `changeset_abandon` | git write + destructive | destr | |
 | `calendar_agenda` | a source in `sources.read` | ro, idem | Events of the readable calendar sources in a window (default 7 days, at most 366); `reproducible: false` and per-source refresh times |
 | `calendar_free` | a source in `sources.read` | ro, idem | Open slots of at least `minutes` (default 30) over the merged agenda of the readable calendar sources, optionally within `day_start`–`day_end` each day; same window rules and `reproducible: false` |
+| `calendar_tasks` | a source in `sources.read` | ro, idem | The tasks (VTODO) of the readable calendar sources once per task, a recurring one as its earliest open instance; `status` open (default), done or all; `reproducible: false` |
 | `event_show` | a source in `sources.read` | ro, idem | One event by UID: master and overrides |
 | `contact_search` | a source in `sources.read` | ro, idem | Contacts by name, nickname, organization, email, or phone digits; `limit` up to 200 |
 | `contact_show` | a source in `sources.read` | ro, idem | One contact by UID, with linked and person notes |

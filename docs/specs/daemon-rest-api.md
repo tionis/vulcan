@@ -153,7 +153,7 @@ indexed, under the registration's profile. Their responses are the CLI's JSON re
   codes), `path`, and `target` filter and group link issues as `vulcan doctor`'s flags do; an
   unknown code is a 400.
 
-- `GET /{id}/calendar/agenda?from=YYYY-MM-DD&to=YYYY-MM-DD`: the events of the calendar sources the profile may read, as `vulcan calendar agenda --output json` reports them (default: today plus 7 days in the vault's reminder timezone, at most 366 days).
+- `GET /{id}/calendar/agenda?from=YYYY-MM-DD&to=YYYY-MM-DD`: the events of the calendar sources the profile may read, as `vulcan calendar agenda --output json` reports them (default: today plus 7 days in the vault's reminder timezone, at most 366 days), with the open tasks of task-list sources due in the window under `tasks`.
 - `GET /{id}/contacts/person?path=<note>&from=&to=`: for the companion's person panel, the contacts matching a readable note (by its `email`, `emails`, or `mail` property, else its name) and their events in the window (default 30 days).
 - `GET /{id}/agenda.ics?from=...&to=...&name=...`: the task feed plus daily-note events, events of the calendar sources, and yearly birthday events from the contact sources, all as the profile may read them (sources need its `sources` scope). Read-only, with stable UIDs.
 - `GET /{id}/tasks.ics?from=...&to=...&name=...`: the open TaskNotes tasks the profile can read, as

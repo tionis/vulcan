@@ -8683,17 +8683,18 @@ Examples:
   vulcan calendar refresh team-calendar
   vulcan calendar agenda --from 2026-12-01 --to 2026-12-08
   vulcan calendar free --minutes 60 --day-start 09:00 --day-end 17:00
+  vulcan calendar tasks --source shopping
   vulcan calendar event standup@example.com
 
 `inspect` and `expand` read one file (or `-` for stdin) and use no vault, cache,
 or configuration. `expand` applies RRULE, RDATE, EXDATE, and overrides; floating
 times and all-day dates are placed in `--zone`, which defaults to the system zone.
 
-`list`, `refresh`, `agenda`, `free`, and `event` work on the vault's calendar sources: `[integrations.routes]`
+`list`, `refresh`, `agenda`, `free`, `tasks`, and `event` work on the vault's calendar sources: `[integrations.routes]`
 with a `webcal`, `caldav`, or `carddav` connector, read into a device-local replica under `.vulcan/pim/`
 and never written into the vault. `refresh` without names refreshes every enabled
 source; `vulcan integration run --scheduled` refreshes the ones that are due.
-`agenda` and `free` read the replicas only: their results depend on when each source was
+`agenda`, `free`, and `tasks` read the replicas only: their results depend on when each source was
 last refreshed on this device.";
 
 pub(crate) const HEDGEDOC_COMMAND_AFTER_HELP: &str = "\
@@ -9069,6 +9070,30 @@ pub enum CalendarCommand {
     Types {
         #[command(subcommand)]
         command: CalendarTypesCommand,
+    },
+    #[command(
+        about = "List the tasks of the vault's task-list sources (CalDAV VTODO)",
+        long_about = "List the tasks (VTODO) of every enabled calendar source the permission profile may read, or of --source alone, once per task: a recurring task appears as its earliest open instance within a year from now. Dated tasks come first, by due (else start) time, then undated ones by summary. These are the server's tasks, read from the device-local replicas (refreshing stale ones first unless --offline); they are never merged with the vault's TaskNotes, which `vulcan tasks` manages. JSON reports `reproducible: false` with each source's refresh time."
+    )]
+    Tasks {
+        #[arg(long, help = "Only this calendar source")]
+        source: Option<String>,
+        #[arg(
+            long,
+            default_value = "open",
+            help = "Which tasks: open, done (completed or cancelled), or all"
+        )]
+        status: String,
+        #[arg(
+            long,
+            help = "IANA zone for all-day and floating times; default the system zone"
+        )]
+        zone: Option<String>,
+        #[arg(
+            long,
+            help = "Answer from the replicas without refreshing sources older than their `max_age_seconds`"
+        )]
+        offline: bool,
     },
     #[command(
         about = "Find open slots of a given length in the calendar sources' merged agenda",

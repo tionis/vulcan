@@ -1211,7 +1211,7 @@ fn digests_include_readable_calendar_and_contact_sources() {
     store(
         "team",
         format!(
-            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:review\r\nDTSTART:{compact}T120000Z\r\nSUMMARY:Design review\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:off\r\nDTSTART:{compact}T150000Z\r\nSTATUS:CANCELLED\r\nSUMMARY:Cancelled call\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:review\r\nDTSTART:{compact}T120000Z\r\nSUMMARY:Design review\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:off\r\nDTSTART:{compact}T150000Z\r\nSTATUS:CANCELLED\r\nSUMMARY:Cancelled call\r\nEND:VEVENT\r\nBEGIN:VTODO\r\nUID:milk\r\nSUMMARY:Buy milk\r\nDUE;VALUE=DATE:{compact}\r\nEND:VTODO\r\nBEGIN:VTODO\r\nUID:someday\r\nSUMMARY:Someday\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
         ),
     );
     store(
@@ -1241,6 +1241,8 @@ fn digests_include_readable_calendar_and_contact_sources() {
         [(Some("12:00"), "Design review", Some("team"))]
     );
     assert_eq!(agenda.birthdays[0].name, "Kim");
+    assert_eq!(agenda.source_tasks.len(), 1);
+    assert_eq!(agenda.source_tasks[0].days_late, 0);
     let text = render_chat_digest(&[("notes".to_string(), agenda)])
         .expect("a digest")
         .text;
@@ -1249,10 +1251,15 @@ fn digests_include_readable_calendar_and_contact_sources() {
         "{text}"
     );
     assert!(text.contains("Birthdays today:\n• 🎂 Kim"), "{text}");
+    assert!(
+        text.contains("Task lists (1):\n• Buy milk · Today [team]"),
+        "{text}"
+    );
 
     let guard = fixture.guard("notes-only");
     let agenda = chat_vault_agenda(&vault_for(&fixture, &guard, "notes-only"), now).unwrap();
     assert!(agenda.events.is_empty() && agenda.birthdays.is_empty());
+    assert!(agenda.source_tasks.is_empty());
 
     let guard = fixture.guard("team-only");
     let agenda = chat_vault_agenda(&vault_for(&fixture, &guard, "team-only"), now).unwrap();

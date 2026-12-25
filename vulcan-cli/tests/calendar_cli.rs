@@ -939,3 +939,90 @@ fn reads_refresh_stale_sources_and_fall_back_to_the_replica() {
     assert!(!stderr.contains("secret-token"), "{stderr}");
     assert!(json(&stale)["sources"][0]["last_error"].is_string());
 }
+
+#[test]
+fn task_lists_show_in_tasks_and_the_agenda() {
+    use vulcan_app::pim::replica::{meta, replica_path, Replica, Resource};
+    let vault = TempDir::new().expect("temp dir");
+    std::fs::create_dir_all(vault.path().join(".vulcan")).expect("vulcan dir");
+    std::fs::write(
+        vault.path().join(".vulcan/config.toml"),
+        "[integrations.routes.home]\nconnector = \"caldav\"\nprofile = \"home\"\ndirection = \"pull\"\nauthority = \"remote\"\n",
+    )
+    .expect("config");
+    let paths = vulcan_core::VaultPaths::new(vault.path());
+    Replica::open(&replica_path(&paths, "home"))
+        .expect("replica")
+        .replace_all(
+            &[Resource {
+                href: "/cal/home/list.ics".into(),
+                etag: None,
+                body: b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:bins\r\nSUMMARY:Bins\r\nDUE;VALUE=DATE:20261202\r\nRRULE:FREQ=WEEKLY\r\nPRIORITY:1\r\nEND:VTODO\r\nBEGIN:VTODO\r\nUID:milk\r\nSUMMARY:Milk\r\nEND:VTODO\r\nBEGIN:VTODO\r\nUID:taxes\r\nSUMMARY:Taxes\r\nSTATUS:COMPLETED\r\nEND:VTODO\r\nEND:VCALENDAR\r\n".to_vec(),
+            }],
+            &[(meta::REFRESHED, Some("1796083200"))],
+        )
+        .expect("store");
+    let root = vault.path().to_str().expect("utf-8 path");
+
+    let open = json(
+        &vulcan()
+            .args([
+                "--root",
+                root,
+                "--output",
+                "json",
+                "calendar",
+                "tasks",
+                "--offline",
+            ])
+            .assert()
+            .success(),
+    );
+    assert_eq!(open["reproducible"], false);
+    let summaries: Vec<&str> = open["tasks"]
+        .as_array()
+        .expect("tasks")
+        .iter()
+        .map(|task| task["summary"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(summaries, ["Bins", "Milk"]);
+    assert_eq!(open["tasks"][0]["due"]["value"], "2026-12-02");
+    assert_eq!(open["tasks"][0]["source"], "home");
+
+    vulcan()
+        .args([
+            "--root",
+            root,
+            "calendar",
+            "tasks",
+            "--status",
+            "done",
+            "--offline",
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("[x] Taxes\t[home]"));
+    vulcan()
+        .args(["--root", root, "calendar", "tasks", "--status", "later"])
+        .assert()
+        .failure();
+
+    vulcan()
+        .args([
+            "--root",
+            root,
+            "calendar",
+            "agenda",
+            "--offline",
+            "--from",
+            "2026-12-01",
+            "--to",
+            "2026-12-10",
+        ])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "[ ] Bins · due 2026-12-02 · priority 1\t[home]",
+        ))
+        .stdout(predicate::str::contains("due 2026-12-09"));
+}

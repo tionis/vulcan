@@ -58,8 +58,19 @@ pub struct SourceAgenda {
     pub reproducible: bool,
     pub sources: Vec<SourceFreshness>,
     pub occurrences: Vec<SourceOccurrence>,
+    /// Open tasks of task-list sources due (else starting) in the window.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<SourceTask>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub diagnostics: Vec<SourceDiagnostic>,
+}
+
+/// One task (a `VTODO` instance) and the task-list source it came from.
+#[derive(Debug, Clone, Serialize)]
+pub struct SourceTask {
+    pub source: String,
+    #[serde(flatten)]
+    pub task: vulcan_core::pim::todos::TaskInstance,
 }
 
 /// The occurrences in `[from, to)` of every enabled calendar source `guard`
@@ -108,26 +119,15 @@ pub fn source_agenda(
         reproducible: false,
         sources: Vec::new(),
         occurrences: Vec::new(),
+        tasks: Vec::new(),
         diagnostics: Vec::new(),
     };
     for name in calendars {
-        let Some(replica) = Replica::open_read_only(&replica_path(paths, name)) else {
-            agenda.sources.push(SourceFreshness {
-                source: name.clone(),
-                refreshed_unix_seconds: None,
-                last_error: None,
-                generation: 0,
-            });
+        let (freshness, replica) = open_source(paths, name)?;
+        agenda.sources.push(freshness);
+        let Some(replica) = replica else {
             continue;
         };
-        agenda.sources.push(SourceFreshness {
-            source: name.clone(),
-            refreshed_unix_seconds: replica
-                .meta(meta::REFRESHED)?
-                .and_then(|value| value.parse().ok()),
-            last_error: replica.meta(meta::LAST_ERROR)?,
-            generation: replica.generation()?,
-        });
         for resource in replica.resources()? {
             let Ok(text) = std::str::from_utf8(&resource.body) else {
                 agenda.diagnostics.push(SourceDiagnostic {
@@ -146,7 +146,52 @@ pub fn source_agenda(
             .then_with(|| left.source.cmp(&right.source))
             .then_with(|| left.occurrence.summary.cmp(&right.occurrence.summary))
     });
+    agenda.tasks.sort_by_key(|row| row.task.at);
     Ok(agenda)
+}
+
+/// Source `name`'s freshness and its replica, which is `None` when the
+/// source was never refreshed on this device.
+pub(crate) fn open_source(
+    paths: &VaultPaths,
+    name: &str,
+) -> Result<(SourceFreshness, Option<Replica>), AppError> {
+    let Some(replica) = Replica::open_read_only(&replica_path(paths, name)) else {
+        return Ok((
+            SourceFreshness {
+                source: name.to_string(),
+                refreshed_unix_seconds: None,
+                last_error: None,
+                generation: 0,
+            },
+            None,
+        ));
+    };
+    let freshness = SourceFreshness {
+        source: name.to_string(),
+        refreshed_unix_seconds: replica
+            .meta(meta::REFRESHED)?
+            .and_then(|value| value.parse().ok()),
+        last_error: replica.meta(meta::LAST_ERROR)?,
+        generation: replica.generation()?,
+    };
+    Ok((freshness, Some(replica)))
+}
+
+/// A projection diagnostic as a source diagnostic, with its line.
+pub(crate) fn source_diagnostic(
+    source: &str,
+    diagnostic: &vulcan_core::pim::contentline::Diagnostic,
+) -> SourceDiagnostic {
+    let message = if diagnostic.line == 0 {
+        diagnostic.message.clone()
+    } else {
+        format!("line {}: {}", diagnostic.line, diagnostic.message)
+    };
+    SourceDiagnostic {
+        source: source.to_string(),
+        message,
+    }
 }
 
 /// One `VEVENT` of a calendar source: a series master or one override.
@@ -523,21 +568,15 @@ fn expand_resource(source: &str, text: &str, window: &Window, agenda: &mut Sourc
     disambiguate_uids(&mut calendar);
     let (zones, zone_diagnostics) = ZoneResolver::from_calendar(&document, &roots);
     let expanded = occurrences(&calendar, &zones, window);
+    let tasks = vulcan_core::pim::todos::task_instances(&calendar, &zones, window);
     let diagnostics = calendar
         .diagnostics
         .iter()
         .chain(&zone_diagnostics)
-        .chain(&expanded.diagnostics);
+        .chain(&expanded.diagnostics)
+        .chain(&tasks.diagnostics);
     for diagnostic in diagnostics {
-        let message = if diagnostic.line == 0 {
-            diagnostic.message.clone()
-        } else {
-            format!("line {}: {}", diagnostic.line, diagnostic.message)
-        };
-        let entry = SourceDiagnostic {
-            source: source.to_string(),
-            message,
-        };
+        let entry = source_diagnostic(source, diagnostic);
         if !agenda.diagnostics.contains(&entry) {
             agenda.diagnostics.push(entry);
         }
@@ -553,6 +592,23 @@ fn expand_resource(source: &str, text: &str, window: &Window, agenda: &mut Sourc
                     occurrence,
                 }),
         );
+    // Tasks belong to the window they are due (else start) in, and only
+    // open ones are on the agenda.
+    agenda.tasks.extend(
+        tasks
+            .tasks
+            .into_iter()
+            .filter(|task| {
+                task.is_open()
+                    && task
+                        .at
+                        .is_some_and(|at| at >= window.from && at < window.to)
+            })
+            .map(|task| SourceTask {
+                source: source.to_string(),
+                task,
+            }),
+    );
 }
 
 #[cfg(test)]
@@ -610,6 +666,33 @@ mod tests {
             1000,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn agenda_lists_the_open_tasks_due_in_the_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = VaultPaths::new(dir.path());
+        let mut config = VaultConfig::default();
+        config.integrations.routes.insert(
+            "home".into(),
+            route(IntegrationConnectorConfig::Caldav, true),
+        );
+        store(
+            &paths,
+            "home",
+            "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:call\r\nSUMMARY:Call Kim\r\nDUE:20261202T100000Z\r\nEND:VTODO\r\n\
+             BEGIN:VTODO\r\nUID:done\r\nSUMMARY:Done\r\nDUE:20261202T100000Z\r\nSTATUS:COMPLETED\r\nEND:VTODO\r\n\
+             BEGIN:VTODO\r\nUID:later\r\nSUMMARY:Later\r\nDUE:20261210T100000Z\r\nEND:VTODO\r\n\
+             BEGIN:VTODO\r\nUID:undated\r\nSUMMARY:Undated\r\nEND:VTODO\r\nEND:VCALENDAR\r\n",
+        );
+        let found = agenda(&paths, &config, &[]);
+        let summaries: Vec<_> = found
+            .tasks
+            .iter()
+            .map(|row| (row.source.as_str(), row.task.summary.as_deref()))
+            .collect();
+        assert_eq!(summaries, [("home", Some("Call Kim"))]);
+        assert!(found.occurrences.is_empty());
     }
 
     #[test]

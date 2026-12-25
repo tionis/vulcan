@@ -246,6 +246,7 @@ mod tests {
             reproducible: false,
             sources: Vec::new(),
             occurrences,
+            tasks: Vec::new(),
             diagnostics: Vec::new(),
         }
     }

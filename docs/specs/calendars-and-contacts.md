@@ -259,7 +259,8 @@ can be dry-run.
   `dv.contacts()` over the same functions; DQL's `FROM` is not extended, so Dataview syntax stays
   compatible.
 - **CLI and MCP.** `calendar list|refresh|agenda|free|conflicts`, `event show|create|update|delete`,
-  `task list|create|complete|update` for task-list sources, `contact search|show|update`, plus the
+  `task list|create|complete|update` for task-list sources (`task list` is implemented as
+  `calendar tasks`, so it does not sit next to `tasks`, which manages TaskNotes), `contact search|show|update`, plus the
   stateless `calendar inspect|expand <file.ics>` from 15.11.1. `event create --from invite.ics`
   creates an event from a received invitation, without its attendees. All commands work without the daemon and support `--output json`. Mutating commands
   support `--dry-run`.
