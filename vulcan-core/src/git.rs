@@ -1,5 +1,5 @@
 use crate::config::{GitConfig, GitScope};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
 use std::error::Error;
 use std::fmt::{Display, Formatter};
@@ -43,6 +43,38 @@ impl From<std::io::Error> for GitError {
 impl From<std::string::FromUtf8Error> for GitError {
     fn from(error: std::string::FromUtf8Error) -> Self {
         Self::Utf8(error)
+    }
+}
+
+/// Who made the changes a commit takes, for `{profile}` and `{grant}` in
+/// `[git] message`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct CommitWriter {
+    /// The permission profile the write ran under; `None` when none was
+    /// selected, which renders as [`DEFAULT_COMMIT_PROFILE`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// The name of the MCP grant the write came through; `None` for writes
+    /// without one (the CLI, editors, scripts), which renders as
+    /// [`LOCAL_COMMIT_GRANT`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<String>,
+}
+
+/// What `{profile}` renders when the write selected no permission profile.
+pub const DEFAULT_COMMIT_PROFILE: &str = "unrestricted";
+/// What `{grant}` renders for a write that came through no MCP grant.
+pub const LOCAL_COMMIT_GRANT: &str = "local";
+
+impl CommitWriter {
+    #[must_use]
+    pub fn profile_name(&self) -> &str {
+        self.profile.as_deref().unwrap_or(DEFAULT_COMMIT_PROFILE)
+    }
+
+    #[must_use]
+    pub fn grant_name(&self) -> &str {
+        self.grant.as_deref().unwrap_or(LOCAL_COMMIT_GRANT)
     }
 }
 
@@ -193,6 +225,7 @@ pub fn auto_commit(
     config: &GitConfig,
     action: &str,
     changed_files: &[String],
+    writer: &CommitWriter,
 ) -> Result<AutoCommitReport, GitError> {
     if !config.auto_commit {
         return Ok(AutoCommitReport {
@@ -270,7 +303,12 @@ pub fn auto_commit(
         });
     }
 
-    let message = render_commit_message(&config.message, action, &staged_paths);
+    let message = render_commit_message(
+        &config.message,
+        action,
+        &staged_paths,
+        std::slice::from_ref(writer),
+    );
     run_git(vault_root, "create commit", |command| {
         command.arg("commit").arg("-m").arg(&message).arg("--");
         for path in &staged_paths {
@@ -608,11 +646,16 @@ fn addition_patch(vault_root: &Path, path: &str, limit: usize) -> Result<String,
     Ok(addition)
 }
 
-/// The commit message `template` produces for `files`, as per-write
-/// auto-commits render it.
+/// The commit message `template` produces for `files` written by `writers`,
+/// as auto-commits render it.
 #[must_use]
-pub fn render_auto_commit_message(template: &str, action: &str, files: &[String]) -> String {
-    render_commit_message(template, action, files)
+pub fn render_auto_commit_message(
+    template: &str,
+    action: &str,
+    files: &[String],
+    writers: &[CommitWriter],
+) -> String {
+    render_commit_message(template, action, files, writers)
 }
 
 pub fn git_log(
@@ -1461,7 +1504,34 @@ fn path_matches_pattern(path: &str, pattern: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('/'))
 }
 
-fn render_commit_message(template: &str, action: &str, files: &[String]) -> String {
+/// `{profile}` and `{grant}` name every distinct writer, in order, joined by
+/// `, `; no writers at all means one write without a profile or grant.
+fn render_commit_message(
+    template: &str,
+    action: &str,
+    files: &[String],
+    writers: &[CommitWriter],
+) -> String {
+    let unnamed = [CommitWriter::default()];
+    let writers = if writers.is_empty() {
+        &unnamed[..]
+    } else {
+        writers
+    };
+    let names = |name: fn(&CommitWriter) -> &str| {
+        let mut seen = Vec::<String>::new();
+        for writer in writers {
+            // One line, so a name cannot add lines or trailers.
+            let clean = name(writer)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !seen.contains(&clean) {
+                seen.push(clean);
+            }
+        }
+        seen.join(", ")
+    };
     let count = files.len().to_string();
     let display = if files.len() <= 5 {
         files.join(", ")
@@ -1473,6 +1543,8 @@ fn render_commit_message(template: &str, action: &str, files: &[String]) -> Stri
         .replace("{action}", action)
         .replace("{files}", &display)
         .replace("{count}", &count)
+        .replace("{profile}", &names(CommitWriter::profile_name))
+        .replace("{grant}", &names(CommitWriter::grant_name))
 }
 
 #[derive(Debug, Default)]
@@ -1891,8 +1963,14 @@ mod tests {
             branch: Some("main".to_string()),
             ..batch_config()
         };
-        let report =
-            auto_commit(root, &config, "edit", &["Home.md".to_string()]).expect("auto-commit");
+        let report = auto_commit(
+            root,
+            &config,
+            "edit",
+            &["Home.md".to_string()],
+            &CommitWriter::default(),
+        )
+        .expect("auto-commit");
         assert!(!report.committed);
         assert!(
             report.message.contains("`main` is not checked out"),
@@ -2189,6 +2267,37 @@ mod tests {
     }
 
     #[test]
+    fn commit_messages_name_the_writers_profiles_and_grants() {
+        let files = vec!["A.md".to_string()];
+        let template = "{action} by {grant} as {profile}: {files}";
+        assert_eq!(
+            render_auto_commit_message(template, "edit", &files, &[]),
+            "edit by local as unrestricted: A.md"
+        );
+        let agent = CommitWriter {
+            profile: Some("agent".to_string()),
+            grant: Some("nightly\nbot".to_string()),
+        };
+        let other = CommitWriter {
+            profile: Some("agent".to_string()),
+            grant: Some("claude.ai".to_string()),
+        };
+        assert_eq!(
+            render_auto_commit_message(template, "batch", &files, std::slice::from_ref(&agent)),
+            "batch by nightly bot as agent: A.md"
+        );
+        assert_eq!(
+            render_auto_commit_message(
+                template,
+                "batch",
+                &files,
+                &[agent.clone(), other, agent, CommitWriter::default()]
+            ),
+            "batch by nightly bot, claude.ai, local as agent, unrestricted: A.md"
+        );
+    }
+
+    #[test]
     fn auto_commit_commits_only_requested_files() {
         let temp_dir = TempDir::new().expect("temp dir should be created");
         init_git_repo(temp_dir.path());
@@ -2208,6 +2317,7 @@ mod tests {
             },
             "edit",
             &[String::from("Home.md")],
+            &CommitWriter::default(),
         )
         .expect("auto-commit should succeed");
 
@@ -2271,6 +2381,7 @@ mod tests {
             },
             "edit",
             &["Home.md".to_string()],
+            &CommitWriter::default(),
         )
         .expect_err("auto-commit must not overlap sync");
         assert!(error
@@ -2315,6 +2426,7 @@ mod tests {
                 String::from(".vulcan/cache.db"),
                 String::from(".obsidian/workspace.json"),
             ],
+            &CommitWriter::default(),
         )
         .expect("auto-commit should succeed");
 
@@ -2351,6 +2463,7 @@ mod tests {
             },
             "scan",
             &[],
+            &CommitWriter::default(),
         )
         .expect("auto-commit should succeed");
 
@@ -2396,6 +2509,7 @@ mod tests {
             },
             "scan",
             &["../Sibling.md".to_string(), "Note.md".to_string()],
+            &CommitWriter::default(),
         )
         .expect("vault commit should succeed");
 

@@ -1,9 +1,12 @@
 //! Who wrote what, for batched auto-commits.
 //!
 //! A batched commit lands long after the write, by which time the writer is
-//! gone. MCP sessions therefore record, per changed path, the commit trailers
-//! that name them (`Vulcan-MCP-*`); the batch pass appends those trailers to
-//! the commit that takes the path and then forgets it. The ledger is device
+//! gone. Writes therefore record, per changed path, who made them: the
+//! permission profile and MCP grant (for `{profile}` and `{grant}` in the
+//! commit message) and, for MCP sessions, the commit trailers that name them
+//! (`Vulcan-MCP-*`). The batch pass commits each set of writers' paths
+//! separately, so a commit never credits one writer with another's changes,
+//! names them in that commit, and then forgets them. The ledger is device
 //! operational state beside the vault's locks, not part of the rebuildable
 //! cache, and is bounded and self-pruning: entries for paths that are no
 //! longer changed, or that a later commit already took, are dropped.
@@ -17,7 +20,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use vulcan_core::durable::{self, Durability};
-use vulcan_core::VaultPaths;
+use vulcan_core::{CommitWriter, VaultPaths};
 
 use crate::commit::AutoCommitPolicy;
 
@@ -33,6 +36,10 @@ pub type Trailers = Vec<(String, String)>;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Writer {
     trailers: Trailers,
+    /// The profile and grant; absent in ledgers written before they were
+    /// recorded, which read as a write without either.
+    #[serde(default)]
+    who: CommitWriter,
     /// Unix seconds of the writer's latest write to the path.
     at: i64,
 }
@@ -80,10 +87,23 @@ fn with_ledger<T>(dir: &Path, update: impl FnOnce(&mut Ledger) -> T) -> std::io:
     Ok(result)
 }
 
-/// Record that the writer named by `trailers` changed `written`, when the
+/// One writer of a path: who, and the trailers naming them (none for writes
+/// outside MCP).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Attribution {
+    pub writer: CommitWriter,
+    pub trailers: Trailers,
+}
+
+/// Record that `writer`, named by `trailers`, changed `written`, when the
 /// vault commits by batches. Best effort: attribution never fails a write.
-pub fn record_batched_writes(paths: &VaultPaths, written: &BTreeSet<String>, trailers: &Trailers) {
-    if written.is_empty() || trailers.is_empty() {
+pub fn record_batched_writes(
+    paths: &VaultPaths,
+    written: &BTreeSet<String>,
+    trailers: &Trailers,
+    writer: &CommitWriter,
+) {
+    if written.is_empty() {
         return;
     }
     if !matches!(
@@ -102,11 +122,15 @@ pub fn record_batched_writes(paths: &VaultPaths, written: &BTreeSet<String>, tra
                 continue;
             }
             let writers = ledger.paths.entry(path.clone()).or_default();
-            if let Some(writer) = writers.iter_mut().find(|w| &w.trailers == trailers) {
-                writer.at = at;
+            if let Some(entry) = writers
+                .iter_mut()
+                .find(|entry| &entry.trailers == trailers && &entry.who == writer)
+            {
+                entry.at = at;
             } else if writers.len() < MAX_WRITERS_PER_PATH {
                 writers.push(Writer {
                     trailers: trailers.clone(),
+                    who: writer.clone(),
                     at,
                 });
             }
@@ -128,7 +152,10 @@ fn last_commit_time(vault_root: &Path, path: &str) -> Option<i64> {
 /// The writers of each of `candidates`, after dropping entries for paths that
 /// are no longer changed and entries a later commit already took.
 #[must_use]
-pub fn writers_for(paths: &VaultPaths, candidates: &[String]) -> BTreeMap<String, Vec<Trailers>> {
+pub fn writers_for(
+    paths: &VaultPaths,
+    candidates: &[String],
+) -> BTreeMap<String, Vec<Attribution>> {
     let Some(dir) = state_dir(paths) else {
         return BTreeMap::new();
     };
@@ -154,7 +181,10 @@ pub fn writers_for(paths: &VaultPaths, candidates: &[String]) -> BTreeMap<String
                     path.clone(),
                     writers
                         .iter()
-                        .map(|writer| writer.trailers.clone())
+                        .map(|entry| Attribution {
+                            writer: entry.who.clone(),
+                            trailers: entry.trailers.clone(),
+                        })
                         .collect(),
                 )
             })
@@ -175,43 +205,73 @@ pub fn forget(paths: &VaultPaths, committed: &[String]) {
     });
 }
 
-/// `groups` with each commit message naming the writers of its paths.
+/// The message a commit of `paths` by `writers` gets, when the batch renders
+/// the `[git] message` template.
+pub type Rerender<'a> = &'a dyn Fn(&[String], &[CommitWriter]) -> String;
+
+/// `groups` split so that each commit takes the paths of one set of writers,
+/// with its message naming them: `rerender` renders the template for each
+/// part (otherwise every part keeps its group's message), and the writers'
+/// trailers follow.
 #[must_use]
 pub fn attribute_groups(
     paths: &VaultPaths,
     candidates: &[String],
     groups: &[vulcan_core::BatchCommitGroup],
+    rerender: Option<Rerender<'_>>,
 ) -> Vec<vulcan_core::BatchCommitGroup> {
     let writers = writers_for(paths, candidates);
-    groups
-        .iter()
-        .map(|group| vulcan_core::BatchCommitGroup {
-            message: vulcan_core::git::message_with_trailers(
-                &group.message,
-                &trailers_for_group(&writers, &group.paths),
-            ),
-            paths: group.paths.clone(),
-        })
-        .collect()
-}
-
-/// The trailers for a commit of `group`: every distinct writer of its paths,
-/// in first-seen order.
-#[must_use]
-pub fn trailers_for_group(
-    writers: &BTreeMap<String, Vec<Trailers>>,
-    group: &[String],
-) -> Vec<(String, String)> {
-    let mut seen = BTreeSet::new();
-    let mut trailers = Vec::new();
-    for path in group {
-        for writer in writers.get(path).into_iter().flatten() {
-            if seen.insert(writer.clone()) {
-                trailers.extend(writer.iter().cloned());
-            }
+    let mut attributed = Vec::new();
+    for group in groups {
+        for (attributions, part) in split_by_writers(&writers, &group.paths) {
+            let message = rerender.map_or_else(
+                || group.message.clone(),
+                |rerender| {
+                    let names = attributions
+                        .iter()
+                        .map(|attribution| attribution.writer.clone())
+                        .collect::<Vec<_>>();
+                    rerender(&part, &names)
+                },
+            );
+            let trailers = attributions
+                .iter()
+                .flat_map(|attribution| attribution.trailers.iter().cloned())
+                .collect::<Vec<_>>();
+            attributed.push(vulcan_core::BatchCommitGroup {
+                message: vulcan_core::git::message_with_trailers(&message, &trailers),
+                paths: part,
+            });
         }
     }
-    trailers
+    attributed
+}
+
+/// `group`'s paths by their set of writers, in first-seen order. A path
+/// nobody recorded counts as written without a profile, grant, or trailers.
+#[must_use]
+pub fn split_by_writers(
+    writers: &BTreeMap<String, Vec<Attribution>>,
+    group: &[String],
+) -> Vec<(Vec<Attribution>, Vec<String>)> {
+    let mut parts: Vec<(Vec<Attribution>, Vec<String>)> = Vec::new();
+    for path in group {
+        let mut key = writers
+            .get(path)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .collect::<BTreeSet<_>>();
+        if key.is_empty() {
+            key.insert(Attribution::default());
+        }
+        let key = key.into_iter().collect::<Vec<_>>();
+        match parts.iter_mut().find(|(existing, _)| existing == &key) {
+            Some((_, paths)) => paths.push(path.clone()),
+            None => parts.push((key, vec![path.clone()])),
+        }
+    }
+    parts
 }
 
 #[cfg(test)]
@@ -236,6 +296,25 @@ mod tests {
         ]
     }
 
+    fn writer(grant: &str) -> CommitWriter {
+        CommitWriter {
+            profile: Some("agent".to_string()),
+            grant: Some(grant.to_string()),
+        }
+    }
+
+    fn record(paths: &VaultPaths, written: &[&str], client: &str) {
+        let written = written.iter().map(|path| (*path).to_string()).collect();
+        record_batched_writes(paths, &written, &trailers(client), &writer(client));
+    }
+
+    fn attribution(client: &str) -> Attribution {
+        Attribution {
+            writer: writer(client),
+            trailers: trailers(client),
+        }
+    }
+
     #[test]
     fn the_ledger_attributes_batched_paths_and_prunes_itself() {
         let temporary = tempfile::tempdir().unwrap();
@@ -243,10 +322,9 @@ mod tests {
         git(root, &["init", "--quiet"]);
         let paths = VaultPaths::new(root);
         vulcan_core::paths::initialize_vulcan_dir(&paths).unwrap();
-        let written = BTreeSet::from(["A.md".to_string(), "B.md".to_string()]);
 
         // Without batched commits nothing is recorded.
-        record_batched_writes(&paths, &written, &trailers("one"));
+        record(&paths, &["A.md", "B.md"], "one");
         assert!(!paths.vulcan_dir().join(LEDGER_FILE).exists());
 
         fs::write(
@@ -254,22 +332,17 @@ mod tests {
             "[git]\nauto_commit = true\nstrategy = \"batched\"\n",
         )
         .unwrap();
-        record_batched_writes(&paths, &written, &trailers("one"));
-        record_batched_writes(&paths, &written, &trailers("one"));
-        record_batched_writes(
-            &paths,
-            &BTreeSet::from(["B.md".to_string()]),
-            &trailers("two"),
-        );
+        record(&paths, &["A.md", "B.md"], "one");
+        record(&paths, &["A.md", "B.md"], "one");
+        record(&paths, &["B.md"], "two");
 
         let candidates = vec!["A.md".to_string(), "B.md".to_string()];
         let writers = writers_for(&paths, &candidates);
-        assert_eq!(writers["A.md"], vec![trailers("one")]);
-        assert_eq!(writers["B.md"], vec![trailers("one"), trailers("two")]);
-        let group = trailers_for_group(&writers, &candidates);
-        assert_eq!(group.len(), 4, "{group:?}");
-        assert_eq!(group[0].1, "one");
-        assert_eq!(group[2].1, "two");
+        assert_eq!(writers["A.md"], vec![attribution("one")]);
+        assert_eq!(
+            writers["B.md"],
+            vec![attribution("one"), attribution("two")]
+        );
 
         // A path no longer changed is dropped; forgetting clears the rest.
         let writers = writers_for(&paths, &["B.md".to_string()]);
@@ -279,15 +352,36 @@ mod tests {
         assert!(!paths.vulcan_dir().join(LEDGER_FILE).exists());
 
         // A commit made after the write already took it.
-        record_batched_writes(
-            &paths,
-            &BTreeSet::from(["C.md".to_string()]),
-            &trailers("one"),
-        );
+        record(&paths, &["C.md"], "one");
         fs::write(root.join("C.md"), "c\n").unwrap();
         std::thread::sleep(std::time::Duration::from_millis(1100));
         git(root, &["add", "C.md"]);
         git(root, &["commit", "--quiet", "-m", "by hand"]);
         assert!(writers_for(&paths, &["C.md".to_string()]).is_empty());
+    }
+
+    #[test]
+    fn groups_split_by_their_writers_and_name_them() {
+        let path = |name: &str| name.to_string();
+        let writers = BTreeMap::from([
+            (path("A.md"), vec![attribution("one")]),
+            (path("B.md"), vec![attribution("two"), attribution("one")]),
+            (path("C.md"), vec![attribution("one")]),
+            (path("E.md"), vec![attribution("one"), attribution("two")]),
+        ]);
+        let group = ["A.md", "B.md", "C.md", "D.md", "E.md"].map(path);
+        let parts = split_by_writers(&writers, &group);
+        assert_eq!(
+            parts,
+            vec![
+                (vec![attribution("one")], vec![path("A.md"), path("C.md")]),
+                (
+                    vec![attribution("one"), attribution("two")],
+                    vec![path("B.md"), path("E.md")]
+                ),
+                // Nobody recorded D.md: a write without a profile or grant.
+                (vec![Attribution::default()], vec![path("D.md")]),
+            ]
+        );
     }
 }

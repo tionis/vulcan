@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 use vulcan_core::Verbosity;
 use vulcan_core::{
     auto_commit, git_status, is_git_repo, load_vault_config, vulcan_user_config_dir,
-    AutoCommitReport, GitCommitStrategy, GitConfig, GitTrigger, PluginEvent, VaultPaths,
+    AutoCommitReport, CommitWriter, GitCommitStrategy, GitConfig, GitTrigger, PluginEvent,
+    VaultPaths,
 };
 
 /// The device-local daemon registry, named as the daemon names it.
@@ -227,6 +228,17 @@ impl AutoCommitPolicy {
         verbosity: Verbosity,
     ) -> Result<Option<AutoCommitReport>, String> {
         note_written_paths(changed_files);
+        if matches!(self, Self::Batched) && !in_writer_scope() {
+            // The batch commits this later; record the write so it is not
+            // credited to an MCP grant that wrote the same path.
+            let written = changed_files.iter().cloned().collect();
+            crate::write_attribution::record_batched_writes(
+                paths,
+                &written,
+                &Vec::new(),
+                &writer_for(permission_profile),
+            );
+        }
         match self.commit_written(paths, action, changed_files, permission_profile, verbosity) {
             Err(error) if note_commit_failure(&error) => Ok(None),
             result => result,
@@ -269,8 +281,14 @@ impl AutoCommitPolicy {
         )
         .map_err(|error| error.to_string())?;
 
-        let report = auto_commit(paths.vault_root(), config, action, &candidate_files)
-            .map_err(|error| error.to_string())?;
+        let report = auto_commit(
+            paths.vault_root(),
+            config,
+            action,
+            &candidate_files,
+            &writer_for(permission_profile),
+        )
+        .map_err(|error| error.to_string())?;
         if report.committed {
             let _ = crate::plugins::dispatch_plugin_event(
                 paths,
@@ -290,6 +308,37 @@ impl AutoCommitPolicy {
             Ok(None)
         }
     }
+}
+
+thread_local! {
+    /// `Some` while [`as_writer`] runs: who the writes are made for.
+    static COMMIT_WRITER: std::cell::RefCell<Option<CommitWriter>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run `operation` with its writes credited to `writer` (an MCP connection's
+/// profile and grant), for `{profile}` and `{grant}` in commit messages.
+pub fn as_writer<T>(writer: CommitWriter, operation: impl FnOnce() -> T) -> T {
+    let outer = COMMIT_WRITER.with(|current| current.replace(Some(writer)));
+    let result = operation();
+    COMMIT_WRITER.with(|current| current.replace(outer));
+    result
+}
+
+fn in_writer_scope() -> bool {
+    COMMIT_WRITER.with(|current| current.borrow().is_some())
+}
+
+/// Who a write made now is credited to: the enclosing [`as_writer`], or a
+/// write without a grant under `permission_profile`.
+#[must_use]
+pub fn writer_for(permission_profile: Option<&str>) -> CommitWriter {
+    COMMIT_WRITER
+        .with(|current| current.borrow().clone())
+        .unwrap_or_else(|| CommitWriter {
+            profile: permission_profile.map(str::to_string),
+            grant: None,
+        })
 }
 
 thread_local! {

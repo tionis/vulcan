@@ -258,9 +258,10 @@ pub use git::{
     git_diff_revisions, git_line_changes_since, git_log, git_recent_log, git_repository_layout,
     git_show_file_at, git_snapshot, git_status, is_git_repo, render_auto_commit_message,
     AutoCommitReport, BatchCommitCandidates, BatchCommitGroup, BatchCommitOutcome,
-    BatchCommitRecord, GitBlameLine, GitCommitReport, GitCommitRequest, GitError, GitLineChange,
-    GitLogEntry, GitRepositoryLayout, GitSnapshotError, GitSnapshotKind, GitSnapshotReport,
-    GitSnapshotRequest, GitStatusReport,
+    BatchCommitRecord, CommitWriter, GitBlameLine, GitCommitReport, GitCommitRequest, GitError,
+    GitLineChange, GitLogEntry, GitRepositoryLayout, GitSnapshotError, GitSnapshotKind,
+    GitSnapshotReport, GitSnapshotRequest, GitStatusReport, DEFAULT_COMMIT_PROFILE,
+    LOCAL_COMMIT_GRANT,
 };
 pub use graph::{
     export_graph, export_graph_with_filter, list_canvas_paths, list_note_identities,

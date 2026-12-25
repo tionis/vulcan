@@ -241,7 +241,7 @@ Top-level vault configuration not covered by a more specific section.
   Edit `git.exclude` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Example: `vulcan config set git.exclude <value>`
 - `git.message` — type: `string`; target: `shared|local|device`; default: `vulcan {action}: {files}`
-  Edit `git.message` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
+  The auto-commit message template. `{action}` is what wrote (`batch` for batched commits), `{files}` names up to five changed files, `{count}` counts them, `{profile}` is the permission profile the write ran under (`unrestricted` when none was selected), and `{grant}` is the name of the MCP grant it came through (`local` for the CLI, editors, scripts, and other writes without one). A batched commit takes the paths of one set of writers, so `{profile}` and `{grant}` name exactly who wrote it; a file several writers changed lists them all, joined by `, `. Commit messages reach everyone who can read the vault's history (Git access, clones, sync remotes), so use `{grant}` only where those readers may know the grant names.
   Example: `vulcan config set git.message <value>`
 - `git.scope` — type: `string`; target: `shared|local|device`; default: `vulcan-only`
   Edit `git.scope` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.

@@ -910,7 +910,7 @@ auto_commit = false
 # - "scan": also commit when scan detects external changes
 trigger = "mutation"
 
-# Commit message template. Variables: {action}, {files}, {count}
+# Commit message template. Variables: {action}, {files}, {count}, {profile}, {grant} (9.15.13)
 # {action} = the vulcan command name (e.g. "move", "update", "edit")
 # {files} = comma-separated changed files (truncated to 5, with "+N more")
 # {count} = total number of files changed
@@ -2224,7 +2224,7 @@ Requested 2026-12-15 by Grimoire's Task System (one TaskNotes note per cross-pro
 - [x] An explicit file name for new task notes: `tasks add --filename <name>` and MCP `task_create` `filename`, put in `tasknotes.tasks_folder` with `.md` added; path separators, `..`, a leading `.`, and an existing file are refused
 - [x] Body text on creation: `tasks add --body <text>` (`-` reads standard input) and MCP `task_create` `body`, written below the frontmatter (after a template's body) in the same change and commit
 - [x] Dataview compatibility found while moving Grimoire's TODO into task notes: `link(file.link, title)` keeps the link and sets its display (it was wrapped in a second link), and an alias after `AS` that spells a keyword (`AS Task`) keeps its case
-- [ ] Commit messages that name the MCP grant or permission profile (a `{profile}` or `{grant}` placeholder in `git.message`), so a scheduled agent's commits can be told apart. Open design point: under `strategy = "batched"`, which synced MCP vaults use, one commit gathers many writes, so the batch must record who wrote what (or batch per grant) for the name to mean anything. Until then a scheduled agent can be told apart by a dedicated permission profile, which the MCP request log records per call.
+- [x] Commit messages that name the MCP grant or permission profile (`{profile}` and `{grant}` placeholders in `git.message`), so a scheduled agent's commits can be told apart (2026-12-25). Per-write commits fill them from the MCP connection; writes without a grant (CLI, editors, scripts) render `{grant}` as `local`, and a write with no permission profile selected renders `{profile}` as `unrestricted`. Design decision for `strategy = "batched"`: batch per writer rather than one commit with a trailer listing every writer, because a message (or trailer set) naming several writers over several files cannot say who changed which file, while per-writer commits keep each name true for every path it covers. Every write Vulcan leaves for a batch now records its profile and grant beside the MCP trailers in the write-attribution ledger (CLI writes included, so a path an agent and a person both touched is not credited to the agent alone), and the batch splits each `template`, `deterministic`, or `agent` group by its paths' writer sets; only a file several writers changed before the batch names them all (`nightly, local`). Grant names appear only where the vault's owner puts `{grant}` in the message: trailers do not carry them, and the ledger is device operational state.
 
 ### 9.16 Periodic notes (daily, weekly, monthly)
 

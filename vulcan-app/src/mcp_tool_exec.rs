@@ -55,6 +55,18 @@ impl McpToolExecution<'_> {
         name: &str,
         arguments: &Map<String, Value>,
     ) -> Result<Value, McpMethodError> {
+        let writer = vulcan_core::CommitWriter {
+            profile: Some(self.profile_name.to_string()),
+            grant: self.client.grant_name.clone(),
+        };
+        crate::commit::as_writer(writer, || self.call_tool_as_writer(name, arguments))
+    }
+
+    fn call_tool_as_writer(
+        &self,
+        name: &str,
+        arguments: &Map<String, Value>,
+    ) -> Result<Value, McpMethodError> {
         let builtin = tool_by_name(name);
         let Some(changeset) = arguments.get("changeset").filter(|_| builtin.is_some()) else {
             return self.call_tool_in_tree(name, arguments, false);
@@ -610,6 +622,7 @@ impl McpToolExecution<'_> {
                 self.paths,
                 &written,
                 &self.client.trailers(self.profile_name),
+                &crate::commit::writer_for(Some(self.profile_name)),
             );
         }
         let mut structured = wrap_structured(structured);
@@ -1117,6 +1130,71 @@ mod tests {
                 .map(str::to_string),
             _ => None,
         }
+    }
+
+    #[test]
+    fn per_write_commits_name_the_grant_and_profile_or_fall_back() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        git(root, &["init", "--quiet"]);
+        git(root, &["config", "user.name", "Test"]);
+        git(root, &["config", "user.email", "test@example.com"]);
+        let paths = VaultPaths::new(root);
+        vulcan_core::paths::initialize_vulcan_dir(&paths).unwrap();
+        std::fs::write(
+            paths.config_file(),
+            "[git]\nauto_commit = true\nmessage = \"{action} by {grant} as {profile}\"\n",
+        )
+        .unwrap();
+        std::fs::write(root.join(".gitignore"), ".vulcan/\n").unwrap();
+        std::fs::write(root.join("Home.md"), "# Home\n").unwrap();
+        git(root, &["add", "."]);
+        git(root, &["commit", "--quiet", "-m", "seed"]);
+        vulcan_core::scan_vault(&paths, vulcan_core::ScanMode::Full).unwrap();
+
+        let authority =
+            crate::mcp_authority::McpAuthority::new(&paths, Some("unrestricted")).unwrap();
+        let client = crate::mcp_authority::McpClientAttribution {
+            grant_name: Some("nightly".into()),
+            ..Default::default()
+        };
+        let created = authority
+            .call_tool(
+                &client,
+                "note_create",
+                json!({"path": "Made.md", "body": "made\n"})
+                    .as_object()
+                    .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            created["structuredContent"]["commit"]["status"], "committed",
+            "{created}"
+        );
+        let subject = || {
+            git_stdout(root, &["log", "-1", "--format=%s"])
+                .trim()
+                .to_string()
+        };
+        assert!(
+            subject().ends_with("by nightly as unrestricted"),
+            "{}",
+            subject()
+        );
+
+        // A write outside MCP has no grant; without a profile it falls back
+        // to the default.
+        std::fs::write(root.join("Home.md"), "# Home, edited\n").unwrap();
+        crate::commit::AutoCommitPolicy::for_mutation(&paths, false)
+            .commit(
+                &paths,
+                "edit",
+                &["Home.md".to_string()],
+                None,
+                vulcan_core::Verbosity::Quiet,
+            )
+            .unwrap();
+        assert_eq!(subject(), "edit by local as unrestricted");
     }
 
     #[test]

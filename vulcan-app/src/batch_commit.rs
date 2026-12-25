@@ -169,8 +169,18 @@ pub fn run_batched_commit(
         if candidates.paths.is_empty() {
             return Ok(report);
         }
-        plan.groups =
-            crate::write_attribution::attribute_groups(paths, &candidates.paths, &plan.groups);
+        // A batch never credits one writer with another's changes: each set
+        // of writers gets its own commit, and the template names them.
+        let rerender = |files: &[String], writers: &[vulcan_core::CommitWriter]| {
+            render_auto_commit_message(&config.message, BATCH_ACTION, files, writers)
+        };
+        plan.groups = crate::write_attribution::attribute_groups(
+            paths,
+            &candidates.paths,
+            &plan.groups,
+            (plan.used == GitBatchMessages::Template)
+                .then_some(&rerender as crate::write_attribution::Rerender<'_>),
+        );
         if options.dry_run {
             report.status = BatchedCommitStatus::Planned;
             report.used_messages = Some(plan.used);
@@ -439,7 +449,12 @@ fn deterministic_or_template(
     }
     if messages == GitBatchMessages::Template {
         return vec![BatchCommitGroup {
-            message: render_auto_commit_message(&config.message, BATCH_ACTION, &candidates.paths),
+            message: render_auto_commit_message(
+                &config.message,
+                BATCH_ACTION,
+                &candidates.paths,
+                &[],
+            ),
             paths: candidates.paths.clone(),
         }];
     }
@@ -603,6 +618,74 @@ mod tests {
     }
 
     #[test]
+    fn batched_template_commits_never_mix_writers_and_name_them() {
+        let temp = vault("template");
+        let root = temp.path();
+        fs::write(
+            root.join(".vulcan/config.toml"),
+            "[git]\nauto_commit = true\nstrategy = \"batched\"\nmessage = \"vault {action} by {grant} as {profile}: {count} files\"\n",
+        )
+        .expect("git configuration");
+        let paths = VaultPaths::new(root);
+        let nightly = vec![("Vulcan-MCP-Profile".to_string(), "agent".to_string())];
+        let mcp = |path: &str| {
+            crate::write_attribution::record_batched_writes(
+                &paths,
+                &std::collections::BTreeSet::from([path.to_string()]),
+                &nightly,
+                &vulcan_core::CommitWriter {
+                    profile: Some("agent".to_string()),
+                    grant: Some("nightly".to_string()),
+                },
+            );
+        };
+        let local = |path: &str, profile: Option<&str>| {
+            let policy = crate::commit::AutoCommitPolicy::for_mutation(&paths, false);
+            assert!(matches!(policy, crate::commit::AutoCommitPolicy::Batched));
+            policy
+                .commit(
+                    &paths,
+                    "edit",
+                    &[path.to_string()],
+                    profile,
+                    Verbosity::Quiet,
+                )
+                .expect("batched write");
+        };
+        mcp("Projects/Plan.md");
+        local("Projects/Notes.md", Some("editor"));
+        // Both write one new file; nobody recorded the edit of Home.md.
+        fs::write(root.join("Both.md"), "both\n").expect("both");
+        mcp("Both.md");
+        local("Both.md", None);
+
+        let report = run(root, None);
+        assert_eq!(report.status, BatchedCommitStatus::Committed);
+        assert_eq!(report.commits.len(), 4, "{report:?}");
+        let mut subjects = log(root);
+        subjects.sort();
+        assert_eq!(
+            subjects,
+            [
+                "Initial",
+                "vault batch by local as editor: 1 files",
+                "vault batch by local as unrestricted: 1 files",
+                "vault batch by local, nightly as unrestricted, agent: 1 files",
+                "vault batch by nightly as agent: 1 files",
+            ]
+        );
+        let bodies = git(root, &["log", "--format=%B%x00"]);
+        for body in bodies.split('\0').map(str::trim) {
+            let named = body.contains("nightly");
+            assert_eq!(
+                body.contains("Vulcan-MCP-Profile: agent"),
+                named,
+                "only the MCP writer's commits carry its trailers: {body}"
+            );
+        }
+    }
+
+    #[test]
     fn batched_commits_name_the_mcp_clients_whose_writes_they_take() {
         let temp = vault("deterministic");
         let root = temp.path();
@@ -618,6 +701,10 @@ mod tests {
             &paths,
             &std::collections::BTreeSet::from(["Projects/Plan.md".to_string()]),
             &agent,
+            &vulcan_core::CommitWriter {
+                profile: Some("agent".to_string()),
+                grant: Some("nightly".to_string()),
+            },
         );
 
         let report = run(root, None);

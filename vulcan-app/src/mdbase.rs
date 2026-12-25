@@ -1872,6 +1872,7 @@ fn apply_auto_commit(
         git,
         &format!("mdbase {}", plan.preview.operation),
         &changed_paths,
+        &crate::commit::writer_for(Some(&plan.permission_profile)),
     ) {
         Ok(commit) => {
             let post_payload = json!({
