@@ -74,6 +74,7 @@ pub mod dql;
 pub mod durable;
 pub mod dynamic_content;
 pub mod editor;
+pub mod emit;
 pub mod excalidraw;
 pub mod exchange;
 pub mod expression;

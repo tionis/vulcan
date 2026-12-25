@@ -92,6 +92,7 @@ fn dump_block(block: &Block, depth: usize, out: &mut String) {
             }
         }
         BlockKind::Rule => writeln!(out, "{pad}rule {range:?}").unwrap(),
+        BlockKind::Rendered(index) => writeln!(out, "{pad}rendered {index} {range:?}").unwrap(),
         BlockKind::Embed(embed) => {
             writeln!(out, "{pad}embed {embed:?} {range:?}{anchor}").unwrap();
         }
@@ -136,6 +137,9 @@ fn dump_inlines(inlines: &[Inline], depth: usize, out: &mut String) {
             InlineKind::Image(image) => writeln!(out, "{pad}image {image:?} {range:?}").unwrap(),
             InlineKind::Embed(embed) => writeln!(out, "{pad}embed {embed:?} {range:?}").unwrap(),
             InlineKind::Tag(tag) => writeln!(out, "{pad}tag {tag:?} {range:?}").unwrap(),
+            InlineKind::Rendered(index) => {
+                writeln!(out, "{pad}rendered {index} {range:?}").unwrap();
+            }
             InlineKind::FootnoteReference(label) => {
                 writeln!(out, "{pad}footnote-ref {label:?} {range:?}").unwrap();
             }

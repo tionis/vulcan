@@ -163,7 +163,11 @@ fn map_block(block: &mut Block, map: &dyn Fn(&mut Range<usize>)) {
                 map_inlines(&mut cell.content, map);
             }
         }
-        BlockKind::Code { .. } | BlockKind::Html(_) | BlockKind::Rule | BlockKind::Embed(_) => {}
+        BlockKind::Code { .. }
+        | BlockKind::Html(_)
+        | BlockKind::Rule
+        | BlockKind::Embed(_)
+        | BlockKind::Rendered(_) => {}
     }
 }
 
@@ -588,8 +592,12 @@ fn image(link_type: LinkType, destination: String, title: String, alt: &[Inline]
         display,
         size,
     };
-    let external = embed.destination.contains("://") || embed.destination.starts_with("data:");
-    if !external && embed.is_note() {
+    // A destination with a scheme (`https:`, `data:`) is not a vault path.
+    let scheme = embed
+        .destination
+        .find(':')
+        .is_some_and(|colon| !embed.destination[..colon].contains(['/', '?', '#']));
+    if !scheme && embed.is_note() {
         return InlineKind::Embed(embed);
     }
     InlineKind::Image(Image {

@@ -75,6 +75,9 @@ pub enum BlockKind {
     /// A note, heading, block, `.base` or canvas embed hoisted out of its
     /// paragraph.
     Embed(Embed),
+    /// HTML the renderer made for this range (a query's result), by index
+    /// into the fragments handed to the emitter. Parsing never makes one.
+    Rendered(usize),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -148,6 +151,10 @@ pub enum InlineKind {
     /// An inline `#tag`, without the `#`.
     Tag(String),
     FootnoteReference(String),
+    /// HTML the renderer made for this range (an inline field, an inline
+    /// query), by index into the fragments handed to the emitter. Parsing
+    /// never makes one.
+    Rendered(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -265,7 +272,10 @@ fn push_plain_text(inlines: &[Inline], text: &mut String) {
             | InlineKind::Highlight(children) => push_plain_text(children, text),
             InlineKind::Link(link) => push_plain_text(&link.content, text),
             InlineKind::Image(image) => text.push_str(&image.alt),
-            InlineKind::Embed(_) | InlineKind::Html(_) | InlineKind::FootnoteReference(_) => {}
+            InlineKind::Embed(_)
+            | InlineKind::Html(_)
+            | InlineKind::FootnoteReference(_)
+            | InlineKind::Rendered(_) => {}
         }
     }
 }

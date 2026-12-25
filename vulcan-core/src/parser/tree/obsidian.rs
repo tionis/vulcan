@@ -61,8 +61,11 @@ impl Pass<'_> {
                     self.inlines(&mut cell.content);
                 }
             }
-            BlockKind::Code { .. } | BlockKind::Html(_) | BlockKind::Rule | BlockKind::Embed(_) => {
-            }
+            BlockKind::Code { .. }
+            | BlockKind::Html(_)
+            | BlockKind::Rule
+            | BlockKind::Embed(_)
+            | BlockKind::Rendered(_) => {}
         }
     }
 
