@@ -10,7 +10,7 @@ use super::refs::{
 use super::resolve::{rank_candidates, resolve_space_path, SpaceIndex};
 use super::scope::{SpaceScope, SpaceScopes};
 use crate::parser::LinkKind;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// A document a scope may hold.
@@ -286,20 +286,23 @@ fn written_target(link: &SpaceLinkInput<'_>) -> String {
 }
 
 /// How SilverBullet and Obsidian resolution disagree about one link.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum DisagreementKind {
     /// Both resolve, to different files.
     DifferentTarget,
     /// Only SilverBullet resolves it (Obsidian finds nothing, or several
     /// notes it will not choose between).
+    #[serde(rename = "silverbullet-only")]
     SilverBulletOnly,
     /// Only Obsidian resolves it, for example to a note outside the space.
     ObsidianOnly,
     /// SilverBullet reads the link as text.
+    #[serde(rename = "silverbullet-text")]
     SilverBulletText,
     /// Both reach the same file, but SilverBullet chose it among several
     /// matches and flags the link as ambiguous.
+    #[serde(rename = "silverbullet-ambiguous")]
     SilverBulletAmbiguous,
 }
 
@@ -331,20 +334,20 @@ impl DisagreementKind {
 
 /// A link SilverBullet and Obsidian resolve differently, for route
 /// transforms to rewrite only the links that need it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkDisagreement {
     pub kind: DisagreementKind,
     /// The vault path SilverBullet reaches.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub silverbullet: Option<String>,
     /// The vault path Obsidian reaches.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub obsidian: Option<String>,
     /// SilverBullet's matches when it chose among several.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub candidates: Vec<String>,
     /// SilverBullet matched the file without the written letter case.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub case_mismatch: bool,
 }
 
@@ -635,6 +638,25 @@ mod tests {
         assert!(space
             .resolve(&wiki("Notes/Harbor.md", "[[Harbor]]", Some("Harbor")))
             .is_none());
+    }
+
+    #[test]
+    fn disagreement_kinds_serialize_as_their_codes() {
+        for kind in [
+            DisagreementKind::DifferentTarget,
+            DisagreementKind::SilverBulletOnly,
+            DisagreementKind::ObsidianOnly,
+            DisagreementKind::SilverBulletText,
+            DisagreementKind::SilverBulletAmbiguous,
+        ] {
+            let json = serde_json::to_value(kind).expect("serializes");
+            assert_eq!(json, kind.as_str());
+            assert_eq!(DisagreementKind::parse(kind.as_str()), Some(kind));
+            assert_eq!(
+                serde_json::from_value::<DisagreementKind>(json).expect("deserializes"),
+                kind
+            );
+        }
     }
 
     #[test]

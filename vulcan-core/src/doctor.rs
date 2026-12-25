@@ -132,6 +132,11 @@ pub struct DoctorReport {
     /// (`docs/specs/hub-attention.md` §6.1). Doctor never writes the slug.
     #[serde(default, skip_serializing_if = "DoctorTaskIdentity::is_empty")]
     pub task_identity: DoctorTaskIdentity,
+    /// Information, never an issue: links in `[silverbullet]` space folders
+    /// that SilverBullet and Obsidian resolve differently, so route
+    /// transforms can rewrite only the links that need it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub silverbullet_links: Vec<DoctorSilverBulletLink>,
     /// The link issues grouped by folder, file, or target, when asked for
     /// (`vulcan doctor --group-by`). The sections above still list them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -221,6 +226,23 @@ pub struct DoctorFixReport {
     pub issues_after: Option<DoctorSummary>,
     pub fixes: Vec<DoctorFixAction>,
     pub suggestions: Vec<String>,
+}
+
+/// A link SilverBullet and Obsidian resolve differently.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DoctorSilverBulletLink {
+    pub document_path: String,
+    pub message: String,
+    /// The link as written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub byte_offset: Option<usize>,
+    /// The 1-based line of `byte_offset`, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
+    #[serde(flatten)]
+    pub disagreement: crate::silverbullet::LinkDisagreement,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -334,6 +356,7 @@ pub fn doctor_vault(paths: &VaultPaths) -> Result<DoctorReport, DoctorError> {
     let orphan_assets =
         load_orphan_assets(&connection, &indexed_documents, &reconciliation.on_disk)?;
 
+    let silverbullet_links = std::mem::take(&mut sections.silverbullet_links);
     let mut report = DoctorReport::new(
         sections.unresolved_links,
         sections.ambiguous_links,
@@ -354,6 +377,7 @@ pub fn doctor_vault(paths: &VaultPaths) -> Result<DoctorReport, DoctorError> {
     .with_broken_canvas_refs(&connection)?
     .with_task_identity(paths, &connection)?
     .with_link_checks(paths, &connection)?;
+    report.silverbullet_links = silverbullet_links;
     fill_issue_lines(paths, &mut report);
     Ok(report)
 }
@@ -589,6 +613,13 @@ impl DoctorReport {
         connection: &Connection,
     ) -> Result<Self, DoctorError> {
         let links = load_checked_links(connection)?;
+        let silverbullet_refs = load_silverbullet_refs(connection)?;
+        // Links in SilverBullet space folders follow SilverBullet's rules,
+        // checked below instead of Obsidian's.
+        let silverbullet_sites = silverbullet_refs
+            .iter()
+            .map(|reference| (reference.source_path.as_str(), reference.byte_offset))
+            .collect::<HashSet<_>>();
         let anchors = load_target_anchors(
             connection,
             links
@@ -596,37 +627,7 @@ impl DoctorReport {
                 .filter(|link| link.target_is_note)
                 .filter_map(|link| link.resolved_id.as_deref()),
         )?;
-        let by_site = links
-            .iter()
-            .map(|link| ((link.source_path.as_str(), link.link.byte_offset), link))
-            .collect::<HashMap<_, _>>();
-        for issue in self
-            .unresolved_links
-            .iter_mut()
-            .chain(self.ambiguous_links.iter_mut())
-        {
-            let (Some(path), Some(offset)) = (issue.document_path.as_deref(), issue.byte_offset)
-            else {
-                continue;
-            };
-            let Some(checked) = by_site.get(&(path, offset)) else {
-                continue;
-            };
-            let outcome = match issue.code.as_deref() {
-                Some("ambiguous-link") => LinkOutcome::Ambiguous(issue.matches.clone()),
-                Some("outside-vault-link") => LinkOutcome::OutsideVault,
-                _ => LinkOutcome::Unresolved,
-            };
-            if let Some(diagnostic) = diagnose_link(path, &checked.link, &outcome) {
-                issue.byte_range = Some(DoctorByteRange {
-                    start: diagnostic.byte_range.start,
-                    end: diagnostic.byte_range.end,
-                });
-                issue.raw_text = Some(diagnostic.raw_text);
-                issue.subpath = diagnostic.subpath;
-                issue.suggestions = diagnostic.suggestions;
-            }
-        }
+        self.describe_link_issues(&links, &silverbullet_sites);
         let mut canvas_sources = HashMap::<&str, Option<String>>::new();
         for checked in &links {
             let (Some(resolved_path), true) = (
@@ -635,6 +636,11 @@ impl DoctorReport {
             ) else {
                 continue;
             };
+            if silverbullet_sites
+                .contains(&(checked.source_path.as_str(), checked.link.byte_offset))
+            {
+                continue;
+            }
             let outcome = LinkOutcome::Resolved {
                 path: resolved_path,
                 anchors: checked
@@ -685,8 +691,143 @@ impl DoctorReport {
                 suggestions: diagnostic.suggestions,
             });
         }
+        self.check_silverbullet_subpaths(paths, connection, &silverbullet_refs)?;
         self.summary.broken_subpaths = self.broken_subpaths.len();
         Ok(self)
+    }
+
+    /// Byte ranges, raw text, and repair suggestions for the stored
+    /// unresolved and ambiguous links. Links in SilverBullet space folders
+    /// get no Obsidian suggestions (a missing `$anchor` is no note to create).
+    fn describe_link_issues(
+        &mut self,
+        links: &[CheckedLink],
+        silverbullet_sites: &HashSet<(&str, usize)>,
+    ) {
+        let by_site = links
+            .iter()
+            .map(|link| ((link.source_path.as_str(), link.link.byte_offset), link))
+            .collect::<HashMap<_, _>>();
+        for issue in self
+            .unresolved_links
+            .iter_mut()
+            .chain(self.ambiguous_links.iter_mut())
+        {
+            let (Some(path), Some(offset)) = (issue.document_path.as_deref(), issue.byte_offset)
+            else {
+                continue;
+            };
+            let Some(checked) = by_site.get(&(path, offset)) else {
+                continue;
+            };
+            if silverbullet_sites.contains(&(path, offset)) {
+                issue.byte_range = Some(DoctorByteRange {
+                    start: offset,
+                    end: offset + checked.link.raw_text.len(),
+                });
+                issue.raw_text = Some(checked.link.raw_text.clone());
+                continue;
+            }
+            let outcome = match issue.code.as_deref() {
+                Some("ambiguous-link") => LinkOutcome::Ambiguous(issue.matches.clone()),
+                Some("outside-vault-link") => LinkOutcome::OutsideVault,
+                _ => LinkOutcome::Unresolved,
+            };
+            if let Some(diagnostic) = diagnose_link(path, &checked.link, &outcome) {
+                issue.byte_range = Some(DoctorByteRange {
+                    start: diagnostic.byte_range.start,
+                    end: diagnostic.byte_range.end,
+                });
+                issue.raw_text = Some(diagnostic.raw_text);
+                issue.subpath = diagnostic.subpath;
+                issue.suggestions = diagnostic.suggestions;
+            }
+        }
+    }
+
+    /// Checks the header, anchor, and position details of SilverBullet
+    /// references against the indexed headers and anchors of the pages they
+    /// reached, and positions against the page text.
+    fn check_silverbullet_subpaths(
+        &mut self,
+        paths: &VaultPaths,
+        connection: &Connection,
+        references: &[SilverBulletCheckedRef],
+    ) -> Result<(), DoctorError> {
+        use crate::link_diagnostics::{diagnose_silverbullet_subpath, SilverBulletPage};
+        let checked = references
+            .iter()
+            .filter(|reference| reference.target_is_note)
+            .filter_map(|reference| {
+                let parsed = crate::silverbullet::parse_ref(&reference.reference_text)?;
+                parsed.detail.is_some().then_some((reference, parsed))
+            })
+            .collect::<Vec<_>>();
+        let targets = load_silverbullet_targets(
+            connection,
+            checked
+                .iter()
+                .filter_map(|(reference, _)| reference.resolved_id.as_deref()),
+        )?;
+        let mut sources = HashMap::<&str, Option<String>>::new();
+        let empty = SilverBulletTargets::default();
+        for (reference, parsed) in checked {
+            let (Some(id), Some(resolved_path)) = (
+                reference.resolved_id.as_deref(),
+                reference.resolved_path.as_deref(),
+            ) else {
+                continue;
+            };
+            let page = targets.get(id).unwrap_or(&empty);
+            let source = match parsed.detail {
+                Some(
+                    crate::silverbullet::RefDetail::Position(_)
+                    | crate::silverbullet::RefDetail::LineColumn { .. },
+                ) => sources
+                    .entry(resolved_path)
+                    .or_insert_with(|| {
+                        crate::paths::secure_read_to_string(
+                            paths.vault_root(),
+                            std::path::Path::new(resolved_path),
+                        )
+                        .ok()
+                    })
+                    .as_deref(),
+                _ => None,
+            };
+            let Some(diagnostic) = diagnose_silverbullet_subpath(
+                &reference.raw_text,
+                reference.byte_offset,
+                &reference.reference_text,
+                &parsed,
+                resolved_path,
+                &SilverBulletPage {
+                    headers: &page.headers,
+                    anchors: &page.anchors,
+                    source,
+                },
+            ) else {
+                continue;
+            };
+            self.broken_subpaths.push(DoctorLinkIssue {
+                document_path: Some(reference.source_path.clone()),
+                message: diagnostic.message,
+                target: diagnostic.target,
+                matches: Vec::new(),
+                byte_offset: Some(diagnostic.byte_range.start),
+                line: None,
+                code: Some(diagnostic.code.as_str().to_string()),
+                byte_range: Some(DoctorByteRange {
+                    start: diagnostic.byte_range.start,
+                    end: diagnostic.byte_range.end,
+                }),
+                raw_text: Some(diagnostic.raw_text),
+                resolved_path: diagnostic.resolved_path,
+                subpath: diagnostic.subpath,
+                suggestions: diagnostic.suggestions,
+            });
+        }
+        Ok(())
     }
 
     fn with_task_identity(
@@ -867,6 +1008,7 @@ impl DoctorReport {
             bindings: Vec::new(),
             task_identity: DoctorTaskIdentity::default(),
             navigation: Vec::new(),
+            silverbullet_links: Vec::new(),
             link_groups: None,
         }
     }
@@ -1112,6 +1254,7 @@ fn is_attachment_target_candidate(target: &str) -> bool {
 }
 
 struct DiagnosticSections {
+    silverbullet_links: Vec<DoctorSilverBulletLink>,
     unresolved_links: Vec<DoctorLinkIssue>,
     ambiguous_links: Vec<DoctorLinkIssue>,
     parse_failures: Vec<DoctorDiagnosticIssue>,
@@ -1125,6 +1268,7 @@ fn classify_diagnostics(
     path_by_id: &HashMap<String, String>,
 ) -> DiagnosticSections {
     let mut sections = DiagnosticSections {
+        silverbullet_links: Vec::new(),
         unresolved_links: Vec::new(),
         ambiguous_links: Vec::new(),
         parse_failures: Vec::new(),
@@ -1140,6 +1284,9 @@ fn classify_diagnostics(
             "unresolved_link" => {
                 classify_link_issue(&mut sections, diagnostic, detail.as_ref(), path_by_id);
             }
+            "silverbullet_link" => sections
+                .silverbullet_links
+                .extend(silverbullet_link_issue(diagnostic, detail.as_ref())),
             "parse_error" => sections.parse_failures.push(DoctorDiagnosticIssue {
                 document_path: diagnostic.document_path,
                 message: diagnostic.message,
@@ -1210,6 +1357,26 @@ fn classify_diagnostics(
     sections
 }
 
+/// A stored disagreement between SilverBullet and Obsidian resolution.
+fn silverbullet_link_issue(
+    diagnostic: StoredDiagnostic,
+    detail: Option<&Value>,
+) -> Option<DoctorSilverBulletLink> {
+    let disagreement =
+        serde_json::from_value::<crate::silverbullet::LinkDisagreement>(detail?.clone()).ok()?;
+    Some(DoctorSilverBulletLink {
+        document_path: diagnostic.document_path.unwrap_or_default(),
+        message: diagnostic.message,
+        raw_text: detail
+            .and_then(|detail| detail.get("raw_text"))
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        byte_offset: detail_byte_offset(detail),
+        line: None,
+        disagreement,
+    })
+}
+
 fn classify_link_issue(
     sections: &mut DiagnosticSections,
     diagnostic: StoredDiagnostic,
@@ -1238,8 +1405,14 @@ fn classify_link_issue(
             ..Default::default()
         });
     } else {
+        let anchor = detail
+            .and_then(|value| value.get("anchor"))
+            .is_some_and(Value::is_string);
         let code = if reason == Some("outside_vault") {
             LinkDiagnosticCode::OutsideVaultLink
+        } else if anchor {
+            // A bare SilverBullet `[[$name]]`: the anchor is what is missing.
+            LinkDiagnosticCode::MissingAnchor
         } else {
             LinkDiagnosticCode::UnresolvedLink
         };
@@ -1301,6 +1474,9 @@ fn fill_issue_lines(paths: &VaultPaths, report: &mut DoctorReport) {
         let start = issue.byte_range.as_ref().map(|range| range.start);
         issue.line = line_of(issue.document_path.as_ref(), start).or(issue.line);
     }
+    for issue in &mut report.silverbullet_links {
+        issue.line = line_of(Some(&issue.document_path), issue.byte_offset).or(issue.line);
+    }
 }
 
 fn detail_target(detail: Option<&Value>) -> Option<String> {
@@ -1347,6 +1523,87 @@ static EMPTY_ANCHORS: TargetAnchors = TargetAnchors {
 };
 
 /// A link doctor checks: unresolved, or resolved with a subpath.
+/// A link in a SilverBullet space folder, with the reference SilverBullet
+/// parses and the page it reached.
+struct SilverBulletCheckedRef {
+    source_path: String,
+    byte_offset: usize,
+    raw_text: String,
+    reference_text: String,
+    resolved_id: Option<String>,
+    resolved_path: Option<String>,
+    target_is_note: bool,
+}
+
+fn load_silverbullet_refs(
+    connection: &Connection,
+) -> Result<Vec<SilverBulletCheckedRef>, DoctorError> {
+    let mut statement = connection.prepare(
+        "SELECT source.path, links.byte_offset, links.raw_text, refs.reference,
+             links.resolved_target_id, target.path, target.extension
+         FROM silverbullet_refs AS refs
+         JOIN links ON links.id = refs.link_id
+         JOIN documents AS source ON source.id = links.source_document_id
+         LEFT JOIN documents AS target ON target.id = links.resolved_target_id
+         ORDER BY source.path, links.byte_offset",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok(SilverBulletCheckedRef {
+            source_path: row.get(0)?,
+            byte_offset: usize::try_from(row.get::<_, i64>(1)?).unwrap_or_default(),
+            raw_text: row.get(2)?,
+            reference_text: row.get(3)?,
+            resolved_id: row.get(4)?,
+            resolved_path: row.get(5)?,
+            target_is_note: row.get::<_, Option<String>>(6)?.as_deref() == Some("md"),
+        })
+    })?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(DoctorError::from)
+}
+
+/// The indexed SilverBullet headers and anchors of one page.
+#[derive(Default)]
+struct SilverBulletTargets {
+    headers: Vec<String>,
+    anchors: Vec<String>,
+}
+
+/// The indexed SilverBullet headers and anchors of the given documents.
+fn load_silverbullet_targets<'a>(
+    connection: &Connection,
+    ids: impl Iterator<Item = &'a str>,
+) -> Result<HashMap<String, SilverBulletTargets>, DoctorError> {
+    let ids = ids.collect::<BTreeSet<_>>();
+    let mut targets = HashMap::<String, SilverBulletTargets>::new();
+    if ids.is_empty() {
+        return Ok(targets);
+    }
+    let id_list = serde_json::to_string(&ids).unwrap_or_default();
+    let mut statement = connection.prepare(
+        "SELECT document_id, kind, name FROM silverbullet_targets
+         WHERE document_id IN (SELECT value FROM json_each(?1))
+         ORDER BY document_id, byte_offset",
+    )?;
+    let rows = statement.query_map([&id_list], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (id, kind, name) = row?;
+        let entry = targets.entry(id).or_default();
+        if kind == "header" {
+            entry.headers.push(name);
+        } else {
+            entry.anchors.push(name);
+        }
+    }
+    Ok(targets)
+}
+
 struct CheckedLink {
     source_path: String,
     link: RawLink,
@@ -2213,5 +2470,113 @@ mod tests {
                 fs::copy(entry.path(), target).expect("file should be copied");
             }
         }
+    }
+
+    #[test]
+    fn doctor_checks_silverbullet_links_by_silverbullet_rules() {
+        use crate::silverbullet::DisagreementKind::{DifferentTarget, SilverBulletOnly};
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let root = temp_dir.path();
+        let write = |path: &str, contents: &str| {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+            fs::write(path, contents).expect("file");
+        };
+        write(
+            ".vulcan/config.toml",
+            "[silverbullet]\nspaces = [\"Space\"]\n",
+        );
+        write("Space/Notes.md", "# Notes\n\nTop $top\n");
+        write("Space/docs/Notes.md", "# Other\n");
+        write(
+            "Space/docs/Page.md",
+            "[[Notes]] [[Notes#Notes]] [[Notes#notes]] [[Notes$top]] [[Notes$nope]] \
+             [[Notes@L3C5]] [[Notes@L9]] [[Notes@200]] [[$gone]]\n",
+        );
+        let paths = VaultPaths::new(root);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+        let report = doctor_vault(&paths).expect("doctor should succeed");
+
+        let subpaths = report
+            .broken_subpaths
+            .iter()
+            .map(|issue| {
+                (
+                    issue.raw_text.clone().unwrap_or_default(),
+                    issue.code.clone().unwrap_or_default(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let pair = |raw: &str, code: &str| (raw.to_string(), code.to_string());
+        assert_eq!(
+            subpaths,
+            [
+                pair("[[Notes#notes]]", "missing-heading"),
+                pair("[[Notes$nope]]", "missing-anchor"),
+                pair("[[Notes@L9]]", "position-out-of-range"),
+                pair("[[Notes@200]]", "position-out-of-range"),
+            ]
+        );
+        let heading = &report.broken_subpaths[0];
+        assert_eq!(heading.resolved_path.as_deref(), Some("Space/Notes.md"));
+        assert_eq!(heading.line, Some(1));
+        assert_eq!(
+            heading.suggestions[0].replacement.as_deref(),
+            Some("[[Notes]]")
+        );
+
+        let anchor = report
+            .unresolved_links
+            .iter()
+            .find(|issue| issue.target.as_deref() == Some("$gone"))
+            .expect("bare anchor is reported");
+        assert_eq!(anchor.code.as_deref(), Some("missing-anchor"));
+        assert!(
+            anchor.suggestions.is_empty(),
+            "no note to create for an anchor"
+        );
+        assert!(anchor.byte_range.is_some());
+
+        let disagreements = report
+            .silverbullet_links
+            .iter()
+            .map(|issue| {
+                (
+                    issue.raw_text.clone().unwrap_or_default(),
+                    issue.disagreement.kind,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert!(disagreements.contains(&("[[Notes]]".to_string(), DifferentTarget)));
+        assert!(disagreements.contains(&("[[Notes@L3C5]]".to_string(), SilverBulletOnly)));
+        let first = report
+            .silverbullet_links
+            .iter()
+            .find(|issue| issue.raw_text.as_deref() == Some("[[Notes]]"))
+            .expect("root-level exact match is reported");
+        assert_eq!(first.document_path, "Space/docs/Page.md");
+        assert_eq!(first.line, Some(1));
+        assert_eq!(
+            first.disagreement.silverbullet.as_deref(),
+            Some("Space/Notes.md")
+        );
+        assert_eq!(
+            first.disagreement.obsidian.as_deref(),
+            Some("Space/docs/Notes.md")
+        );
+        let json = serde_json::to_value(&report).expect("report serializes");
+        assert!(json["silverbullet_links"]
+            .as_array()
+            .expect("section")
+            .iter()
+            .any(|issue| issue["kind"] == "different-target"
+                && issue["obsidian"] == "Space/docs/Notes.md"));
+
+        // A path filter narrows the section too.
+        let filtered = report.filtered(&DoctorFilter {
+            path: Some("Elsewhere".to_string()),
+            ..DoctorFilter::default()
+        });
+        assert!(filtered.silverbullet_links.is_empty());
     }
 }

@@ -1164,7 +1164,10 @@ Notes:
   plugin does (JSON: `link_groups`). `--path` narrows every section to a note or
   folder; `--code` and `--target` keep only link issues. Link codes: unresolved-link,
   outside-vault-link, ambiguous-link, missing-heading, missing-block,
-  malformed-subpath, broken-embed, broken-canvas-ref. Filters apply before
+  malformed-subpath, missing-anchor, position-out-of-range, broken-embed,
+  broken-canvas-ref. In `[silverbullet]` space folders links follow SilverBullet's
+  rules, and `silverbullet_links` lists, as information, the links SilverBullet and
+  Obsidian resolve differently. Filters apply before
   `--fail-on-issues`.
   Use `--fail-on-issues` in CI pipelines to gate on vault health.
 

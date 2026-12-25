@@ -14,6 +14,12 @@
 //! heading by its GitHub-style slug (`#part-one`, `#part-one-1` for the
 //! second such heading), which MkDocs-style vaults use. Block ids match
 //! case-insensitively, as Obsidian keys them in lowercase.
+//!
+//! Links in SilverBullet space folders are checked by SilverBullet's rules
+//! instead ([`diagnose_silverbullet_subpath`]): a header must match exactly,
+//! a `Page$name` anchor must be declared in that page (a bare `[[$name]]`
+//! that finds no page is a `missing-anchor` unresolved link), and `@offset`
+//! and `@L<line>C<col>` must fall inside the page.
 
 use crate::parser::{LinkKind, ParsedDocument, RawLink};
 use serde::Serialize;
@@ -37,6 +43,12 @@ pub enum LinkDiagnosticCode {
     /// The subpath cannot name anything: empty, an invalid block id, a block
     /// marker after a heading, or broken percent-encoding.
     MalformedSubpath,
+    /// A SilverBullet `$name` anchor that the target page (or, for a bare
+    /// `[[$name]]`, the space) does not declare.
+    MissingAnchor,
+    /// A SilverBullet `@offset` or `@L<line>C<col>` past the end of the
+    /// target page, which SilverBullet clamps to the nearest place.
+    PositionOutOfRange,
 }
 
 impl LinkDiagnosticCode {
@@ -49,6 +61,8 @@ impl LinkDiagnosticCode {
             Self::MissingHeading => "missing-heading",
             Self::MissingBlock => "missing-block",
             Self::MalformedSubpath => "malformed-subpath",
+            Self::MissingAnchor => "missing-anchor",
+            Self::PositionOutOfRange => "position-out-of-range",
         }
     }
 
@@ -57,7 +71,11 @@ impl LinkDiagnosticCode {
     pub fn is_subpath(self) -> bool {
         matches!(
             self,
-            Self::MissingHeading | Self::MissingBlock | Self::MalformedSubpath
+            Self::MissingHeading
+                | Self::MissingBlock
+                | Self::MalformedSubpath
+                | Self::MissingAnchor
+                | Self::PositionOutOfRange
         )
     }
 }
@@ -291,6 +309,107 @@ fn subpath_diagnostic(
     diagnostic.resolved_path = Some(path.to_string());
     diagnostic.suggestions.push(remove);
     Some(diagnostic)
+}
+
+/// What a page in a SilverBullet space offers references, for
+/// [`diagnose_silverbullet_subpath`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SilverBulletPage<'a> {
+    /// ATX header texts as SilverBullet compares them.
+    pub headers: &'a [String],
+    /// The `$name` anchors the page declares.
+    pub anchors: &'a [String],
+    /// The page's text, needed to check positions; positions go unchecked
+    /// without it.
+    pub source: Option<&'a str>,
+}
+
+/// The problem with a SilverBullet reference's detail (`#header`, `$name`,
+/// `@offset`, `@L<line>C<col>`) in the page it reached, or `None`.
+/// `raw_text` is the link as written and `reference_text` the reference in
+/// it, so a wiki link can be rewritten without the detail.
+#[must_use]
+pub fn diagnose_silverbullet_subpath(
+    raw_text: &str,
+    byte_offset: usize,
+    reference_text: &str,
+    reference: &crate::silverbullet::SilverBulletRef,
+    resolved_path: &str,
+    page: &SilverBulletPage<'_>,
+) -> Option<LinkDiagnostic> {
+    use crate::silverbullet::RefDetail;
+    let detail = reference.detail.as_ref()?;
+    let written = crate::silverbullet::encode_ref(&crate::silverbullet::SilverBulletRef {
+        path: String::new(),
+        meta: false,
+        detail: Some(detail.clone()),
+    });
+    let (code, message) = match detail {
+        RefDetail::Header(header) => {
+            let wanted = header.trim();
+            if page.headers.iter().any(|candidate| candidate == wanted) {
+                return None;
+            }
+            (
+                LinkDiagnosticCode::MissingHeading,
+                format!(
+                    "Broken header link `{raw_text}`: SilverBullet finds no header `{wanted}` in {resolved_path} (headers match exactly)"
+                ),
+            )
+        }
+        RefDetail::Anchor(name) => {
+            if page.anchors.iter().any(|candidate| candidate == name) {
+                return None;
+            }
+            (
+                LinkDiagnosticCode::MissingAnchor,
+                format!(
+                    "Broken anchor link `{raw_text}`: `${name}` is not declared in {resolved_path}"
+                ),
+            )
+        }
+        RefDetail::Position(_) | RefDetail::LineColumn { .. } => {
+            let source = page.source?;
+            if crate::silverbullet::position_in_page(source, detail) {
+                return None;
+            }
+            (
+                LinkDiagnosticCode::PositionOutOfRange,
+                format!(
+                    "Position `{written}` in `{raw_text}` lies past the end of {resolved_path}"
+                ),
+            )
+        }
+    };
+    let mut suggestions = Vec::new();
+    if crate::silverbullet::is_wiki_syntax(raw_text) && raw_text.contains(reference_text) {
+        let bare = crate::silverbullet::SilverBulletRef {
+            path: reference.path.clone(),
+            meta: reference.meta,
+            detail: None,
+        }
+        .encode_link_text();
+        // A bare `[[$name]]` has no page to fall back to.
+        if !bare.is_empty() {
+            suggestions.push(LinkRepairSuggestion {
+                kind: LinkRepairKind::RemoveSubpath,
+                description: format!("Link to `{resolved_path}` without `{written}`"),
+                replacement: Some(raw_text.replacen(reference_text, &bare, 1)),
+                path: None,
+            });
+        }
+    }
+    Some(LinkDiagnostic {
+        code,
+        message,
+        byte_range: byte_offset..byte_offset + raw_text.len(),
+        raw_text: raw_text.to_string(),
+        target: Some(reference_text.to_string()),
+        resolved_path: Some(resolved_path.to_string()),
+        subpath: Some(written),
+        matches: Vec::new(),
+        suggestions,
+    })
 }
 
 /// Why a link's subpath cannot name anything, whatever the target holds.
@@ -615,6 +734,55 @@ fn new_note_path(source_path: &str, link: &RawLink) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn silverbullet_subpaths_follow_silverbullet_rules() {
+        let check = |raw: &str, reference_text: &str| {
+            let reference = crate::silverbullet::parse_ref(reference_text).expect("parses");
+            let headers = ["Plans".to_string()];
+            let anchors = ["pete".to_string()];
+            diagnose_silverbullet_subpath(
+                raw,
+                3,
+                reference_text,
+                &reference,
+                "Space/Page.md",
+                &SilverBulletPage {
+                    headers: &headers,
+                    anchors: &anchors,
+                    source: Some("ab\ncd\n"),
+                },
+            )
+        };
+        assert_eq!(check("[[Page#Plans]]", "Page#Plans"), None);
+        assert_eq!(check("[[Page$pete]]", "Page$pete"), None);
+        assert_eq!(check("[[Page@L2C3]]", "Page@L2C3"), None);
+        assert_eq!(check("[[Page@6]]", "Page@6"), None);
+
+        let header = check("[[Page#plans|see]]", "Page#plans").expect("case differs");
+        assert_eq!(header.code, LinkDiagnosticCode::MissingHeading);
+        assert_eq!(header.subpath.as_deref(), Some("#plans"));
+        assert_eq!(header.byte_range, 3..21);
+        assert_eq!(
+            header.suggestions[0].replacement.as_deref(),
+            Some("[[Page|see]]")
+        );
+        let anchor = check("[[Page$paul]]", "Page$paul").expect("undeclared");
+        assert_eq!(anchor.code, LinkDiagnosticCode::MissingAnchor);
+        assert!(anchor.code.is_subpath());
+        let position = check("[[^Page@L9]]", "^Page@L9").expect("past the end");
+        assert_eq!(position.code, LinkDiagnosticCode::PositionOutOfRange);
+        assert_eq!(position.code.as_str(), "position-out-of-range");
+        assert_eq!(
+            position.suggestions[0].replacement.as_deref(),
+            Some("[[^Page]]")
+        );
+        assert_eq!(
+            check("[[Page@7]]", "Page@7").map(|found| found.code),
+            Some(LinkDiagnosticCode::PositionOutOfRange)
+        );
+    }
+
     use super::*;
     use crate::parser::parse_document;
     use crate::VaultConfig;

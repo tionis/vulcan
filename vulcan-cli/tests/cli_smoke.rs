@@ -19914,6 +19914,10 @@ fn init_agent_files_writes_agents_template_and_default_skills() {
     assert!(diagnostics_skill.contains("`missing-heading`"));
     assert!(diagnostics_skill.contains("refactor rename-heading"));
     assert!(diagnostics_skill.contains("--code missing-heading --group-by target"));
+    assert!(diagnostics_skill.contains("`[silverbullet]` space folders"));
+    assert!(diagnostics_skill.contains("`silverbullet_links`"));
+    assert!(diagnostics_skill.contains("`missing-anchor`"));
+    assert!(diagnostics_skill.contains("`position-out-of-range`"));
     Command::cargo_bin("vulcan")
         .expect("binary")
         .args(["doctor", "--help"])
@@ -22422,6 +22426,77 @@ fn doctor_json_output_reports_clean_basic_vault() {
     assert_eq!(json["summary"]["parse_failures"], 0);
     assert_eq!(json["summary"]["missing_index_rows"], 0);
     assert_eq!(json["summary"]["orphan_notes"], 0);
+}
+
+#[test]
+fn doctor_checks_silverbullet_space_folders_by_silverbullet_rules() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path().join("vault");
+    let write = |path: &str, contents: &str| {
+        let path = vault_root.join(path);
+        fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        fs::write(path, contents).expect("file");
+    };
+    write(
+        ".vulcan/config.toml",
+        "[silverbullet]\nspaces = [\"Space\"]\n",
+    );
+    write("Space/Notes.md", "# Notes\n\nTop $top\n");
+    write("Space/docs/Notes.md", "# Other\n");
+    write(
+        "Space/docs/Page.md",
+        "[[Notes]] [[$top]] [[$gone]] [[Notes@L9]]\n",
+    );
+    run_scan(&vault_root);
+    let assert = Command::cargo_bin("vulcan")
+        .expect("binary should build")
+        .args([
+            "--root",
+            vault_root.to_str().expect("utf-8 path"),
+            "--output",
+            "json",
+            "doctor",
+        ])
+        .assert()
+        .success();
+    let json = parse_stdout_json(&assert);
+
+    assert_eq!(json["unresolved_links"][0]["code"], "missing-anchor");
+    assert_eq!(json["broken_subpaths"][0]["code"], "position-out-of-range");
+    assert_eq!(json["broken_subpaths"][0]["subpath"], "@L9");
+    let disagreements = json["silverbullet_links"].as_array().expect("section");
+    let kinds = disagreements
+        .iter()
+        .map(|issue| (issue["raw_text"].as_str(), issue["kind"].as_str()))
+        .collect::<Vec<_>>();
+    assert!(
+        kinds.contains(&(Some("[[Notes]]"), Some("different-target"))),
+        "{kinds:?}"
+    );
+    assert!(
+        kinds.contains(&(Some("[[$top]]"), Some("silverbullet-only"))),
+        "{kinds:?}"
+    );
+    assert!(json["summary"].get("silverbullet_links").is_none());
+
+    let assert = Command::cargo_bin("vulcan")
+        .expect("binary should build")
+        .args([
+            "--root",
+            vault_root.to_str().expect("utf-8 path"),
+            "--output",
+            "json",
+            "doctor",
+            "--code",
+            "missing-anchor",
+        ])
+        .assert()
+        .success();
+    let json = parse_stdout_json(&assert);
+    assert_eq!(json["summary"]["unresolved_links"], 1);
+    // Zero counts are left out of the summary.
+    assert!(json["summary"]["broken_subpaths"].is_null());
+    assert!(json.get("silverbullet_links").is_none());
 }
 
 #[test]

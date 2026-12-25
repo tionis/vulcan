@@ -14,6 +14,8 @@ pub const DOCTOR_LINK_CODES: &[&str] = &[
     "missing-heading",
     "missing-block",
     "malformed-subpath",
+    "missing-anchor",
+    "position-out-of-range",
     "broken-embed",
     "broken-canvas-ref",
 ];
@@ -204,6 +206,8 @@ impl DoctorReport {
             }
             self.audience
                 .retain(|issue| filter.keeps_path(Some(&issue.document_path)));
+            self.silverbullet_links
+                .retain(|issue| filter.keeps_path(Some(&issue.document_path)));
         }
         self.recount();
         self
@@ -270,6 +274,7 @@ impl DoctorReport {
         self.orphan_assets.clear();
         self.sync_conflict_copies.clear();
         self.audience.clear();
+        self.silverbullet_links.clear();
     }
 
     fn recount(&mut self) {

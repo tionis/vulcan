@@ -9193,6 +9193,7 @@ fn print_doctor_report(
             }
 
             print_task_identity(&report.task_identity);
+            print_silverbullet_links(&report.silverbullet_links);
             if report.summary == zero_summary() {
                 println!("No issues found.");
                 return Ok(());
@@ -10973,6 +10974,17 @@ fn print_link_section(title: &str, issues: &[DoctorLinkIssue]) {
 }
 
 /// Task-note identity, information only: never counted as an issue.
+/// Links SilverBullet and Obsidian resolve differently: information, never
+/// an issue.
+fn print_silverbullet_links(links: &[vulcan_core::doctor::DoctorSilverBulletLink]) {
+    for link in links {
+        match link.line {
+            Some(line) => println!("- {}:{line}: {}", link.document_path, link.message),
+            None => println!("- {}: {}", link.document_path, link.message),
+        }
+    }
+}
+
 fn print_task_identity(identity: &vulcan_core::DoctorTaskIdentity) {
     if !identity.without_id.is_empty() {
         println!(
