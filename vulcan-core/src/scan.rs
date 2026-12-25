@@ -621,186 +621,235 @@ where
         .cloned()
         .collect::<Vec<_>>();
 
-    let summary = match mode {
-        ScanMode::Full => {
-            let discovered_count = discovered.len();
-            let deleted_count = deleted_paths.len();
-            let prepared = prepare_full_scan_documents(&discovered, &config)?;
-            if stop() {
-                return Err(ScanError::Cancelled);
-            }
-            // Disable FK checks for the bulk insert phase.  FK integrity is guaranteed
-            // because documents are inserted before all derived rows (headings, links,
-            // tags, etc.) within the same transaction.  The pragma must be set outside
-            // the transaction.
-            database.set_foreign_keys(false).map_err(ScanError::Cache)?;
-            let rebuild_result =
-                database.rebuild_with(|transaction| -> Result<ScanSummary, ScanError> {
-                    // Disable FTS triggers — we'll rebuild the index in one pass at the end.
-                    drop_fts_triggers(transaction)?;
-                    emit_scan_progress(
-                        on_progress,
-                        ScanProgress {
-                            mode,
-                            phase: ScanPhase::ScanningFiles,
-                            discovered: discovered_count,
-                            processed: 0,
-                            added: 0,
-                            updated: 0,
-                            unchanged: 0,
-                            deleted: deleted_count,
-                        },
-                    );
-                    for (index, prepared_document) in prepared.iter().enumerate() {
-                        if stop() {
-                            return Err(ScanError::Cancelled);
-                        }
-                        let id = Ulid::new().to_string();
-                        apply_prepared_full_scan_document(
-                            transaction,
-                            &config,
-                            &id,
-                            prepared_document,
-                        )?;
+    // A scan into an empty cache writes it through a rollback journal, once,
+    // instead of through the WAL and its checkpoint (QRY.10).
+    let summary = database.with_journal_for_first_fill(|database| {
+        Ok::<_, ScanError>(match mode {
+            ScanMode::Full => {
+                let discovered_count = discovered.len();
+                let deleted_count = deleted_paths.len();
+                let prepared = prepare_full_scan_documents(&discovered, &config)?;
+                if stop() {
+                    return Err(ScanError::Cancelled);
+                }
+                // Disable FK checks for the bulk insert phase.  FK integrity is guaranteed
+                // because documents are inserted before all derived rows (headings, links,
+                // tags, etc.) within the same transaction.  The pragma must be set outside
+                // the transaction.
+                database.set_foreign_keys(false).map_err(ScanError::Cache)?;
+                let rebuild_result =
+                    database.rebuild_with(|transaction| -> Result<ScanSummary, ScanError> {
+                        // Disable FTS triggers — we'll rebuild the index in one pass at the end.
+                        drop_fts_triggers(transaction)?;
                         emit_scan_progress(
                             on_progress,
                             ScanProgress {
                                 mode,
                                 phase: ScanPhase::ScanningFiles,
                                 discovered: discovered_count,
-                                processed: index + 1,
-                                added: index + 1,
+                                processed: 0,
+                                added: 0,
                                 updated: 0,
                                 unchanged: 0,
                                 deleted: deleted_count,
                             },
                         );
-                    }
-                    // The rebuild suspends the row triggers that maintain
-                    // `note_query`; link resolution below reads it.
-                    crate::cache::rebuild_note_store(transaction)?;
-                    emit_scan_progress(
-                        on_progress,
-                        ScanProgress {
-                            mode,
-                            phase: ScanPhase::RefreshingPropertyCatalog,
-                            discovered: discovered_count,
-                            processed: discovered_count,
-                            added: discovered_count,
-                            updated: 0,
-                            unchanged: 0,
-                            deleted: deleted_count,
-                        },
-                    );
-                    rebuild_property_catalog(transaction, &config.property_types)?;
-                    sync_property_catalog_config(transaction, &config)?;
-                    emit_scan_progress(
-                        on_progress,
-                        ScanProgress {
-                            mode,
-                            phase: ScanPhase::ResolvingLinks,
-                            discovered: discovered_count,
-                            processed: discovered_count,
-                            added: discovered_count,
-                            updated: 0,
-                            unchanged: 0,
-                            deleted: deleted_count,
-                        },
-                    );
-                    resolve_all_links(transaction, config.link_resolution)?;
-                    resolve_silverbullet_links(transaction, &config, true)?;
-                    rebuild_fts_index(transaction)?;
-                    restore_fts_triggers(transaction)?;
-                    // Durable link decisions join the same commit, so a reader
-                    // never sees the rebuilt cache without them.
-                    crate::link_feedback::restore(paths, transaction)?;
-                    // Foreign keys are off during a rebuild, so recount every source.
-                    crate::graph_confidence::recompute_all(transaction)?;
-                    crate::scan_journal::record_reconcile(transaction)?;
-                    crate::cache::advance_note_store_clock(transaction)?;
-
-                    Ok(ScanSummary {
-                        mode,
-                        discovered: discovered_count,
-                        added: discovered_count,
-                        updated: 0,
-                        unchanged: 0,
-                        deleted: deleted_count,
-                    })
-                });
-            // Restore FK checks regardless of rebuild outcome.
-            let _ = database.set_foreign_keys(true);
-            let summary = rebuild_result?;
-            emit_scan_progress(
-                on_progress,
-                ScanProgress {
-                    mode,
-                    phase: ScanPhase::Completed,
-                    discovered: summary.discovered,
-                    processed: summary.discovered,
-                    added: summary.added,
-                    updated: summary.updated,
-                    unchanged: summary.unchanged,
-                    deleted: summary.deleted,
-                },
-            );
-            crate::history::record_scan_checkpoint(database.connection())?;
-            summary
-        }
-        ScanMode::Incremental => {
-            let result = database.with_transaction(
-                |transaction| -> Result<IncrementalScanResult, ScanError> {
-                    let result = apply_incremental_scan(
-                        transaction,
-                        &config,
-                        &discovered,
-                        &existing,
-                        &deleted_paths,
-                        &rename_hints,
-                        mode,
-                        on_progress,
-                        stop,
-                    )?;
-                    // Follow renames in durable feedback before the cache commits them. If the
-                    // commit then fails, the files are still at their new paths on disk and the
-                    // next scan re-detects the same renames, so the two cannot drift apart.
-                    crate::link_feedback::rename_paths(paths, &result.renamed)?;
-                    let catalog_config_changed =
-                        sync_property_catalog_config(transaction, &config)?;
-                    if result.requires_property_catalog_refresh || catalog_config_changed {
+                        for (index, prepared_document) in prepared.iter().enumerate() {
+                            if stop() {
+                                return Err(ScanError::Cancelled);
+                            }
+                            let id = Ulid::new().to_string();
+                            apply_prepared_full_scan_document(
+                                transaction,
+                                &config,
+                                &id,
+                                prepared_document,
+                            )?;
+                            emit_scan_progress(
+                                on_progress,
+                                ScanProgress {
+                                    mode,
+                                    phase: ScanPhase::ScanningFiles,
+                                    discovered: discovered_count,
+                                    processed: index + 1,
+                                    added: index + 1,
+                                    updated: 0,
+                                    unchanged: 0,
+                                    deleted: deleted_count,
+                                },
+                            );
+                        }
+                        // The rebuild suspends the row triggers that maintain
+                        // `note_query`; link resolution below reads it.
+                        crate::cache::rebuild_note_store(transaction)?;
                         emit_scan_progress(
                             on_progress,
                             ScanProgress {
                                 mode,
                                 phase: ScanPhase::RefreshingPropertyCatalog,
-                                discovered: result.summary.discovered,
-                                processed: result.summary.discovered,
-                                added: result.summary.added,
-                                updated: result.summary.updated,
-                                unchanged: result.summary.unchanged,
-                                deleted: result.summary.deleted,
+                                discovered: discovered_count,
+                                processed: discovered_count,
+                                added: discovered_count,
+                                updated: 0,
+                                unchanged: 0,
+                                deleted: deleted_count,
                             },
                         );
-                        if catalog_config_changed {
-                            // Configured-type changes also remove obsolete zero-use
-                            // declarations, including keys absent from every note.
-                            rebuild_property_catalog(transaction, &config.property_types)?;
-                        } else {
-                            // Apply each changed note's usage difference: the counts a
-                            // rebuild would produce, without recounting unchanged notes.
-                            apply_property_catalog_deltas(
-                                transaction,
-                                &result.property_catalog_deltas,
-                                &config.property_types,
-                            )?;
-                        }
-                    }
-                    if result.requires_link_resolution {
+                        rebuild_property_catalog(transaction, &config.property_types)?;
+                        sync_property_catalog_config(transaction, &config)?;
                         emit_scan_progress(
                             on_progress,
                             ScanProgress {
                                 mode,
                                 phase: ScanPhase::ResolvingLinks,
+                                discovered: discovered_count,
+                                processed: discovered_count,
+                                added: discovered_count,
+                                updated: 0,
+                                unchanged: 0,
+                                deleted: deleted_count,
+                            },
+                        );
+                        resolve_all_links(transaction, config.link_resolution)?;
+                        resolve_silverbullet_links(transaction, &config, true)?;
+                        rebuild_fts_index(transaction)?;
+                        restore_fts_triggers(transaction)?;
+                        // Durable link decisions join the same commit, so a reader
+                        // never sees the rebuilt cache without them.
+                        crate::link_feedback::restore(paths, transaction)?;
+                        // Foreign keys are off during a rebuild, so recount every source.
+                        crate::graph_confidence::recompute_all(transaction)?;
+                        crate::scan_journal::record_reconcile(transaction)?;
+                        crate::cache::advance_note_store_clock(transaction)?;
+
+                        Ok(ScanSummary {
+                            mode,
+                            discovered: discovered_count,
+                            added: discovered_count,
+                            updated: 0,
+                            unchanged: 0,
+                            deleted: deleted_count,
+                        })
+                    });
+                // Restore FK checks regardless of rebuild outcome.
+                let _ = database.set_foreign_keys(true);
+                let summary = rebuild_result?;
+                emit_scan_progress(
+                    on_progress,
+                    ScanProgress {
+                        mode,
+                        phase: ScanPhase::Completed,
+                        discovered: summary.discovered,
+                        processed: summary.discovered,
+                        added: summary.added,
+                        updated: summary.updated,
+                        unchanged: summary.unchanged,
+                        deleted: summary.deleted,
+                    },
+                );
+                crate::history::record_scan_checkpoint(database.connection())?;
+                summary
+            }
+            ScanMode::Incremental => {
+                let result = database.with_transaction(
+                    |transaction| -> Result<IncrementalScanResult, ScanError> {
+                        let result = apply_incremental_scan(
+                            transaction,
+                            &config,
+                            &discovered,
+                            &existing,
+                            &deleted_paths,
+                            &rename_hints,
+                            mode,
+                            on_progress,
+                            stop,
+                        )?;
+                        // Follow renames in durable feedback before the cache commits them. If the
+                        // commit then fails, the files are still at their new paths on disk and the
+                        // next scan re-detects the same renames, so the two cannot drift apart.
+                        crate::link_feedback::rename_paths(paths, &result.renamed)?;
+                        let catalog_config_changed =
+                            sync_property_catalog_config(transaction, &config)?;
+                        if result.requires_property_catalog_refresh || catalog_config_changed {
+                            emit_scan_progress(
+                                on_progress,
+                                ScanProgress {
+                                    mode,
+                                    phase: ScanPhase::RefreshingPropertyCatalog,
+                                    discovered: result.summary.discovered,
+                                    processed: result.summary.discovered,
+                                    added: result.summary.added,
+                                    updated: result.summary.updated,
+                                    unchanged: result.summary.unchanged,
+                                    deleted: result.summary.deleted,
+                                },
+                            );
+                            if catalog_config_changed {
+                                // Configured-type changes also remove obsolete zero-use
+                                // declarations, including keys absent from every note.
+                                rebuild_property_catalog(transaction, &config.property_types)?;
+                            } else {
+                                // Apply each changed note's usage difference: the counts a
+                                // rebuild would produce, without recounting unchanged notes.
+                                apply_property_catalog_deltas(
+                                    transaction,
+                                    &result.property_catalog_deltas,
+                                    &config.property_types,
+                                )?;
+                            }
+                        }
+                        if result.requires_link_resolution {
+                            emit_scan_progress(
+                                on_progress,
+                                ScanProgress {
+                                    mode,
+                                    phase: ScanPhase::ResolvingLinks,
+                                    discovered: result.summary.discovered,
+                                    processed: result.summary.discovered,
+                                    added: result.summary.added,
+                                    updated: result.summary.updated,
+                                    unchanged: result.summary.unchanged,
+                                    deleted: result.summary.deleted,
+                                },
+                            );
+                            // A target-pool change can only alter links that share a
+                            // resolution key with an old or new target identity.
+                            let mut documents = result.changed_document_ids.clone();
+                            if result.target_pool_changed {
+                                documents.extend(documents_with_link_keys(
+                                    transaction,
+                                    &result.target_keys,
+                                )?);
+                                documents.sort();
+                                documents.dedup();
+                            }
+                            resolve_changed_links(transaction, config.link_resolution, &documents)?;
+                        }
+                        resolve_silverbullet_links(
+                            transaction,
+                            &config,
+                            result.requires_link_resolution,
+                        )?;
+                        if result.requires_fts_rebuild {
+                            rebuild_fts_index(transaction)?;
+                            restore_fts_triggers(transaction)?;
+                        }
+                        // Everything a reader sees changes in this one commit: rows,
+                        // link resolution, durable link decisions, and the clock.
+                        if result.summary.added > 0
+                            || result.summary.updated > 0
+                            || result.summary.deleted > 0
+                        {
+                            crate::link_feedback::restore(paths, transaction)?;
+                            crate::cache::advance_note_store_clock(transaction)?;
+                        }
+                        crate::graph_confidence::recompute_dirty(transaction)?;
+                        crate::scan_journal::record(transaction, &result.journal)?;
+                        emit_scan_progress(
+                            on_progress,
+                            ScanProgress {
+                                mode,
+                                phase: ScanPhase::Completed,
                                 discovered: result.summary.discovered,
                                 processed: result.summary.discovered,
                                 added: result.summary.added,
@@ -809,67 +858,22 @@ where
                                 deleted: result.summary.deleted,
                             },
                         );
-                        // A target-pool change can only alter links that share a
-                        // resolution key with an old or new target identity.
-                        let mut documents = result.changed_document_ids.clone();
-                        if result.target_pool_changed {
-                            documents.extend(documents_with_link_keys(
-                                transaction,
-                                &result.target_keys,
-                            )?);
-                            documents.sort();
-                            documents.dedup();
-                        }
-                        resolve_changed_links(transaction, config.link_resolution, &documents)?;
-                    }
-                    resolve_silverbullet_links(
-                        transaction,
-                        &config,
-                        result.requires_link_resolution,
-                    )?;
-                    if result.requires_fts_rebuild {
-                        rebuild_fts_index(transaction)?;
-                        restore_fts_triggers(transaction)?;
-                    }
-                    // Everything a reader sees changes in this one commit: rows,
-                    // link resolution, durable link decisions, and the clock.
-                    if result.summary.added > 0
-                        || result.summary.updated > 0
-                        || result.summary.deleted > 0
-                    {
-                        crate::link_feedback::restore(paths, transaction)?;
-                        crate::cache::advance_note_store_clock(transaction)?;
-                    }
-                    crate::graph_confidence::recompute_dirty(transaction)?;
-                    crate::scan_journal::record(transaction, &result.journal)?;
-                    emit_scan_progress(
-                        on_progress,
-                        ScanProgress {
-                            mode,
-                            phase: ScanPhase::Completed,
-                            discovered: result.summary.discovered,
-                            processed: result.summary.discovered,
-                            added: result.summary.added,
-                            updated: result.summary.updated,
-                            unchanged: result.summary.unchanged,
-                            deleted: result.summary.deleted,
-                        },
-                    );
-                    Ok(result)
-                },
-            )?;
-            let has_changes = result.summary.added > 0
-                || result.summary.updated > 0
-                || result.summary.deleted > 0;
-            if has_changes {
-                crate::history::record_scan_checkpoint_incremental(
-                    database.connection(),
-                    &result.changed_document_ids,
+                        Ok(result)
+                    },
                 )?;
+                let has_changes = result.summary.added > 0
+                    || result.summary.updated > 0
+                    || result.summary.deleted > 0;
+                if has_changes {
+                    crate::history::record_scan_checkpoint_incremental(
+                        database.connection(),
+                        &result.changed_document_ids,
+                    )?;
+                }
+                result.summary
             }
-            result.summary
-        }
-    };
+        })
+    })?;
     if completes_applied_move {
         crate::rewrite_journal::remove_journal(paths)?;
     }
@@ -4908,6 +4912,158 @@ mod tests {
     use serde_json::{json, Value};
     use std::collections::BTreeMap;
     use tempfile::TempDir;
+
+    /// A vault big enough that its first scan spills pages into the cache
+    /// file before it commits: notes of about 40 KB linking to each other.
+    fn spilling_vault(root: &Path, notes: usize) {
+        let body = "lantern words to fill the full-text index and the page cache. ".repeat(640);
+        for index in 0..notes {
+            fs::write(
+                root.join(format!("note-{index:04}.md")),
+                format!(
+                    "---\nindex: {index}\n---\n# Note {index}\n\nSee [[note-{:04}]].\n\n{body}\n",
+                    (index + 1) % notes
+                ),
+            )
+            .unwrap();
+        }
+    }
+
+    /// What a scan left in the cache, for comparing two caches of one vault.
+    fn cache_fingerprint(paths: &VaultPaths) -> (Vec<(String, Vec<u8>)>, i64, i64, i64) {
+        let database = CacheDatabase::open(paths).unwrap();
+        let connection = database.connection();
+        let integrity: String = connection
+            .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(integrity, "ok");
+        let journal: String = connection
+            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(journal, "wal");
+        let mut statement = connection
+            .prepare("SELECT path, content_hash FROM documents ORDER BY path")
+            .unwrap();
+        let documents = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let resolved = connection
+            .query_row(
+                "SELECT COUNT(*) FROM links WHERE resolved_target_id IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let matches = connection
+            .query_row(
+                "SELECT COUNT(*) FROM search_chunks_fts WHERE search_chunks_fts MATCH 'lantern'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        (
+            documents,
+            count_rows(connection, "links"),
+            resolved,
+            matches,
+        )
+    }
+
+    /// A first scan stopped while it writes rolls back through its journal:
+    /// the cache is empty and in WAL mode again, and the next scan fills it
+    /// as an uninterrupted one does (QRY.10).
+    #[test]
+    fn a_stopped_first_scan_leaves_an_empty_cache_and_the_next_one_fills_it() {
+        let temp = TempDir::new().unwrap();
+        let paths = VaultPaths::new(temp.path());
+        crate::initialize_vulcan_dir(&paths).unwrap();
+        // Stopping is checked between batches of files.
+        let notes = full_scan_prepare_batch_size() + 20;
+        spilling_vault(temp.path(), notes);
+        let processed = std::cell::Cell::new(0);
+        let result = scan_vault_with_progress_until(
+            &paths,
+            ScanMode::Incremental,
+            &mut |progress: ScanProgress| {
+                if progress.phase == ScanPhase::ScanningFiles {
+                    processed.set(progress.processed);
+                }
+            },
+            &|| processed.get() > 0,
+        );
+        assert!(matches!(result, Err(ScanError::Cancelled)), "{result:?}");
+        assert!(!paths.cache_db().with_extension("db-journal").exists());
+        let (documents, links, _, _) = cache_fingerprint(&paths);
+        assert!(documents.is_empty());
+        assert_eq!(links, 0);
+
+        assert_eq!(
+            scan_vault(&paths, ScanMode::Incremental).unwrap().added,
+            notes
+        );
+        let clean = TempDir::new().unwrap();
+        let clean_paths = VaultPaths::new(clean.path());
+        crate::initialize_vulcan_dir(&clean_paths).unwrap();
+        spilling_vault(clean.path(), notes);
+        scan_vault(&clean_paths, ScanMode::Incremental).unwrap();
+        let fingerprint = cache_fingerprint(&paths);
+        assert_eq!(fingerprint, cache_fingerprint(&clean_paths));
+        assert_eq!(fingerprint.2, i64::try_from(notes).unwrap());
+    }
+
+    /// A first scan killed while it writes leaves a hot journal that the
+    /// next open rolls back; the next scan then fills the cache as an
+    /// uninterrupted one does (QRY.10). The scan runs in a child process
+    /// (this test again), which aborts from its progress callback.
+    #[test]
+    fn a_crashed_first_scan_rolls_back_and_the_next_one_fills_it() {
+        const CHILD_VAULT: &str = "VULCAN_CRASHED_FIRST_SCAN_VAULT";
+        const NOTES: usize = 400;
+        if let Some(root) = std::env::var_os(CHILD_VAULT) {
+            let paths = VaultPaths::new(Path::new(&root));
+            let _ = scan_vault_with_progress(&paths, ScanMode::Incremental, |progress| {
+                if progress.phase == ScanPhase::ScanningFiles && progress.processed >= NOTES - 10 {
+                    std::process::abort();
+                }
+            });
+            return;
+        }
+        let temp = TempDir::new().unwrap();
+        let paths = VaultPaths::new(temp.path());
+        crate::initialize_vulcan_dir(&paths).unwrap();
+        spilling_vault(temp.path(), NOTES);
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "scan::tests::a_crashed_first_scan_rolls_back_and_the_next_one_fills_it",
+                "--nocapture",
+            ])
+            .env(CHILD_VAULT, temp.path())
+            .output()
+            .unwrap();
+        assert!(
+            !output.status.success(),
+            "the child scan should have aborted"
+        );
+        // Pages were spilled into the cache file, so the journal is hot.
+        assert!(paths.cache_db().with_extension("db-journal").exists());
+
+        let (documents, links, _, _) = cache_fingerprint(&paths);
+        assert!(documents.is_empty());
+        assert_eq!(links, 0);
+        assert_eq!(
+            scan_vault(&paths, ScanMode::Incremental).unwrap().added,
+            NOTES
+        );
+        let clean = TempDir::new().unwrap();
+        let clean_paths = VaultPaths::new(clean.path());
+        crate::initialize_vulcan_dir(&clean_paths).unwrap();
+        spilling_vault(clean.path(), NOTES);
+        scan_vault(&clean_paths, ScanMode::Incremental).unwrap();
+        assert_eq!(cache_fingerprint(&paths), cache_fingerprint(&clean_paths));
+    }
 
     #[test]
     fn incremental_preparation_is_batched_and_late_errors_roll_back() {

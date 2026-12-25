@@ -81,6 +81,52 @@ impl CacheDatabase {
         self.rebuild_with(|_| Ok(()))
     }
 
+    /// Run `work`, which fills an empty cache, through a rollback journal
+    /// instead of the WAL when the cache holds no documents.
+    ///
+    /// In WAL mode such a transaction (about 600 MB for a 50-year journal)
+    /// is written to the WAL and copied into the database by the checkpoint
+    /// at its commit: written twice and read back once. A rollback journal
+    /// records only the pages the database had when the transaction began,
+    /// a few for an empty cache, and the rest go straight into the database
+    /// file, so it is written once. Crash safety is the journal's: a crash
+    /// or a rollback leaves the cache as it was. Readers are locked out
+    /// while the transaction writes (one waiting longer than the busy
+    /// timeout gets a busy error), where in WAL mode they would see the
+    /// empty cache. When the journal cannot be
+    /// switched, such as while another connection reads, `work` runs in WAL
+    /// mode as usual. The WAL is restored afterwards, failed or not, and
+    /// [`CacheDatabase::open`] restores it on every open besides.
+    pub fn with_journal_for_first_fill<T, E>(
+        &mut self,
+        work: impl FnOnce(&mut Self) -> Result<T, E>,
+    ) -> Result<T, E>
+    where
+        E: From<CacheError>,
+    {
+        let empty = !self
+            .connection
+            .query_row("SELECT EXISTS (SELECT 1 FROM documents)", [], |row| {
+                row.get::<_, bool>(0)
+            })
+            .map_err(CacheError::from)?;
+        if !empty || !self.set_journal_mode("DELETE") {
+            return work(self);
+        }
+        let result = work(self);
+        // Waits up to the busy timeout for readers; should they outlast it,
+        // the next open switches back.
+        self.set_journal_mode("WAL");
+        result
+    }
+
+    /// Switch the journal to `mode`, returning whether it is now in effect.
+    fn set_journal_mode(&self, mode: &str) -> bool {
+        self.connection
+            .pragma_update_and_check(None, "journal_mode", mode, |row| row.get::<_, String>(0))
+            .is_ok_and(|now| now.eq_ignore_ascii_case(mode))
+    }
+
     pub fn with_transaction<F, T, E>(&mut self, work: F) -> Result<T, E>
     where
         F: FnOnce(&Transaction<'_>) -> Result<T, E>,
@@ -394,6 +440,67 @@ mod tests {
             "expected actionable init guidance: {error}"
         );
         assert!(!paths.cache_db().exists());
+    }
+
+    /// A transaction filling an empty cache runs through a rollback journal,
+    /// rolls back through it, and leaves the WAL in place; one over indexed
+    /// notes runs in WAL mode (QRY.10).
+    #[test]
+    fn an_empty_cache_is_filled_through_a_rollback_journal() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let paths = VaultPaths::new(temp_dir.path());
+        crate::initialize_vulcan_dir(&paths).expect(".vulcan dir should be created");
+        let mut database = CacheDatabase::open(&paths).expect("database should open");
+        let mode = |database: &CacheDatabase| query_journal_mode(database.connection());
+        let write = |database: &CacheDatabase, value: &str| {
+            database
+                .connection()
+                .execute(
+                    "INSERT INTO meta (key, value) VALUES ('first_fill_test', ?1)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    [value],
+                )
+                .expect("write should succeed");
+        };
+
+        let failed: Result<(), CacheError> = database.with_journal_for_first_fill(|database| {
+            assert_eq!(mode(database), "delete");
+            database.with_transaction(|transaction| {
+                transaction.execute(
+                    "INSERT INTO meta (key, value) VALUES ('first_fill_test', 'rolled back')",
+                    [],
+                )?;
+                Err(CacheError::Io(std::io::Error::other("stop")))
+            })
+        });
+        assert!(failed.is_err());
+        assert_eq!(mode(&database), "wal");
+        assert_eq!(database.meta_value("first_fill_test").unwrap(), None);
+        assert!(!paths.cache_db().with_extension("db-journal").exists());
+
+        database
+            .with_journal_for_first_fill(|database| {
+                assert_eq!(mode(database), "delete");
+                write(database, "kept");
+                Ok::<_, CacheError>(())
+            })
+            .unwrap();
+        assert_eq!(mode(&database), "wal");
+        assert_eq!(
+            database.meta_value("first_fill_test").unwrap().as_deref(),
+            Some("kept")
+        );
+        drop(database);
+
+        std::fs::write(temp_dir.path().join("Note.md"), "# Note\n").unwrap();
+        crate::scan_vault(&paths, crate::ScanMode::Incremental).unwrap();
+        let mut database = CacheDatabase::open(&paths).expect("database should open");
+        database
+            .with_journal_for_first_fill(|database| {
+                assert_eq!(mode(database), "wal");
+                Ok::<_, CacheError>(())
+            })
+            .unwrap();
     }
 
     #[test]

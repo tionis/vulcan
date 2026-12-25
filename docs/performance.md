@@ -183,7 +183,7 @@ first scan is an incremental scan of a vault without a cache (`rm .vulcan/cache.
 
 | Scan | Time |
 |---|---|
-| First scan (no cache) | 78-147 s, typically about 125 s |
+| First scan (no cache), before the rollback journal below | 78-147 s, typically about 125 s |
 | Full rebuild (`scan --full`) | 193 s |
 | No-op incremental scan | 0.9 s |
 
@@ -199,12 +199,23 @@ Profiled by timing each step of the first scan's transaction (one run of 147 s):
 | Commit | 74.7 s |
 | Scan checkpoint and the rest after the commit | 6 s |
 
-The commit dominates and varies most: the transaction writes about 600 MB through a 16 MB page
-cache into the WAL, and SQLite's automatic checkpoint at the commit then copies all of it into the
-database file, so the cache is written twice on a disk where large writes are slow. The reference
-host scanned the same vault in 48 s (2026-11-30). Ways to cut the first scan, not yet pursued:
-checkpointing in steps or skipping the WAL for a cache no reader has opened yet, and the full-text
-rebuild and link resolution, which together cost two thirds of the parse.
+The commit dominated and varied most: the transaction wrote about 600 MB through a 16 MB page
+cache into the WAL, and SQLite's automatic checkpoint at the commit then copied all of it into the
+database file, so the cache was written twice and read back once. The reference host scanned the
+same vault in 48 s (2026-11-30).
+
+A scan into a cache without documents now runs through a rollback journal instead of the WAL
+(`CacheDatabase::with_journal_for_first_fill`). A rollback journal records only the pages the
+database had when the transaction began, a few for an empty cache, so everything else goes
+straight into the database file once; a crash or a stopped scan still rolls back to the empty
+cache. Alternating the two on one release build on a sprite (2026-12-25, three runs each):
+
+| First scan | Total | Commit |
+|---|---|---|
+| Through the WAL (before) | 118-125 s | 58-62 s |
+| Through a rollback journal (after) | 55-59 s | 1.4-1.9 s |
+
+What remains is parsing and writing the notes (about 40 s) and link resolution (about 12 s).
 
 ### mdbase App and script workloads
 
