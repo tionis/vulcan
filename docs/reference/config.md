@@ -1535,6 +1535,18 @@ Named connector profiles and external-content routes: topology, authority, confl
   Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.routes.players '{ profile = "wiki", direction = "mirror", authority = "review", local_root = "Players/Wiki" }'`
+- `integrations.routes.<name>.reminders.mode` — type: `enum`; target: `shared`; default: `none`; values: `none`, `alarms`, `rules`
+  Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.routes.players '{ profile = "wiki", direction = "mirror", authority = "review", local_root = "Players/Wiki" }'`
+- `integrations.routes.<name>.reminders.recipients` — type: `array`; target: `shared`; default: `[0 items]`
+  Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.routes.players '{ profile = "wiki", direction = "mirror", authority = "review", local_root = "Players/Wiki" }'`
+- `integrations.routes.<name>.reminders.rules` — type: `array`; target: `shared`; default: `[0 items]`
+  Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.routes.players '{ profile = "wiki", direction = "mirror", authority = "review", local_root = "Players/Wiki" }'`
 - `integrations.routes.<name>.remote_roots` — type: `array`; target: `shared`; default: `[0 items]`
   Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
   Preferred command: `vulcan config set`

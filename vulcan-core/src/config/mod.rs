@@ -3363,6 +3363,65 @@ pub enum IntegrationRoutePushConfig {
     Off,
 }
 
+/// What a calendar or contact source reminds of through the chat bot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum SourceReminderMode {
+    /// No reminders (the default: phones already ring for their own alarms).
+    #[default]
+    None,
+    /// One reminder per `DISPLAY` or `AUDIO` `VALARM` of an event.
+    Alarms,
+    /// The route's `rules`.
+    Rules,
+}
+
+/// The kinds of source items a reminder rule applies to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceReminderKind {
+    /// Events with a start time.
+    Timed,
+    /// All-day events.
+    AllDay,
+    /// Birthdays of contacts in a contact source.
+    Birthday,
+    /// Open items of task-list sources with a due time.
+    Task,
+}
+
+/// One reminder rule of a source: `before` an item starts, or `at` a local
+/// time on its day. Exactly one of the two is set.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct SourceReminderRuleConfig {
+    /// A duration in the syntax of `bot.reminders.snooze_options`, such as
+    /// `15m` or `1h`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    /// `HH:MM`, a local time on the day of the item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    /// The item kinds the rule applies to; empty means every kind.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kinds: Vec<SourceReminderKind>,
+}
+
+/// `[integrations.routes.<name>.reminders]` of a calendar or contact source:
+/// reminders the chat bot plans and sends on the route's owner device.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct SourceRemindersConfig {
+    #[serde(default)]
+    pub mode: SourceReminderMode,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<SourceReminderRuleConfig>,
+    /// Bot users to remind, by their `hub_human` name or numeric platform
+    /// id; empty means every bot user with reminders on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recipients: Vec<String>,
+}
+
 /// Durable topology and reconciliation policy for one external content route.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -3411,6 +3470,10 @@ pub struct IntegrationRouteConfig {
     /// when the server offers it. Unset means `off` for now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push: Option<IntegrationRoutePushConfig>,
+    /// Calendar and contact sources: chat bot reminders for their items.
+    /// Unset means none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reminders: Option<SourceRemindersConfig>,
     pub max_attachments: Option<usize>,
     pub max_attachment_bytes: Option<usize>,
     pub max_total_attachment_bytes: Option<usize>,
@@ -3495,6 +3558,7 @@ impl Default for IntegrationRouteConfig {
             poll_min_seconds: None,
             poll_max_seconds: None,
             push: None,
+            reminders: None,
             max_attachments: None,
             max_attachment_bytes: None,
             max_total_attachment_bytes: None,

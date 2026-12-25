@@ -1516,6 +1516,11 @@ fn dynamic_config_descriptors() -> Vec<ConfigDescriptor> {
             "off",
             &["auto", "jmap", "off"][..],
         ),
+        (
+            "integrations.routes.<name>.reminders.mode",
+            "none",
+            &["none", "alarms", "rules"][..],
+        ),
     ] {
         push(
             key,
@@ -1530,6 +1535,8 @@ fn dynamic_config_descriptors() -> Vec<ConfigDescriptor> {
         "integrations.routes.<name>.remote_roots",
         "integrations.routes.<name>.excluded_documents",
         "integrations.routes.<name>.depends_on",
+        "integrations.routes.<name>.reminders.rules",
+        "integrations.routes.<name>.reminders.recipients",
     ] {
         push(
             key,

@@ -970,6 +970,9 @@ fn validate_reference_route(
             "`webcal` feeds have no push channel; leave `push` unset or `\"off\"`",
         );
     }
+    if let Some(reminders) = &route.reminders {
+        validate_source_reminders(name, route.connector, reminders, diagnostics);
+    }
     let (poll_min, poll_max) = crate::pim::sources::route_poll_bounds_seconds(route);
     if route.poll_min_seconds.is_some() && route.poll_max_seconds.is_some() && poll_min > poll_max {
         error(
@@ -1011,6 +1014,114 @@ fn validate_reference_route(
         return;
     };
     validate_connector_profile(name, route.connector, profile, diagnostics);
+}
+
+/// Checks a source's `reminders` table: rules only with `mode = "rules"`,
+/// each with exactly one of `before` and `at`, and kinds the source has.
+fn validate_source_reminders(
+    name: &str,
+    connector: IntegrationConnectorConfig,
+    reminders: &vulcan_core::config::SourceRemindersConfig,
+    diagnostics: &mut Vec<RouteDiagnostic>,
+) {
+    use vulcan_core::config::{SourceReminderKind, SourceReminderMode};
+    let contacts = connector == IntegrationConnectorConfig::Carddav;
+    match reminders.mode {
+        SourceReminderMode::Rules if reminders.rules.is_empty() => error(
+            diagnostics,
+            name,
+            "reminders.rules",
+            "`mode = \"rules\"` needs at least one rule",
+        ),
+        SourceReminderMode::None | SourceReminderMode::Alarms if !reminders.rules.is_empty() => {
+            error(
+                diagnostics,
+                name,
+                "reminders.rules",
+                "rules apply only with `mode = \"rules\"`",
+            );
+        }
+        SourceReminderMode::Alarms if contacts => error(
+            diagnostics,
+            name,
+            "reminders.mode",
+            "contacts have no alarms; use `mode = \"rules\"` with `kinds = [\"birthday\"]`",
+        ),
+        _ => {}
+    }
+    for (index, rule) in reminders.rules.iter().enumerate() {
+        let field = format!("reminders.rules[{index}]");
+        match (rule.before.as_deref(), rule.at.as_deref()) {
+            (Some(_), Some(_)) | (None, None) => error(
+                diagnostics,
+                name,
+                &field,
+                "set exactly one of `before` and `at`",
+            ),
+            (Some(before), None) => {
+                if vulcan_core::expression::functions::parse_duration_string(before.trim())
+                    .is_none_or(|duration| duration < 0)
+                {
+                    error(
+                        diagnostics,
+                        name,
+                        &field,
+                        format!("`before = \"{before}\"` is not a duration such as `15m` or `1h`"),
+                    );
+                }
+            }
+            (None, Some(at)) => {
+                if jiff::civil::Time::strptime("%H:%M", at.trim()).is_err() {
+                    error(
+                        diagnostics,
+                        name,
+                        &field,
+                        format!("`at = \"{at}\"` is not a local time `HH:MM`"),
+                    );
+                }
+            }
+        }
+        let foreign = rule.kinds.iter().find(|kind| {
+            (**kind == SourceReminderKind::Birthday) != contacts
+                || (**kind == SourceReminderKind::Task
+                    && connector != IntegrationConnectorConfig::Caldav)
+        });
+        if let Some(kind) = foreign {
+            let noun = if contacts {
+                "a contact source has only `birthday` items"
+            } else {
+                "`birthday` applies to contact sources and `task` to CalDAV sources"
+            };
+            error(
+                diagnostics,
+                name,
+                &field,
+                format!("kind `{}` does not apply here: {noun}", kind_name(*kind)),
+            );
+        }
+    }
+    if reminders
+        .recipients
+        .iter()
+        .any(|recipient| recipient.trim().is_empty())
+    {
+        error(
+            diagnostics,
+            name,
+            "reminders.recipients",
+            "recipients are bot users' `hub_human` names or platform ids, not empty",
+        );
+    }
+}
+
+fn kind_name(kind: vulcan_core::config::SourceReminderKind) -> &'static str {
+    use vulcan_core::config::SourceReminderKind;
+    match kind {
+        SourceReminderKind::Timed => "timed",
+        SourceReminderKind::AllDay => "all_day",
+        SourceReminderKind::Birthday => "birthday",
+        SourceReminderKind::Task => "task",
+    }
 }
 
 fn validate_connector_profile(
@@ -3233,6 +3344,70 @@ mod tests {
         config.integrations.routes.insert("team".into(), route);
         let report = validate_routes(&config);
         assert_eq!(all_fields(&report), ["poll_min_seconds"]);
+    }
+
+    #[test]
+    fn reminder_settings_of_a_source_are_checked() {
+        use vulcan_core::config::{
+            SourceReminderKind, SourceReminderMode, SourceReminderRuleConfig, SourceRemindersConfig,
+        };
+        let mut config = VaultConfig::default();
+        config
+            .integrations
+            .profiles
+            .insert("team".into(), webcal_profile());
+        let rule = |before: Option<&str>, at: Option<&str>, kinds: Vec<SourceReminderKind>| {
+            SourceReminderRuleConfig {
+                before: before.map(str::to_string),
+                at: at.map(str::to_string),
+                kinds,
+            }
+        };
+        let mut route = reference_route(IntegrationConnectorConfig::Webcal);
+        route.reminders = Some(SourceRemindersConfig {
+            mode: SourceReminderMode::Rules,
+            rules: vec![
+                rule(Some("15m"), None, vec![SourceReminderKind::Timed]),
+                rule(Some("15m"), Some("08:00"), Vec::new()),
+                rule(Some("soon"), None, Vec::new()),
+                rule(None, Some("8 am"), Vec::new()),
+                rule(None, Some("08:00"), vec![SourceReminderKind::Birthday]),
+                rule(None, Some("08:00"), vec![SourceReminderKind::Task]),
+            ],
+            recipients: vec![" ".into()],
+        });
+        config.integrations.routes.insert("team".into(), route);
+        let report = validate_routes(&config);
+        assert!(!report.valid);
+        assert_eq!(
+            all_fields(&report),
+            [
+                "reminders.rules[1]",
+                "reminders.rules[2]",
+                "reminders.rules[3]",
+                "reminders.rules[4]",
+                "reminders.rules[5]",
+                "reminders.recipients"
+            ]
+        );
+
+        let mut route = reference_route(IntegrationConnectorConfig::Webcal);
+        route.reminders = Some(SourceRemindersConfig {
+            mode: SourceReminderMode::Rules,
+            ..SourceRemindersConfig::default()
+        });
+        config.integrations.routes.insert("team".into(), route);
+        assert_eq!(all_fields(&validate_routes(&config)), ["reminders.rules"]);
+
+        let mut route = reference_route(IntegrationConnectorConfig::Webcal);
+        route.reminders = Some(SourceRemindersConfig {
+            mode: SourceReminderMode::Alarms,
+            recipients: vec!["eric".into()],
+            ..SourceRemindersConfig::default()
+        });
+        config.integrations.routes.insert("team".into(), route);
+        let report = validate_routes(&config);
+        assert!(report.valid, "{:?}", report.diagnostics);
     }
 
     #[test]

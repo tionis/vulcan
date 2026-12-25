@@ -121,6 +121,7 @@ pub enum RouteField {
     PollMinSeconds,
     PollMaxSeconds,
     Push,
+    Reminders,
     MaxAttachments,
     MaxAttachmentBytes,
     MaxTotalAttachmentBytes,
@@ -148,6 +149,7 @@ impl RouteField {
         Self::PollMinSeconds,
         Self::PollMaxSeconds,
         Self::Push,
+        Self::Reminders,
         Self::MaxAttachments,
         Self::MaxAttachmentBytes,
         Self::MaxTotalAttachmentBytes,
@@ -176,6 +178,7 @@ impl RouteField {
             Self::PollMinSeconds => "poll_min_seconds",
             Self::PollMaxSeconds => "poll_max_seconds",
             Self::Push => "push",
+            Self::Reminders => "reminders",
             Self::MaxAttachments => "max_attachments",
             Self::MaxAttachmentBytes => "max_attachment_bytes",
             Self::MaxTotalAttachmentBytes => "max_total_attachment_bytes",
@@ -208,6 +211,7 @@ impl RouteField {
             Self::PollMinSeconds => route.poll_min_seconds.is_some(),
             Self::PollMaxSeconds => route.poll_max_seconds.is_some(),
             Self::Push => route.push.is_some(),
+            Self::Reminders => route.reminders.is_some(),
             Self::MaxAttachments => route.max_attachments.is_some(),
             Self::MaxAttachmentBytes => route.max_attachment_bytes.is_some(),
             Self::MaxTotalAttachmentBytes => route.max_total_attachment_bytes.is_some(),
@@ -306,6 +310,7 @@ const REFERENCE_FIELDS: &[RouteField] = &[
     RouteField::PollMinSeconds,
     RouteField::PollMaxSeconds,
     RouteField::Push,
+    RouteField::Reminders,
 ];
 
 const FOLDER_MODES: &[RouteMode] = &[
@@ -831,6 +836,13 @@ mod tests {
             id = "Note.md"
             [pull_properties]
             kind = "page"
+            [reminders]
+            mode = "rules"
+            rules = [
+              { before = "15m", kinds = ["timed"] },
+              { at = "08:00", kinds = ["all_day", "birthday"] },
+            ]
+            recipients = ["eric"]
         "#;
         let route: IntegrationRouteConfig = toml::from_str(toml).expect("route should parse");
         for field in RouteField::ALL {
