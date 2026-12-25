@@ -31,18 +31,40 @@ pub(super) fn canvas_title(path: &str) -> &str {
     name.strip_suffix(".canvas").unwrap_or(name)
 }
 
-/// The canvases the reader may read that the site shows (those under its
-/// root), with their titles, for the explorer and `canvas`.
+/// The canvases and `.excalidraw` drawings the reader may read that the
+/// site shows (those under its root), with their titles and kinds, for
+/// the explorer and `canvas`. Drawing notes (`.excalidraw.md`) are notes
+/// and listed as notes.
 pub(super) fn readable_canvases(reader: &Reader<'_>) -> Result<Vec<Value>, Refusal> {
     let root = reader.site.site.definition.root.trim_matches('/');
     let prefix = format!("{root}/");
-    Ok(vulcan_core::list_canvas_paths(reader.paths)
+    let under_root = |path: &str| root.is_empty() || path.starts_with(&prefix);
+    let mut listed: Vec<Value> = vulcan_core::list_canvas_paths(reader.paths)
         .map_err(|error| McpMethodError::tool(error.to_string()))?
         .into_iter()
-        .filter(|path| root.is_empty() || path.starts_with(&prefix))
+        .filter(|path| under_root(path))
         .filter(|path| reader.guard.check_read_path(path).is_ok())
-        .map(|path| json!({ "title": canvas_title(&path), "path": path }))
-        .collect())
+        .map(|path| json!({ "title": canvas_title(&path), "path": path, "kind": "canvas" }))
+        .collect();
+    let drawings = crate::canvas::list_canvases(reader.paths, reader.guard)
+        .map_err(|error| McpMethodError::tool(error.to_string()))?;
+    listed.extend(
+        drawings
+            .into_iter()
+            .filter(|item| item.kind == vulcan_core::canvas_query::CanvasKind::Excalidraw)
+            .filter(|item| item.path.to_ascii_lowercase().ends_with(".excalidraw"))
+            .filter(|item| under_root(&item.path))
+            .filter(|item| reader.guard.check_read_path(&item.path).is_ok())
+            .map(|item| {
+                json!({
+                    "title": super::excalidraw::drawing_title(&item.path),
+                    "path": item.path,
+                    "kind": "drawing",
+                })
+            }),
+    );
+    listed.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
+    Ok(listed)
 }
 
 fn absent(path: &str) -> Refusal {
@@ -196,17 +218,27 @@ fn file_ref(
         return unavailable();
     }
     let name = target.rsplit('/').next().unwrap_or(target).to_string();
-    let is_canvas = is_canvas_path(target);
     let (media_type, inline) = super::attachment_type(target);
+    let (status, title, href) = if is_canvas_path(target) {
+        (
+            "canvas",
+            canvas_title(target).to_string(),
+            format!("{vault}/c/{}", encode_path(target)),
+        )
+    } else if super::excalidraw::is_drawing_name(target) {
+        (
+            "drawing",
+            super::excalidraw::drawing_title(target).to_string(),
+            format!("{vault}/d/{}", encode_path(target)),
+        )
+    } else {
+        ("file", name, file_href(target))
+    };
     json!({
-        "status": if is_canvas { "canvas" } else { "file" },
+        "status": status,
         "path": target,
-        "title": if is_canvas { canvas_title(target).to_string() } else { name },
-        "href": if is_canvas {
-            format!("{vault}/c/{}", encode_path(target))
-        } else {
-            file_href(target)
-        },
+        "title": title,
+        "href": href,
         "media_type": media_type,
         "image": inline && media_type.starts_with("image/"),
     })

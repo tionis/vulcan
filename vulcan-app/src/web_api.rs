@@ -213,6 +213,9 @@ impl Reader<'_> {
             "notes" => notes(self)?,
             "canvas" => json!({ "canvases": canvas::readable_canvases(self)? }),
             item if item.starts_with("canvas/") => canvas::canvas(self, &item["canvas/".len()..])?,
+            item if item.starts_with("excalidraw/") => {
+                excalidraw::excalidraw(self, &item["excalidraw/".len()..])?
+            }
             "note" => note(self, required("path")?)?,
             "folder" => folder(self, query.get("path").unwrap_or_default())?,
             "preview" => preview(self, required("path")?, query.get("heading"))?,
@@ -367,6 +370,21 @@ fn note(reader: &Reader<'_>, path: &str) -> Result<Value, Refusal> {
                 &source.path,
             )
         });
+    // A drawing note (the Excalidraw plugin's rule) also opens in the
+    // drawing view.
+    let drawing_href = (source.path.to_ascii_lowercase().ends_with(".excalidraw.md")
+        || source
+            .frontmatter
+            .as_ref()
+            .is_some_and(|frontmatter| frontmatter.get("excalidraw-plugin").is_some()))
+    .then(|| {
+        format!(
+            "{}{}/d/{}",
+            address.base,
+            encode_segment(address.vault),
+            encode_path(&source.path)
+        )
+    });
     Ok(json!({
         "path": source.path,
         "site": reader.site.site.name,
@@ -375,6 +393,7 @@ fn note(reader: &Reader<'_>, path: &str) -> Result<Value, Refusal> {
         "h1_is_title": title.h1_is_title,
         "headings": rendered.headings,
         "html": rendered.html,
+        "drawing_href": drawing_href,
         "frontmatter": source.frontmatter,
         "content_hash": source.content_hash,
         "diagnostics": rendered.diagnostics,
@@ -707,9 +726,12 @@ fn link_targets(
         .filter_map(|link| link.resolved_target_path.as_ref())
         .filter(|target| !note_hrefs.contains_key(*target) && guard.check_read_path(target).is_ok())
         .map(|target| {
-            // A canvas opens in the canvas view, any other file as itself.
+            // A canvas opens in the canvas view, a drawing in the drawing
+            // view, any other file as itself.
             let href = if canvas::is_canvas_path(target) {
                 format!("{vault}/c/{}", encode_path(target))
+            } else if excalidraw::is_drawing_name(target) {
+                format!("{vault}/d/{}", encode_path(target))
             } else {
                 format!(
                     "{}api/{}/files/{}",
@@ -1056,6 +1078,7 @@ impl Query {
 }
 
 mod canvas;
+mod excalidraw;
 pub mod live;
 mod manage;
 mod search;
@@ -1065,6 +1088,8 @@ pub mod work;
 
 #[cfg(test)]
 mod canvas_tests;
+#[cfg(test)]
+mod excalidraw_tests;
 #[cfg(test)]
 mod manage_tests;
 #[cfg(test)]
