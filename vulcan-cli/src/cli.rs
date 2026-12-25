@@ -1359,7 +1359,7 @@ Notes:
   a note edited since planning refuses the whole change, a failed write restores the notes already
   written, and a crash is rolled back by the next scan, move, or refactor.
   `refactor move --stdin` reads `source<TAB>destination` pairs, checks every pair before moving,
-  applies them in order with one auto-commit, and stops at the first failure.
+  and applies them in order as one all-or-nothing change with one auto-commit.
 
 Examples:
   vulcan refactor rename-heading Projects/Alpha \"## Status\" \"## Current Status\" --dry-run

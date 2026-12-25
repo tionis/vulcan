@@ -783,7 +783,21 @@ pub fn move_notes_journaled(
     }
     vulcan_core::move_notes(paths, moves, false)
         .map(Some)
-        .map_err(AppError::operation)
+        .map_err(move_error)
+}
+
+/// A move error, with the rewrite journal's codes for a stale note
+/// (`rewrite_stale`) and a rolled-back change (`rewrite_rolled_back`).
+fn move_error(error: vulcan_core::MoveError) -> AppError {
+    match error {
+        vulcan_core::MoveError::ConcurrentModification(_) => {
+            AppError::operation_with_code("rewrite_stale", error)
+        }
+        vulcan_core::MoveError::RolledBack { .. } => {
+            AppError::operation_with_code("rewrite_rolled_back", error)
+        }
+        error => AppError::operation(error),
+    }
 }
 
 /// Move a note and rewrite references to it. When the note or any rewritten
@@ -811,8 +825,7 @@ pub fn move_note_with_profile(
         .map_err(AppError::operation)?;
     let guard = ProfilePermissionGuard::new(paths, selection);
     let Some(collection) = crate::mdbase::load_mdbase_routing_collection(paths, &guard)? else {
-        return core_move_note(paths, source_path, destination, dry_run)
-            .map_err(AppError::operation);
+        return core_move_note(paths, source_path, destination, dry_run).map_err(move_error);
     };
     let candidates =
         vulcan_core::move_rewrite::move_candidate_paths(paths, source_path, destination)
@@ -827,8 +840,7 @@ pub fn move_note_with_profile(
         }
     }
     if !touches_record {
-        return core_move_note(paths, source_path, destination, dry_run)
-            .map_err(AppError::operation);
+        return core_move_note(paths, source_path, destination, dry_run).map_err(move_error);
     }
     let plan = vulcan_core::move_rewrite::plan_ordinary_note_move(paths, source_path, destination)
         .map_err(AppError::operation)?;
@@ -863,7 +875,7 @@ pub fn move_note_with_profile(
             return Ok(summary);
         }
     }
-    core_move_note(paths, source_path, destination, dry_run).map_err(AppError::operation)
+    core_move_note(paths, source_path, destination, dry_run).map_err(move_error)
 }
 
 /// Publish a Kanban board edit through [`crate::note_writes`], so a board

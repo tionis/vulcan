@@ -10,7 +10,7 @@ use crate::{
     SuggestCommand, SuggestLinkStatusArg,
 };
 use std::collections::HashSet;
-use vulcan_app::browse::move_note_with_profile;
+use vulcan_app::browse::{move_note_with_profile, move_notes_journaled};
 use vulcan_app::decomposition::{
     split_note, MissingFragmentPolicy, SplitNoteReport, SplitNoteRequest,
 };
@@ -48,8 +48,10 @@ fn dispatch_refactor_plugin_hooks(
 
 /// Runs `move` / `refactor move`: one pair from arguments, or a batch of
 /// `source<TAB>destination` pairs from stdin. A batch checks every pair
-/// before moving anything, applies them in order, stops at the first
-/// failure, and auto-commits whatever moved as one commit.
+/// before moving anything and applies them in order as one journaled
+/// change: all land or none do, and the result is one auto-commit. A batch
+/// that moves or rewrites an mdbase record goes one validated move at a
+/// time instead, stopping at the first failure.
 pub(crate) fn run_move_command(
     cli: &Cli,
     paths: &VaultPaths,
@@ -94,7 +96,35 @@ pub(crate) fn run_move_command(
     let mut changed_paths = std::collections::BTreeSet::new();
     let mut moved = Vec::new();
     let mut failure = None;
-    for (index, (source, dest)) in pairs.iter().enumerate() {
+    // A batch moves as one journaled change; `None` means it touches an
+    // mdbase record and moves one validated pair at a time below.
+    let journaled = if pairs.len() > 1 && !dry_run {
+        move_notes_journaled(paths, &pairs, cli.permissions.as_deref()).map_err(|error| {
+            let mut failure = CliError::from(error);
+            failure.message = format!(
+                "the batch of {} moves failed and nothing was moved: {}",
+                pairs.len(),
+                failure.message
+            );
+            failure
+        })?
+    } else {
+        None
+    };
+    let one_at_a_time = if let Some(summaries) = journaled {
+        for summary in &summaries {
+            changed_paths.extend(crate::move_changed_files(summary));
+            moved.push((
+                summary.source_path.clone(),
+                summary.destination_path.clone(),
+            ));
+            crate::print_move_summary(cli.output, summary)?;
+        }
+        &[][..]
+    } else {
+        pairs.as_slice()
+    };
+    for (index, (source, dest)) in one_at_a_time.iter().enumerate() {
         match move_note_with_profile(paths, source, dest, dry_run, cli.permissions.as_deref()) {
             Ok(summary) => {
                 changed_paths.extend(crate::move_changed_files(&summary));
@@ -106,7 +136,7 @@ pub(crate) fn run_move_command(
             }
             Err(error) => {
                 failure = Some(if pairs.len() == 1 {
-                    CliError::operation(error)
+                    CliError::from(error)
                 } else {
                     CliError::operation(format!(
                         "move {} of {} ({source} -> {dest}) failed: {error}; \

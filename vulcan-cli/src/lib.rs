@@ -722,6 +722,9 @@ const PASSTHROUGH_ERROR_CODES: &[&str] = &[
     "gitwiki_git_failed",
     // Trust-gated execution.
     "untrusted_vault",
+    // The rewrite journal: a note changed after planning, a failed change rolled back.
+    "rewrite_stale",
+    "rewrite_rolled_back",
 ];
 
 impl From<vulcan_app::AppError> for CliError {

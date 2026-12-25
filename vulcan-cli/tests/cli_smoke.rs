@@ -29256,24 +29256,87 @@ fn move_stdin_applies_each_pair_in_order() {
         .expect("home should be readable")
         .contains("[[Archive/Alpha#Status]]"));
 
-    // A batch that fails part-way keeps the moves before the failure and
-    // names the failing pair.
+    // A batch is one journaled change: a failure part-way rolls back the
+    // moves before it, with the rewrite journal's error code.
+    let home_before = fs::read_to_string(vault_root.join("Home.md")).expect("home");
     let failed = Command::cargo_bin("vulcan")
         .expect("binary should build")
-        .args(["--root", vault, "move", "--stdin"])
+        .args(["--root", vault, "--output", "json", "move", "--stdin"])
         .write_stdin("Archive/Alpha.md\tProjects/Alpha.md\nMissing.md\tElsewhere.md\n")
         .assert()
         .failure();
-    let stderr = String::from_utf8_lossy(&failed.get_output().stderr).into_owned();
-    assert!(
-        stderr.contains("move 2 of 2 (Missing.md -> Elsewhere.md) failed"),
-        "{stderr}"
+    let output = failed.get_output();
+    let stderr = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
     );
     assert!(
-        stderr.contains("1 earlier move(s) were applied"),
+        stderr.contains("the batch of 2 moves failed and nothing was moved"),
         "{stderr}"
     );
+    assert!(stderr.contains("rewrite_rolled_back"), "{stderr}");
+    assert!(vault_root.join("Archive/Alpha.md").exists());
+    assert!(!vault_root.join("Projects/Alpha.md").exists());
+    assert_eq!(
+        fs::read_to_string(vault_root.join("Home.md")).expect("home"),
+        home_before
+    );
+
+    // The rolled-back batch left the index consistent: the same batch,
+    // corrected, applies.
+    Command::cargo_bin("vulcan")
+        .expect("binary should build")
+        .args(["--root", vault, "move", "--stdin"])
+        .write_stdin("Archive/Alpha.md\tProjects/Alpha.md\nArchive/People/Bob.md\tPeople/Bob.md\n")
+        .assert()
+        .success();
     assert!(vault_root.join("Projects/Alpha.md").exists());
+    assert!(vault_root.join("People/Bob.md").exists());
+}
+
+#[test]
+fn move_stdin_commits_the_batch_once() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path().join("vault");
+    copy_fixture_vault("move-rewrite", &vault_root);
+    init_git_repo(&vault_root);
+    fs::create_dir_all(vault_root.join(".vulcan")).expect("config dir");
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        "[git]\nauto_commit = true\n",
+    )
+    .expect("config");
+    commit_all(&vault_root, "Initial");
+    run_scan(&vault_root);
+    let vault = vault_root
+        .to_str()
+        .expect("vault path should be valid utf-8");
+
+    Command::cargo_bin("vulcan")
+        .expect("binary should build")
+        .args(["--root", vault, "move", "--stdin"])
+        .write_stdin("Projects/Alpha.md\tArchive/Alpha.md\nPeople/Bob.md\tArchive/Bob.md\n")
+        .assert()
+        .success();
+
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&vault_root)
+            .output()
+            .expect("git should run");
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    };
+    assert_eq!(
+        git(&["rev-list", "--count", "HEAD"]),
+        "2",
+        "one commit for the batch"
+    );
+    let committed = git(&["show", "--name-only", "--format=", "HEAD"]);
+    for path in ["Archive/Alpha.md", "Archive/Bob.md", "Home.md"] {
+        assert!(committed.lines().any(|line| line == path), "{committed}");
+    }
 }
 
 #[test]
