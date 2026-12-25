@@ -8059,12 +8059,12 @@ A visual canvas editor in the web interface, completing the Obsidian canvas expe
 
 #### 18.8.3 WebUI rendering (read-only)
 
-**Triage 2026-12-25:** ready: R8 in `docs/roadmap-ready.md`.
+**Triage 2026-12-25:** ready: R8 in `docs/roadmap-ready.md`. Done 2026-12-25 (R8).
 
-- [ ] Integrate Excalidraw's open-source React component (or a lightweight SVG renderer) for read-only rendering in the vault browser
-- [ ] Excalidraw detail view: render the drawing as an interactive pannable/zoomable SVG surface
-- [ ] Embedded vault files render as clickable links to the referenced notes
-- [ ] API endpoint: `GET /{id}/excalidraw/{path}` returns parsed Excalidraw JSON
+- [x] Integrate Excalidraw's open-source React component (or a lightweight SVG renderer) for read-only rendering in the vault browser (2026-12-25): a lightweight renderer, `web/src/lib/excalidraw.ts` and `DrawingView.svelte`: every element as plain SVG in scene order (shapes with Excalidraw's corner radii, lines and arrows with their arrowheads, freehand strokes, wrapped text, frames, images), with clean strokes, line-pattern hachure and cross-hatch fills and local font stacks in place of the hand-drawn look, stated as a Vulcan decision in `docs/specs/web-app.md` §7; only plain colours from a drawing reach the page.
+- [x] Excalidraw detail view: render the drawing as an interactive pannable/zoomable SVG surface (2026-12-25): `/app/<vault>/d/<path>`, on the canvas view's surface, now the shared `PanZoom` component (drag, wheel, pinch, keyboard, buttons, fitted once); `.excalidraw` drawings are explorer rows marked "drawing", and a `.excalidraw.md` drawing's note page links "View the drawing".
+- [x] Embedded vault files render as clickable links to the referenced notes (2026-12-25): element links are app links laid over their elements (notes, canvases, drawings, files; `http`, `https` and `mailto` in a new tab), resolved through the drawing's indexed links (`vulcan_app::canvas`); a missing or hidden target reads `unavailable` alike and is not linked. Images come from readable vault files (a note's `## Embedded Files`) or the drawing's own base64 `data:` image URLs, which the CSP allows; a hidden vault image is never replaced by data the drawing carries.
+- [x] API endpoint: `GET /{id}/excalidraw/{path}` returns parsed Excalidraw JSON (2026-12-25): `GET app/api/<vault>/excalidraw/<path>` (the web app's API, where the canvas view's endpoint lives; `GET /{id}/canvas/{path}` already reports drawings over REST) answers the live elements with their geometry and style (a whitelist of the scene's fields) and resolved links and images; hidden, missing and non-drawing paths are the same 404, an invalid drawing 422 `invalid_drawing`. `vulcan_core::excalidraw::read_scene` reads a scene for drawing.
 
 #### 18.8.4 WebUI editing (interactive)
 

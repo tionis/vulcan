@@ -238,6 +238,32 @@ screen.
   only for `http`, `https` and `mailto`. Presets `1` to `6` are the theme's
   `--canvas-color-N` tokens in light and dark; hex colours are used as written. Canvases are
   rows of the explorer among their folder's notes, marked "canvas".
+- **Drawing** (`/app/<vault>/d/<path>`, roadmap 18.8.3): an Excalidraw drawing (a `.excalidraw`
+  file or a `.excalidraw.md` note) drawn read-only in the `canvas` frame on the canvas view's
+  pan and zoom surface (the `PanZoom` component: the same fitting, dragging, wheel, pinch,
+  keyboard and buttons), over the drawing's background colour. Elements are drawn in scene
+  order as one SVG: rectangles (with Excalidraw's proportional and adaptive corner radii),
+  ellipses, diamonds, lines and arrows (smoothed when rounded, closed lines filled) with their
+  arrowheads (`arrow`, `bar`, `dot`/`circle`, `triangle`, `diamond` and the outline forms),
+  freehand strokes as smoothed lines, text in its wrapped lines aligned as written, frames
+  with their names above, and images; opacity, rotation, stroke width and dashed or dotted
+  strokes are kept. Only plain colours (hex, `rgb()`, `hsl()`, named) from a drawing reach the
+  page. Element links are links laid over their elements with a badge in the corner: notes,
+  canvases, drawings and files open in the app, `http`, `https` and `mailto` addresses in a
+  new tab; a target the reader cannot follow shows a muted "Not available" badge and no link.
+  `.excalidraw` drawings are rows of the explorer marked "drawing"; a `.excalidraw.md`
+  drawing is a note, and its note page links "View the drawing".
+
+  *Vulcan decision: plain SVG, not Excalidraw's renderer.* The view does not embed
+  Excalidraw's React component or rough.js: strokes are clean instead of hand-drawn
+  (`roughness` is ignored), hachure and cross-hatch fills are line patterns at rough.js's
+  hachure angle (zigzag is drawn as hachure), freehand strokes are smoothed lines of even width
+  instead of pressure outlines, Excalidraw's fonts are replaced by local font stacks (Virgil and
+  Excalifont by a handwriting stack ending in `cursive`, Cascadia and Comic Shanns by
+  monospace, the rest by the system sans-serif), image crops are not applied, and children are
+  not clipped to their frames. This keeps the app small, loads no fonts or scripts from
+  elsewhere, and draws every element a reader needs to read the drawing; embedding the editor
+  is 18.8.4's question.
 - **Tags and properties:** browse by tag and by property value.
 - **Hub:** everything today's page does (inbox, open questions, threads with reply and resolve,
   compose, scheduled posts with send-after and cancel, subscriptions), rebuilt in the shell and
@@ -304,9 +330,11 @@ a policy hook), else computed per request.
   by the vault's `folder_notes` convention, else `null`), with
   `site: {name, title, root, home, properties}`; the folder tree (starting at the site's root,
   labels without it) and link completion are built from it in the browser. `canvases` lists the
-  site's canvases as `canvas` does, for the explorer.
-- `GET app/api/<vault>/canvas`: `{canvases: [{path, title}]}`, the indexed JSON Canvas files
-  under the site's root the profile may read (`title` is the file name without `.canvas`).
+  site's canvases and drawings as `canvas` does, for the explorer.
+- `GET app/api/<vault>/canvas`: `{canvases: [{path, title, kind}]}`, the indexed JSON Canvas
+  files (`kind: "canvas"`, `title` the file name without `.canvas`) and `.excalidraw` drawings
+  (`kind: "drawing"`, `title` without `.excalidraw`) under the site's root the profile may
+  read, by path. `.excalidraw.md` drawings are notes and listed as notes.
 - `GET app/api/<vault>/canvas/<path>` (the path percent-encoded as for `files`): one canvas
   parsed by `vulcan_core::canvas::parse_canvas` (roadmap 18.1): `{path, title, site, nodes,
   edges}`. `nodes` keep the file's order (its z-order), each with `type`, `id`, `x`, `y`,
@@ -316,8 +344,9 @@ a policy hook), else computed per request.
   `background_style` and `background_href` (when the reader may read the image). `ref` is
   `{status: "note", path, title, heading, href, html, truncated, outside}` for a note of the
   reader's universe (`html` the `preview` of it, or of the heading `subpath` names),
-  `{status: "file" | "canvas", path, title, href, media_type, image}` for another readable
-  file (a canvas's `href` is its canvas route), and `{status: "unavailable"}` for a file that is
+  `{status: "file" | "canvas" | "drawing", path, title, href, media_type, image}` for another
+  readable file (a canvas's `href` is its canvas route, a `.excalidraw` drawing's its drawing
+  route), and `{status: "unavailable"}` for a file that is
   missing or the reader may not read, alike, so a canvas does not reveal which hidden notes
   exist (absence is the API's rule everywhere; roadmap 18.7 follows it).
   `edges` are `{id, from_node, from_side, from_end, to_node, to_side, to_end, color, label}`,
@@ -325,6 +354,32 @@ a policy hook), else computed per request.
   read paths, missing, or not a `.canvas` path is 404; one that does not parse is 422
   `invalid_canvas` with the first problem and where it is. Links to canvases in rendered notes
   point at the canvas route.
+- `GET app/api/<vault>/excalidraw/<path>` (percent-encoded as for `files`; roadmap 18.8.3): one
+  Excalidraw drawing read by `vulcan_core::excalidraw::read_scene`: `{path, title, site,
+  format, background, elements}`, `format` how it is stored (`excalidraw`, `json` or
+  `compressed-json`), `background` the scene's `viewBackgroundColor`. `elements` are the live
+  elements in scene order (deleted ones dropped), each with `id`, `type`, `x`, `y`, `width`,
+  `height` and, as the drawing writes them, `angle`, `stroke_color`, `background_color`,
+  `fill_style`, `stroke_width`, `stroke_style`, `roughness`, `opacity`, `roundness`, `points`,
+  `start_arrowhead`, `end_arrowhead`, `text` (wrapped as drawn), `font_size`, `font_family`,
+  `text_align`, `vertical_align`, `line_height`, `container_id`, `frame_id`, `name` (a
+  frame's), `scale` and `crop`; nothing else of an element (no `customData`) is passed on.
+  An element with a link has `link`: `{status: "note", path, title, heading, href}` for a note
+  of the reader's universe, `{status: "file" | "canvas" | "drawing", path, title, href}` for
+  another readable file, `{status: "external", url}` for an `http`, `https` or `mailto`
+  address, and `{status: "unavailable"}` for anything else, missing and unreadable alike. An
+  image has `image`: `{status: "file", path, href}` for a readable vault image (a note's
+  `## Embedded Files`), else `{status: "embedded", href}` with the drawing's own base64 `data:`
+  URL for a PNG, JPEG, GIF, WebP, AVIF, BMP or SVG image (the CSP allows `data:` images), else
+  `{status: "unavailable"}`; a vault image the reader may not read is never replaced by data
+  the drawing carries for it. Links and images resolve through the drawing's indexed links
+  (`vulcan_app::canvas`, as `vulcan canvas refs`). The drawing is found as `vulcan canvas list`
+  finds it, by exact path: one outside the read paths, missing, not indexed as a drawing, or
+  not a vault path is 404 `not_found` with the same message; one that does not parse is 422
+  `invalid_drawing` with the first problem and where it is. Links to `.excalidraw` files in
+  rendered notes point at the drawing route; `note` answers `drawing_href`, the drawing route,
+  for a drawing note (its name ends in `.excalidraw.md` or its frontmatter has
+  `excalidraw-plugin`), else `null`.
 - `GET app/api/<vault>/note?path=`: rendered HTML, `title` (the `title` property when the
   index types it as text, a link or a date, else the first level-one heading, else the file
   name, read from the index as `notes` reads it), `h1_is_title` (whether the first H1 says the

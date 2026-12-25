@@ -1,4 +1,4 @@
-//! Excalidraw drawings in the web app (`docs/specs/web-app.md` §8.3,
+//! Excalidraw drawings in the web app (`docs/specs/web-app.md` §8,
 //! roadmap 18.8.3): one drawing read for the drawing view, its elements
 //! with what drawing them takes and the vault files they name resolved
 //! for this reader.

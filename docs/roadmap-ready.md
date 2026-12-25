@@ -91,6 +91,8 @@ and export. Risks: the new `SearchHit` field touches many JSON snapshots; review
 
 ### R8. Excalidraw read-only view in the web app, 18.8.3 (M)
 
+**Done 2026-12-25:** see 18.8.3 in `docs/ROADMAP.md`.
+
 `GET app/api/<vault>/excalidraw/<path>` modelled on `web_api/canvas.rs` (parsed elements, resolved
 embedded files and element links, unreadable targets as `unavailable`, 404 outside read paths, 422
 for invalid drawings) and a Svelte view drawing the elements as plain SVG on the canvas view's

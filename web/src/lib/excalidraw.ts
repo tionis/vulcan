@@ -2,7 +2,7 @@
 // elements as plain SVG. Shapes are drawn with clean strokes instead of
 // rough.js's hand-drawn jitter, hachure and cross-hatch fills as line
 // patterns, freehand strokes as smoothed lines, and text in local font
-// stacks in place of Excalidraw's own fonts (docs/specs/web-app.md §2).
+// stacks in place of Excalidraw's own fonts (docs/specs/web-app.md §7).
 
 import type { DrawingElement } from "./api";
 import { bounds, type Point, type Rect } from "./canvas";
