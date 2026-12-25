@@ -18,6 +18,8 @@ ready (60 of them Phase 19 Gates A–B, see "Needs a go-ahead"), and the rest ar
 
 ### R1. Web app milestone 2: note management and inbox capture (M)
 
+**Done (2026-12-25):** see ROADMAP 14.2.
+
 Write routes in `vulcan_app::web_api` and the daemon adapter, each with a UI: create a note (with a
 template choice), move or rename with the link-rewrite dry-run as a preview, delete with a
 broken-link impact preview, and inbox capture. Every route is filtered by the signed-in person's

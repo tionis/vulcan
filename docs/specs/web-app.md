@@ -65,7 +65,8 @@ Under the listener's endpoint (`<endpoint>`, e.g. `https://grimoire.example/mcp`
 
 Client routes carry the vault, so a link names what it shows on a remote serving several:
 `/app/<vault>/` (home note), `/app/<vault>/n/<note path>`, `/app/<vault>/search?q=`,
-`/app/<vault>/graph`, `/app/<vault>/tags/<tag>`, `/app/<vault>/hub/…`.
+`/app/<vault>/graph`, `/app/<vault>/tags/<tag>`, `/app/<vault>/hub/…`, and for note management
+`/app/<vault>/new` and `/app/<vault>/m/<note path>` (§7).
 
 Wiki routes also carry the site they show (`?site=<name>`, left out for the vault's default
 site; [wiki-shell.md](wiki-shell.md) §2.4). A site only scopes navigation: note routes keep vault
@@ -248,6 +249,14 @@ screen.
 tag completion from `vulcan-app::editor::completion`, a properties form, create, move and delete
 with link-rewrite and broken-link previews, history and diff, inbox capture.
 
+Note management (built): **New** in the header (`/app/<vault>/new`, `?folder=` the folder of
+the page shown) holds the create form (folder, name, template, text; the path it will get shown
+as typed) and the inbox capture; a note's **Move or delete** link (`/app/<vault>/m/<path>`)
+holds the move form, whose preview lists every link the move rewrites in notes the reader can
+read and which moves only to the destination previewed, and the delete, previewed on opening with
+the links it leaves broken and sent with the content hash read, so a note changed since is not
+deleted. A refusal shows the server's reason in place.
+
 **Milestone 3 (wiki mode and admin):** public read mode with an explicit public profile, theming
 (per-vault tokens, logo, header and footer), server-rendered first paint for links shared outside,
 daemon administration (vaults, tokens, health).
@@ -376,11 +385,47 @@ a policy hook), else computed per request.
   of `application/octet-stream`, and every file carries `nosniff` and a sandboxing CSP, so no
   vault file runs script in the app's origin.
 
+Milestone 2, note management (roadmap 14.2, `vulcan_app::web_api::manage`): each change is a
+JSON `POST` that takes `dry_run` (the preview: nothing is written) and answers what the MCP tool
+of the same workflow answers. A note outside the read paths answers exactly as a missing one (404
+`not_found`, the same message); one the reader may read but not change is 403
+`permission_denied`; a clash with what is on disk is 409 (`exists`, `conflict`). The writes are
+the workflows the CLI and MCP tools use (templates, the rewrite journal, the ordinary-write lock,
+the index refresh, auto-commit), so a change shows in the next read and on the live stream.
+
+- `GET app/api/<vault>/templates`: `{templates: [{name, source, path}]}`, the templates the
+  create form offers: those in `.vulcan/templates` and those in the template folders the profile
+  may read.
+- `POST app/api/<vault>/notes/create`: `{path, template?, body?, dry_run?}` (`.md` added), as
+  `note_create`: needs write access to the path, never overwrites (409 `exists`), and takes only a
+  template `templates` lists (else 404). The dry run answers `{path, dry_run, would_create,
+  template}`.
+- `POST app/api/<vault>/notes/move`: `{path, destination, dry_run?}`, a move or rename that
+  rewrites the links to the note, as `note_move` (`{dry_run, source_path, destination_path,
+  rewritten_files: [{path, changes: [{before, after}]}]}`, with the generated-navigation impact).
+  Needs the refactor grant on the note, write access to the destination and to every file the
+  move changes: a move that would rewrite a file the reader may not write is refused, naming only
+  the files the reader may read (a note they may not read only makes the refusal say "notes you
+  may not change"). Rewritten files the reader may not read are left out of the answer.
+- `POST app/api/<vault>/notes/delete`: `{path, dry_run?, expected_hash?}`, as `note_delete`
+  (`{path, dry_run, deleted, backlink_count, backlinks}`): needs write access and `destructive`;
+  `backlinks` are the links the delete leaves broken, counted over the notes the reader may read.
+- `POST app/api/<vault>/inbox`: `{text, dry_run?}`, a quick capture into the configured inbox
+  note, as `vulcan inbox`: `{path, appended}`, or `{path, dry_run, would_create}`; needs write
+  access to the inbox note.
+
+Creating at a path that exists but the reader may not read is still 409, so a profile that may
+write where it may not read learns that the path is taken; a move into such a path likewise.
+
 A caller is a person signed in with the web session (cookie `vulcan_web_session`, scoped to the
 endpoint and shared with the hub page) or a bearer connection, read through its own profile
 and limited to its own vault. Not signed in is 401; a signed-in identity the vault does not
 declare, or a profile beyond the ceiling, is 403; a note outside the read paths is 404, like a
-missing one. The API only reads: anything but `GET` is 405.
+missing one. Changes go through the same profile, capped by the remote's ceiling. Only the
+management routes take changes; any other method than `GET` elsewhere is 405. A change must be a
+JSON `POST` whose `Origin`, when sent, is the listener's own (its public URL's, else the
+request's host), whoever makes it: a session cookie rides along on any request a browser sends,
+and a loopback listener without a token admits any local caller, another site's page included.
 
 Handlers are thin adapters over `vulcan-app` services, running on the blocking pool like the hub
 API; anything reusable lands in `vulcan-app`, not in `vulcan-daemon`.
@@ -400,7 +445,9 @@ into the app, and sign-in, sign-out and the JSON API stay under `<endpoint>/hub/
 ## 10. Testing
 
 - **Rust:** the API and live stream through the HTTP driver with a signed-in person, including
-  read-path filtering of every endpoint and of `vault.changed`; the embedded-assets fallback.
+  read-path filtering of every endpoint and of `vault.changed`; the management routes' authority
+  (the person's write paths, refactor and destructive grants, the remote's ceiling, same-origin
+  changes, hidden notes answering as missing); the embedded-assets fallback.
 - **Web:** Vitest for stores and the live-event cache; component tests for the views.
 - **End to end:** Playwright (`web/e2e/`, `npm run e2e`) against `vulcan mcp --transport http`
   on a loopback port over the fixture vault `web/e2e/fixtures/` (`e2e/serve.mjs` copies and
@@ -409,7 +456,9 @@ into the app, and sign-in, sign-out and the JSON API stay under `<endpoint>/hub/
   the app without a sign-in path of their own. They cover the shell's layout, explorer (closing
   the current page's folder, paging a generated 250-note folder), header, outline,
   enhancements, folder pages, skip link, scroll restoration, phone switch and drawer focus, and
-  404 page, run axe (WCAG 2.1 A and AA; also with the drawer open, on the 404 page and with a
+  404 page, note management (`e2e/manage.spec.ts`: create from a template, move after the
+  rewrite preview, delete after the broken-link preview, inbox capture, a foreign origin refused),
+  run axe (WCAG 2.1 A and AA; also with the drawer open, on the 404 page and with a
   callout expanded) and take screenshots at 390, 900 and 1400 px in light and dark, and fail on any console error
   (a CSP violation included). A second project, `signin` (`e2e/signin.spec.ts`), runs against a
   named remote over its own copy of the vault (`e2e/serve-signin.mjs`, with the device's

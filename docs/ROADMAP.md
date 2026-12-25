@@ -7103,10 +7103,16 @@ Hub S4–S6 are on hold (Eric, 2026-12-19) until a design study of the hub settl
 
 **Triage 2026-12-25:** ready, milestone 2: R1 in `docs/roadmap-ready.md`.
 
-- [ ] Create new notes (with optional template selection)
-- [ ] Move/rename notes (with link rewriting preview)
-- [ ] Delete notes (with broken-link impact preview)
-- [ ] Inbox quick-capture widget
+**Status (2026-12-25):** done. The write routes are `vulcan_app::web_api::manage` (`docs/specs/web-app.md` §8): each a JSON `POST` with `dry_run`, through the reader's profile (write paths, the refactor and `destructive` grants, the remote's ceiling), with a note outside the read paths answering as a missing one, over the MCP note workflows (templates, the rewrite journal, index refresh, auto-commit). The daemon adapter takes a change only as a same-origin JSON `POST`, whoever sends it. Authority is tested through the HTTP driver (`people_manage_notes_through_their_own_profile`, `a_loopback_listener_takes_changes_from_its_own_origin_only`), each flow end to end in `web/e2e/manage.spec.ts`. These routes and their authority checks are what R2 and R3 build their writes on.
+
+- [x] Create new notes (with optional template selection)
+  - Done (2026-12-25): `GET templates` (`.vulcan/templates` and the template folders the profile may read) and `POST notes/create`; the app's **New** page (`/app/<vault>/new`, the folder of the page shown by default) with folder, name, template and text.
+- [x] Move/rename notes (with link rewriting preview)
+  - Done (2026-12-25): `POST notes/move`, whose dry run lists each link rewrite; refused when it would rewrite a note the reader may not write, naming only notes they may read. A note's **Move or delete** page (`/app/<vault>/m/<path>`) moves only to the destination it previewed.
+- [x] Delete notes (with broken-link impact preview)
+  - Done (2026-12-25): `POST notes/delete` (needs `destructive`), previewed on opening the page with the links it leaves broken in readable notes, and sent with the content hash read, so a note changed since is not deleted (409).
+- [x] Inbox quick-capture widget
+  - Done (2026-12-25): `POST inbox`, as `vulcan inbox`; the capture form on the **New** page.
 
 ### 14.3 History and diff
 

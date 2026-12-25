@@ -41,7 +41,11 @@ description = "Eric's hub dev agent: hand it coding, repository, CI and wiki wor
 - **People** read the wiki in the web app (`<endpoint>/app/`) through their `profile`, which
   may not exceed what the listener exposes (a named remote's ceiling). Without one they read
   through the remote's default profile. A note outside the profile's read paths is absent
-  from every view. The same profile bounds what they do in the hub, on the web, in Telegram,
+  from every view. Where its write paths allow, they also create notes (with a template), move or
+  rename them (which needs the refactor grant and write access to every note whose links the move
+  rewrites) and delete them (which needs `destructive`), each previewed first, and capture into
+  the inbox, from the app's **New** page and a note's **Move or delete** link. The same profile
+  bounds what they do in the hub, on the web, in Telegram,
   through notification webhooks and with `vulcan hub --as-human`: the topics and addresses its
   `hub` field allows, and path subscriptions within its read paths. Where a transport has a
   profile of its own (a Telegram user's `--profile`, the CLI's `--permissions`), the person
