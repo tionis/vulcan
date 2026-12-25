@@ -520,3 +520,117 @@ fn player_bases_that_read_gm_notes_are_linted() {
     let (_, one) = check(vault.path(), &["Spieler.base"]);
     assert_eq!(one["warnings"], 2, "{one}");
 }
+
+fn git(root: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_string()
+}
+
+#[test]
+fn since_reports_agent_writes_and_frozen_codes() {
+    let vault = vault();
+    let root = vault.path();
+    fs::create_dir_all(root.join(".vulcan")).unwrap();
+    fs::write(
+        root.join(".vulcan/config.toml"),
+        "[permissions.profiles.worldbuilder]\nagent = true\n\n[permissions.profiles.helper]\n",
+    )
+    .unwrap();
+    git(root, &["init", "-q"]);
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", "base"]);
+    let base = git(root, &["rev-parse", "HEAD"]);
+
+    // An agent creates a table note without cites.
+    fs::write(
+        root.join("pilot/Neu.md"),
+        "---\ntype: npc\nschema: 1\ncanon: table\nuniverse: Chronicles\ntags:\n  - audience/gm\nworld: \"[[Yggdrasil]]\"\n---\n",
+    )
+    .unwrap();
+    git(root, &["add", "-A"]);
+    git(
+        root,
+        &[
+            "commit",
+            "-q",
+            "-m",
+            "note create\n\nVulcan-MCP-Profile: worldbuilder",
+        ],
+    );
+    // A profile not marked as an agent's writes the same: not flagged.
+    fs::write(
+        root.join("pilot/Neu2.md"),
+        "---\ntype: npc\nschema: 1\ncanon: table\nuniverse: Chronicles\ntags:\n  - audience/gm\nworld: \"[[Yggdrasil]]\"\n---\n",
+    )
+    .unwrap();
+    git(root, &["add", "-A"]);
+    git(
+        root,
+        &[
+            "commit",
+            "-q",
+            "-m",
+            "note create\n\nVulcan-MCP-Profile: helper",
+        ],
+    );
+    // A frozen era code renamed in the working tree.
+    let era = root.join("pilot/ERA-70 – Kontaktzeitalter.md");
+    let source = fs::read_to_string(&era).unwrap();
+    fs::write(&era, source.replace("code: ERA-70", "code: ERA-71")).unwrap();
+
+    let (_, report) = check(root, &["--since", &base]);
+    let found: Vec<(String, String, String)> = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|diagnostic| {
+            diagnostic["code"]
+                .as_str()
+                .is_some_and(|code| code.starts_with("history."))
+        })
+        .map(|diagnostic| {
+            (
+                diagnostic["code"].as_str().unwrap().to_string(),
+                diagnostic["path"].as_str().unwrap().to_string(),
+                diagnostic["at"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    let expected = [
+        (
+            "history.frozenCode",
+            "pilot/ERA-70 – Kontaktzeitalter.md",
+            "code",
+        ),
+        ("history.canonRaised", "pilot/Neu.md", "canon"),
+        ("history.uncited", "pilot/Neu.md", "cites"),
+    ];
+    assert_eq!(
+        found,
+        expected
+            .iter()
+            .map(|(code, path, at)| ((*code).to_string(), (*path).to_string(), (*at).to_string()))
+            .collect::<Vec<_>>(),
+        "{report}"
+    );
+    // Without --since there is no history.
+    let (_, plain) = check(root, &[]);
+    assert!(
+        !plain.to_string().contains("history.canonRaised"),
+        "{plain}"
+    );
+    let (code, out) = vulcan(root, &["wb", "check", "--since", "nonsense"]);
+    assert_ne!(code, Some(0), "{out}");
+}

@@ -1044,6 +1044,10 @@ Static permission profiles used by plugins, MCP, and scripted callers.
   List the MCP admin tool pack (`index_scan`, `config_get`, `config_set`, `graph_communities`, `link_suggestions`, `link_suggestion_resolve`, `changeset_*`, `sync_*`) to connections under this profile; each tool still needs its own permission. Off unless set; `maintainer` and `unrestricted` have it.
   Preferred command: `vulcan config permissions profile set`
   Example: `vulcan config permissions profile set agent network '{ allow = true, domains = ["example.com"] }'`
+- `permissions.profiles.<name>.agent` — type: `boolean`; target: `shared|local|device`
+  Mark writes through this profile as an agent's (worldbuilding spec 8.4): `vulcan wb check --since <rev>` warns when commits naming the profile in their `Vulcan-MCP-Profile` trailer raise `canon` or add items without `cites`. Off unless set.
+  Preferred command: `vulcan config permissions profile set`
+  Example: `vulcan config permissions profile set agent network '{ allow = true, domains = ["example.com"] }'`
 - `permissions.profiles.<name>.config` — type: `enum`; target: `shared|local|device`; values: `none`, `read`, `write`
   Static permission profile rule used to restrict reads, writes, network, shell, or runtime limits.
   Preferred command: `vulcan config permissions profile set`

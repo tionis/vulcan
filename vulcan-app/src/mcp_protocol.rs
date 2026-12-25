@@ -1223,6 +1223,7 @@ mod tests {
         }
         let admin = vulcan_core::PermissionProfile {
             admin_tools: true,
+            agent: false,
             ..writer
         };
         let with = server_instructions(&crate::mcp_catalog::active_tool_names(&admin));

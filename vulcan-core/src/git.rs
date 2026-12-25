@@ -700,6 +700,108 @@ pub fn git_show_file_at(
     })
 }
 
+/// One file a commit of [`git_commits_since`] changed, against its first
+/// parent: vault-relative paths.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitRangeChange {
+    /// `A`, `M`, `D` or `R` (a rename, `old_path` set), as Git reports it.
+    pub status: char,
+    pub path: String,
+    pub old_path: Option<String>,
+}
+
+/// One commit of [`git_commits_since`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitRangeCommit {
+    pub commit: String,
+    /// The first parent, `None` for a root commit.
+    pub parent: Option<String>,
+    /// The full message, trailers included.
+    pub message: String,
+    pub changes: Vec<GitRangeChange>,
+}
+
+/// Resolves `revision` (a commit ID or an expression such as `HEAD~3`) to a
+/// full commit ID. Option-like input is refused.
+pub fn git_resolve_commit(vault_root: &Path, revision: &str) -> Result<String, GitError> {
+    ensure_git_repo(vault_root)?;
+    let revision = revision.trim();
+    if revision.is_empty() || revision.starts_with('-') {
+        return Err(GitError::CommandFailed(format!(
+            "`{revision}` is not a revision"
+        )));
+    }
+    let resolved = run_git_capture(vault_root, |command| {
+        command
+            .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
+            .arg(format!("{revision}^{{commit}}"));
+    })
+    .map_err(|_| GitError::CommandFailed(format!("`{revision}` names no commit")))?;
+    Ok(resolved.trim().to_string())
+}
+
+/// The commits after `since` up to `HEAD`, oldest first, each with its
+/// message and the files it changed in the vault (renames followed).
+pub fn git_commits_since(vault_root: &Path, since: &str) -> Result<Vec<GitRangeCommit>, GitError> {
+    let since = git_resolve_commit(vault_root, since)?;
+    let list = run_git_capture(vault_root, |command| {
+        command
+            .args(["rev-list", "--reverse", "--first-parent"])
+            .arg(format!("{since}..HEAD"));
+    })?;
+    let mut commits = Vec::new();
+    for commit in list.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        let header = run_git_capture(vault_root, |command| {
+            command.args(["show", "-s", "--format=%P%x1f%B", commit]);
+        })?;
+        let (parents, message) = header.split_once('\u{1f}').unwrap_or(("", &header));
+        let parent = parents.split_whitespace().next().map(str::to_string);
+        let diff = run_git_capture(vault_root, |command| {
+            command.args(["diff-tree", "-r", "-z", "-M", "--name-status", "--relative"]);
+            match &parent {
+                Some(parent) => command.arg(parent).arg(commit),
+                None => command.arg("--root").arg(commit),
+            };
+        })?;
+        commits.push(GitRangeCommit {
+            commit: commit.to_string(),
+            parent,
+            message: message.trim_end().to_string(),
+            changes: parse_name_status(&diff),
+        });
+    }
+    Ok(commits)
+}
+
+/// `git diff-tree -z --name-status` output: a status, then one path (two
+/// for renames and copies), each NUL-terminated.
+fn parse_name_status(output: &str) -> Vec<GitRangeChange> {
+    let mut fields = output.split('\0').filter(|field| !field.is_empty());
+    let mut changes = Vec::new();
+    while let Some(status) = fields.next() {
+        let Some(kind) = status.chars().next() else {
+            continue;
+        };
+        if matches!(kind, 'R' | 'C') {
+            let (Some(old), Some(new)) = (fields.next(), fields.next()) else {
+                break;
+            };
+            changes.push(GitRangeChange {
+                status: kind,
+                path: new.to_string(),
+                old_path: Some(old.to_string()),
+            });
+        } else if let Some(path) = fields.next() {
+            changes.push(GitRangeChange {
+                status: kind,
+                path: path.to_string(),
+                old_path: None,
+            });
+        }
+    }
+    changes
+}
+
 /// The diff of vault-relative `file_path` from commit `from` to commit `to`,
 /// or to the working tree when `to` is `None`.
 pub fn git_diff_revisions(
@@ -2306,6 +2408,43 @@ mod tests {
             ),
             "batch by nightly bot, claude.ai, local as agent, unrestricted: A.md"
         );
+    }
+
+    #[test]
+    fn commits_since_list_messages_and_changes_with_renames() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let root = temp_dir.path();
+        init_git_repo(root);
+        fs::write(root.join("Alt – Name.md"), "one\ntwo\nthree\n").expect("note");
+        commit_all(root, "Initial");
+        let base = git_resolve_commit(root, "HEAD").expect("head");
+        run_git_ok(root, &["mv", "Alt – Name.md", "Neu.md"]);
+        fs::write(root.join("Other.md"), "other\n").expect("other");
+        commit_all(root, "Move\n\nVulcan-MCP-Profile: agent");
+
+        let commits = git_commits_since(root, "HEAD~1").expect("range");
+        assert_eq!(commits.len(), 1);
+        assert_eq!(commits[0].parent.as_deref(), Some(base.as_str()));
+        assert!(commits[0].message.ends_with("Vulcan-MCP-Profile: agent"));
+        let mut changes = commits[0].changes.clone();
+        changes.sort_by(|a, b| a.path.cmp(&b.path));
+        assert_eq!(
+            changes,
+            vec![
+                GitRangeChange {
+                    status: 'R',
+                    path: "Neu.md".to_string(),
+                    old_path: Some("Alt – Name.md".to_string()),
+                },
+                GitRangeChange {
+                    status: 'A',
+                    path: "Other.md".to_string(),
+                    old_path: None,
+                },
+            ]
+        );
+        assert!(git_resolve_commit(root, "--all").is_err());
+        assert!(git_resolve_commit(root, "nonsense").is_err());
     }
 
     #[test]

@@ -83,6 +83,11 @@ permission (`index`, `config`, `git` and so on), but without the pack an MCP con
 them, so everyday agents get a shorter tool list. Only `maintainer` and `unrestricted` have it; a
 custom profile that should keep these tools sets it. The CLI is not affected.
 
+`agent = true` grants nothing: it marks writes through the profile as an agent's. MCP commits
+already name their profile in a `Vulcan-MCP-Profile` trailer, and `vulcan wb check --since <rev>`
+reads it to warn when an agent raised a worldbuilding note's `canon` or added items without
+`cites` (worldbuilding spec 8.4).
+
 All but `readonly` and `unrestricted` cap JavaScript at 5 s CPU, 64 MB memory and a 256 KB stack.
 `vulcan config permissions profile show <name>` prints one in full. A profile with a built-in's name
 in a vault or device file changes only the fields it sets; the rest keep the built-in's values, so

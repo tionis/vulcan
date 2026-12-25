@@ -251,12 +251,14 @@ pub struct WbDiagnostic {
 }
 
 pub use explain_input::{explain, WbExplainError, WbExplainRequest, WbExplanation, WB_EXPLAIN_OPS};
+pub use history::{agent_write_diagnostics, frontmatter_object, frozen_code_diagnostics};
 pub use refresh::{refresh_sort_derived, WbRefreshError};
 pub use rows::{wb_rows, WbRow, WbRowQuery, WbRows, WbRowsError, WbRowsRequest};
 pub use view::{wb_closure, wb_view_answer, WbView, WbViewOp, UNRESOLVED};
 
 /// Codes downgraded to warnings on drafts (`canon: idea`).
 mod explain_input;
+mod history;
 mod player_base;
 mod refresh;
 mod relation_rules;

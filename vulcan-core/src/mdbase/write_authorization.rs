@@ -321,6 +321,7 @@ mod tests {
             publication: None,
             hub: crate::config::HubPermissionConfig::default(),
             admin_tools: false,
+            agent: false,
         };
         ProfilePermissionGuard::new(
             &VaultPaths::new(root),

@@ -1106,6 +1106,7 @@ mod tests {
         // read-side admin tools only.
         let readonly_admin = PermissionProfile {
             admin_tools: true,
+            agent: false,
             ..PermissionProfile::readonly()
         };
         assert_eq!(

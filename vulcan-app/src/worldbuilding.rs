@@ -132,6 +132,28 @@ pub fn build_wb_check_report(
     path: Option<&str>,
     filter: Option<&PermissionFilter>,
 ) -> Result<WbCheckReport, AppError> {
+    build_wb_check_report_since(paths, path, filter, None)
+}
+
+/// [`build_wb_check_report`] with the history layer's Git codes over the
+/// commits after `since` (spec 8.4, 10): agent writes, commits whose
+/// `Vulcan-MCP-Profile` trailer names a profile marked `agent`, that raise
+/// `canon` (`history.canonRaised`) or add items to `personal` or `table`
+/// notes without `cites` (`history.uncited`); and codes a note held at
+/// table canon at `since` that differ now (`history.frozenCode`, the working
+/// tree included). Commits without a recorded profile, and uncommitted
+/// writes, are not attributed.
+///
+/// # Errors
+///
+/// As [`build_wb_check_report`], and when `since` names no commit or the
+/// vault is not in a Git repository.
+pub fn build_wb_check_report_since(
+    paths: &VaultPaths,
+    path: Option<&str>,
+    filter: Option<&PermissionFilter>,
+    since: Option<&str>,
+) -> Result<WbCheckReport, AppError> {
     if let Some(path) = path {
         if filter.is_some_and(|filter| !filter.is_allowed(path)) {
             return Err(AppError::operation(format!("permission denied: {path}")));
@@ -154,7 +176,7 @@ pub fn build_wb_check_report(
         .map_err(|error| AppError::operation(format!("not a worldbuilding collection: {error}")))?;
     let membership = vulcan_core::worldbuilding::check::Membership::of(&pack)
         .map_err(|error| AppError::operation(format!("not a worldbuilding collection: {error}")))?;
-    let notes = records
+    let model: BTreeSet<&str> = records
         .records
         .iter()
         .filter(|record| {
@@ -164,8 +186,12 @@ pub fn build_wb_check_report(
                 })
             })
         })
-        .filter(|record| path.is_none_or(|path| record.path == path))
         .filter(|record| membership.admits(record))
+        .map(|record| record.path.as_str())
+        .collect();
+    let notes = model
+        .iter()
+        .filter(|note| path.is_none_or(|path| **note == path))
         .count();
     let input = WbCheckInput {
         types: &types,
@@ -184,6 +210,11 @@ pub fn build_wb_check_report(
             .into_iter()
             .filter(|diagnostic| path.is_none_or(|path| diagnostic.path == path)),
     );
+    if let Some(since) = since {
+        let mut history = history_diagnostics(paths, &collection.root, &model, since)?;
+        history.retain(|diagnostic| path.is_none_or(|path| diagnostic.path == path));
+        diagnostics.extend(history);
+    }
     let errors = diagnostics
         .iter()
         .filter(|diagnostic| diagnostic.severity == WbSeverity::Error)
@@ -592,4 +623,104 @@ fn refresh_note(
     .map_err(|error| error.to_string())?
     .ok_or_else(|| "not a collection record".to_string())?;
     Ok(true)
+}
+
+/// The `Vulcan-MCP-Profile` trailers of a commit message.
+fn trailer_profiles(message: &str) -> impl Iterator<Item = &str> {
+    message
+        .lines()
+        .filter_map(|line| line.strip_prefix("Vulcan-MCP-Profile:"))
+        .map(str::trim)
+        .filter(|profile| !profile.is_empty())
+}
+
+/// The history layer's Git codes over `model` (collection-relative model
+/// notes the caller may read) since `since`.
+fn history_diagnostics(
+    paths: &VaultPaths,
+    root: &std::path::Path,
+    model: &BTreeSet<&str>,
+    since: &str,
+) -> Result<Vec<WbDiagnostic>, AppError> {
+    use std::collections::BTreeMap;
+    use vulcan_core::git::{git_commits_since, git_resolve_commit, git_show_file_at};
+    use vulcan_core::worldbuilding::check::{
+        agent_write_diagnostics, frontmatter_object, frozen_code_diagnostics,
+    };
+
+    let vault_root = paths.vault_root();
+    let base = git_resolve_commit(vault_root, since).map_err(AppError::operation)?;
+    let commits = git_commits_since(vault_root, &base).map_err(AppError::operation)?;
+    let prefix = collection_prefix(paths, root);
+    // Vault-relative path → collection-relative model note.
+    let note_of = |vault_path: &str| -> Option<String> {
+        let note = vault_path.strip_prefix(prefix.as_str())?;
+        model.contains(note).then(|| note.to_string())
+    };
+    let at = |revision: &str, vault_path: &str| {
+        git_show_file_at(vault_root, vault_path, revision)
+            .ok()
+            .and_then(|source| frontmatter_object(&source))
+    };
+    let mut agents: BTreeMap<String, bool> = BTreeMap::new();
+    let mut is_agent = |profile: &str| {
+        *agents.entry(profile.to_string()).or_insert_with(|| {
+            vulcan_core::resolve_permission_profile(paths, Some(profile))
+                .is_ok_and(|resolved| resolved.profile.agent)
+        })
+    };
+    let mut out = Vec::new();
+    // Current vault path → its path at `since`, for the frozen codes.
+    let mut origins: BTreeMap<String, String> = BTreeMap::new();
+    for commit in &commits {
+        let agent = trailer_profiles(&commit.message).any(&mut is_agent);
+        for change in &commit.changes {
+            let old = change.old_path.as_deref().unwrap_or(&change.path);
+            let origin = origins.remove(old).unwrap_or_else(|| old.to_string());
+            if change.status != 'D' {
+                origins.insert(change.path.clone(), origin);
+            }
+            if !agent || change.status == 'D' {
+                continue;
+            }
+            let Some(note) = note_of(&change.path) else {
+                continue;
+            };
+            let Some(after) = at(&commit.commit, &change.path) else {
+                continue;
+            };
+            let before = match (&commit.parent, change.status) {
+                (Some(parent), status) if status != 'A' => at(parent, old),
+                _ => None,
+            };
+            let short: String = commit.commit.chars().take(8).collect();
+            for mut diagnostic in agent_write_diagnostics(&note, before.as_ref(), &after) {
+                diagnostic.message = format!("{} (commit {short})", diagnostic.message);
+                out.push(diagnostic);
+            }
+        }
+    }
+    // Uncommitted changes count for the frozen codes, not as agent writes.
+    if let Ok(status) = vulcan_core::git::git_status(vault_root) {
+        for changed in status.changed_paths() {
+            origins.entry(changed.clone()).or_insert(changed);
+        }
+    }
+    for (current, origin) in &origins {
+        let Some(note) = note_of(current) else {
+            continue;
+        };
+        let Some(then) = at(&base, origin) else {
+            continue;
+        };
+        let Some(now) = std::fs::read_to_string(root.join(&note))
+            .ok()
+            .and_then(|source| frontmatter_object(&source))
+        else {
+            continue;
+        };
+        out.extend(frozen_code_diagnostics(&note, &then, &now));
+    }
+    out.sort_by(|a, b| (&a.path, &a.at, &a.code).cmp(&(&b.path, &b.at, &b.code)));
+    Ok(out)
 }

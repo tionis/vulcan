@@ -1202,6 +1202,14 @@ fn dynamic_config_descriptors() -> Vec<ConfigDescriptor> {
         &[],
     );
     push(
+        "permissions.profiles.<name>.agent",
+        ConfigValueKind::Boolean,
+        ConfigTargetSupport::SharedAndLocal,
+        Some("vulcan config permissions profile set"),
+        None,
+        &[],
+    );
+    push(
         "export.profiles.<name>",
         ConfigValueKind::Object,
         ConfigTargetSupport::SharedOnly,
@@ -2646,6 +2654,9 @@ fn config_path_description(path: &str) -> String {
         }
         "permissions.profiles.<name>.admin_tools" => {
             "List the MCP admin tool pack (`index_scan`, `config_get`, `config_set`, `graph_communities`, `link_suggestions`, `link_suggestion_resolve`, `changeset_*`, `sync_*`) to connections under this profile; each tool still needs its own permission. Off unless set; `maintainer` and `unrestricted` have it.".to_string()
+        }
+        "permissions.profiles.<name>.agent" => {
+            "Mark writes through this profile as an agent's (worldbuilding spec 8.4): `vulcan wb check --since <rev>` warns when commits naming the profile in their `Vulcan-MCP-Profile` trailer raise `canon` or add items without `cites`. Off unless set.".to_string()
         }
         _ if path.starts_with("permissions.profiles.") => {
             "Static permission profile rule used to restrict reads, writes, network, shell, or runtime limits.".to_string()

@@ -2315,6 +2315,11 @@ pub enum WbCommand {
     Check {
         #[arg(help = "Report only this collection-relative note's diagnostics")]
         path: Option<String>,
+        #[arg(
+            long,
+            help = "Also check the commits after this revision (e.g. HEAD~1): agent writes that raise canon or add uncited items, and codes changed after table canon"
+        )]
+        since: Option<String>,
     },
     #[command(
         about = "Explain an answer of the worldbuilding model with its sources",

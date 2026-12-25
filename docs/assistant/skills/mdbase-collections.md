@@ -1,7 +1,7 @@
 ---
 name: mdbase-collections
 description: Inspect, query, and safely edit an mdbase typed-Markdown collection (a folder with mdbase.yaml), including saved views and effective schemas.
-version: 23
+version: 24
 tools:
   - help
   - wb_check
@@ -69,6 +69,12 @@ the collection keep their normal Vulcan behavior; use the other skills for them.
    `file.hasTag("audience/players")`): `history.playerBase` at `formulas.<name>` or
    `views[i].filters` when a formula or filter names a note players cannot see or reads
    `file.backlinks`/`file.inlinks`; pass the `.base` path to check one.
+   `wb check --since <rev>` (e.g. `HEAD~5`) adds the history codes over the commits after `rev`:
+   `history.canonRaised` and `history.uncited` for agent writes (commits whose
+   `Vulcan-MCP-Profile` trailer names a profile with `agent = true`) that raise `canon` or add
+   items to `personal`/`table` notes without `cites`, and `history.frozenCode` for codes changed
+   after a note reached table canon. As an agent, write to `canon: idea` notes and cite your
+   sources; these warnings are for the GM to review.
    `time.staleSortDerived` (and a missing `sort_derived` on `era` and `relative` values) is fixed
    by `vulcan wb refresh [path] [--dry-run]`, never by hand: it writes each value's resolved core,
    rewriting only the top-level keys that hold one. Run it after editing a note other notes'

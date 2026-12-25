@@ -4,7 +4,7 @@ use crate::output::print_json;
 use crate::{selected_permission_guard, Cli, CliError, OutputFormat, WbCommand};
 use serde_json::Value;
 use vulcan_app::worldbuilding::{
-    build_wb_check_report, build_wb_explanation, refresh_wb_sort_derived, wb_read_scope,
+    build_wb_check_report_since, build_wb_explanation, refresh_wb_sort_derived, wb_read_scope,
     WbCheckReport, WbRefreshReport, WbRefreshRequest,
 };
 use vulcan_core::worldbuilding::check::{WbExplainRequest, WbExplanation, WbLabels, WbSeverity};
@@ -21,8 +21,9 @@ pub(crate) fn handle_wb_command(
         || scope.filter.has_readable_notes())
     .then_some(&scope.filter);
     match command {
-        WbCommand::Check { path } => {
-            let report = build_wb_check_report(paths, path.as_deref(), filter)?;
+        WbCommand::Check { path, since } => {
+            let report =
+                build_wb_check_report_since(paths, path.as_deref(), filter, since.as_deref())?;
             print_check(cli.output, &report)?;
             if report.valid {
                 Ok(())

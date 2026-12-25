@@ -2554,6 +2554,11 @@ pub struct PermissionProfile {
     /// the tool list stays short; only `unrestricted` and `maintainer` have it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub admin_tools: bool,
+    /// Writes through this profile are an agent's (spec 8.4): `wb check
+    /// --since` warns when they raise `canon` or add items without `cites`.
+    /// Read from the `Vulcan-MCP-Profile` trailer of the commits they make.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent: bool,
 }
 
 fn is_default_sources(sources: &SourcePermissionConfig) -> bool {
@@ -2661,6 +2666,7 @@ impl Default for PermissionProfile {
             publication: None,
             hub: HubPermissionConfig::default(),
             admin_tools: false,
+            agent: false,
         }
     }
 }
@@ -2687,6 +2693,7 @@ impl PermissionProfile {
             publication: None,
             hub: HubPermissionConfig::everything(),
             admin_tools: true,
+            agent: false,
         }
     }
 
@@ -2745,6 +2752,7 @@ impl PermissionProfile {
             network: NetworkPermissionConfig::Mode(PermissionMode::Allow),
             config: ConfigPermissionMode::Write,
             admin_tools: true,
+            agent: false,
             ..Self::writer()
         }
     }
@@ -7382,6 +7390,9 @@ fn apply_partial_permission_profile(
     }
     if let Some(admin_tools) = overrides.admin_tools {
         profile.admin_tools = admin_tools;
+    }
+    if let Some(agent) = overrides.agent {
+        profile.agent = agent;
     }
 }
 

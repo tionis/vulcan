@@ -709,6 +709,17 @@
                 "value_names": [
                   "PATH"
                 ]
+              },
+              {
+                "help": "Also check the commits after this revision (e.g. HEAD~1): agent writes that raise canon or add uncited items, and codes changed after table canon",
+                "id": "since",
+                "long": "since",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "SINCE"
+                ]
               }
             ],
             "subcommands": []
