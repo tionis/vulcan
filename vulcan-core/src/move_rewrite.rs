@@ -1,6 +1,6 @@
 use crate::graph::resolve_note_reference;
 use crate::ordinary_write::{ensure_no_pending_ordinary_write_batch, OrdinaryWriteError};
-use crate::parser::{parse_document, RawLink};
+use crate::parser::RawLink;
 use crate::paths::{
     normalize_relative_input_path, secure_read, RelativePathError, RelativePathOptions,
 };
@@ -342,6 +342,13 @@ fn prepare_note_move(
             }
         })
         .collect::<Vec<_>>();
+    let space_after = space_links_after_move(
+        &connection,
+        &config,
+        &source.path,
+        &destination_path,
+        &document_paths_after_move,
+    )?;
     let rewrite_plans = plan_rewrites(
         paths,
         &source.path,
@@ -350,6 +357,7 @@ fn prepare_note_move(
         &document_paths_after_move,
         &config,
         config.link_resolution,
+        space_after.as_ref(),
     )?;
     let rewritten_files = rewrite_plans
         .iter()
@@ -623,6 +631,40 @@ fn load_document_paths(connection: &Connection) -> Result<Vec<String>, MoveError
     rows.collect::<Result<Vec<_>, _>>().map_err(MoveError::from)
 }
 
+/// SilverBullet resolution as it will stand after the move, or `None` for
+/// a vault without space folders.
+fn space_links_after_move(
+    connection: &Connection,
+    config: &crate::VaultConfig,
+    source_path: &str,
+    destination_path: &str,
+    document_paths_after_move: &[String],
+) -> Result<Option<crate::silverbullet::SpaceLinks>, MoveError> {
+    let scopes = crate::silverbullet::SpaceScopes::from_config(config);
+    if scopes.is_empty() {
+        return Ok(None);
+    }
+    let mut anchors = crate::silverbullet::load_space_anchors(connection)?;
+    for (path, _) in &mut anchors {
+        if path == source_path {
+            destination_path.clone_into(path);
+        }
+    }
+    let documents = document_paths_after_move
+        .iter()
+        .map(|path| crate::resolver::ResolverDocument {
+            id: path.clone(),
+            path: path.clone(),
+            filename: String::new(),
+            aliases: Vec::new(),
+        })
+        .collect::<Vec<_>>();
+    Ok(crate::silverbullet::space_links(
+        scopes, &documents, &anchors,
+    ))
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn plan_rewrites(
     paths: &VaultPaths,
     source_path: &str,
@@ -631,6 +673,7 @@ fn plan_rewrites(
     document_paths_after_move: &[String],
     config: &crate::VaultConfig,
     resolution_mode: LinkResolutionMode,
+    space_after: Option<&crate::silverbullet::SpaceLinks>,
 ) -> Result<Vec<FileRewritePlan>, MoveError> {
     let mut links_by_file = BTreeMap::<String, Vec<CachedMoveLink>>::new();
     for move_link in move_links {
@@ -659,7 +702,7 @@ fn plan_rewrites(
             ));
             continue;
         }
-        let parsed = parse_document(&source_contents, config);
+        let parsed = crate::parser::parse_document_at(&source_contents, config, &original_path);
         let output_path = if original_path == source_path {
             destination_path.to_string()
         } else {
@@ -684,31 +727,38 @@ fn plan_rewrites(
             } else {
                 &move_link.target_path
             };
-            let link_resolution_mode =
-                if raw_link
-                    .target_path_candidate
-                    .as_deref()
-                    .is_some_and(|authored| {
-                        keeps_vault_path(
-                            resolution_mode,
-                            authored,
-                            &original_path,
-                            &move_link.target_path,
-                        )
-                    })
-                {
-                    LinkResolutionMode::Absolute
-                } else {
-                    resolution_mode
-                };
-            let replacement = rewrite_link(
-                raw_link,
-                &output_path,
-                target_path,
-                document_paths_after_move,
-                link_resolution_mode,
-                config.link_style,
-            );
+            // Links of pages in SilverBullet spaces are rewritten in
+            // SilverBullet syntax, and only where they stop reaching
+            // their target.
+            let replacement = space_after
+                .and_then(|space| space.rewrite_link(raw_link, &output_path, target_path))
+                .unwrap_or_else(|| {
+                    let keeps_path =
+                        raw_link
+                            .target_path_candidate
+                            .as_deref()
+                            .is_some_and(|authored| {
+                                keeps_vault_path(
+                                    resolution_mode,
+                                    authored,
+                                    &original_path,
+                                    &move_link.target_path,
+                                )
+                            });
+                    let mode = if keeps_path {
+                        LinkResolutionMode::Absolute
+                    } else {
+                        resolution_mode
+                    };
+                    rewrite_link(
+                        raw_link,
+                        &output_path,
+                        target_path,
+                        document_paths_after_move,
+                        mode,
+                        config.link_style,
+                    )
+                });
             if replacement != raw_link.raw_text {
                 edits.push(TextEdit {
                     start: raw_link.byte_offset,
@@ -1334,6 +1384,7 @@ fn apply_edits(source: &str, edits: &[TextEdit]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::parser::parse_document;
     use crate::rewrite_journal::{recover_interrupted_rewrites, RewriteRecovery};
     use crate::{doctor_vault, scan_vault, ScanMode};
     use serde::Serialize;
@@ -1341,6 +1392,76 @@ mod tests {
     use std::sync::{Arc, Barrier};
     use std::thread;
     use tempfile::TempDir;
+
+    #[test]
+    fn moves_rewrite_links_in_silverbullet_spaces_in_silverbullet_syntax() {
+        let temporary = TempDir::new().expect("temporary vault");
+        let root = temporary.path();
+        let write = |path: &str, text: &str| {
+            let target = root.join(path);
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            fs::write(target, text).unwrap();
+        };
+        write(
+            ".vulcan/config.toml",
+            "[silverbullet]\nspaces = [\"Space\"]\n",
+        );
+        write(
+            "Space/Projects/Plan.md",
+            "# Goals\nSee [[Index]] and [up](../Index.md).\n",
+        );
+        write("Space/Index.md", "# Index\n");
+        write(
+            "Space/Links.md",
+            "[[Plan]] [[Projects/Plan#Goals|goals]] ![[Projects/Plan]] \
+             [plan](Projects/Plan.md#Goals) [[$mark]] [[Index]]\n",
+        );
+        write("Space/Other/Mark.md", "Here $mark\n");
+        write("Outside.md", "[[Space/Projects/Plan]]\n");
+        let paths = VaultPaths::new(root);
+        crate::paths::initialize_vulcan_dir(&paths).unwrap();
+        scan_vault(&paths, ScanMode::Full).expect("scan");
+
+        move_note(
+            &paths,
+            "Space/Projects/Plan.md",
+            "Space/Archive/Old Plan.md",
+            false,
+        )
+        .expect("move");
+        assert_eq!(
+            fs::read_to_string(root.join("Space/Links.md")).unwrap(),
+            "[[Old Plan]] [[Archive/Old Plan#Goals|goals]] ![[Archive/Old Plan]] \
+             [plan](Archive/Old%20Plan.md#Goals) [[$mark]] [[Index]]\n"
+        );
+        // The moved page's own wiki link still reaches its target; the
+        // relative Markdown link is recomputed from the new folder.
+        assert_eq!(
+            fs::read_to_string(root.join("Space/Archive/Old Plan.md")).unwrap(),
+            "# Goals\nSee [[Index]] and [up](../Index.md).\n"
+        );
+        // Notes outside the space keep Obsidian (shortest-path) rewrites.
+        assert_eq!(
+            fs::read_to_string(root.join("Outside.md")).unwrap(),
+            "[[Old Plan]]\n"
+        );
+
+        // A rename in place keeps a bare name while it stays unique.
+        move_note(
+            &paths,
+            "Space/Other/Mark.md",
+            "Space/Other/Marker.md",
+            false,
+        )
+        .expect("move");
+        move_note(&paths, "Space/Index.md", "Space/Home.md", false).expect("move");
+        assert_eq!(
+            fs::read_to_string(root.join("Space/Archive/Old Plan.md")).unwrap(),
+            "# Goals\nSee [[Home]] and [up](../Home.md).\n"
+        );
+        let report = crate::doctor_vault(&paths).expect("doctor");
+        assert_eq!(report.summary.unresolved_links, 0);
+    }
 
     #[test]
     fn moving_a_file_a_canvas_names_rewrites_the_canvas_reference() {

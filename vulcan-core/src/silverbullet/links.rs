@@ -77,6 +77,15 @@ impl SpaceLinkResolution {
         }
     }
 
+    /// The vault path of the resolved file, if any.
+    #[must_use]
+    pub fn resolved_vault_path(&self) -> Option<&str> {
+        match &self.target {
+            SpaceTarget::Resolved { vault_path, .. } => Some(vault_path),
+            _ => None,
+        }
+    }
+
     /// Whether the link names SilverBullet's own meta pages (`[[^Library/…]]`).
     #[must_use]
     pub fn is_meta(&self) -> bool {
@@ -314,6 +323,170 @@ impl SpaceLinks {
             .vault_path(space_path)
     }
 
+    /// The scope index holding a vault path.
+    fn scope_index(&self, vault_path: &str) -> Option<&ScopeIndex> {
+        let at = self
+            .scopes
+            .scopes()
+            .iter()
+            .position(|scope| scope.contains(vault_path))?;
+        Some(&self.indexes[at])
+    }
+
+    /// The space path of a vault path, when a scope holds it.
+    #[must_use]
+    pub fn space_path(&self, vault_path: &str) -> Option<String> {
+        self.scope_index(vault_path)
+            .map(|scope| scope.scope.space_path(vault_path))
+    }
+
+    /// The files (vault paths) in the same space as `source_path`, as
+    /// `(vault path, space path)`, ordered by space path.
+    #[must_use]
+    pub fn files_beside(&self, source_path: &str) -> Vec<(String, String)> {
+        let Some(scope) = self.scope_index(source_path) else {
+            return Vec::new();
+        };
+        let mut files = scope
+            .documents
+            .iter()
+            .map(|(space_path, (_, vault_path))| (vault_path.clone(), space_path.clone()))
+            .collect::<Vec<_>>();
+        files.sort_by(|left, right| left.1.cmp(&right.1));
+        files
+    }
+
+    /// The wiki link target (`[[…]]` text without detail or alias) that
+    /// takes a page at `source_path` to `target_path` in SilverBullet: the
+    /// space path without `.md`, which an exact match always reaches, or,
+    /// with `short`, the bare page name when SilverBullet resolves that to
+    /// the same file without ambiguity. `None` when the two lie in
+    /// different spaces, or outside every space.
+    #[must_use]
+    pub fn wiki_target(&self, source_path: &str, target_path: &str, short: bool) -> Option<String> {
+        let scope = self.scope_index(source_path)?;
+        if self.scope_index(target_path)?.scope.folder != scope.scope.folder {
+            return None;
+        }
+        let from = scope.scope.space_path(source_path);
+        let to = scope.scope.space_path(target_path);
+        let encode = |path: &str| {
+            SilverBulletRef {
+                path: path.to_string(),
+                meta: false,
+                detail: None,
+            }
+            .encode_link_text()
+        };
+        if short {
+            if let Some((_, name)) = to.rsplit_once('/') {
+                let name_ref = parse_ref(&encode(name));
+                if let Some(name_ref) = name_ref {
+                    let found = resolve_space_path(&name_ref.path, &from, &scope.index);
+                    if found.exists && !found.ambiguous && found.path == to {
+                        return Some(encode(name));
+                    }
+                }
+            }
+        }
+        Some(encode(&to))
+    }
+
+    /// The relative Markdown link destination that takes a page at
+    /// `source_path` to `target_path` in SilverBullet, with the characters
+    /// that would end or break a destination percent-encoded. `None` as for
+    /// [`Self::wiki_target`].
+    #[must_use]
+    pub fn markdown_target(&self, source_path: &str, target_path: &str) -> Option<String> {
+        self.wiki_target(source_path, target_path, false)?;
+        let scope = self.scope_index(source_path)?;
+        let from = scope.scope.space_path(source_path);
+        let to = scope.scope.space_path(target_path);
+        let from_dir = from.rsplit_once('/').map_or("", |(dir, _)| dir);
+        let from_parts = from_dir
+            .split('/')
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>();
+        let to_parts = to.split('/').collect::<Vec<_>>();
+        let shared = from_parts
+            .iter()
+            .zip(&to_parts)
+            .take_while(|(left, right)| left == right)
+            .count()
+            .min(to_parts.len() - 1);
+        let mut parts = vec![".."; from_parts.len() - shared];
+        parts.extend(&to_parts[shared..]);
+        Some(encode_destination(&parts.join("/")))
+    }
+
+    /// The link text that takes `link`, written in the page at
+    /// `source_path`, to `target_path` after a move, keeping its detail
+    /// (`#header`, `$name`, `@position`), caret, alias, and syntax: a wiki
+    /// link gets [`Self::wiki_target`] (the bare name when the original
+    /// had no folder and the name stays unambiguous), a Markdown link
+    /// [`Self::markdown_target`]. A link that already reaches
+    /// `target_path` (by these links' state, that is, after the move), a
+    /// link SilverBullet reads as text, and a reference to the page itself
+    /// or to a space-wide `$name` come back unchanged. `None` when the page
+    /// lies outside every space or the target outside its space, where the
+    /// caller's ordinary rewrite applies.
+    #[must_use]
+    pub fn rewrite_link(
+        &self,
+        link: &crate::parser::RawLink,
+        source_path: &str,
+        target_path: &str,
+    ) -> Option<String> {
+        let resolution = self.resolve_raw(source_path, link)?;
+        let unchanged = Some(link.raw_text.clone());
+        let Some(reference) = resolution.reference.as_ref() else {
+            return unchanged;
+        };
+        if reference.path.is_empty() || resolution.resolved_vault_path() == Some(target_path) {
+            return unchanged;
+        }
+        if is_wiki_syntax(&link.raw_text) {
+            let short = !reference.path.contains('/');
+            let mut rewritten = parse_ref(&self.wiki_target(source_path, target_path, short)?)?;
+            rewritten.meta = reference.meta;
+            rewritten.detail.clone_from(&reference.detail);
+            let prefix = if link.raw_text.starts_with('!') {
+                "![["
+            } else {
+                "[["
+            };
+            let inner = link
+                .raw_text
+                .strip_prefix(prefix)?
+                .strip_suffix("]]")
+                .unwrap_or_default();
+            let alias = inner.find('|').map_or("", |at| &inner[at..]);
+            return Some(format!("{prefix}{}{alias}]]", rewritten.encode_link_text()));
+        }
+        let mut destination = self.markdown_target(source_path, target_path)?;
+        if let Some(detail) = &reference.detail {
+            let suffix = super::refs::encode_ref(&SilverBulletRef {
+                path: String::new(),
+                meta: false,
+                detail: Some(detail.clone()),
+            });
+            destination.push_str(&encode_destination(&suffix));
+        }
+        let raw = &link.raw_text;
+        let open = raw.rfind("](")? + 2;
+        let rest = raw.get(open..raw.len().checked_sub(1)?)?;
+        let written_end = if rest.starts_with('<') {
+            rest.find('>').map_or(rest.len(), |at| at + 1)
+        } else {
+            rest.find(char::is_whitespace).unwrap_or(rest.len())
+        };
+        Some(format!(
+            "{}{destination}{})",
+            &raw[..open],
+            &rest[written_end..]
+        ))
+    }
+
     /// Whether the vault path lies in a SilverBullet scope.
     #[must_use]
     pub fn covers(&self, vault_path: &str) -> bool {
@@ -359,6 +532,24 @@ impl ScopeIndex {
         };
         self.found(&ranked[0], &candidates)
     }
+}
+
+/// A Markdown link destination with the characters that would end or
+/// break it percent-encoded; SilverBullet's `decodeURI` restores them.
+fn encode_destination(text: &str) -> String {
+    let mut encoded = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            ' ' => encoded.push_str("%20"),
+            '(' => encoded.push_str("%28"),
+            ')' => encoded.push_str("%29"),
+            '%' => encoded.push_str("%25"),
+            '<' => encoded.push_str("%3C"),
+            '>' => encoded.push_str("%3E"),
+            other => encoded.push(other),
+        }
+    }
+    encoded
 }
 
 /// Whether a link is written `[[…]]` or `![[…]]` rather than `[…](…)`.
