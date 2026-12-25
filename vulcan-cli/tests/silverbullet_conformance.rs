@@ -60,7 +60,10 @@ fn curl(args: &[&str]) -> (u16, String) {
     (code.trim().parse().unwrap_or(0), body.to_string())
 }
 
-fn start_server(binary: &Path, data: &Path, space: &Path) -> Server {
+/// Sets the server up, lets `seed` write into the space folder, and starts
+/// it. Files written before the start are listed at once; the server only
+/// learns about later ones through its file watcher.
+fn start_server(binary: &Path, data: &Path, space: &Path, seed: impl FnOnce(&Path)) -> Server {
     let setup = StdCommand::new(binary)
         .args(["setup", "--admin", &format!("{ADMIN}:{PASSWORD}")])
         .args(["--space", "notes", "--at", "/notes/", "--space-folder"])
@@ -74,6 +77,7 @@ fn start_server(binary: &Path, data: &Path, space: &Path) -> Server {
         String::from_utf8_lossy(&setup.stdout),
         String::from_utf8_lossy(&setup.stderr)
     );
+    seed(space);
     let port = free_port();
     let child = StdCommand::new(binary)
         .env("SB_UPDATE_CHECK", "0")
@@ -195,16 +199,16 @@ fn a_real_silverbullet_server_round_trips_through_routes() {
     };
     let temp = TempDir::new().unwrap();
     let space = temp.path().join("space");
-    let server = start_server(&binary, &temp.path().join("data"), &space);
-    let token = issue_token(&server.base, &temp.path().join("jar"));
-    let space_url = format!("{}/notes/", server.base);
-
     // The starter pages `setup` writes are the upstream fixture: a pull
     // materializes the content pages and leaves Library/ and the space's
     // own Git revisions behind.
-    fs::create_dir_all(space.join("Café Notes")).unwrap();
-    fs::write(space.join("Café Notes/Über.md"), "Grüße aus dem Space\n").unwrap();
-    fs::write(space.join("pixel.bin"), [0_u8, 159, 146, 150, 255]).unwrap();
+    let server = start_server(&binary, &temp.path().join("data"), &space, |space| {
+        fs::create_dir_all(space.join("Café Notes")).unwrap();
+        fs::write(space.join("Café Notes/Über.md"), "Grüße aus dem Space\n").unwrap();
+        fs::write(space.join("pixel.bin"), [0_u8, 159, 146, 150, 255]).unwrap();
+    });
+    let token = issue_token(&server.base, &temp.path().join("jar"));
+    let space_url = format!("{}/notes/", server.base);
     let pulled = temp.path().join("pulled");
     write_config(
         &pulled,
