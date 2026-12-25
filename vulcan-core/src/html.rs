@@ -2709,6 +2709,29 @@ mod tests {
         assert!(!result.html.contains("hidden"), "{}", result.html);
     }
 
+    #[test]
+    fn inline_expressions_in_silverbullet_spaces_resolve_by_silverbullet_rules() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let root = temp_dir.path();
+        for (path, text) in [
+            (
+                ".vulcan/config.toml",
+                "[silverbullet]\nspaces = [\"Space\"]\n",
+            ),
+            ("Space/Notes.md", "---\nstatus: rootstatus\n---\n"),
+            ("Space/docs/Notes.md", "---\nstatus: nearstatus\n---\n"),
+            ("Space/docs/Page.md", "`= [[Notes]].status`\n"),
+        ] {
+            let target = root.join(path);
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            fs::write(target, text).unwrap();
+        }
+        let paths = VaultPaths::new(root);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+        let result = render_note_html(&paths, "Space/docs/Page.md", "`= [[Notes]].status`\n");
+        assert!(result.html.contains("rootstatus"), "{}", result.html);
+    }
+
     fn build_render_vault() -> (TempDir, VaultPaths) {
         let temp_dir = TempDir::new().expect("temp dir should be created");
         let vault_root = temp_dir.path().join("vault");

@@ -272,9 +272,18 @@ fn push_inline_expression_regions(
     let inline_results =
         note.filter(|_| !parsed.inline_expressions.is_empty())
             .map(|(note, notes)| {
+                // Links written in SilverBullet spaces resolve as there.
+                let spaced = (!notes.indexes_identities())
+                    .then(|| {
+                        crate::note_lookup::SpaceAwareLookup::wrap(notes, ctx.config, ctx.paths)
+                    })
+                    .flatten();
+                let lookup = spaced
+                    .as_ref()
+                    .map_or(notes, |spaced| spaced as &dyn NoteLookup);
                 evaluate_note_inline_expressions_with_functions(
                     &notes.hydrated(note),
-                    notes,
+                    lookup,
                     functions,
                 )
             });

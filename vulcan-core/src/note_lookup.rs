@@ -169,6 +169,67 @@ fn folder_distance(source_folder: &str, note_path: &str) -> usize {
     source_parts.len() + note_parts.len() - (common_prefix * 2)
 }
 
+/// A lookup whose links written in `[silverbullet]` space folders resolve
+/// the way SilverBullet resolves them, over another lookup that has no
+/// configuration (the eager note map). Everything else is delegated.
+pub struct SpaceAwareLookup<'a> {
+    inner: &'a dyn NoteLookup,
+    index: IdentityIndex,
+}
+
+impl<'a> SpaceAwareLookup<'a> {
+    /// `inner` with SilverBullet resolution, or `None` when the vault has
+    /// no space folders (or no cache to read anchors from), where `inner`
+    /// already resolves every link correctly.
+    #[must_use]
+    pub fn wrap(
+        inner: &'a dyn NoteLookup,
+        config: &crate::VaultConfig,
+        paths: &crate::VaultPaths,
+    ) -> Option<Self> {
+        if !crate::silverbullet::SpaceScopes::configured(config) || !paths.cache_db().exists() {
+            return None;
+        }
+        let database = crate::CacheDatabase::open(paths).ok()?;
+        let index = IdentityIndex::from_notes(inner).with_spaces(config, database.connection());
+        index.space.is_some().then_some(Self { inner, index })
+    }
+}
+
+impl NoteLookup for SpaceAwareLookup<'_> {
+    fn note(&self, key: &str) -> Option<&NoteRecord> {
+        self.inner.note(key)
+    }
+
+    fn notes(&self) -> Box<dyn Iterator<Item = &NoteRecord> + '_> {
+        self.inner.notes()
+    }
+
+    fn hydrated<'b>(&'b self, note: &'b NoteRecord) -> Cow<'b, NoteRecord> {
+        self.inner.hydrated(note)
+    }
+
+    fn paths(&self) -> Box<dyn Iterator<Item = &str> + '_> {
+        self.inner.paths()
+    }
+
+    fn note_at(&self, path: &str) -> Option<&NoteRecord> {
+        self.inner.note_at(path)
+    }
+
+    fn indexes_identities(&self) -> bool {
+        true
+    }
+
+    fn resolve_path(&self, source_path: &str, target: &str) -> Option<&str> {
+        let path = self.index.resolve(source_path, target)?;
+        // A path the inner lookup holds, borrowed from it.
+        self.inner
+            .note_at(path)
+            .map(|note| note.document_path.as_str())
+    }
+}
+
 impl<S: BuildHasher> NoteLookup for HashMap<String, NoteRecord, S> {
     fn note(&self, key: &str) -> Option<&NoteRecord> {
         self.get(key)

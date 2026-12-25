@@ -774,11 +774,20 @@ pub(crate) fn evaluate_parsed_dql_with_note_index_and_config(
         }
         DqlNotes::Indexed { .. } => None,
     };
-    let lookup: &dyn NoteLookup = match (notes, note_map) {
+    let plain: &dyn NoteLookup = match (notes, note_map) {
         (DqlNotes::Indexed { lookup, .. }, _) => *lookup,
         (_, Some(map)) => map,
         (_, None) => unreachable!("maps are kept above"),
     };
+    // The eager map has no configuration: links written in SilverBullet
+    // space folders resolve through an adapter that has.
+    let spaced = match notes {
+        DqlNotes::Indexed { .. } => None,
+        _ => crate::note_lookup::SpaceAwareLookup::wrap(plain, config, paths),
+    };
+    let lookup: &dyn NoteLookup = spaced
+        .as_ref()
+        .map_or(plain, |spaced| spaced as &dyn NoteLookup);
     let from_sources = compiled
         .commands
         .iter()
@@ -2051,6 +2060,50 @@ LIMIT 1"#,
             Value::String("backlog".to_string())
         );
         assert_eq!(result.rows[0]["priority"].as_f64(), Some(5.0));
+    }
+
+    #[test]
+    fn links_in_silverbullet_spaces_resolve_by_silverbullet_rules() {
+        let temp_dir = tempdir().expect("temp dir should be created");
+        let root = temp_dir.path();
+        for (path, text) in [
+            (
+                ".vulcan/config.toml",
+                "[silverbullet]\nspaces = [\"Space\"]\n",
+            ),
+            ("Space/Notes.md", "---\nstatus: root\n---\n"),
+            ("Space/docs/Notes.md", "---\nstatus: near\n---\n"),
+            ("Space/docs/Page.md", "---\nup: \"[[Notes]]\"\n---\n"),
+            ("Other/Notes.md", "---\nstatus: other\n---\n"),
+            ("Other/docs/Notes.md", "---\nstatus: other-near\n---\n"),
+            ("Other/docs/Page.md", "---\nup: \"[[Notes]]\"\n---\n"),
+        ] {
+            let target = root.join(path);
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            fs::write(target, text).unwrap();
+        }
+        let paths = VaultPaths::new(root);
+        scan_vault(&paths, ScanMode::Full).expect("vault should scan");
+        let column = |folder: &str, expression: &str| {
+            let source =
+                format!("TABLE {expression} AS v FROM \"{folder}\" WHERE file.name = \"Page\"");
+            let result = evaluate_dql(&paths, &source, None).expect("DQL should evaluate");
+            result.rows[0]["v"].clone()
+        };
+        // The exact path from the space root wins in a space; Obsidian's
+        // nearest match elsewhere. Comparisons agree with dereferences.
+        assert_eq!(
+            column("Space/docs", "up.status"),
+            Value::String("root".into())
+        );
+        assert_eq!(
+            column("Other/docs", "up.status"),
+            Value::String("other-near".into())
+        );
+        assert_eq!(
+            column("Space/docs", "up = [[Space/Notes]]"),
+            Value::Bool(true)
+        );
     }
 
     /// Links compare by the note they resolve to, then by subpath, as in
