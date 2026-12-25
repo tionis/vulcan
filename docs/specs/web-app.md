@@ -310,7 +310,7 @@ a policy hook), else computed per request.
   `{status: "file" | "canvas", path, title, href, media_type, image}` for another readable
   file (a canvas's `href` is its canvas route), and `{status: "unavailable"}` for a file that is
   missing or the reader may not read, alike, so a canvas does not reveal which hidden notes
-  exist (roadmap 18.7 asks for `[restricted]`; absence is the API's rule everywhere else).
+  exist (absence is the API's rule everywhere; roadmap 18.7 follows it).
   `edges` are `{id, from_node, from_side, from_end, to_node, to_side, to_end, color, label}`,
   ends defaulting as the spec says (`none` at `from`, `arrow` at `to`). A canvas outside the
   read paths, missing, or not a `.canvas` path is 404; one that does not parse is 422

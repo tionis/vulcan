@@ -7900,7 +7900,7 @@ A visual canvas editor in the web interface, completing the Obsidian canvas expe
 - [x] **Doctor:** Canvas file references are validated alongside wikilinks. Broken canvas references reported in `vulcan doctor` output.
 - [x] **Move/rename:** When a note referenced by a canvas file node is moved/renamed, the canvas `file` field is updated by the rewrite engine (same mechanism as wikilink rewriting). (2026-12-24): `canvas::rewrite_file_paths` changes only the matching `file`/`background` JSON strings, keeping the file otherwise byte for byte; a moved canvas keeps its vault paths.
 - [ ] **HTTP API:** All canvas data accessible via the daemon API. `GET /{id}/canvas/` lists canvases, `GET /{id}/canvas/{path}` returns parsed data. Search results include canvas hits with `document_type: "canvas"`.
-- [ ] **Permission filtering (Phase 17):** Canvas files and referenced notes use the same resolved capability filter. File nodes referencing unreadable notes render as `[restricted]`.
+- [ ] **Permission filtering (Phase 17):** Canvas files and referenced notes use the same resolved capability filter. File nodes referencing unreadable notes render as unavailable, exactly like missing ones (2026-12-25: this said `[restricted]`, which would tell a reader that a hidden note exists; hidden is indistinguishable from missing throughout the API, as `docs/specs/wiki-shell.md` (`redacted` reads as `unresolved`) and the MDB permission audits require. The web canvas view (18.5) already does this: `{status: "unavailable"}`, "Not available".)
 - [ ] **Export:** Canvas data included in vault export/backup operations.
 
 ### 18.8 Excalidraw support
