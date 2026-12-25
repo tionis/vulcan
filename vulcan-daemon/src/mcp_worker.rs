@@ -116,7 +116,9 @@ mod tests {
         assert_eq!(result, McpWorkerResult::TimedOut);
         assert!(cancellation.is_cancelled());
         release.send(()).unwrap();
-        observed.recv_timeout(Duration::from_secs(1)).unwrap();
+        observed
+            .recv_timeout(vulcan_test_support::patient(Duration::from_secs(1)))
+            .unwrap();
     }
 
     #[test]
@@ -145,7 +147,12 @@ mod tests {
             },
         );
         assert_eq!(result, McpWorkerResult::Backgrounded);
-        assert_eq!(receiver.recv_timeout(Duration::from_secs(5)).unwrap(), 7);
+        assert_eq!(
+            receiver
+                .recv_timeout(vulcan_test_support::patient(Duration::from_secs(5)))
+                .unwrap(),
+            7
+        );
         assert!(!cancellation.is_cancelled());
     }
 }

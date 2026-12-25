@@ -2008,6 +2008,14 @@ mod tests {
         );
     }
 
+    /// One item per poll until a generous deadline, for
+    /// `polls().any(|()| condition)` waits that pause between their checks.
+    fn polls() -> impl Iterator<Item = ()> {
+        let deadline =
+            std::time::Instant::now() + vulcan_test_support::patient(Duration::from_secs(30));
+        std::iter::repeat(()).take_while(move |()| std::time::Instant::now() < deadline)
+    }
+
     /// Waits for the daemon to report itself running. CI runners can be slow
     /// to start one, so this allows a generous deadline but still returns as
     /// soon as the daemon is ready and fails at once if it exits first.
@@ -2015,7 +2023,8 @@ mod tests {
         context: &DaemonProcessContext,
         result_receiver: &std::sync::mpsc::Receiver<T>,
     ) -> DaemonStatusReport {
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let deadline =
+            std::time::Instant::now() + vulcan_test_support::patient(Duration::from_secs(30));
         loop {
             if let Ok(result) = result_receiver.try_recv() {
                 panic!("daemon stopped before readiness: {result:?}");
@@ -2572,7 +2581,7 @@ mod tests {
 
         let status = wait_until_running(&context, &result_receiver);
         assert_eq!(status.registered_wikis.len(), 1);
-        let pulled = (0..200).any(|_| {
+        let pulled = polls().any(|()| {
             if rev_parse(&vault, "HEAD") == expected {
                 true
             } else {
@@ -2654,7 +2663,7 @@ mod tests {
         let daemon_bind = status.runtime.as_ref().expect("runtime record").bind;
         assert!(daemon_bind.ip().is_loopback());
         // Startup reconciliation publishes this device's registration.
-        let synchronized = (0..100).any(|_| {
+        let synchronized = polls().any(|()| {
             let registered = std::process::Command::new("git")
                 .args(["--git-dir", remote.to_str().expect("remote")])
                 .args(["for-each-ref", "refs/heads/__vulcan-sync/registrations"])
@@ -2667,7 +2676,7 @@ mod tests {
         });
         assert!(synchronized, "startup reconciliation should sync the wiki");
         assert_daemon_sync_attempted(&context);
-        let cache_became_fresh = (0..100).any(|_| {
+        let cache_became_fresh = polls().any(|()| {
             let fresh = daemon_status(&context).is_ok_and(|status| {
                 status.wiki_statuses.iter().any(|wiki| {
                     wiki.wiki_id == "notes"

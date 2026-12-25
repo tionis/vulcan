@@ -404,7 +404,8 @@ mod tests {
 
     /// Steps until nothing runs, so the test sees the refresh's effects.
     fn settle(watcher: &mut SourceWatcher, key: &str, now: Instant) {
-        for _ in 0..400 {
+        let deadline = Instant::now() + vulcan_test_support::patient(Duration::from_secs(10));
+        while Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
             watcher.step(now);
             if !watcher.is_running(key) {

@@ -709,7 +709,7 @@ mod tests {
             .write_all(b"GET /docs/__fake/live-reload.events HTTP/1.1\r\nHost: x\r\n\r\n")
             .unwrap();
         events
-            .set_read_timeout(Some(Duration::from_secs(5)))
+            .set_read_timeout(Some(vulcan_test_support::patient(Duration::from_secs(5))))
             .unwrap();
         let mut reader = BufReader::new(events);
         let mut seen = String::new();
@@ -754,7 +754,8 @@ mod tests {
     }
 
     fn wait_for(mut condition: impl FnMut() -> bool) -> bool {
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let deadline =
+            std::time::Instant::now() + vulcan_test_support::patient(Duration::from_secs(10));
         while std::time::Instant::now() < deadline {
             if condition() {
                 return true;
@@ -807,14 +808,15 @@ mod tests {
 
     /// [`open_events`], retried while the listener is full (503).
     fn open_events_once_admitted(addr: SocketAddr) -> BufReader<TcpStream> {
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let deadline =
+            std::time::Instant::now() + vulcan_test_support::patient(Duration::from_secs(10));
         loop {
             let mut stream = TcpStream::connect(addr).unwrap();
             stream
                 .write_all(b"GET /__fake/live-reload.events HTTP/1.1\r\nHost: x\r\n\r\n")
                 .unwrap();
             stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
+                .set_read_timeout(Some(vulcan_test_support::patient(Duration::from_secs(5))))
                 .unwrap();
             let mut reader = BufReader::new(stream);
             let mut line = String::new();
@@ -836,7 +838,7 @@ mod tests {
             .write_all(b"GET /__fake/live-reload.events HTTP/1.1\r\nHost: x\r\n\r\n")
             .unwrap();
         stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
+            .set_read_timeout(Some(vulcan_test_support::patient(Duration::from_secs(5))))
             .unwrap();
         let mut reader = BufReader::new(stream);
         let mut line = String::new();
@@ -896,7 +898,7 @@ mod tests {
         events
             .read_to_string(&mut rest)
             .expect("the stream closes instead of timing out");
-        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(started.elapsed() < vulcan_test_support::patient(Duration::from_secs(5)));
     }
 
     #[test]

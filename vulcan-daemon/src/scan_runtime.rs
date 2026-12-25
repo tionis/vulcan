@@ -657,7 +657,7 @@ mod tests {
             )
         });
         let initial = tracker
-            .wait_for_generation(1, Duration::from_secs(5))
+            .wait_for_generation(1, vulcan_test_support::patient(Duration::from_secs(5)))
             .unwrap();
         assert_eq!(initial.state, CacheFreshnessState::Fresh);
 
@@ -674,7 +674,7 @@ mod tests {
         }))
         .unwrap();
         let second = tracker
-            .wait_for_generation(2, Duration::from_secs(5))
+            .wait_for_generation(2, vulcan_test_support::patient(Duration::from_secs(5)))
             .unwrap();
         assert_eq!(second.state, CacheFreshnessState::Fresh);
         assert_ne!(initial.fingerprint, second.fingerprint);
@@ -738,14 +738,14 @@ mod tests {
             })
         };
         let following = tracker
-            .wait_for_generation(1, Duration::from_secs(5))
+            .wait_for_generation(1, vulcan_test_support::patient(Duration::from_secs(5)))
             .unwrap();
         assert_eq!(following.state, CacheFreshnessState::Following);
 
         // The owner (this test) scans a new note; the consumer publishes it.
         fs::write(vault.join("Second.md"), "# Second\n").unwrap();
         vulcan_core::scan_vault(&paths, vulcan_core::ScanMode::Incremental).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + vulcan_test_support::patient(Duration::from_secs(10));
         loop {
             assert!(
                 Instant::now() < deadline,
@@ -762,7 +762,7 @@ mod tests {
         assert_eq!(tracker.status().state, CacheFreshnessState::Following);
 
         drop(owner);
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + vulcan_test_support::patient(Duration::from_secs(10));
         while tracker.status().state != CacheFreshnessState::Fresh {
             assert!(Instant::now() < deadline, "the consumer should take over");
             thread::sleep(Duration::from_millis(50));
@@ -779,7 +779,7 @@ mod tests {
             barriers: BTreeSet::new(),
         }))
         .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + vulcan_test_support::patient(Duration::from_secs(10));
         while !load_note_index(&paths)
             .unwrap()
             .values()
@@ -842,7 +842,7 @@ mod tests {
             })
         };
         tracker
-            .wait_for_generation(1, Duration::from_secs(10))
+            .wait_for_generation(1, vulcan_test_support::patient(Duration::from_secs(10)))
             .unwrap();
         let indexed = |name: &str| {
             load_note_index(&paths)
@@ -908,7 +908,7 @@ mod tests {
             })
         };
         tracker
-            .wait_for_generation(1, Duration::from_secs(10))
+            .wait_for_generation(1, vulcan_test_support::patient(Duration::from_secs(10)))
             .unwrap();
         hub.publish(&ObservationEvent::FilesystemHint(FilesystemHint {
             sequence: 1,

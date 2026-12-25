@@ -1269,7 +1269,9 @@ mod tests {
             sender: Some(sender),
             thread: thread_receiver.recv().unwrap(),
         });
-        completion.recv_timeout(Duration::from_secs(2)).unwrap();
+        completion
+            .recv_timeout(vulcan_test_support::patient(Duration::from_secs(2)))
+            .unwrap();
         worker.join().unwrap();
     }
 
@@ -1353,14 +1355,19 @@ mod tests {
         std::thread::scope(|scope| {
             let watcher =
                 scope.spawn(|| watch_branch_refs(&registration, &supervisor, &repository, &stop));
-            std::thread::sleep(Duration::from_millis(200));
+            // Nothing reports the ref watcher armed; give a loaded runner
+            // longer to get there.
+            std::thread::sleep(vulcan_test_support::patient(Duration::from_millis(500)));
             let output = Command::new("git")
                 .args(["commit", "--quiet", "--allow-empty", "-m", "agent"])
                 .current_dir(&vault)
                 .output()
                 .expect("commit");
             assert!(output.status.success());
-            let jobs = wait_for_jobs(&supervisor, BRANCH_REF_QUIET * 4);
+            let jobs = wait_for_jobs(
+                &supervisor,
+                vulcan_test_support::patient(BRANCH_REF_QUIET * 4),
+            );
             stop.cancel();
             watcher.join().expect("watcher");
             assert_eq!(jobs, 1, "the commit enqueues one sync");
@@ -1422,7 +1429,14 @@ mod tests {
                     barriers: BTreeSet::new(),
                 }))
                 .expect("publish");
-                let jobs = wait_for_jobs(supervisor, Duration::from_secs(1));
+                // A job that is expected may come late; proving none comes
+                // needs only the second.
+                let within = if expected > 0 {
+                    vulcan_test_support::patient(Duration::from_secs(10))
+                } else {
+                    Duration::from_secs(1)
+                };
+                let jobs = wait_for_jobs(supervisor, within);
                 stop.cancel();
                 consumer.join().expect("consumer").expect("consume");
                 assert_eq!(jobs, expected, "worktree = {worktree}");
@@ -1505,7 +1519,7 @@ mod tests {
             "native watching must not hash the worktree on a timer"
         );
         std::fs::write(&note, "bravo\n").expect("same-size update");
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + vulcan_test_support::patient(Duration::from_secs(3));
         let mut batch = WatchBatch::default();
         let paths = VaultPaths::new(&root);
         while Instant::now() < deadline {
@@ -1579,7 +1593,7 @@ mod tests {
 
         git(&["commit", "--quiet", "--allow-empty", "-m", "second"]);
 
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + vulcan_test_support::patient(Duration::from_secs(3));
         while Instant::now() < deadline {
             if let Ok((source, Ok(event))) = receiver.recv_timeout(Duration::from_millis(50)) {
                 assert_eq!(source, WatchSource::GitRefs);
@@ -1614,7 +1628,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         std::fs::write(&note, "bravo\n").expect("same-size update");
 
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + vulcan_test_support::patient(Duration::from_secs(2));
         let mut detected_by_polling = false;
         while Instant::now() < deadline {
             match receiver.recv_timeout(Duration::from_millis(50)) {

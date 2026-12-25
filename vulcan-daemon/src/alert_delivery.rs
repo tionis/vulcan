@@ -1893,7 +1893,7 @@ mod tests {
         let receiver = thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("accept");
             stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
+                .set_read_timeout(Some(vulcan_test_support::patient(Duration::from_secs(5))))
                 .expect("read timeout");
             let mut bytes = Vec::new();
             let mut buffer = [0_u8; 4096];

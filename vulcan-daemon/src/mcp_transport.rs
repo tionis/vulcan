@@ -588,7 +588,7 @@ mod tests {
     fn exchange(address: SocketAddr, request: &[u8]) -> String {
         let mut client = TcpStream::connect(address).expect("connect");
         client
-            .set_read_timeout(Some(Duration::from_secs(5)))
+            .set_read_timeout(Some(vulcan_test_support::patient(Duration::from_secs(5))))
             .expect("read timeout");
         client.write_all(request).expect("send request");
         // Half-closed clients still get their response.
@@ -618,7 +618,9 @@ mod tests {
         assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
         assert!(response.ends_with("\r\n\r\nR"));
         assert_eq!(
-            receiver.recv_timeout(Duration::from_secs(2)).unwrap(),
+            receiver
+                .recv_timeout(vulcan_test_support::patient(Duration::from_secs(2)))
+                .unwrap(),
             ("/mcp".to_string(), "x=1".to_string())
         );
         stop.cancel();
@@ -627,12 +629,14 @@ mod tests {
     }
 
     /// [`exchange`], retried while the server answers 503 (busy), for at
-    /// most five seconds.
+    /// most five seconds (scaled).
     fn exchange_admitted(address: SocketAddr) -> String {
         let started = Instant::now();
         loop {
             let response = exchange(address, TEST_REQUEST);
-            if !response.starts_with("HTTP/1.1 503") || started.elapsed() > Duration::from_secs(5) {
+            if !response.starts_with("HTTP/1.1 503")
+                || started.elapsed() > vulcan_test_support::patient(Duration::from_secs(5))
+            {
                 return response;
             }
             thread::sleep(Duration::from_millis(10));
@@ -657,7 +661,7 @@ mod tests {
         });
         let mut client = TcpStream::connect(address).unwrap();
         client
-            .set_read_timeout(Some(Duration::from_secs(5)))
+            .set_read_timeout(Some(vulcan_test_support::patient(Duration::from_secs(5))))
             .unwrap();
         let mut reader = BufReader::new(client.try_clone().unwrap());
         for path in ["/one", "/two"] {
@@ -725,7 +729,11 @@ mod tests {
         let started = Instant::now();
         let mut response = Vec::new();
         let _ = client.read_to_end(&mut response);
-        assert!(started.elapsed() < MCP_REQUEST_READ_TIMEOUT + Duration::from_secs(3));
+        // Under the client's own 20 s read timeout even when scaled.
+        assert!(
+            started.elapsed()
+                < MCP_REQUEST_READ_TIMEOUT + vulcan_test_support::patient(Duration::from_secs(3))
+        );
         stop.cancel();
         runner.join().unwrap().unwrap();
     }
@@ -745,14 +753,14 @@ mod tests {
                 release_receiver
                     .lock()
                     .unwrap()
-                    .recv_timeout(Duration::from_secs(5))
+                    .recv_timeout(vulcan_test_support::patient(Duration::from_secs(5)))
                     .unwrap();
             }
             connection.respond(ok("R")).unwrap();
         });
         let first = thread::spawn(move || exchange(address, TEST_REQUEST));
         started_receiver
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(vulcan_test_support::patient(Duration::from_secs(5)))
             .unwrap();
         let rejected = exchange(address, TEST_REQUEST);
         assert!(
@@ -786,14 +794,14 @@ mod tests {
                 let _ = release_receiver
                     .lock()
                     .unwrap()
-                    .recv_timeout(Duration::from_secs(5));
+                    .recv_timeout(vulcan_test_support::patient(Duration::from_secs(5)));
                 return;
             }
             connection.respond(ok("R")).unwrap();
         });
         let mut client = TcpStream::connect(address).unwrap();
         client
-            .set_read_timeout(Some(Duration::from_secs(5)))
+            .set_read_timeout(Some(vulcan_test_support::patient(Duration::from_secs(5))))
             .unwrap();
         client.write_all(TEST_REQUEST).unwrap();
         let mut reader = BufReader::new(client);
@@ -824,11 +832,11 @@ mod tests {
             let _ = release_receiver
                 .lock()
                 .unwrap()
-                .recv_timeout(Duration::from_secs(5));
+                .recv_timeout(vulcan_test_support::patient(Duration::from_secs(5)));
         });
         let mut client = TcpStream::connect(address).unwrap();
         client
-            .set_read_timeout(Some(Duration::from_secs(5)))
+            .set_read_timeout(Some(vulcan_test_support::patient(Duration::from_secs(5))))
             .unwrap();
         client.write_all(TEST_REQUEST).unwrap();
         let mut reader = BufReader::new(client);
@@ -876,15 +884,17 @@ mod tests {
         let (address, stop, runner) = start(listener, move |_request, connection| {
             connection.start_event_stream().unwrap();
             connection.write_all(b"data: first\n\n").unwrap();
-            let failed = (0..500).any(|_| {
+            let deadline = Instant::now() + vulcan_test_support::patient(Duration::from_secs(5));
+            let mut failed = false;
+            while !failed && Instant::now() < deadline {
                 thread::sleep(Duration::from_millis(10));
-                connection.write_all(b": keepalive\n\n").is_err()
-            });
+                failed = connection.write_all(b": keepalive\n\n").is_err();
+            }
             ended_sender.lock().unwrap().send(failed).unwrap();
         });
         let mut client = TcpStream::connect(address).unwrap();
         client
-            .set_read_timeout(Some(Duration::from_secs(5)))
+            .set_read_timeout(Some(vulcan_test_support::patient(Duration::from_secs(5))))
             .unwrap();
         client.write_all(TEST_REQUEST).unwrap();
         let mut reader = BufReader::new(client);
@@ -897,7 +907,7 @@ mod tests {
         assert!(head.contains("x-accel-buffering: no"));
         drop(reader);
         assert!(ended_receiver
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(vulcan_test_support::patient(Duration::from_secs(10)))
             .unwrap());
         stop.cancel();
         runner.join().unwrap().unwrap();

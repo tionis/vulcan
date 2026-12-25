@@ -3379,7 +3379,8 @@ mod tests {
         assert_eq!(sessions[0]["holder"], "daemon", "{sessions}");
 
         hedgedoc.edit("plan", "one\ntwo\n");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = std::time::Instant::now()
+            + vulcan_test_support::patient(std::time::Duration::from_secs(10));
         while !body_of("Projects/Plan.md").ends_with("one\ntwo\n") {
             assert!(
                 std::time::Instant::now() < deadline,
@@ -3634,7 +3635,9 @@ webhook_debounce_seconds = 1
         // The run fails at once (the profile's token is unset) and its
         // outcome lands in the route's history.
         let mut last_run = Value::Null;
-        for _ in 0..200 {
+        let deadline = std::time::Instant::now()
+            + vulcan_test_support::patient(std::time::Duration::from_secs(10));
+        while std::time::Instant::now() < deadline {
             let (_, route) = get(&served, &device, "/notes/integrations/routes/wiki").await;
             last_run = route["runtime"]["last_run"].clone();
             // The trigger can stop before the history records the

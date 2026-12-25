@@ -799,7 +799,8 @@ mod tests {
             serde_json::to_value(&read).unwrap()
         );
         std::fs::write(root.join("a.md"), "---\ntype: task\ntitle: B\n---\n").expect("edit");
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline =
+            std::time::Instant::now() + vulcan_test_support::patient(Duration::from_secs(5));
         loop {
             let response = router.clone().oneshot(request()).await.expect("response");
             let value = body(response).await;

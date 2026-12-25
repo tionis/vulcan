@@ -475,18 +475,21 @@ mod tests {
     }
 
     async fn wait_for_terminal(executor: &HostedExecutor, operation_id: &str) -> HostedJobRecord {
-        tokio::time::timeout(Duration::from_secs(2), async {
-            loop {
-                let record = executor
-                    .status(operation_id.to_string())
-                    .await
-                    .expect("status");
-                if record.state.is_terminal() {
-                    return record;
+        tokio::time::timeout(
+            vulcan_test_support::patient(Duration::from_secs(2)),
+            async {
+                loop {
+                    let record = executor
+                        .status(operation_id.to_string())
+                        .await
+                        .expect("status");
+                    if record.state.is_terminal() {
+                        return record;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
                 }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
+            },
+        )
         .await
         .expect("operation should finish")
     }
@@ -645,7 +648,7 @@ mod tests {
             other => panic!("unexpected error: {other}"),
         }
         started_receiver
-            .recv_timeout(Duration::from_secs(1))
+            .recv_timeout(vulcan_test_support::patient(Duration::from_secs(1)))
             .expect("operation started before the deadline");
         release_sender.send(()).expect("release operation");
         let record = wait_for_terminal(&executor, &operation_id).await;
@@ -738,7 +741,7 @@ mod tests {
                 .await
         });
         started_receiver
-            .recv_timeout(Duration::from_secs(1))
+            .recv_timeout(vulcan_test_support::patient(Duration::from_secs(1)))
             .expect("first started");
 
         let second = context(

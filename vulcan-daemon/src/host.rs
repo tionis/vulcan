@@ -1421,11 +1421,15 @@ mod tests {
             HostRuntimeError::RequiredStartupFailed { .. }
         ));
         assert_eq!(
-            receiver.recv_timeout(Duration::from_secs(1)).unwrap(),
+            receiver
+                .recv_timeout(vulcan_test_support::patient(Duration::from_secs(1)))
+                .unwrap(),
             "start:worker.first"
         );
         assert_eq!(
-            receiver.recv_timeout(Duration::from_secs(1)).unwrap(),
+            receiver
+                .recv_timeout(vulcan_test_support::patient(Duration::from_secs(1)))
+                .unwrap(),
             "stop:worker.first"
         );
     }
@@ -1448,7 +1452,9 @@ mod tests {
         });
         let supervisor = HostSupervisor::start(vec![registration], Duration::from_secs(1)).unwrap();
         let status = supervisor.status_handle();
-        for _ in 0..100 {
+        let deadline =
+            std::time::Instant::now() + vulcan_test_support::patient(Duration::from_secs(10));
+        while std::time::Instant::now() < deadline {
             if status.statuses().unwrap()[0].state == ServiceLifecycleState::Failed {
                 break;
             }
@@ -1482,7 +1488,7 @@ mod tests {
         let waited = started.elapsed();
         assert!(waited >= SERVICE_STOP_DEADLINE, "returned after {waited:?}");
         assert!(
-            waited < SERVICE_STOP_DEADLINE + Duration::from_secs(2),
+            waited < SERVICE_STOP_DEADLINE + vulcan_test_support::patient(Duration::from_secs(2)),
             "waited {waited:?}"
         );
         let stuck = statuses
@@ -1508,7 +1514,9 @@ mod tests {
         let supervisor = HostSupervisor::start(vec![registration], Duration::from_secs(1)).unwrap();
         let host_stop = supervisor.shutdown_signal();
         release_sender.send(()).unwrap();
-        for _ in 0..100 {
+        let deadline =
+            std::time::Instant::now() + vulcan_test_support::patient(Duration::from_secs(10));
+        while std::time::Instant::now() < deadline {
             if host_stop.is_cancelled() {
                 break;
             }
@@ -1526,7 +1534,9 @@ mod tests {
         });
         let supervisor = HostSupervisor::start(vec![registration], Duration::from_secs(1)).unwrap();
         let host_stop = supervisor.shutdown_signal();
-        for _ in 0..100 {
+        let deadline =
+            std::time::Instant::now() + vulcan_test_support::patient(Duration::from_secs(10));
+        while std::time::Instant::now() < deadline {
             if host_stop.is_cancelled() {
                 break;
             }

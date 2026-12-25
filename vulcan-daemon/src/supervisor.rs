@@ -1755,7 +1755,9 @@ mod tests {
                 supervisor.wait_for_work(&stop).unwrap();
             })
         };
-        for _ in 0..200 {
+        let deadline = std::time::Instant::now()
+            + vulcan_test_support::patient(std::time::Duration::from_secs(10));
+        while std::time::Instant::now() < deadline {
             if supervisor.workers.lock().unwrap().len() == 2 {
                 break;
             }
@@ -1997,7 +1999,9 @@ mod tests {
                 .enqueue("gamma", blocked_vault, SyncJobTrigger::Manual)
                 .unwrap();
         });
-        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        entered_rx
+            .recv_timeout(vulcan_test_support::patient(Duration::from_secs(5)))
+            .unwrap();
         // Deterministic lock assertion while storage is blocked, not a latency threshold.
         assert!(supervisor.inner.try_lock().is_ok());
         let started = std::time::Instant::now();
@@ -2229,14 +2233,17 @@ mod tests {
                         .unwrap();
                 }
             }
-            receiver.recv_timeout(Duration::from_secs(2)).unwrap();
+            receiver
+                .recv_timeout(vulcan_test_support::patient(Duration::from_secs(2)))
+                .unwrap();
             worker.join().unwrap();
             // Work queued before waiting must also return without a new signal.
             let start = std::time::Instant::now();
             supervisor
                 .wait_for_work(&crate::shutdown::ShutdownSignal::default())
                 .unwrap();
-            assert!(start.elapsed() < Duration::from_secs(2));
+            // Without queued work it parks until a signal that never comes.
+            assert!(start.elapsed() < vulcan_test_support::patient(Duration::from_secs(10)));
             assert!(supervisor.claim_next().unwrap().is_some());
         }
     }
@@ -2270,7 +2277,9 @@ mod tests {
                     .complete(&first.job.job.id, SyncJobState::Succeeded, None, None)
                     .unwrap();
             }
-            receiver.recv_timeout(Duration::from_secs(2)).unwrap();
+            receiver
+                .recv_timeout(vulcan_test_support::patient(Duration::from_secs(2)))
+                .unwrap();
             worker.join().unwrap();
         }
     }

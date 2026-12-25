@@ -69,7 +69,7 @@ impl Endpoint {
                 return requests;
             }
             assert!(
-                start.elapsed() < Duration::from_secs(30),
+                start.elapsed() < vulcan_test_support::patient(Duration::from_secs(30)),
                 "timed out waiting for {count} deliveries; got {requests:?}"
             );
             std::thread::sleep(Duration::from_millis(20));
@@ -150,14 +150,20 @@ fn a_person_s_posts_reach_their_webhook_signed_once_accepted() {
     // The first round settles at the hub's end.
     let start = Instant::now();
     while !state.join(STATE_FILE).exists() {
-        assert!(start.elapsed() < Duration::from_secs(30));
+        assert!(start.elapsed() < vulcan_test_support::patient(Duration::from_secs(30)));
         std::thread::sleep(Duration::from_millis(20));
     }
+    let settled = std::fs::read(state.join(STATE_FILE)).unwrap();
     post(&paths, "bob", "Ship it?");
 
     // Refused once, then delivered: nothing is lost or sent twice.
     endpoint.wait_for(1);
-    std::thread::sleep(Duration::from_millis(600));
+    // The delivery's position is saved right after the request.
+    let start = Instant::now();
+    while std::fs::read(state.join(STATE_FILE)).unwrap() == settled {
+        assert!(start.elapsed() < vulcan_test_support::patient(Duration::from_secs(30)));
+        std::thread::sleep(Duration::from_millis(20));
+    }
     // Idle rounds leave the state file alone (a save replaces it by a
     // rename, giving it a new inode).
     #[cfg(unix)]
@@ -422,7 +428,7 @@ fn the_worker_posts_due_reminders_of_tasks_for_agents() {
         read_profiles: Vec::new(),
         read_hooked: false,
     };
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + vulcan_test_support::patient(Duration::from_secs(30));
     // The worker writes the stream concurrently, so a read can fail
     // transiently (a busy store) on a loaded machine: retry until the deadline.
     let inbox = loop {

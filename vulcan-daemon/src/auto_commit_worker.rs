@@ -641,7 +641,7 @@ mod tests {
             _request: &vulcan_app::sync_semantic::SemanticAgentRequest,
             cancellation: &SyncCancellationToken,
         ) -> Result<vulcan_app::sync_semantic::SemanticAgentOutput, vulcan_app::AppError> {
-            let deadline = Instant::now() + Duration::from_secs(60);
+            let deadline = Instant::now() + vulcan_test_support::patient(Duration::from_secs(60));
             while !cancellation.is_cancelled() && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(20));
             }
@@ -697,7 +697,7 @@ mod tests {
             &stop,
         );
 
-        assert!(started.elapsed() < Duration::from_secs(20));
+        assert!(started.elapsed() < vulcan_test_support::patient(Duration::from_secs(20)));
         assert!(status
             .error
             .as_deref()
@@ -769,7 +769,7 @@ mod tests {
         }))
         .unwrap();
         let status_path = auto_commit_status_path(&state_root, registration.registration_id);
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + vulcan_test_support::patient(Duration::from_secs(20));
         while git(&vault, &["rev-list", "--count", "HEAD"]).trim() != "2" {
             assert!(Instant::now() < deadline, "the batch was never committed");
             std::thread::sleep(Duration::from_millis(20));

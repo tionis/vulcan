@@ -253,7 +253,9 @@ mod tests {
                 .is_err());
             drop(held);
             waiting
-                .recv_timeout(std::time::Duration::from_secs(5))
+                .recv_timeout(vulcan_test_support::patient(
+                    std::time::Duration::from_secs(5),
+                ))
                 .expect("worker entered after the writer finished");
         });
 

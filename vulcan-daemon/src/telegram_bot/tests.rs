@@ -107,7 +107,7 @@ impl Fake {
                 return calls;
             }
             assert!(
-                start.elapsed() < Duration::from_secs(30),
+                start.elapsed() < vulcan_test_support::patient(Duration::from_secs(30)),
                 "timed out waiting for {count} {method} calls; got {calls:?}"
             );
             std::thread::sleep(Duration::from_millis(20));
@@ -564,7 +564,7 @@ fn a_second_poller_is_reported_as_a_conflict() {
             break;
         }
         assert!(
-            start.elapsed() < Duration::from_secs(30),
+            start.elapsed() < vulcan_test_support::patient(Duration::from_secs(30)),
             "no conflict state"
         );
         std::thread::sleep(Duration::from_millis(20));
@@ -632,7 +632,7 @@ fn an_idle_bot_does_not_rewrite_its_status_after_every_poll() {
     };
     let waiting = Instant::now();
     while !polling() {
-        assert!(waiting.elapsed() < Duration::from_secs(30));
+        assert!(waiting.elapsed() < vulcan_test_support::patient(Duration::from_secs(30)));
         std::thread::sleep(Duration::from_millis(20));
     }
     let written = std::fs::metadata(&path).unwrap().ino();
@@ -1599,7 +1599,8 @@ fn hub_posts_reach_the_mapped_person_and_replies_become_posts() {
     let (stop, handle) = start(&fixture);
     // Let the first round settle at the hub's end.
     fake.wait_for("getUpdates", 2);
-    std::thread::sleep(Duration::from_millis(500));
+    // A poll after that one starts after a whole round delivered the hub.
+    fake.wait_for("getUpdates", 3);
     let asked = hub()
         .post(
             &vulcan_app::hub::HubCaller::human("bob"),
@@ -1795,7 +1796,7 @@ fn wait_until(fake: &Fake, method: &str, matches: impl Fn(&Value) -> bool) -> Va
             return call;
         }
         assert!(
-            start.elapsed() < Duration::from_secs(30),
+            start.elapsed() < vulcan_test_support::patient(Duration::from_secs(30)),
             "timed out waiting for {method}; got {:?}",
             fake.calls(method)
         );
@@ -2153,7 +2154,8 @@ fn hub_delivery_buzzes_for_the_person_and_mutes_reminds_and_keeps_quiet() {
 
     let (stop, handle) = start(&fixture);
     fake.wait_for("getUpdates", 2);
-    std::thread::sleep(Duration::from_millis(500));
+    // A poll after that one starts after a whole round delivered the hub.
+    fake.wait_for("getUpdates", 3);
     // Nothing was waiting, so there is no notice.
     assert!(fake.calls("sendMessage").is_empty());
 
@@ -2241,7 +2243,8 @@ fn hub_delivery_buzzes_for_the_person_and_mutes_reminds_and_keeps_quiet() {
     let mut quiet = user;
     quiet.quiet_hours = Some("00:00-23:59".to_string());
     fixture.registry.set_bot_user(quiet, false).unwrap();
-    std::thread::sleep(Duration::from_millis(500));
+    // Past the registry's 500 ms snapshot reuse, so the bot reads the change.
+    std::thread::sleep(Duration::from_millis(600));
     post(to("human:eric", "Lunch?"));
     let sent = fake.wait_for("sendMessage", 6);
     assert!(sent[5]["text"].as_str().unwrap().contains("Lunch?"));
@@ -2592,7 +2595,8 @@ fn photos_files_and_voice_messages_reach_hub_threads() {
 
     let (stop, handle) = start(&fixture);
     fake.wait_for("getUpdates", 2);
-    std::thread::sleep(Duration::from_millis(500));
+    // A poll after that one starts after a whole round delivered the hub.
+    fake.wait_for("getUpdates", 3);
     let asked = hub()
         .post(
             &bob,

@@ -627,7 +627,9 @@ mod tests {
 
     impl Held {
         async fn until(&self, what: &str, condition: impl Fn(&Self) -> bool) {
-            for _ in 0..300 {
+            let deadline =
+                std::time::Instant::now() + vulcan_test_support::patient(Duration::from_secs(10));
+            while std::time::Instant::now() < deadline {
                 if condition(self) {
                     return;
                 }

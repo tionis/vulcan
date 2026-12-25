@@ -1288,10 +1288,13 @@ mod tests {
         let second = hub.subscribe(state.clone()).await;
         assert!(Arc::ptr_eq(&first, &second));
         let mut receiver = first.receiver.clone();
-        tokio::time::timeout(Duration::from_secs(2), receiver.wait_for(Option::is_some))
-            .await
-            .unwrap()
-            .unwrap();
+        tokio::time::timeout(
+            vulcan_test_support::patient(Duration::from_secs(2)),
+            receiver.wait_for(Option::is_some),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         receiver.borrow_and_update();
         let registration = state.registry.load().unwrap().vaults.remove(0);
         state
@@ -1302,10 +1305,13 @@ mod tests {
                 vulcan_sync::SyncJobTrigger::Manual,
             )
             .unwrap();
-        tokio::time::timeout(Duration::from_secs(2), receiver.changed())
-            .await
-            .unwrap()
-            .unwrap();
+        tokio::time::timeout(
+            vulcan_test_support::patient(Duration::from_secs(2)),
+            receiver.changed(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         let value: Value =
             serde_json::from_str(receiver.borrow_and_update().as_deref().unwrap()).unwrap();
         assert_eq!(value["jobs"].as_array().unwrap().len(), 1);
@@ -1317,10 +1323,13 @@ mod tests {
         drop(first);
         drop(second);
         assert!(weak.upgrade().is_none());
-        tokio::time::timeout(Duration::from_secs(2), receiver.changed())
-            .await
-            .unwrap()
-            .unwrap_err();
+        tokio::time::timeout(
+            vulcan_test_support::patient(Duration::from_secs(2)),
+            receiver.changed(),
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
     }
 
     #[tokio::test]
@@ -1332,10 +1341,13 @@ mod tests {
             sender,
             Duration::from_millis(20),
         ));
-        tokio::time::timeout(Duration::from_secs(2), receiver.wait_for(Option::is_some))
-            .await
-            .unwrap()
-            .unwrap();
+        tokio::time::timeout(
+            vulcan_test_support::patient(Duration::from_secs(2)),
+            receiver.wait_for(Option::is_some),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         receiver.borrow_and_update();
         let registration = state.registry.load().unwrap().vaults.remove(0);
         // This mutates the registry directly, without a supervisor notification.
@@ -1356,14 +1368,17 @@ mod tests {
                 false,
             )
             .unwrap();
-        tokio::time::timeout(Duration::from_secs(2), receiver.changed())
-            .await
-            .unwrap()
-            .unwrap();
+        tokio::time::timeout(
+            vulcan_test_support::patient(Duration::from_secs(2)),
+            receiver.changed(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         let value: Value = serde_json::from_str(receiver.borrow().as_deref().unwrap()).unwrap();
         assert_eq!(value["vaults"][0]["sync_paused"], true);
         drop(receiver);
-        tokio::time::timeout(Duration::from_secs(2), worker)
+        tokio::time::timeout(vulcan_test_support::patient(Duration::from_secs(2)), worker)
             .await
             .unwrap()
             .unwrap();

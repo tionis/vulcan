@@ -1162,7 +1162,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .tracker
-            .wait_for_generation(1, Duration::from_secs(5))
+            .wait_for_generation(1, vulcan_test_support::patient(Duration::from_secs(5)))
             .unwrap();
         stop_watcher(files_watcher);
         stop_watcher(knowledge_watcher);
@@ -1230,7 +1230,7 @@ mod tests {
         let task = &watchers["notes"];
         let tracker = Arc::clone(&task.index.as_ref().unwrap().tracker);
         tracker
-            .wait_for_generation(1, Duration::from_secs(5))
+            .wait_for_generation(1, vulcan_test_support::patient(Duration::from_secs(5)))
             .unwrap();
         let observer = task.observer.thread().id();
         let index = task.index.as_ref().unwrap().handle.thread().id();
@@ -1351,7 +1351,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .tracker
-            .wait_for_generation(1, Duration::from_secs(5))
+            .wait_for_generation(1, vulcan_test_support::patient(Duration::from_secs(5)))
             .unwrap();
         assert_eq!(
             initial.state,
@@ -1382,7 +1382,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .tracker
-            .wait_for_generation(2, Duration::from_secs(5))
+            .wait_for_generation(2, vulcan_test_support::patient(Duration::from_secs(5)))
             .unwrap();
         assert_eq!(
             indexed.state,

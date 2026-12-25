@@ -1438,7 +1438,7 @@ mod tests {
         // The call outlasts the probe delay: the response becomes an event
         // stream carrying keepalive comments.
         client
-            .set_read_timeout(Some(Duration::from_secs(5)))
+            .set_read_timeout(Some(vulcan_test_support::patient(Duration::from_secs(5))))
             .unwrap();
         let mut head = [0_u8; 256];
         let read = client.read(&mut head).unwrap();
@@ -1447,7 +1447,9 @@ mod tests {
             .contains("text/event-stream"));
         drop(client);
         // Writes to the departed client fail, which cancels the call.
-        assert!(seen_receiver.recv_timeout(Duration::from_secs(15)).unwrap());
+        assert!(seen_receiver
+            .recv_timeout(vulcan_test_support::patient(Duration::from_secs(15)))
+            .unwrap());
         stop.cancel();
         runner.join().unwrap().unwrap();
     }

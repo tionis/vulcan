@@ -1151,7 +1151,8 @@ mod tests {
 
     /// Records runs as they finish until none is in progress.
     fn drain(scheduler: &mut Scheduler, now: Timestamp) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let deadline =
+            std::time::Instant::now() + vulcan_test_support::patient(Duration::from_secs(30));
         while !scheduler.running.is_empty() {
             assert!(std::time::Instant::now() < deadline, "a run never finished");
             thread::sleep(Duration::from_millis(20));
@@ -1200,7 +1201,8 @@ mod tests {
 
     /// Waits until a run is queued for the vault's permit.
     fn await_queued(scheduler: &crate::mutation_scheduler::MutationScheduler) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let deadline =
+            std::time::Instant::now() + vulcan_test_support::patient(Duration::from_secs(30));
         while scheduler.waiting() == 0 {
             assert!(std::time::Instant::now() < deadline, "the run never queued");
             thread::sleep(Duration::from_millis(10));
@@ -1626,7 +1628,7 @@ mod tests {
         let started = std::time::Instant::now();
         scheduler.shutdown(at(62));
         assert!(
-            started.elapsed() < Duration::from_secs(10),
+            started.elapsed() < vulcan_test_support::patient(Duration::from_secs(10)),
             "shutdown waited {:?} for the permit",
             started.elapsed()
         );

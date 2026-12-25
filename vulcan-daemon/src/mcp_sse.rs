@@ -197,10 +197,10 @@ mod tests {
         // A second start is ignored.
         registry.watch_list_changes(Duration::from_millis(5), |_| Vec::new());
         let event = receiver
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(vulcan_test_support::patient(Duration::from_secs(5)))
             .expect("the watcher should deliver a change");
         assert_eq!(event["method"], "notifications/tools/list_changed");
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + vulcan_test_support::patient(Duration::from_secs(5));
         while *streaming.core.lock().unwrap() == 0 && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
         }

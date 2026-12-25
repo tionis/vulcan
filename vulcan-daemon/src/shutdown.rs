@@ -133,9 +133,12 @@ mod tests {
             assert!(blocking_signal.wait_timeout(Duration::from_secs(60)));
         });
         signal.cancel();
-        tokio::time::timeout(Duration::from_secs(1), signal.cancelled())
-            .await
-            .unwrap();
+        tokio::time::timeout(
+            vulcan_test_support::patient(Duration::from_secs(1)),
+            signal.cancelled(),
+        )
+        .await
+        .unwrap();
         parked.join().unwrap();
         blocking.join().unwrap();
         assert!(signal.wait_timeout(Duration::from_secs(60)));
@@ -146,9 +149,12 @@ mod tests {
     async fn graceful_request_wakes_request_waiters_without_cancelling_work() {
         let signal = ShutdownSignal::default();
         assert!(signal.begin_shutdown());
-        tokio::time::timeout(Duration::from_secs(1), signal.requested())
-            .await
-            .unwrap();
+        tokio::time::timeout(
+            vulcan_test_support::patient(Duration::from_secs(1)),
+            signal.requested(),
+        )
+        .await
+        .unwrap();
         assert!(!signal.is_cancelled());
     }
 

@@ -850,7 +850,7 @@ mod scheduling_tests {
                 .map(|status| status.checked_unix_ms)
         };
         let wait_for = |previous: Option<u64>| {
-            let deadline = Instant::now() + Duration::from_secs(10);
+            let deadline = Instant::now() + vulcan_test_support::patient(Duration::from_secs(10));
             loop {
                 if let Some(checked) = checked().filter(|checked| Some(*checked) != previous) {
                     return Some(checked);

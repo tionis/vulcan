@@ -834,11 +834,11 @@ mod tests {
         assert!(cancellation.is_cancelled());
         assert_eq!(core.calls, 1);
         observed_entered
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(vulcan_test_support::patient(Duration::from_secs(5)))
             .unwrap();
         release.send(()).unwrap();
         observed_finished
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(vulcan_test_support::patient(Duration::from_secs(5)))
             .unwrap();
         assert_eq!(core.calls, 1);
     }
@@ -890,13 +890,14 @@ mod tests {
             .is_none());
 
         observed_entered
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(vulcan_test_support::patient(Duration::from_secs(5)))
             .unwrap();
         release.send(()).unwrap();
         observed_finished
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(vulcan_test_support::patient(Duration::from_secs(5)))
             .unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline =
+            std::time::Instant::now() + vulcan_test_support::patient(Duration::from_secs(5));
         let mut record = host.operations.get_owned(&owner, &operation_id).unwrap();
         while record["state"] == "running" && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
@@ -958,7 +959,7 @@ mod tests {
             (core, result)
         });
         observed_entered
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(vulcan_test_support::patient(Duration::from_secs(5)))
             .unwrap();
         let (core, result) = worker.join().unwrap();
         let result = result.unwrap();
@@ -980,10 +981,11 @@ mod tests {
         assert_ne!(running.state, HostedJobState::Succeeded);
         release.send(()).unwrap();
         observed_finished
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(vulcan_test_support::patient(Duration::from_secs(5)))
             .unwrap();
         // Completion is persisted by the same executor even though the response worker's receiver has gone away.
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline =
+            std::time::Instant::now() + vulcan_test_support::patient(Duration::from_secs(5));
         loop {
             let record = ledger.load(operation).unwrap();
             if record.state == HostedJobState::Succeeded {
@@ -1059,7 +1061,7 @@ mod tests {
             )
         });
         observed_entered
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(vulcan_test_support::patient(Duration::from_secs(5)))
             .unwrap();
         // The call is still held at the gate when the task threshold passes.
         let result = worker.join().unwrap().unwrap();
@@ -1077,9 +1079,10 @@ mod tests {
 
         release.send(()).unwrap();
         observed_finished
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(vulcan_test_support::patient(Duration::from_secs(5)))
             .unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline =
+            std::time::Instant::now() + vulcan_test_support::patient(Duration::from_secs(5));
         loop {
             let task = records.task_owned(&owner, &task_id).unwrap();
             if task["status"] == "completed" {
