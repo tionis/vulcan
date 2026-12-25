@@ -1,0 +1,231 @@
+{
+  "type": "excalidraw",
+  "version": 2,
+  "source": "https://excalidraw.com",
+  "elements": [
+    {
+      "id": "frame",
+      "type": "frame",
+      "x": -40,
+      "y": -60,
+      "width": 760,
+      "height": 420,
+      "name": "Field trip",
+      "strokeColor": "#bbb",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 2,
+      "strokeStyle": "solid",
+      "roughness": 0,
+      "opacity": 100,
+      "angle": 0,
+      "isDeleted": false,
+      "roundness": null
+    },
+    {
+      "id": "start",
+      "type": "rectangle",
+      "x": 0,
+      "y": 0,
+      "width": 220,
+      "height": 100,
+      "angle": 0,
+      "strokeColor": "#1971c2",
+      "backgroundColor": "#a5d8ff",
+      "fillStyle": "hachure",
+      "strokeWidth": 2,
+      "strokeStyle": "solid",
+      "roughness": 1,
+      "opacity": 100,
+      "roundness": {
+        "type": 3
+      },
+      "frameId": "frame",
+      "link": "[[Getting started#Install]]",
+      "isDeleted": false,
+      "boundElements": [
+        {
+          "type": "text",
+          "id": "start-label"
+        }
+      ]
+    },
+    {
+      "id": "start-label",
+      "type": "text",
+      "x": 20,
+      "y": 37.5,
+      "width": 180,
+      "height": 25,
+      "angle": 0,
+      "strokeColor": "#1e1e1e",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 2,
+      "strokeStyle": "solid",
+      "roughness": 1,
+      "opacity": 100,
+      "text": "Install first",
+      "originalText": "Install first",
+      "fontSize": 20,
+      "fontFamily": 5,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": "start",
+      "lineHeight": 1.25,
+      "frameId": "frame",
+      "isDeleted": false
+    },
+    {
+      "id": "step",
+      "type": "arrow",
+      "x": 230,
+      "y": 50,
+      "width": 180,
+      "height": 0,
+      "angle": 0,
+      "strokeColor": "#1e1e1e",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 2,
+      "strokeStyle": "dashed",
+      "roughness": 1,
+      "opacity": 100,
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          180,
+          0
+        ]
+      ],
+      "startArrowhead": null,
+      "endArrowhead": "arrow",
+      "startBinding": {
+        "elementId": "start"
+      },
+      "endBinding": {
+        "elementId": "spec"
+      },
+      "roundness": {
+        "type": 2
+      },
+      "frameId": "frame",
+      "isDeleted": false
+    },
+    {
+      "id": "spec",
+      "type": "ellipse",
+      "x": 420,
+      "y": 0,
+      "width": 220,
+      "height": 100,
+      "angle": 0,
+      "strokeColor": "#2f9e44",
+      "backgroundColor": "#b2f2bb",
+      "fillStyle": "solid",
+      "strokeWidth": 2,
+      "strokeStyle": "solid",
+      "roughness": 1,
+      "opacity": 100,
+      "link": "https://excalidraw.com",
+      "frameId": "frame",
+      "isDeleted": false
+    },
+    {
+      "id": "lost",
+      "type": "diamond",
+      "x": 0,
+      "y": 160,
+      "width": 140,
+      "height": 140,
+      "angle": 0.2,
+      "strokeColor": "#e03131",
+      "backgroundColor": "#ffc9c9",
+      "fillStyle": "cross-hatch",
+      "strokeWidth": 2,
+      "strokeStyle": "solid",
+      "roughness": 1,
+      "opacity": 100,
+      "link": "[[Nowhere]]",
+      "frameId": "frame",
+      "isDeleted": false
+    },
+    {
+      "id": "pin",
+      "type": "image",
+      "x": 240,
+      "y": 180,
+      "width": 80,
+      "height": 80,
+      "angle": 0,
+      "strokeColor": "transparent",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 2,
+      "strokeStyle": "solid",
+      "roughness": 1,
+      "opacity": 100,
+      "fileId": "pin-image",
+      "status": "saved",
+      "scale": [
+        1,
+        1
+      ],
+      "frameId": "frame",
+      "isDeleted": false
+    },
+    {
+      "id": "note",
+      "type": "text",
+      "x": 400,
+      "y": 200,
+      "width": 260,
+      "height": 50,
+      "angle": 0,
+      "strokeColor": "#1e1e1e",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 2,
+      "strokeStyle": "solid",
+      "roughness": 1,
+      "opacity": 100,
+      "text": "Bring water\nand a map",
+      "originalText": "Bring water and a map",
+      "fontSize": 20,
+      "fontFamily": 1,
+      "textAlign": "left",
+      "verticalAlign": "top",
+      "containerId": null,
+      "lineHeight": 1.25,
+      "frameId": "frame",
+      "isDeleted": false
+    },
+    {
+      "id": "erased",
+      "type": "text",
+      "x": 0,
+      "y": 400,
+      "width": 100,
+      "height": 25,
+      "text": "erased words",
+      "originalText": "erased words",
+      "fontSize": 20,
+      "isDeleted": true
+    }
+  ],
+  "appState": {
+    "viewBackgroundColor": "#ffffff",
+    "gridSize": null
+  },
+  "files": {
+    "pin-image": {
+      "mimeType": "image/png",
+      "id": "pin-image",
+      "dataURL": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGAAAAAFAAH/q842AAAAAElFTkSuQmCC",
+      "created": 1
+    }
+  }
+}
