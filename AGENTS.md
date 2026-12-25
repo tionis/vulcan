@@ -201,7 +201,7 @@ Fix any formatting, lint, or test failures before committing. Do not skip these 
 ## Testing
 
 - Unit tests for every module.
-- Integration tests against fixture vaults: `basic/`, `ambiguous-links/`, `mixed-properties/`, `broken-frontmatter/`, `move-rewrite/`, `bases/`, `dataview/`, `attachments/`, `refactors/`, `suggestions/`, `tasknotes/`.
+- Integration tests against fixture vaults: `basic/`, `ambiguous-links/`, `path-links/`, `mixed-properties/`, `broken-frontmatter/`, `move-rewrite/`, `bases/`, `dataview/`, `attachments/`, `refactors/`, `suggestions/`, `tasknotes/`.
 - Reindex idempotency: index twice, assert identical state.
 - Move roundtrip: move then move back, assert original link text restored.
 - JSON output snapshot tests for CLI commands.

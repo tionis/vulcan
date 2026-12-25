@@ -172,6 +172,7 @@ Public API: `parse_document(source: &str, config: &VaultConfig) -> ParsedDocumen
 - [x] Emit diagnostic for unresolved links and ambiguous targets (multiple candidates)
 - [x] Unit tests: shortest-path, absolute, relative, alias, ambiguous, missing target
 - [x] Integration test: `ambiguous-links/` vault, assert correct resolutions and diagnostics
+- [x] One resolution rule on every surface (2026-12-25): a path-qualified link such as `[[Projects/Alpha/Notes]]` names only the files whose path ends with it, case-insensitively, so a nearer namesake no longer makes it ambiguous in the index while the HTML renderer resolved it. `resolver::NameTarget` ranks candidates for the link index (and so `doctor`, exports, the editor and LSP, HTML renders, and move rewrites), for `note_lookup` (DQL, Bases, and Meta Bind link objects), and for DataviewJS, and every surface treats a tie as unresolved (DataviewJS and expression lookups used to pick one). The `path-links/` fixture and `vulcan-app/tests/link_resolution_parity.rs` hold the surfaces to the same answer for bare, path-qualified, partial-path, case-variant, relative, and Markdown links. SilverBullet space folders keep their own resolver.
 
 ### 1.9 Doctor command
 - [x] `doctor` CLI command reporting:

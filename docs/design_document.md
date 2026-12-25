@@ -1861,6 +1861,7 @@ Maintain a set of test vaults in the repository (e.g., `tests/fixtures/vaults/`)
 
 - **`basic/`**: A small vault with a handful of interlinked notes, aliases, tags, and properties. Used as the baseline for graph correctness.
 - **`ambiguous-links/`**: Notes with duplicate names in different folders, testing shortest-path resolution and ambiguity diagnostics.
+- **`path-links/`**: Notes sharing the names `Notes` and `Leaf` across folders, linked by bare, path-qualified, partial-path, case-variant, relative, and Markdown links; `vulcan-app/tests/link_resolution_parity.rs` holds every resolving surface to the same answer for each.
 - **`mixed-properties/`**: Notes with inconsistent property types for the same key (e.g., `status` as both a string and a list), testing lenient property handling.
 - **`broken-frontmatter/`**: Notes with malformed YAML, unclosed delimiters, and mixed indentation, testing parser resilience and diagnostic output.
 - **`move-rewrite/`**: A vault structured to test move-safe rewrites — after running a `move` operation, assert that all inbound links are rewritten correctly and no links are broken.
