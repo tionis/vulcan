@@ -57,6 +57,24 @@ const asked = vulcan(
 );
 vulcan("hub", "answer", "--as-human", "eric", asked.ask.id, "Friday");
 
+// The vault as a Git repository with its first commit, for history.spec.ts;
+// `.vulcan/` (the cache, the hub's log) stays out of it.
+function git(...args) {
+  const result = spawnSync(
+    "git",
+    ["-C", vault, "-c", "user.name=E2E", "-c", "user.email=e2e@example.test", ...args],
+    { encoding: "utf8" },
+  );
+  if (result.status !== 0) {
+    console.error(`git ${args.join(" ")} failed:\n${result.stderr}`);
+    process.exit(result.status ?? 1);
+  }
+}
+git("-c", "init.defaultBranch=main", "init", "-q");
+writeFileSync(join(vault, ".git", "info", "exclude"), ".vulcan/\n");
+git("add", "-A");
+git("commit", "-q", "-m", "Start the field guide");
+
 const server = spawn(
   binary,
   ["--root", vault, "mcp", "--transport", "http", "--bind", `127.0.0.1:${port}`],

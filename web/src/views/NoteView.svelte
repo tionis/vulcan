@@ -182,6 +182,7 @@
       <p class="facts muted">
         {t("note.words", { count: note.info.word_count })} ·
         <span title={note.content_hash}>{note.path}</span> ·
+        <a href={href({ view: "history", vault: vaultId, path: note.path })}>{t("note.history")}</a> ·
         <a href={href({ view: "manage", vault: vaultId, path: note.path })}>{t("note.manage")}</a>
       </p>
     </div>
@@ -228,11 +229,17 @@
       {/if}
       {#if history && history.entries.length > 0}
         <section>
-          <h2>{t("side.history")}</h2>
+          <h2>
+            {t("side.history")}
+            <a class="more" href={href({ view: "history", vault: vaultId, path: note.path })}>{t("side.historyAll")}</a>
+          </h2>
+          {#if history.pending}
+            <p class="muted">{t("side.pending")}</p>
+          {/if}
           <ul class="history">
             {#each history.entries as entry (entry.commit)}
               <li title={`${entry.commit}\n${entry.committed_at}`}>
-                <span class="summary">{entry.summary}</span>
+                <span class="summary">{entry.summary ?? t("history.redacted")}</span>
                 <span class="muted">{entry.author} · {ago(entry.committed_at)} · <code>{entry.short.slice(0, 7)}</code></span>
               </li>
             {/each}

@@ -412,14 +412,59 @@ export interface HistoryEntry {
   author: string;
   /** ISO 8601. */
   committed_at: string;
-  summary: string;
+  /** `null` when the commit also changed files the reader may not see. */
+  summary: string | null;
+  redacted?: boolean;
+  /** The note's path in this commit (before a rename it differs). */
+  path?: string;
+  /** Whether the commit deleted the note at `path`. */
+  deleted?: boolean;
+  /** The readable files the commit changed. */
+  files?: string[];
 }
 
 export interface NoteHistory {
   path: string;
   entries: HistoryEntry[];
+  /** The `skip` of the next page of older commits, `null` on the last. */
+  next?: number | null;
+  /** Whether the note has changes not committed yet. */
+  pending?: boolean;
   /** Why there is no history: `not_a_repository` or `git_not_permitted`. */
   unavailable: string | null;
+}
+
+/** One side of a diff: a commit as the timeline lists it, or the working tree (`commit: null`). */
+export type DiffSide = (HistoryEntry | { commit: null; path: string }) & {
+  /** `null` where the commit deleted the note. */
+  content: string | null;
+};
+
+export interface DiffSides {
+  note: string;
+  from: DiffSide;
+  to: DiffSide;
+}
+
+export interface PendingNote {
+  note: string;
+  pending: boolean;
+  /** The note at `HEAD`, `null` where it is new. */
+  from: DiffSide | null;
+  to: DiffSide;
+}
+
+export interface PendingFiles {
+  files: { path: string; untracked: boolean; exists: boolean }[];
+  unavailable: string | null;
+}
+
+export interface RestoreAnswer {
+  path: string;
+  commit: string;
+  dry_run?: boolean;
+  would_change?: boolean;
+  content_hash?: string;
 }
 
 /** An answer the API refused, with its HTTP status and error code. */
@@ -556,8 +601,19 @@ export const api = {
       `${segment(vault)}/preview`,
       scoped(site, { path, ...(heading ? { heading } : {}) }),
     ),
-  history: (vault: string, path: string) =>
-    get<NoteHistory>(`${segment(vault)}/history`, { path }),
+  history: (vault: string, path: string, skip = 0, limit?: number) =>
+    get<NoteHistory>(`${segment(vault)}/history`, {
+      path,
+      ...(skip ? { skip: String(skip) } : {}),
+      ...(limit ? { limit: String(limit) } : {}),
+    }),
+  version: (vault: string, path: string, commit: string) =>
+    get<{ note: string; version: DiffSide }>(`${segment(vault)}/history/version`, { path, commit }),
+  /** Both sides of a diff from commit `from` to commit `to`, or to the working tree. */
+  diff: (vault: string, path: string, from: string, to: string | null) =>
+    get<DiffSides>(`${segment(vault)}/history/diff`, { path, from, ...(to ? { to } : {}) }),
+  pendingNote: (vault: string, path: string) => get<PendingNote>(`${segment(vault)}/pending`, { path }),
+  pending: (vault: string) => get<PendingFiles>(`${segment(vault)}/pending`),
   graph: (vault: string, site: string, around?: string, depth?: number) =>
     get<GraphData>(
       `${segment(vault)}/graph`,
@@ -606,6 +662,11 @@ export const api = {
     post<MoveAnswer>(`${segment(vault)}/notes/move`, request),
   deleteNote: (vault: string, request: { path: string; dry_run?: boolean; expected_hash?: string }) =>
     post<DeleteAnswer>(`${segment(vault)}/notes/delete`, request),
+  /** Sets a note back to its version at `commit` (roadmap 14.3). */
+  restoreNote: (
+    vault: string,
+    request: { path: string; commit: string; dry_run?: boolean; expected_hash?: string },
+  ) => post<RestoreAnswer>(`${segment(vault)}/notes/restore`, request),
   capture: (vault: string, request: { text: string; dry_run?: boolean }) =>
     post<CaptureAnswer>(`${segment(vault)}/inbox`, request),
   tagNotes: (vault: string, site: string, tag: string) =>

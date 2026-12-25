@@ -26,6 +26,8 @@
   import WorkView from "./views/WorkView.svelte";
   import NewNoteView from "./views/NewNoteView.svelte";
   import ManageView from "./views/ManageView.svelte";
+  import HistoryView from "./views/HistoryView.svelte";
+  import ChangesView from "./views/ChangesView.svelte";
   import { folderOf } from "./lib/manage";
 
   let theme = $state<Theme>(storedTheme());
@@ -116,6 +118,7 @@
     hub: "nav.hub",
     work: "nav.work",
     new: "new.title",
+    changes: "changes.title",
   };
   $effect(() => {
     void router.visits;
@@ -432,6 +435,12 @@
         {#key `${vaultId}/${route.path}`}
           <ManageView {vaultId} path={route.path} />
         {/key}
+      {:else if route.view === "history"}
+        {#key `${vaultId}/${route.path}`}
+          <HistoryView {vaultId} path={route.path} />
+        {/key}
+      {:else if route.view === "changes"}
+        <ChangesView {vaultId} />
       {:else if route.view === "properties"}
         <PropertiesView {vaultId} key={route.key} />
       {:else if route.view === "graph"}
