@@ -31,6 +31,7 @@ Use this skill when the workflow genuinely needs scripting or multi-step logic r
   `vulcan tool grant <tool>`, after which `host.exec()` runs exactly those argument vectors without
   `execute`. Do not grant tools yourself unless the user asked; a grant is the user's review.
 - Use `vault.transaction()` when several note mutations must succeed or roll back together.
+- Read calendars, task lists and contacts with `vault.calendar.agenda|events|event|free|tasks|sources()` and `vault.contacts.search|get|forNote()` (also `dv.calendar()` / `dv.contacts()`): they read device-local replicas through the profile's `sources.read` in any tier, carry `reproducible: false`, and are refused in static renders. Never copy their data into notes unasked; `vault.calendar.materialize()` (fs tier) creates an event's bound note once.
 - Use `vault.plan({ dry_run })` for custom tools that need reviewable changed paths, diffs, and dry-run/apply behavior.
 - Use `vulcan.permissions()` before optional writes, `tool.result()` for structured returns, and `tools.callChecked()` when composing other tools.
 - Check `docs/reference/js-api/contract.json` when a harness needs a stable namespace inventory instead of prose examples.

@@ -15,6 +15,7 @@ pub mod free;
 pub mod full_calendar;
 #[cfg(feature = "web")]
 pub mod jmap;
+pub mod js;
 pub mod meeting;
 pub mod person;
 pub mod query;

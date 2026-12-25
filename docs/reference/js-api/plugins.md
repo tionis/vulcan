@@ -116,7 +116,10 @@ Current payload shapes:
 `vulcan calendar refresh`. It runs only on the route's `owner_device` (or anywhere when the route
 names none), right after the replica is committed, so two devices never both react to one change.
 
-- The payload carries item keys only. Read the items through the calendar and contact surfaces.
+- The payload carries item keys only. Read the items with `vault.calendar.event(source, uid)` or
+  `vault.contacts.get(source, uid)`, and create an event's note once with
+  `vault.calendar.materialize(source, uid, recurrenceId?)` (needs `sandbox = "fs"`; a second call
+  returns the existing note). See `help js.vault`.
 - Only plugins whose permission profile may read the source (`sources.read`) run; others are
   skipped. A plugin without `permission_profile` reads every source.
 - Baseline deltas (a first load, a full resync, a replaced replica) are not news and skip the hook

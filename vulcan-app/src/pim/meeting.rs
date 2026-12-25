@@ -212,17 +212,9 @@ pub fn plan_meeting_note(
         .unwrap_or_else(|| "Meeting".to_string());
 
     let recurrence_id = occurrence.map(str::to_string);
-    let bindings = load_vault_bindings(paths, None).map_err(AppError::operation)?;
-    if let Some(existing) = bindings.iter().find(|note| {
-        note.bindings.iter().any(|binding| {
-            binding.route == source
-                && binding.remote_id == uid
-                && binding.recurrence_id == recurrence_id
-        })
-    }) {
+    if let Some(existing) = bound_note(paths, &source, uid, occurrence)? {
         return Err(AppError::operation(format!(
-            "{} is already the note for this event; meeting notes are created once",
-            existing.path
+            "{existing} is already the note for this event; meeting notes are created once"
         )));
     }
 
@@ -348,6 +340,27 @@ pub fn plan_meeting_note(
         frontmatter,
         body,
     })
+}
+
+/// The note bound to event `uid` of `source` (or to one `occurrence`), if
+/// any: the vault holds one note per event or occurrence.
+pub fn bound_note(
+    paths: &VaultPaths,
+    source: &str,
+    uid: &str,
+    occurrence: Option<&str>,
+) -> Result<Option<String>, AppError> {
+    let bindings = load_vault_bindings(paths, None).map_err(AppError::operation)?;
+    Ok(bindings
+        .iter()
+        .find(|note| {
+            note.bindings.iter().any(|binding| {
+                binding.route == source
+                    && binding.remote_id == uid
+                    && binding.recurrence_id.as_deref() == occurrence
+            })
+        })
+        .map(|note| note.path.clone()))
 }
 
 /// Creates the planned note. Fails if the path is taken.

@@ -5044,6 +5044,8 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
+    // Scripts reach calendar and contact sources through this host.
+    vulcan_app::pim::js::install_host();
     let args = args.into_iter().map(Into::into).collect::<Vec<OsString>>();
     let expanded_args = expand_cli_aliases(&args);
     let matches = match Cli::command()

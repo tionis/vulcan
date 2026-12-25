@@ -537,8 +537,8 @@ sources = { read = "all", write = ["personal", "shopping"], operations = { perso
 - Note creation from hooks goes through `vault.calendar.materialize(source, uid, recurrenceId?,
   { path?, template? })`, which shares `vulcan-app/src/pim/meeting.rs`'s binding check (one note
   per item or occurrence; a second call returns the existing note instead of failing) and needs
-  the `fs` tier. Not built yet: it belongs to `vault.calendar` (15.11.8, the JS API), which hooks
-  also need to read the items; until then a hook gets the keys only.
+  the `fs` tier. Implemented (2026-12-25) with the JS API (15.11.8): hooks read the items with
+  `vault.calendar.event()` and `vault.contacts.get()`; the payload still carries keys only.
 - Agenda and feed invalidation: neither holds a cache (agenda reads and `agenda.ics` read the
   replicas per request, served `no-store`), so there is nothing to drop. Every agenda read reports
   each source's `generation` in `sources[]` (CLI, MCP, REST), which live views compare to know

@@ -81,6 +81,36 @@ pub trait DataviewJsMutationCommitter: Send + Sync {
     }
 }
 
+/// Calendar and contact sources for scripts (`vault.calendar`,
+/// `vault.contacts`, `dv.calendar()`, `dv.contacts()`).
+///
+/// The replicas and their queries live in the application layer, so it
+/// registers one host per process with [`register_dataview_js_pim_host`];
+/// a runtime without one tells scripts the sources are unavailable.
+pub trait DataviewJsPimHost: Send + Sync {
+    /// Answer `method` (such as `calendar.agenda`) for the session's vault,
+    /// read through `permissions` (`None` reads unrestricted).
+    fn call(
+        &self,
+        paths: &crate::VaultPaths,
+        permissions: Option<&crate::ProfilePermissionGuard>,
+        method: &str,
+        args: &Value,
+    ) -> Result<Value, String>;
+}
+
+static PIM_HOST: std::sync::OnceLock<Arc<dyn DataviewJsPimHost>> = std::sync::OnceLock::new();
+
+/// Registers the process's calendar and contact host; later calls are
+/// ignored.
+pub fn register_dataview_js_pim_host(host: Arc<dyn DataviewJsPimHost>) {
+    let _ = PIM_HOST.set(host);
+}
+
+fn dataview_js_pim_host() -> Option<&'static Arc<dyn DataviewJsPimHost>> {
+    PIM_HOST.get()
+}
+
 #[derive(Clone, Default)]
 pub struct DataviewJsEvalOptions {
     pub timeout: Option<Duration>,
@@ -200,7 +230,7 @@ mod runtime {
     use serde::{Deserialize, Serialize};
 
     use super::{
-        DataviewJsError, DataviewJsEvalOptions, DataviewJsMutationChange,
+        dataview_js_pim_host, DataviewJsError, DataviewJsEvalOptions, DataviewJsMutationChange,
         DataviewJsMutationCommitter, DataviewJsOutput, DataviewJsResult, DataviewJsToolDescriptor,
         DataviewJsToolRegistry,
     };
@@ -7419,6 +7449,93 @@ globalThis.createFragment = (callback) => {
   if (typeof callback === "function") callback(fragment);
   return fragment;
 };
+// Calendar and contact sources: device-local replicas of remote
+// calendars, task lists and address books, read through the profile's
+// `sources` scopes. Results carry `reproducible: false`.
+function __vulcanPim(method, args) {
+  return JSON.parse(__vulcan_pim_json(method, JSON.stringify(args ?? {})));
+}
+vault.calendar = {
+  sources() {
+    return __vulcanPim("calendar.sources", {});
+  },
+  agenda(opts = {}) {
+    return __vulcanPim("calendar.agenda", opts ?? {});
+  },
+  events(opts = {}) {
+    return __vulcanPim("calendar.events", opts ?? {});
+  },
+  event(source, uid, recurrenceId = null) {
+    return __vulcanPim("calendar.event", { source: source ?? null, uid, recurrenceId });
+  },
+  free(opts = {}) {
+    return __vulcanPim("calendar.free", opts ?? {});
+  },
+  tasks(opts = {}) {
+    return __vulcanPim("calendar.tasks", opts ?? {});
+  },
+  materialize(source, uid, recurrenceId = null, opts = {}) {
+    return __vulcanPim("calendar.materialize", {
+      source: source ?? null,
+      uid,
+      recurrenceId,
+      path: opts?.path ?? null,
+      template: opts?.template ?? null,
+    });
+  },
+};
+vault.contacts = {
+  search(text = "", opts = {}) {
+    return __vulcanPim("contacts.search", { ...(opts ?? {}), text: String(text ?? "") });
+  },
+  get(source, uid) {
+    return __vulcanPim("contacts.get", { source: source ?? null, uid });
+  },
+  forNote(note, opts = {}) {
+    const path = note instanceof Link ? note.path : note?.file?.path ?? note?.path ?? String(note);
+    return __vulcanPim("contacts.forNote", { ...(opts ?? {}), path });
+  },
+};
+// `dv.calendar(opts)` and `dv.contacts(text)` return DataArrays of
+// occurrences and contacts; the `vault.calendar` and `vault.contacts`
+// functions hang off them too.
+dv.calendar = Object.assign(
+  (opts = {}) => new DataArray(vault.calendar.agenda(opts).occurrences),
+  vault.calendar
+);
+dv.contacts = Object.assign(
+  (text = "", opts = {}) => new DataArray(vault.contacts.search(text, opts).contacts),
+  vault.contacts
+);
+__vulcanRegisterHelp(
+  vault.calendar.agenda,
+  `vault.calendar.agenda(opts?: { from?: string, to?: string, zone?: string, sources?: string[] }): Agenda
+
+The events of the calendar sources the profile reads in a window (default today plus 7 days),
+with the open tasks of task lists due in it. Reads device-local replicas; reproducible: false.
+
+Example:
+  vault.calendar.agenda({ from: "2026-12-01", to: "2026-12-08" }).occurrences
+
+See also: vault.calendar.free(), vault.calendar.tasks(), dv.calendar()`
+);
+__vulcanRegisterHelp(
+  vault.calendar.free,
+  `vault.calendar.free(opts?: { minutes?: number, from?: string, to?: string, zone?: string, dayStart?: string, dayEnd?: string, allDayBusy?: boolean, sources?: string[] }): Free
+
+Open slots of at least \`minutes\` (default 30) over the merged agenda.
+
+Example:
+  vault.calendar.free({ minutes: 60, dayStart: "09:00", dayEnd: "17:00" }).slots`
+);
+__vulcanRegisterHelp(
+  vault.contacts.search,
+  `vault.contacts.search(text: string, opts?: { source?: string, limit?: number }): { contacts }
+
+Contacts whose name, nickname, organization or email contains text, or whose phone has its digits.
+
+See also: vault.contacts.get(), vault.contacts.forNote(), dv.contacts()`
+);
 globalThis.vault = vault;
 globalThis.tools = tools;
 globalThis.skills = skills;
@@ -8950,6 +9067,19 @@ globalThis._error = undefined;
             )
             .map_err(|error| DataviewJsError::Message(error.to_string()))?;
 
+        let pim_state = Arc::clone(&state);
+        globals
+            .set(
+                "__vulcan_pim_json",
+                Func::from(move |ctx: Ctx<'_>, method: String, args_json: String| {
+                    let args = parse_json_string::<Value>(&ctx, &args_json)?;
+                    let result = pim_call(&pim_state, &method, &args)
+                        .map_err(|error| Exception::throw_message(&ctx, &error.to_string()))?;
+                    to_json_string(&ctx, result)
+                }),
+            )
+            .map_err(|error| DataviewJsError::Message(error.to_string()))?;
+
         let host_exec_state = Arc::clone(&state);
         globals
             .set(
@@ -9842,6 +9972,32 @@ globalThis._error = undefined;
             .check_execute()
             .map_err(|error| DataviewJsError::Message(error.to_string()))?;
         Ok(())
+    }
+
+    /// `vault.calendar.*` and `vault.contacts.*`: reads work in every tier
+    /// (they read device-local replicas, never the network), but not in
+    /// reproducible renders, since replicas change with every refresh.
+    /// `calendar.materialize` writes a note and needs the `fs` tier.
+    fn pim_call(state: &JsEvalState, method: &str, args: &Value) -> Result<Value, DataviewJsError> {
+        let operation = format!("vault.{method}()");
+        if state.deterministic_static {
+            return Err(static_mode_denied(
+                &operation,
+                "calendar and contact sources",
+            ));
+        }
+        if method == "calendar.materialize" {
+            ensure_static_mode_allows(state, &operation, "filesystem writes")?;
+            ensure_fs_access(state, &operation)?;
+        }
+        crate::render_inputs::record_unrepeatable("calendar and contact sources");
+        let host = dataview_js_pim_host().ok_or_else(|| {
+            DataviewJsError::Message(format!(
+                "{operation} is not available: calendar and contact sources need the Vulcan application"
+            ))
+        })?;
+        host.call(&state.paths, state.permissions.as_ref(), method, args)
+            .map_err(DataviewJsError::Message)
     }
 
     fn ensure_write_access(
@@ -14247,6 +14403,10 @@ cpu_limit_ms = 25
                     r#"web.fetch("https://example.test")"#.to_string(),
                     "network access via web.fetch()",
                 ),
+                (
+                    "dv.calendar()".to_string(),
+                    "calendar and contact sources via vault.calendar.agenda()",
+                ),
             ];
 
             for (source, expected) in cases {
@@ -14267,6 +14427,23 @@ cpu_limit_ms = 25
                     "expected `{expected}` in `{error}` for source `{source}`"
                 );
             }
+        }
+
+        #[test]
+        fn dataviewjs_calendar_needs_the_application_host() {
+            let temp_dir = tempdir().expect("temp dir should be created");
+            let vault_root = temp_dir.path().join("vault");
+            std::fs::create_dir_all(vault_root.join(".vulcan"))
+                .expect(".vulcan dir should be created");
+            let paths = VaultPaths::new(&vault_root);
+            scan_vault(&paths, ScanMode::Full).expect("vault should scan");
+            // vulcan-core's tests register no host.
+            let error = evaluate_dataview_js(&paths, "vault.contacts.search(\"kim\")", None)
+                .expect_err("no host is registered");
+            assert!(
+                error.to_string().contains("need the Vulcan application"),
+                "{error}"
+            );
         }
 
         #[test]

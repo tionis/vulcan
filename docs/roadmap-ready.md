@@ -123,6 +123,7 @@ Project VTODO through the existing recurrence engine and read CalDAV task lists 
 lookup output for mutt and aerc. `calendar free` and the mail-client output are S and can go first.
 Boxes: 15.11.8 except the inbox route. Risks: VTODO recurrence edge cases; the JS API must stay in
 the modules the boundary guard allows; skill-impact review.
+Done (2026-12-25) except the inbox route, on `task/vulcan-r10-calendar-tasks-api`.
 
 ### R11. SilverBullet route hardening and documentation (M)
 

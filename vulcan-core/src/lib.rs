@@ -225,9 +225,10 @@ pub use config::{
 pub use content_transforms::apply_content_transforms;
 pub use dataview_js::{
     evaluate_dataview_js, evaluate_dataview_js_query, evaluate_dataview_js_with_options,
-    DataviewJsError, DataviewJsEvalOptions, DataviewJsMutationChange, DataviewJsMutationCommitter,
-    DataviewJsOutput, DataviewJsResult, DataviewJsSession, DataviewJsToolDefinition,
-    DataviewJsToolDescriptor, DataviewJsToolRegistry, DataviewJsUniverse,
+    register_dataview_js_pim_host, DataviewJsError, DataviewJsEvalOptions,
+    DataviewJsMutationChange, DataviewJsMutationCommitter, DataviewJsOutput, DataviewJsPimHost,
+    DataviewJsResult, DataviewJsSession, DataviewJsToolDefinition, DataviewJsToolDescriptor,
+    DataviewJsToolRegistry, DataviewJsUniverse,
 };
 pub use decomposition::{
     plan_document_decomposition, plan_document_decomposition_with_aligned_outline,

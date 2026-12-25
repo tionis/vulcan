@@ -41,7 +41,10 @@ human or LLM explicitly invoked a request/response command.
 - A write hook may write other notes through `vault.*`, but must not edit the note being written:
   that write then fails as stale. Guard against re-triggering itself (check `event.path`), and
   for multi-note mdbase writes read `event.changes`, since `event.path` is absent there.
-- `on_source_change` runs only on the route's owner device, gets item keys (never item content),
+- `on_source_change` runs only on the route's owner device, gets item keys (never item content;
+  read the item with `vault.calendar.event(source, uid)` or `vault.contacts.get(source, uid)`, and
+  create an event's note once with `vault.calendar.materialize(source, uid, recurrenceId?)` from
+  `sandbox = "fs"`),
   skips baseline deltas unless the registration sets `source_change_baseline = true`, and needs a
   `permission_profile` that reads the source. It is a post hook: a thrown error shows as the
   plugin's `last_failure` in `vulcan plugin list` and is not retried.
