@@ -277,6 +277,12 @@ fn print_graph_analytics_report(
     match output {
         OutputFormat::Human | OutputFormat::Markdown => {
             println!("Notes: {}", report.note_count);
+            if report.canvas_count > 0 {
+                println!("Canvases: {}", report.canvas_count);
+            }
+            if report.excalidraw_count > 0 {
+                println!("Excalidraw drawings: {}", report.excalidraw_count);
+            }
             println!("Attachments: {}", report.attachment_count);
             println!("Bases: {}", report.base_count);
             println!("Resolved note links: {}", report.resolved_note_links);
@@ -467,7 +473,7 @@ fn graph_community_rows(
 }
 
 fn graph_analytics_rows(report: &GraphAnalyticsReport) -> Vec<Value> {
-    vec![serde_json::json!({
+    let mut row = serde_json::json!({
         "note_count": report.note_count,
         "attachment_count": report.attachment_count,
         "base_count": report.base_count,
@@ -477,7 +483,18 @@ fn graph_analytics_rows(report: &GraphAnalyticsReport) -> Vec<Value> {
         "confidence": report.confidence,
         "top_tags": report.top_tags,
         "top_properties": report.top_properties,
-    })]
+    });
+    // Canvases and drawings are graph nodes, counted in `note_count` too;
+    // like the core report, the counts appear only when there are any.
+    for (key, count) in [
+        ("canvas_count", report.canvas_count),
+        ("excalidraw_count", report.excalidraw_count),
+    ] {
+        if count > 0 {
+            row[key] = Value::from(count);
+        }
+    }
+    vec![row]
 }
 
 fn graph_trend_rows(report: &GraphTrendsReport) -> Vec<Value> {

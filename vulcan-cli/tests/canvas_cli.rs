@@ -297,3 +297,31 @@ fn validate_reads_drawings_and_search_finds_their_text() {
         "{sources:?}"
     );
 }
+
+#[test]
+fn excalidraw_drawings_are_graph_nodes_not_notes() {
+    let (_temp, root) = drawing_vault();
+    let stats = json(&root, &["graph", "stats"]);
+    // Sketch and Broken; the .excalidraw.md drawings are notes.
+    assert_eq!(stats["excalidraw_count"], 2);
+    // Home, Alpha, Beta, the two drawing notes and the two drawings.
+    assert_eq!(stats["note_count"], 7);
+    assert_eq!(stats["attachment_count"], 1);
+    assert!(stats.get("canvas_count").is_none(), "{stats}");
+
+    let backlinks = json_lines(&root, &["note", "backlinks", "Projects/Beta"]);
+    let sketch = backlinks
+        .iter()
+        .find(|row| row["source_path"] == "Drawings/Sketch.excalidraw")
+        .expect("the drawing links Beta");
+    assert_eq!(sketch["context"]["text"], "Sketch.excalidraw");
+
+    // The note listing (browse, the web explorer) leaves drawing files out.
+    let notes = json_lines(&root, &["ls"]);
+    let paths = notes.iter().filter_map(Value::as_str).collect::<Vec<_>>();
+    assert!(
+        paths.iter().all(|path| !path.ends_with(".excalidraw")),
+        "{paths:?}"
+    );
+    assert!(paths.contains(&"Drawings/Map.excalidraw.md"), "{paths:?}");
+}

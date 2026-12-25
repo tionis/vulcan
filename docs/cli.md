@@ -290,7 +290,7 @@ Shared behavior:
 - `vulcan graph moc`: candidate map-of-content notes.
 - `vulcan graph dead-ends`: notes without outbound resolved note links.
 - `vulcan graph components`: weakly connected components.
-- `vulcan graph stats`: note-graph and vault analytics summary.
+- `vulcan graph stats`: note-graph and vault analytics summary. Canvases and `.excalidraw` drawings are graph nodes, counted in `note_count` and, when there are any, in `canvas_count` and `excalidraw_count`, not as attachments; `.excalidraw.md` drawings are notes and counted once.
 - `vulcan graph trends [--limit <N>]`: trends across saved scan checkpoints.
 - `vulcan search <query> [--regex <pattern>] ...`: full-text search with optional typed property filters, explicit result sorting, and explicit regex mode.
 - `vulcan query [QUERY] [--where <filter>] [--sort <field>] [--desc] [--language <auto|vulcan|dql>] ...`: run the human DSL, Dataview DQL, or JSON query payload with `--format table|paths|detail|count` and optional `--glob`.

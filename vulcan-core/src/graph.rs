@@ -397,12 +397,16 @@ pub struct NamedCount {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GraphAnalyticsReport {
-    /// The graph's nodes: notes and canvases.
+    /// The graph's nodes: notes, canvases and Excalidraw drawings.
     pub note_count: usize,
     pub attachment_count: usize,
     /// Canvases, which are graph nodes (counted in `note_count` too).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub canvas_count: usize,
+    /// `.excalidraw` drawings, which are graph nodes (counted in
+    /// `note_count` too). `.excalidraw.md` drawings are notes.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub excalidraw_count: usize,
     pub base_count: usize,
     pub resolved_note_links: usize,
     pub average_outbound_links: f64,
@@ -864,12 +868,12 @@ pub fn list_note_identities_with_filter(
     let connection = open_existing_cache(paths)?;
     let notes = filtered_note_set(&connection, filter)?;
 
-    // Canvases are graph nodes but not notes: callers list them with
-    // `list_canvas_paths`.
+    // Canvases and `.excalidraw` drawings are graph nodes but not notes:
+    // callers list canvases with `list_canvas_paths`.
     Ok(notes
         .notes
         .into_iter()
-        .filter(|note| !is_canvas_path(&note.path))
+        .filter(|note| !is_canvas_path(&note.path) && !is_excalidraw_path(&note.path))
         .map(|note| NoteIdentity {
             path: note.path,
             filename: note.filename,
@@ -1156,9 +1160,10 @@ pub fn query_backlinks_with_filter(
             }
             let mut context =
                 load_context(paths, &row.source_path, row.byte_offset, &mut source_cache);
-            // A canvas's JSON line says little: name the canvas and the
-            // labels of the edges at the node instead.
-            if row.link_kind == "canvas_file_ref" {
+            // A canvas's or drawing's JSON line says little: name the file
+            // and the labels of the edges at the node (a drawing link's
+            // display text) instead.
+            if row.link_kind == "canvas_file_ref" || is_excalidraw_path(&row.source_path) {
                 if let Some(context) = context.as_mut() {
                     let name = row
                         .source_path
@@ -2137,6 +2142,11 @@ fn build_graph_analytics_report(
             .iter()
             .filter(|note| is_canvas_path(&note.path))
             .count(),
+        excalidraw_count: notes
+            .notes
+            .iter()
+            .filter(|note| is_excalidraw_path(&note.path))
+            .count(),
         base_count: count_documents_by_extension_group(connection, "base")?,
         resolved_note_links,
         average_outbound_links: if note_count == 0 {
@@ -2174,9 +2184,11 @@ fn load_indexed_notes(connection: &Connection) -> Result<IndexedNoteSet, GraphQu
             .push(alias_text);
     }
 
-    // Canvases are graph nodes too: their file references are edges.
+    // Canvases and `.excalidraw` drawings are graph nodes too: their file
+    // references and element links are edges.
     let mut statement = connection.prepare(
-        "SELECT id, path, filename FROM documents WHERE extension IN ('md', 'canvas')
+        "SELECT id, path, filename FROM documents
+         WHERE extension IN ('md', 'canvas', 'excalidraw')
          ORDER BY path",
     )?;
     let rows = statement.query_map([], |row| {
@@ -2321,6 +2333,12 @@ fn is_canvas_path(path: &str) -> bool {
         .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("canvas"))
 }
 
+/// A `.excalidraw` drawing file; `.excalidraw.md` drawings are notes.
+fn is_excalidraw_path(path: &str) -> bool {
+    path.rsplit_once('.')
+        .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("excalidraw"))
+}
+
 #[allow(clippy::trivially_copy_pass_by_ref)]
 fn is_zero(value: &usize) -> bool {
     *value == 0
@@ -2405,7 +2423,8 @@ fn count_documents_by_extension_group(
 ) -> Result<usize, GraphQueryError> {
     let sql = match group {
         "attachment" => {
-            "SELECT COUNT(*) FROM documents WHERE extension NOT IN ('md', 'base', 'canvas')"
+            "SELECT COUNT(*) FROM documents
+             WHERE extension NOT IN ('md', 'base', 'canvas', 'excalidraw')"
         }
         "base" => "SELECT COUNT(*) FROM documents WHERE extension = 'base'",
         _ => unreachable!(),
@@ -3165,6 +3184,61 @@ mod tests {
             vec![
                 "Home.md".to_string(),
                 "Boards/Plan.canvas".to_string(),
+                "Projects/Beta.md".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn excalidraw_drawings_are_backlinks_and_graph_nodes() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let vault_root = temp_dir.path().join("vault");
+        copy_fixture_vault("excalidraw", &vault_root);
+        std::fs::write(
+            vault_root.join("Board.md"),
+            "# Board\n\nSee [[Drawings/Sketch.excalidraw]].\n",
+        )
+        .expect("note should be written");
+        std::fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
+        let paths = VaultPaths::new(&vault_root);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+
+        let report = query_backlinks(&paths, "Projects/Beta").expect("query should succeed");
+        let sketch = report
+            .backlinks
+            .iter()
+            .find(|backlink| backlink.source_path == "Drawings/Sketch.excalidraw")
+            .expect("the drawing should link Beta");
+        assert_eq!(sketch.raw_text, "[[Beta]]");
+        assert_eq!(
+            sketch.context.as_ref().map(|c| c.text.as_str()),
+            Some("Sketch.excalidraw")
+        );
+
+        let analytics = query_graph_analytics(&paths).expect("analytics should succeed");
+        // Sketch and Broken; the .excalidraw.md drawings are notes.
+        assert_eq!(analytics.excalidraw_count, 2);
+        assert_eq!(analytics.canvas_count, 0);
+        // Board, Home, Alpha, Beta, the two drawing notes and the two drawings.
+        assert_eq!(analytics.note_count, 8);
+        // The backdrop image is the only attachment.
+        assert_eq!(analytics.attachment_count, 1);
+
+        let listed = list_note_identities(&paths).expect("notes should list");
+        assert!(
+            listed
+                .iter()
+                .all(|note| !note.path.ends_with(".excalidraw")),
+            "{listed:?}"
+        );
+        assert_eq!(listed.len(), 6);
+
+        let path = query_graph_path(&paths, "Board", "Projects/Beta").expect("path");
+        assert_eq!(
+            path.path,
+            vec![
+                "Board.md".to_string(),
+                "Drawings/Sketch.excalidraw".to_string(),
                 "Projects/Beta.md".to_string()
             ]
         );

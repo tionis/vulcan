@@ -7918,6 +7918,7 @@ A visual canvas editor in the web interface, completing the Obsidian canvas expe
 - [x] Extract frontmatter from `.excalidraw.md` files (Excalidraw plugin stores metadata like `excalidraw-plugin`, `excalidraw-link-prefix`, etc.) (2026-12-25): drawing notes are notes, so their frontmatter is properties and tags as for any note.
 - [x] Store Excalidraw metadata in cache: reuse `canvas_nodes` pattern or add `excalidraw_elements` table (2026-12-25): schema v44, `excalidraw_drawings` (format, or the error; also a `parse_error` diagnostic) and `excalidraw_elements` (type, geometry, text, container, link, file id and its embedded-file link, frame, arrow bindings), keyed by position since the plugin tolerates duplicate ids.
 - [x] Incremental rescan on file change (2026-12-25): `.excalidraw` files indexed as attachments before are re-read (their index version is new); `PARSER_VERSION` 22 re-reads drawing notes. `type:excalidraw` in search selects drawings by name.
+- [x] `.excalidraw` drawings are graph nodes, as canvases are (2026-12-25): their element links are edges in hubs, paths, and graph analytics, backlink context names the drawing, and `graph stats` counts them under `excalidraw_count` (in `note_count` too) instead of as attachments; the CLI's `graph stats` export rows now carry `canvas_count` and `excalidraw_count` too. The note listing (`list_note_identities`, so browse and the web explorer) leaves them out; `.excalidraw.md` drawings stay notes, counted once.
 
 #### 18.8.2 CLI commands
 
