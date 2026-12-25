@@ -2468,6 +2468,7 @@ fn integration_routes_category_descriptor() -> CategoryDescriptor {
 
 fn sync_path_description(path: &str) -> Option<&'static str> {
     Some(match path {
+        "git.branch" => "The branch automatic commits and Git sync act on. Unset (the default) means whichever branch is checked out. When set, auto-commit and sync wait, with a reason in their status, while `HEAD` is detached, another branch is checked out, or the branch does not exist; Vulcan never switches branches itself. `vulcan git commit` is not affected.",
         "sync.branch_pull" => "How sync reconciles the checked-out branch with its upstream: `git` (default) follows each device's `pull.rebase`/`pull.ff` settings; `ff-only`, `merge`, or `rebase` fixes the strategy for every device, and `guarded-rebase` rebases only when the replayed commits are on no other branch, tag, remote-tracking ref, or worktree and include no merges, pausing otherwise. Set it in the shared config so it travels with the repository.",
         "sync.publish_device_backup" => "Also push this device's safety snapshot of uncommitted edits to its private remote branch. Off by default, so uncommitted text never leaves the device.",
         "sync.poll_min_seconds" => "Shortest interval, in seconds, between the daemon's remote checks of an active wiki (default 15, never below 5). Activity resets polling to this interval.",

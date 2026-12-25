@@ -1607,6 +1607,7 @@ mod tests {
             GitBranchPause::InteractiveRebase,
             GitBranchPause::FastForwardOnly,
             GitBranchPause::UnrelatedHistory,
+            GitBranchPause::OtherBranch,
             GitBranchPause::RebaseConflict,
             GitBranchPause::MergeConflict,
         ] {

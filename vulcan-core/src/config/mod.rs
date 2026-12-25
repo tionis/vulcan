@@ -303,6 +303,11 @@ pub struct GitConfig {
     pub batch_interval_seconds: u64,
     #[serde(default)]
     pub batch_messages: GitBatchMessages,
+    /// The branch automatic commits and sync act on. Unset means whichever
+    /// branch is checked out; when set, they wait while another branch or a
+    /// detached `HEAD` is checked out rather than switching branches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -411,6 +416,7 @@ impl Default for GitConfig {
             strategy: GitCommitStrategy::PerWrite,
             batch_interval_seconds: DEFAULT_GIT_BATCH_INTERVAL_SECONDS,
             batch_messages: GitBatchMessages::Template,
+            branch: None,
         }
     }
 }
@@ -6398,6 +6404,9 @@ fn apply_vulcan_overrides(config: &mut VaultConfig, overrides: PartialVulcanConf
         }
         if let Some(messages) = git.batch_messages {
             config.git.batch_messages = messages;
+        }
+        if let Some(branch) = git.branch {
+            config.git.branch = Some(branch.trim().to_string()).filter(|branch| !branch.is_empty());
         }
     }
     if let Some(sync) = overrides.sync {

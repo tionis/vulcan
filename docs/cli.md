@@ -1045,6 +1045,7 @@ Behavior:
 - `--no-commit` suppresses auto-commit for one invocation even when the vault config enables it.
 - Sync moves only commits, so auto-commit also runs for a vault registered with the Git sync backend: per-write commits run, and the daemon starts a batch consumer for `strategy = "batched"`. This is how edits made through MCP or the bot become commits that sync publishes.
 - MCP write tools report what became of their change in a `commit` object: `committed` (with `sha`), `batched`, or `uncommitted` with the reason.
+- `branch = "<name>"` pins the branch automatic commits act on (default: whichever branch is checked out). While `HEAD` is detached, another branch is checked out, or the branch does not exist, per-write commits are skipped with the reason and batches wait (`vulcan daemon auto-commit-status` shows why); Git sync pauses its branch lane the same way. Vulcan never switches branches itself, and `vulcan git commit` is not affected.
 
 ### Batched auto-commits
 

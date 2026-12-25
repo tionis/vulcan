@@ -322,6 +322,7 @@ pub(super) struct PartialGitConfig {
     pub(super) strategy: Option<GitCommitStrategy>,
     pub(super) batch_interval_seconds: Option<u64>,
     pub(super) batch_messages: Option<GitBatchMessages>,
+    pub(super) branch: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]

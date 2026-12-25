@@ -6023,7 +6023,8 @@ semantic checkpoints continue to use the normal branch.
 
 ### 11.3 Branch management (optional)
 
-- [ ] Daemon works on a configurable branch (default: current branch)
+- [x] Daemon works on a configurable branch (default: current branch)
+  - `[git] branch = "<name>"` (2026-12-25), unset by default, meaning whichever branch is checked out. It governs every automatic Git writer, in direct mode and in the daemon: per-write auto-commit skips with the reason, batched commits (`vulcan git batch-commit`, the daemon's worker) wait with the reason in `auto-commit-status`, and Git sync's branch lane pauses (`branch_paused`, pause `other_branch`, with a desktop/Telegram/webhook fix text) before any fetch, pull, or push. Each reports whether `HEAD` is detached, another branch is checked out, or the configured branch does not exist; an invalid name is refused. Vulcan never switches branches: checking one out under open editors could overwrite their buffers, so the person switches back. `vulcan git commit` is unaffected. Tests: `vulcan_core::git`, `vulcan_sync` branch lane (run and preview), `vulcan_app::sync` options. Skill review: `git-workflow`.
 - [ ] `POST /{id}/git/snapshot` — create a named tag/branch for a point-in-time snapshot
 - [ ] Integrate with existing `checkpoint` command for cache-level + git-level snapshots
 

@@ -119,6 +119,7 @@ name = "{{folder_name}}"   # note stem; examples: index, README, readme, {{folde
 # message = "vulcan {action}: {files}"
 # scope = "vulcan-only"
 # exclude = [".obsidian/workspace.json", ".obsidian/workspace-mobile.json"]
+# branch = "main" # auto-commit and sync act only while this branch is checked out (default: whichever is)
 
 # Git sync moves committed history only.
 # [sync]

@@ -74,7 +74,8 @@ A vault can be one directory of a larger Git repository, such as the `docs/` dir
   `sync-workflow`). `unrelated_history` means the upstream was rewritten and force-pushed (for
   example by `git lfs migrate`): no rebase can work, so check whether the local commits are
   already upstream in rewritten form before moving the branch with `git reset --keep`, and keep a
-  backup ref.
+  backup ref. `other_branch` means `git.branch` names a branch that is not checked out (or HEAD
+  is detached): switch back to it or change the setting; never let Vulcan switch for you.
 - Run `vulcan sync doctor [<wiki>]` for a read-only installation, layout, hidden-ref/object, remote, lock, recovery-journal, ignore, filter/LFS, cache-coherence, and target-platform check. Use `--profile files-only` for an unregistered files-only path; a registration uses its stored profile. A registered wiki uses its recorded platform profile rather than the current host. Inspect `platform_preflight`: case-fold, canonical-Unicode, or Windows-reserved-name errors make the tree unsafe to materialize, while executable-bit, link-file symlink, and long-path warnings describe explicit target-filesystem limitations. `healthy: false` means at least one error-level invariant failed.
 - Finite sync carries that same recorded profile through direct registered and daemon jobs. Successful JSON reports retain `local_platform_preflight`. Do not change the registration profile merely to bypass incompatible path diagnostics.
 - Successful sync JSON also retains `requirements.required_filters` with clean, smudge, process, and executable readiness. A declared filter without a complete round-trip driver—or Git LFS without its executable—is a configuration error before capture or remote access. Install/configure the driver; do not remove `.gitattributes` merely to make synchronization proceed.

@@ -240,7 +240,10 @@ anywhere), fetches the checked-out branch, fast-forwards it when the incoming co
 files you are editing, falls back to `sync.branch_pull` when it diverged, and pushes your commits.
 The branch needs an upstream that exists on the remote; without one the cycle fails as unsupported
 configuration. The snapshot stays in this repository, so half-finished edits never leave the device.
-Set `publish_device_backup = true` in `[sync]` to also push the snapshot to this device's private
+With `branch = "<name>"` in `[git]`, sync acts only while that branch is checked out: on another
+branch, a detached `HEAD`, or a branch that does not exist, the cycle pauses (`branch_paused`, pause
+`other_branch`) instead of pulling or pushing, and resumes once you switch back. Unset, sync follows
+whichever branch is checked out. Set `publish_device_backup = true` in `[sync]` to also push the snapshot to this device's private
 remote branch as an off-device backup. The daemon starts a cycle when a commit moves `HEAD` or a
 branch, not for every saved file, and polls the remote as usual. `branch_push` may be set in either
 file.
@@ -386,7 +389,8 @@ notice's JSON carries `reason: "branch_paused"` and `branch_pause`, which says w
 (`pull.rebase=interactive`), `shared_commits` or `merge_commits` (a guarded rebase would strand
 another branch or flatten merges), `rebase_conflict` / `merge_conflict` (the attempt conflicted
 and was undone), or `unrelated_history` (the upstream history was rewritten and force-pushed, for
-example by `git lfs migrate`, so the branch and the upstream share no commit; nothing is tried). The message gives the matching fix (rebasing, merging instead, or resolving the
+example by `git lfs migrate`, so the branch and the upstream share no commit; nothing is tried), or
+`other_branch` (`git.branch` names a branch that is not checked out). The message gives the matching fix (rebasing, merging instead, or resolving the
 conflict by hand). The next cycle after that push clears it.
 
 Jobs held back on purpose raise nothing: a paused registration (`vulcan sync pause`) or this device's

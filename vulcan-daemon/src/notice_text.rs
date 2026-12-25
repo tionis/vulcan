@@ -356,6 +356,10 @@ fn branch_pause_text(pause: Option<GitBranchPause>) -> (&'static str, &'static s
             "The upstream history was rewritten (a force-pushed rewrite), so the branch shares no commit with it.",
             "if the local commits are upstream in rewritten form, keep a backup branch and run `git reset --keep @{upstream}` in the wiki; otherwise carry the changes over by hand.",
         ),
+        Some(GitBranchPause::OtherBranch) => (
+            "The branch set in `git.branch` is not checked out, and sync does not switch branches.",
+            "check that branch out in the wiki (`git switch <branch>`), or change or unset `git.branch`.",
+        ),
         Some(GitBranchPause::RebaseConflict | GitBranchPause::MergeConflict) => (
             "Combining the local commits with the upstream conflicted, and the attempt was undone.",
             "run `git pull --rebase` in the wiki, resolve the conflicts, then `git push`.",
@@ -616,6 +620,12 @@ mod tests {
                 "The upstream history was rewritten (a force-pushed rewrite), so the branch shares no commit with it.\n\
                  Nothing is lost; sync waits.\n\
                  Fix: if the local commits are upstream in rewritten form, keep a backup branch and run `git reset --keep @{upstream}` in the wiki; otherwise carry the changes over by hand.",
+            ),
+            (
+                Some(GitBranchPause::OtherBranch),
+                "The branch set in `git.branch` is not checked out, and sync does not switch branches.\n\
+                 Nothing is lost; sync waits.\n\
+                 Fix: check that branch out in the wiki (`git switch <branch>`), or change or unset `git.branch`.",
             ),
             (
                 Some(GitBranchPause::RebaseConflict),

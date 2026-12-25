@@ -2064,6 +2064,15 @@ pub fn configured_git_sync_options(
     if !config.sync.branch_pull.is_git() {
         effective.branch_pull = config.sync.branch_pull;
     }
+    if effective.branch.is_none() {
+        if let Some(branch) = config.git.branch.as_deref() {
+            effective.branch = Some(
+                vulcan_sync::GitRefName::parse(format!("refs/heads/{branch}")).map_err(|_| {
+                    AppError::operation(format!("git.branch names an invalid branch: {branch:?}"))
+                })?,
+            );
+        }
+    }
     if effective.mirrors.is_empty() {
         effective.mirrors = config
             .sync
@@ -2823,6 +2832,40 @@ mod tests {
             configured.branch_pull,
             vulcan_sync::BranchPullPolicy::FfOnly
         );
+    }
+
+    #[test]
+    fn configured_git_branch_reaches_the_branch_lane() {
+        let temporary = tempdir().expect("temporary directory");
+        fs::create_dir(temporary.path().join(".vulcan")).expect("Vulcan directory");
+        let paths = VaultPaths::new(temporary.path());
+        let unset = configured_git_sync_options(&paths, &GitSyncOptions::default())
+            .expect("default options");
+        assert_eq!(unset.branch, None, "unset acts on the checked-out branch");
+
+        fs::write(
+            temporary.path().join(".vulcan/config.toml"),
+            "[git]\nbranch = \"notes\"\n",
+        )
+        .expect("shared config");
+        let configured = configured_git_sync_options(&paths, &GitSyncOptions::default())
+            .expect("configured branch");
+        assert_eq!(
+            configured
+                .branch
+                .as_ref()
+                .map(vulcan_sync::GitRefName::as_str),
+            Some("refs/heads/notes")
+        );
+
+        fs::write(
+            temporary.path().join(".vulcan/config.toml"),
+            "[git]\nbranch = \"bad..name\"\n",
+        )
+        .expect("invalid branch");
+        let error = configured_git_sync_options(&paths, &GitSyncOptions::default())
+            .expect_err("an invalid branch is refused");
+        assert!(error.to_string().contains("git.branch"), "{error}");
     }
 
     #[test]

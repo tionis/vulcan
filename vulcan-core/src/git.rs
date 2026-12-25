@@ -212,6 +212,15 @@ pub fn auto_commit(
         });
     }
 
+    if let Some(reason) = configured_branch_mismatch(vault_root, config.branch.as_deref())? {
+        return Ok(AutoCommitReport {
+            committed: false,
+            message: format!("auto-commit waits: {reason}"),
+            files: Vec::new(),
+            sha: None,
+        });
+    }
+
     let _repository_lock = acquire_repository_mutation_lock(vault_root)?;
 
     let candidate_paths = resolve_commit_paths(vault_root, config, changed_files)?;
@@ -342,7 +351,10 @@ pub fn batch_commit_candidates(
         .then(|| String::from_utf8(head.stdout))
         .transpose()?
         .map(|sha| sha.trim().to_string());
-    let blocked = batch_commit_blocker(vault_root)?;
+    let blocked = match batch_commit_blocker(vault_root)? {
+        Some(reason) => Some(reason),
+        None => configured_branch_mismatch(vault_root, config.branch.as_deref())?,
+    };
     let status = git_status(vault_root)?;
     let staged = status.staged.iter().cloned().collect::<BTreeSet<_>>();
     let paths = status
@@ -398,6 +410,54 @@ fn batch_commit_blocker(vault_root: &Path) -> Result<Option<String>, GitError> {
         return Ok(Some("the repository has unmerged paths".to_string()));
     }
     Ok(None)
+}
+
+/// Reports why automatic Git work must wait for the configured branch
+/// (`[git] branch`): `HEAD` is detached or on another branch, the branch does
+/// not exist, or its name is invalid. `None` when no branch is configured or
+/// it is checked out. Vulcan never switches branches itself.
+pub fn configured_branch_mismatch(
+    vault_root: &Path,
+    branch: Option<&str>,
+) -> Result<Option<String>, GitError> {
+    let Some(branch) = branch else {
+        return Ok(None);
+    };
+    let valid = run_git_output(vault_root, |command| {
+        command.args(["check-ref-format", "--branch", branch]);
+    })?;
+    if !valid.status.success() || branch.starts_with('-') || branch.starts_with('@') {
+        return Ok(Some(format!(
+            "the configured branch `{branch}` (`git.branch`) is not a valid branch name"
+        )));
+    }
+    let head = run_git_output(vault_root, |command| {
+        command.args(["symbolic-ref", "-q", "--short", "HEAD"]);
+    })?;
+    let current = head
+        .status
+        .success()
+        .then(|| String::from_utf8(head.stdout))
+        .transpose()?
+        .map(|name| name.trim().to_string());
+    if current.as_deref() == Some(branch) {
+        return Ok(None);
+    }
+    let exists = run_git_output(vault_root, |command| {
+        command.args(["rev-parse", "--verify", "--quiet"]);
+        command.arg(format!("refs/heads/{branch}"));
+    })?
+    .status
+    .success();
+    let checked_out = current.map_or_else(
+        || "HEAD is detached".to_string(),
+        |current| format!("`{current}` is checked out"),
+    );
+    Ok(Some(if exists {
+        format!("the configured branch `{branch}` is not checked out ({checked_out})")
+    } else {
+        format!("the configured branch `{branch}` does not exist ({checked_out})")
+    }))
 }
 
 /// Commits `groups` in order under the repository mutation lock, after
@@ -1587,6 +1647,54 @@ mod tests {
                 .as_deref(),
             Some("HEAD is detached")
         );
+    }
+
+    #[test]
+    fn automatic_commits_wait_for_the_configured_branch() {
+        let temp_dir = batch_fixture();
+        let root = temp_dir.path();
+        let blocked = |branch: &str| {
+            let config = GitConfig {
+                branch: Some(branch.to_string()),
+                ..batch_config()
+            };
+            batch_commit_candidates(root, &config)
+                .expect("candidates")
+                .blocked
+        };
+        assert_eq!(blocked("main"), None);
+        assert_eq!(
+            blocked("missing").as_deref(),
+            Some("the configured branch `missing` does not exist (`main` is checked out)")
+        );
+        assert_eq!(
+            blocked("bad..name").as_deref(),
+            Some("the configured branch `bad..name` (`git.branch`) is not a valid branch name")
+        );
+
+        run_git_ok(root, &["checkout", "-q", "-b", "drafts"]);
+        assert_eq!(
+            blocked("main").as_deref(),
+            Some("the configured branch `main` is not checked out (`drafts` is checked out)")
+        );
+        let config = GitConfig {
+            branch: Some("main".to_string()),
+            ..batch_config()
+        };
+        let report =
+            auto_commit(root, &config, "edit", &["Home.md".to_string()]).expect("auto-commit");
+        assert!(!report.committed);
+        assert!(
+            report.message.contains("`main` is not checked out"),
+            "{}",
+            report.message
+        );
+        assert_eq!(git_stdout(root, &["rev-list", "--count", "HEAD"]), "1\n");
+        assert_eq!(
+            configured_branch_mismatch(root, Some("drafts")).expect("check"),
+            None
+        );
+        assert_eq!(configured_branch_mismatch(root, None).expect("check"), None);
     }
 
     #[cfg(unix)]

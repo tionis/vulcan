@@ -234,6 +234,9 @@ Top-level vault configuration not covered by a more specific section.
 - `git.batch_messages` — type: `string`; target: `shared|local|device`; default: `template`
   Edit `git.batch_messages` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Example: `vulcan config set git.batch_messages <value>`
+- `git.branch` — type: `string`; target: `shared|local|device`; unset by default; example: `main`
+  The branch automatic commits and Git sync act on. Unset (the default) means whichever branch is checked out. When set, auto-commit and sync wait, with a reason in their status, while `HEAD` is detached, another branch is checked out, or the branch does not exist; Vulcan never switches branches itself. `vulcan git commit` is not affected.
+  Example: `vulcan config set git.branch <value>`
 - `git.exclude` — type: `array`; target: `shared|local|device`; default: `[0 items]`
   Edit `git.exclude` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Example: `vulcan config set git.exclude <value>`

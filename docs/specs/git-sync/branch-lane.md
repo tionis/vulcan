@@ -50,8 +50,13 @@ contract.
   the ref, and a lost compare-and-swap restores the files only while HEAD still names the replay's
   starting commit. Any hazard, deletion, non-regular or non-UTF-8 file, or path with a Git `filter`
   attribute declines with no change, and the declined `head..upstream` is not retried.
+- When `[git] branch` names a branch (`GitSyncOptions::branch`), the lane acts only while `HEAD`
+  is that branch. A detached `HEAD`, another checked-out branch, or a configured branch that does
+  not exist pauses the lane before any fetch, pull, or push, with pause `other_branch` and a detail
+  naming both branches; previews report the same. The lane never switches branches. Unset, it acts
+  on whichever branch is checked out.
 - Divergence past `pull.ff=only` or `sync.branch_pull = "ff-only"`, an interactive rebase request,
-  or an aborted merge/rebase conflict pauses the cycle with reason `branch_paused`, and the daemon
+  a configured branch that is not checked out, or an aborted merge/rebase conflict pauses the cycle with reason `branch_paused`, and the daemon
   raises an attention alert whose desktop, Telegram, and webhook text gives the fix; a later cycle
   that finds the branch reconciled clears it. A dirty worktree the pull must not overwrite defers to
   the next cycle. A cycle without a checked-out branch, an upstream, or the upstream ref on the

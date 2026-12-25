@@ -125,6 +125,11 @@ pub struct GitSyncOptions {
     /// Remotes that receive the branch tip the primary remote has, after
     /// each healthy cycle, by fast-forward only.
     pub mirrors: Vec<GitRemote>,
+    /// The branch (`refs/heads/...`) the branch lane may act on, from
+    /// `[git] branch`. While another branch or a detached `HEAD` is checked
+    /// out, the lane pauses instead of pulling or pushing; it never switches
+    /// branches. `None` acts on whichever branch is checked out.
+    pub branch: Option<GitRefName>,
 }
 
 /// How the branch lane reconciles the checked-out branch with its upstream.
@@ -207,6 +212,7 @@ impl Default for GitSyncOptions {
             mirrors: Vec::new(),
             branch_pull: BranchPullPolicy::Git,
             publish_device_backup: true,
+            branch: None,
         }
     }
 }
@@ -626,6 +632,9 @@ pub enum GitBranchPause {
     /// was rewritten (a force-pushed `git lfs migrate` or filter) or
     /// replaced, so neither a merge nor a rebase can join them.
     UnrelatedHistory,
+    /// The branch configured in `[git] branch` is not checked out: `HEAD`
+    /// is detached or on another branch, or the branch does not exist.
+    OtherBranch,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1283,13 +1292,17 @@ pub fn sync_git_once_with_write_gate(
                 false,
             )?);
         }
-        preview_branch_pull(
-            engine,
-            &mut report,
-            upstream,
-            upstream_tip,
-            options.branch_pull,
-        )?;
+        if let Some(lane) = configured_branch_pause(engine, &report, options.branch.as_ref())? {
+            report.branch = Some(lane);
+        } else {
+            preview_branch_pull(
+                engine,
+                &mut report,
+                upstream,
+                upstream_tip,
+                options.branch_pull,
+            )?;
+        }
         preview_mirrors(engine, options, &mut report)?;
         emit_progress(observer, GitSyncPhase::Completed, 0, &report, None)?;
         return Ok(report);
@@ -1628,6 +1641,48 @@ fn inert_branch_lane(
         mirror_config: Vec::new(),
         mirrors: Vec::new(),
     }
+}
+
+/// Pauses the branch lane when `[git] branch` names a branch that is not
+/// checked out, so sync neither pulls into nor pushes from another branch.
+fn configured_branch_pause(
+    engine: &dyn GitEngine,
+    report: &GitSyncReport,
+    expected: Option<&GitRefName>,
+) -> Result<Option<GitBranchSync>, GitSyncError> {
+    let Some(expected) = expected else {
+        return Ok(None);
+    };
+    if report.head_ref_before.as_ref() == Some(expected) {
+        return Ok(None);
+    }
+    let short = |reference: &GitRefName| {
+        reference
+            .as_str()
+            .strip_prefix("refs/heads/")
+            .unwrap_or(reference.as_str())
+            .to_string()
+    };
+    let checked_out = report.head_ref_before.as_ref().map_or_else(
+        || "HEAD is detached".to_string(),
+        |current| format!("`{}` is checked out", short(current)),
+    );
+    let state = if engine.read_ref(&report.repository, expected)?.is_some() {
+        "is not checked out"
+    } else {
+        "does not exist"
+    };
+    let mut lane = inert_branch_lane(
+        expected.clone(),
+        engine.head_commit(&report.repository)?,
+        GitBranchSyncAction::Paused,
+        &format!(
+            "the configured branch `{}` {state} ({checked_out}); sync waits rather than switching branches",
+            short(expected)
+        ),
+    );
+    lane.pause = Some(GitBranchPause::OtherBranch);
+    Ok(Some(lane))
 }
 
 /// Resolves the branch pull target, recording Skipped/Failed on the report.
@@ -2615,14 +2670,18 @@ fn pull_branch_and_refresh_device_backup(
 ) -> Result<Option<crate::GitCapture>, GitSyncError> {
     control.check()?;
     control.emit(GitSyncPhase::Fetching, report, Some(capture.tree.clone()))?;
-    pull_branch_lane(
-        engine,
-        report,
-        remote,
-        &mut control.gate,
-        &capture.commit,
-        options.branch_pull,
-    )?;
+    if let Some(lane) = configured_branch_pause(engine, report, options.branch.as_ref())? {
+        report.branch = Some(lane);
+    } else {
+        pull_branch_lane(
+            engine,
+            report,
+            remote,
+            &mut control.gate,
+            &capture.commit,
+            options.branch_pull,
+        )?;
+    }
     control.check()?;
     control.emit(GitSyncPhase::Pushing, report, Some(capture.tree.clone()))?;
     control
@@ -4915,6 +4974,51 @@ mod tests {
         assert!(pause
             .detail
             .is_some_and(|detail| detail.contains("pull.ff=only")));
+    }
+
+    #[test]
+    fn the_branch_lane_pauses_while_the_configured_branch_is_not_checked_out() {
+        let (temporary, remote, writer) = setup_tracked_branch();
+        let engine = GitCliEngine::default();
+        fs::write(writer.join("Local.md"), "local\n").expect("local note");
+        commit_all(&writer, "local");
+        let local = git_stdout(&writer, &["rev-parse", "HEAD"]);
+        advance_remote_branch(&temporary, &remote, "advanced\n");
+        let upstream = remote_ref_tip(&remote, "refs/heads/main");
+        let on = |branch: &str| GitSyncOptions {
+            branch: Some(GitRefName::parse(format!("refs/heads/{branch}")).expect("ref")),
+            ..commits_only()
+        };
+
+        for (branch, state) in [("notes", "does not exist"), ("main", "is not checked out")] {
+            if branch == "main" {
+                run_git(&writer, &["switch", "--quiet", "-c", "drafts"]);
+            }
+            for dry_run in [true, false] {
+                let options = GitSyncOptions {
+                    dry_run,
+                    ..on(branch)
+                };
+                let report = sync_git_once(&engine, &writer, &options).expect("sync");
+                let lane = report.branch.as_ref().expect("branch lane");
+                assert_eq!(lane.action, GitBranchSyncAction::Paused);
+                assert_eq!(lane.pause, Some(GitBranchPause::OtherBranch));
+                let detail = lane.detail.as_deref().expect("detail");
+                assert!(detail.contains(&format!("`{branch}` {state}")), "{detail}");
+                if !dry_run {
+                    assert_eq!(report.outcome, GitSyncOutcome::Paused);
+                    let pause = report.pause.expect("pause");
+                    assert_eq!(pause.reason, GitSyncPauseReason::BranchPaused);
+                }
+            }
+        }
+        assert_eq!(git_stdout(&writer, &["rev-parse", "HEAD"]), local);
+        assert_eq!(remote_ref_tip(&remote, "refs/heads/main"), upstream);
+
+        run_git(&writer, &["switch", "--quiet", "main"]);
+        let report = sync_git_once(&engine, &writer, &on("main")).expect("sync");
+        assert!(report.pause.is_none(), "{:?}", report.pause);
+        assert_ne!(remote_ref_tip(&remote, "refs/heads/main"), upstream);
     }
 
     fn guarded() -> GitSyncOptions {
