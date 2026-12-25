@@ -2666,6 +2666,11 @@ fn config_path_description(path: &str) -> String {
         _ if path.starts_with("js_runtime.") => {
             "Default sandbox, memory, stack, timeout, and script folder settings for `vulcan run`.".to_string()
         }
+        "web.collab_max_note_bytes" => "The largest note the web app co-edits, in bytes of text; larger notes open read-only.".to_string(),
+        "web.collab_max_documents" => "Co-edited notes open at once in this vault; parked ones do not count. A new one past it is refused until one closes.".to_string(),
+        "web.collab_max_connections" => "Co-editing connections one listener process serves at once, across its vaults; read from the first vault it serves.".to_string(),
+        "web.collab_park_hours" => "How long a co-edited note nobody has open keeps its editing history, so an editor that comes back resumes where it left off.".to_string(),
+        "web.collab_quota_mib" => "Co-editing logs and recovery records this vault may keep, in MiB; past it new co-edited notes are refused and `vulcan doctor` says why.".to_string(),
         _ if path.starts_with("web.search.") => {
             "Configure the preferred web search provider, API key env var, and base URL.".to_string()
         }

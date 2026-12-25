@@ -45,6 +45,11 @@ pub struct CollabSettings {
     pub max_note_bytes: usize,
     /// The encoded document may grow to this many times the text cap.
     pub encoded_factor: usize,
+    /// Live documents per vault (`[web] collab_max_documents`).
+    pub max_documents: usize,
+    /// Collab connections per listener process
+    /// (`[web] collab_max_connections`).
+    pub max_connections: usize,
     pub max_connections_per_document: usize,
     pub max_connections_per_principal: usize,
     /// One WebSocket message.
@@ -97,6 +102,8 @@ impl Default for CollabSettings {
         Self {
             max_note_bytes: 1 << 20,
             encoded_factor: 8,
+            max_documents: 64,
+            max_connections: 128,
             max_connections_per_document: 32,
             max_connections_per_principal: 16,
             max_message_bytes: 1 << 20,
@@ -129,9 +136,55 @@ impl Default for CollabSettings {
 }
 
 impl CollabSettings {
+    /// The defaults, with what `[web]` configures (open question Q5).
+    #[must_use]
+    pub fn from_config(web: &vulcan_core::config::WebConfig) -> Self {
+        Self {
+            max_note_bytes: web.collab_max_note_bytes,
+            max_documents: web.collab_max_documents,
+            max_connections: web.collab_max_connections,
+            park_retention: Duration::from_hours(web.collab_park_hours),
+            max_store_bytes: web.collab_quota_mib.saturating_mul(1 << 20),
+            ..Self::default()
+        }
+    }
+
+    /// The settings of the vault at `paths`.
+    #[must_use]
+    pub fn for_vault(paths: &vulcan_core::VaultPaths) -> Self {
+        Self::from_config(&vulcan_core::load_vault_config(paths).config.web)
+    }
+
     /// The encoded-document cap.
     #[must_use]
     pub fn max_encoded_bytes(&self) -> usize {
         self.max_note_bytes.saturating_mul(self.encoded_factor)
+    }
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+
+    #[test]
+    fn web_settings_default_to_the_designs_numbers_and_take_overrides() {
+        let defaults = CollabSettings::from_config(&vulcan_core::config::WebConfig::default());
+        assert_eq!(defaults, CollabSettings::default());
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".vulcan")).unwrap();
+        std::fs::write(
+            dir.path().join(".vulcan/config.toml"),
+            "[web]\ncollab_max_note_bytes = 4096\ncollab_max_documents = 2\n\
+             collab_max_connections = 3\ncollab_park_hours = 1\ncollab_quota_mib = 5\n",
+        )
+        .unwrap();
+        let settings = CollabSettings::for_vault(&vulcan_core::VaultPaths::new(dir.path()));
+        assert_eq!(settings.max_note_bytes, 4096);
+        assert_eq!(settings.max_documents, 2);
+        assert_eq!(settings.max_connections, 3);
+        assert_eq!(settings.park_retention, Duration::from_hours(1));
+        assert_eq!(settings.max_store_bytes, 5 << 20);
+        assert_eq!(settings.quiet, CollabSettings::default().quiet);
     }
 }

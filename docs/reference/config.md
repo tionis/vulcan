@@ -992,6 +992,21 @@ Sandbox defaults, runtime memory limits, and script locations.
 
 Web search backend selection and API endpoint configuration.
 
+- `web.collab_max_connections` — type: `integer`; target: `shared|local|device`; default: `128`
+  Co-editing connections one listener process serves at once, across its vaults; read from the first vault it serves.
+  Example: `vulcan config set web.collab_max_connections <value>`
+- `web.collab_max_documents` — type: `integer`; target: `shared|local|device`; default: `64`
+  Co-edited notes open at once in this vault; parked ones do not count. A new one past it is refused until one closes.
+  Example: `vulcan config set web.collab_max_documents <value>`
+- `web.collab_max_note_bytes` — type: `integer`; target: `shared|local|device`; default: `1048576`
+  The largest note the web app co-edits, in bytes of text; larger notes open read-only.
+  Example: `vulcan config set web.collab_max_note_bytes <value>`
+- `web.collab_park_hours` — type: `integer`; target: `shared|local|device`; default: `24`
+  How long a co-edited note nobody has open keeps its editing history, so an editor that comes back resumes where it left off.
+  Example: `vulcan config set web.collab_park_hours <value>`
+- `web.collab_quota_mib` — type: `integer`; target: `shared|local|device`; default: `256`
+  Co-editing logs and recovery records this vault may keep, in MiB; past it new co-edited notes are refused and `vulcan doctor` says why.
+  Example: `vulcan config set web.collab_quota_mib <value>`
 - `web.search.backend` — type: `enum`; target: `shared|local|device`; default: `duckduckgo`; values: `disabled`, `duckduckgo`, `auto`, `kagi`, `exa`, `tavily`, `brave`, `ollama`
   Configure the preferred web search provider, API key env var, and base URL.
   Example: `vulcan config set web.search.backend <value>`

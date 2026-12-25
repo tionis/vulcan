@@ -767,6 +767,7 @@ mod tests {
                     api_key_env: None,
                     base_url: Some("http://127.0.0.1:3456/search".to_string()),
                 },
+                ..WebConfig::default()
             };
 
             let prepared = prepare_search_backend(&config, None).expect("backend should prepare");
@@ -787,6 +788,7 @@ mod tests {
                     api_key_env: None,
                     base_url: None,
                 },
+                ..WebConfig::default()
             };
 
             let prepared = prepare_search_backend(&config, None).expect("backend should prepare");
@@ -805,6 +807,7 @@ mod tests {
                 api_key_env: None,
                 base_url: None,
             },
+            ..WebConfig::default()
         };
 
         let error =
@@ -866,6 +869,7 @@ mod tests {
                 api_key_env: None,
                 base_url: None,
             },
+            ..WebConfig::default()
         };
 
         let fetched = fetch_web_content(&config, &format!("{base_url}/raw"), "raw")
@@ -903,6 +907,7 @@ mod tests {
         let config = WebConfig {
             user_agent: "Vulcan Test".to_string(),
             search: WebSearchConfig::default(),
+            ..WebConfig::default()
         };
 
         let error = fetch_web_content(&config, &format!("http://{address}/start"), "raw")
@@ -939,6 +944,7 @@ mod tests {
         let config = WebConfig {
             user_agent: "Vulcan Test".to_string(),
             search: WebSearchConfig::default(),
+            ..WebConfig::default()
         };
 
         let error = fetch_web_content(&config, &format!("http://{address}/large"), "raw")

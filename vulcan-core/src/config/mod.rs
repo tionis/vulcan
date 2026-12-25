@@ -1056,6 +1056,17 @@ impl Default for WebSearchConfig {
 pub struct WebConfig {
     pub user_agent: String,
     pub search: WebSearchConfig,
+    /// The largest note the web app co-edits, in bytes of text.
+    pub collab_max_note_bytes: usize,
+    /// Co-edited documents open at once in this vault (parked ones do not
+    /// count).
+    pub collab_max_documents: usize,
+    /// Co-editing connections one listener process serves at once.
+    pub collab_max_connections: usize,
+    /// How long a parked co-editing document can be revived.
+    pub collab_park_hours: u64,
+    /// Co-editing logs and recovery records this vault may keep, in MiB.
+    pub collab_quota_mib: u64,
 }
 
 impl Default for WebConfig {
@@ -1063,6 +1074,11 @@ impl Default for WebConfig {
         Self {
             user_agent: "Vulcan/0.1 (+https://github.com/tionis/vulcan)".to_string(),
             search: WebSearchConfig::default(),
+            collab_max_note_bytes: 1 << 20,
+            collab_max_documents: 64,
+            collab_max_connections: 128,
+            collab_park_hours: 24,
+            collab_quota_mib: 256,
         }
     }
 }
@@ -7251,6 +7267,21 @@ fn apply_vulcan_overrides(config: &mut VaultConfig, overrides: PartialVulcanConf
     if let Some(web) = overrides.web {
         if let Some(user_agent) = web.user_agent {
             config.web.user_agent = user_agent;
+        }
+        if let Some(value) = web.collab_max_note_bytes {
+            config.web.collab_max_note_bytes = value;
+        }
+        if let Some(value) = web.collab_max_documents {
+            config.web.collab_max_documents = value;
+        }
+        if let Some(value) = web.collab_max_connections {
+            config.web.collab_max_connections = value;
+        }
+        if let Some(value) = web.collab_park_hours {
+            config.web.collab_park_hours = value;
+        }
+        if let Some(value) = web.collab_quota_mib {
+            config.web.collab_quota_mib = value;
         }
         if let Some(search) = web.search {
             if let Some(backend) = search.backend {

@@ -424,6 +424,11 @@ name = "{{folder_name}}"   # note stem; examples: index, README, readme, {{folde
 
 # [web]
 # user_agent = "Vulcan/0.1 (+https://github.com/tionis/vulcan)"
+# collab_max_note_bytes = 1048576  # the largest note the web app co-edits
+# collab_max_documents = 64        # co-edited notes open at once in this vault
+# collab_max_connections = 128     # co-editing connections per listener process
+# collab_park_hours = 24           # how long an idle co-edited document can be revived
+# collab_quota_mib = 256           # co-editing logs and recovery records kept per vault
 #
 # [web.search]
 # backend = "duckduckgo"  # disabled | duckduckgo | auto | kagi | exa | tavily | brave | ollama

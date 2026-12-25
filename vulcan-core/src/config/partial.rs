@@ -510,6 +510,11 @@ pub(super) struct PartialAssistantConfig {
 pub(super) struct PartialWebConfig {
     pub(super) user_agent: Option<String>,
     pub(super) search: Option<PartialWebSearchConfig>,
+    pub(super) collab_max_note_bytes: Option<usize>,
+    pub(super) collab_max_documents: Option<usize>,
+    pub(super) collab_max_connections: Option<usize>,
+    pub(super) collab_park_hours: Option<u64>,
+    pub(super) collab_quota_mib: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, Default)]
