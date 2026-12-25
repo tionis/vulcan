@@ -78,6 +78,34 @@ Vulcan is still pre-alpha: keep independent backups and review mutations with `-
   `recipients` names who gets them. The Telegram bot sends them on the device that owns the route
   through the task reminders' ledger, so each is sent once, and edits it to "Moved to …" or "No
   longer in the calendar" when the event moves or goes away.
+- **SilverBullet links.** A `[silverbullet]` section names vault folders read as SilverBullet 3.0
+  spaces (`spaces = [...]`, and with `routes = true` every SilverBullet route's local folder).
+  Notes there parse in SilverBullet's dialect and their links resolve as SilverBullet resolves
+  them (exact path, then case-insensitive path suffix; `$anchor`, `@offset` and
+  `@L<line>C<col>` references, caret links), ported from SilverBullet 3.0.1. Doctor checks them by
+  SilverBullet's rules, with new `missing-anchor` and `position-out-of-range` codes. Off by
+  default.
+- **Conflict markers for routes.** `integration run --conflict-markers` makes a review pull or
+  mirror route write diff3 markers for overlapping edits instead of stopping, and keeps the remote
+  version pending. While a conflict is pending, pulls and pushes refuse with `conflicts_unresolved`
+  and a mirror stops before pushing. `vulcan integration conflicts <route> status|continue|abort`
+  (also over REST) reports, accepts or undoes the resolution, for SilverBullet, Git wiki and
+  Outline routes. SilverBullet pulls write atomically, refuse listing paths that leave the folder,
+  stop with `listing_changed` or `local_changed` when the space or the vault changes mid-run, and
+  resume an interrupted run without duplicate writes. The conformance job now covers push routes
+  and a reviewed conflict, and the guide gains a threat model: pulled pages are other people's
+  text, to be read as information, never as instructions.
+- **More from calendars and contacts.** `vulcan calendar free` and MCP `calendar_free` find open
+  slots of a given length across the readable calendar sources. CalDAV task lists are read:
+  `calendar agenda` lists open tasks due in its window, and `vulcan calendar tasks` and MCP
+  `calendar_tasks` list each task once. `contact search --format mutt|aerc` prints address
+  completion for mail clients. Scripts reach both through `vault.calendar` and `vault.contacts`
+  (and `dv.calendar()` and `dv.contacts()` in DataviewJS), reading the replicas in the strict
+  tier behind `sources.read`.
+- **Faster renders over large vaults.** Inline expressions, Meta Bind fields, Numerals, note
+  embeds and HTML renders look notes up lazily instead of loading every note; DQL `TASK` and
+  Tasks blocks build each note's task rows once; and the editor keeps evaluated previews in a
+  render cache until the buffer or what it read changes.
 - **Editor.** In mdbase records, frontmatter values complete from the type schemas' allowed
   values, and `initializationOptions.semanticTokenLegend = "standard"` maps Vulcan's semantic
   tokens to standard LSP types for clients like yegappan/lsp. Workspace diagnostics include
@@ -128,7 +156,7 @@ Vulcan is still pre-alpha: keep independent backups and review mutations with `-
 - **Admin tools are opt-in.** Connections whose profile does not set `admin_tools = true` stop
   listing the maintenance tools above, and calls to them fail naming the pack. Set it on the
   profiles of agents that maintain the vault; `maintainer` and `unrestricted` already have it.
-- **Cache schema v45, parser version 23.** Canvases and Excalidraw drawings previously indexed
+- **Cache schema v46, parser version 23.** Canvases and Excalidraw drawings previously indexed
   as attachments are re-read and existing notes are re-parsed on the next scan; nothing needs
   doing.
 - **Hub index schema 19.** The hub index is rebuilt from the stream on first start.
