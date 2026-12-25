@@ -323,6 +323,9 @@ struct PlanInputs {
     today: jiff::civil::Date,
     /// The daemon's completed index scan: generation and completion time.
     index: (u64, Option<u64>),
+    /// The generation of each source with reminders on, which moves with
+    /// every refresh that changed it, whoever ran the refresh.
+    sources: Vec<(String, u64)>,
 }
 
 /// Run the bot until `stop` is cancelled. Returns an error when the token
@@ -1429,7 +1432,24 @@ impl Bot<'_> {
                 } else {
                     vulcan_app::chat::reminders::plan_chat_reminders
                 };
-                let planned = wiki.and_then(|wiki| self.with_vault(user, &wiki, plan_vault));
+                let telegram_id = user.telegram_id.to_string();
+                let recipient = user
+                    .hub_human
+                    .iter()
+                    .map(String::as_str)
+                    .chain(std::iter::once(telegram_id.as_str()))
+                    .collect::<Vec<_>>();
+                let planned = wiki.and_then(|wiki| {
+                    self.with_vault(user, &wiki, |chat| {
+                        let mut plan = plan_vault(chat)?;
+                        // Calendar and contact sources that remind this
+                        // user, on the devices that own them.
+                        vulcan_app::chat::reminders::add_source_reminders(
+                            &mut plan, chat, &recipient, now,
+                        )?;
+                        Ok(plan)
+                    })
+                });
                 match planned {
                     Ok(plan) => plans.push(RecipientPlan {
                         chat_id: user.telegram_id,
@@ -1472,12 +1492,15 @@ impl Bot<'_> {
             .ok()?
             .timezone
             .date_at(now);
+        let sources =
+            vulcan_app::pim::reminders::source_reminder_generations(&routed.paths, &config);
         Some(PlanInputs {
             user: user.clone(),
             wiki: wiki.clone(),
             config,
             today,
             index: (status.generation, status.completed_unix_ms),
+            sources,
         })
     }
 

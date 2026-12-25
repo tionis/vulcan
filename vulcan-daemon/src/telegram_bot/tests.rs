@@ -744,6 +744,79 @@ fn delivers_due_reminders_once_and_updates_them_when_done_elsewhere() {
     assert_eq!(report.status.unwrap().reminders_sent, 1);
 }
 
+/// Store `body` as the replica of source `name` of the vault at `root`.
+fn store_source(root: &std::path::Path, name: &str, body: &str) {
+    use vulcan_app::pim::replica::{replica_path, Replica, Resource};
+    let mut replica = Replica::open(&replica_path(&VaultPaths::new(root), name)).unwrap();
+    replica
+        .replace_all(
+            &[Resource {
+                href: "feed".into(),
+                etag: None,
+                body: body.as_bytes().to_vec(),
+            }],
+            &[],
+        )
+        .unwrap();
+}
+
+fn event_at(minutes: i64) -> String {
+    let start = (jiff::Timestamp::now() + jiff::SignedDuration::from_mins(minutes))
+        .strftime("%Y%m%dT%H%M00Z");
+    format!(
+        "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:standup\r\nDTSTART:{start}\r\nSUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+}
+
+#[test]
+fn delivers_calendar_source_reminders_once_and_updates_them_when_the_event_moves() {
+    let fake = Fake::default();
+    let fixture = fixture(&serve(&fake), None, "unrestricted");
+    std::fs::write(
+        fixture.vault.join(".vulcan/config.toml"),
+        format!(
+            "[tasks.reminders]\ntimezone = \"UTC\"\n[bot.reminders]\ncatch_up_window = \"1d\"\n\
+             [integrations.profiles.team]\nconnector = \"webcal\"\nurl = \"https://example.com/team.ics\"\n\
+             [integrations.routes.team]\nconnector = \"webcal\"\nprofile = \"team\"\ndirection = \"pull\"\nauthority = \"remote\"\n\
+             [integrations.routes.team.reminders]\nmode = \"rules\"\nrules = [{{ before = \"15m\" }}]\nrecipients = [\"{OWNER}\"]\n"
+        ),
+    )
+    .unwrap();
+    let root = registered_path(&fixture, "notes");
+    // Due a minute or two ago: 15 minutes before an event in 14.
+    store_source(&root, "team", &event_at(14));
+    let mut user = fixture.config.users[0].clone();
+    user.reminders = true;
+    fixture.registry.set_bot_user(user, false).unwrap();
+
+    let (stop, handle) = start(&fixture);
+    let sent = fake.wait_for("sendMessage", 1);
+    let text = sent[0]["text"].as_str().unwrap();
+    assert!(text.starts_with("📅 Standup\nteam\n"), "{text}");
+    assert!(
+        sent[0].get("reply_markup").is_none_or(|markup| {
+            markup["inline_keyboard"].as_array().is_none_or(|rows| {
+                rows.iter()
+                    .all(|row| row.as_array().is_none_or(Vec::is_empty))
+            })
+        }),
+        "{sent:?}"
+    );
+
+    // Moved by an hour: the sent message says so, and nothing is resent.
+    store_source(&root, "team", &event_at(74));
+    let edits = fake.wait_for("editMessageText", 1);
+    let edited = edits[0]["text"].as_str().unwrap();
+    assert!(edited.starts_with("📅 Standup\nteam\n"), "{edited}");
+    assert!(edited.contains("\n\nMoved to "), "{edited}");
+    let polls = fake.calls("getUpdates").len();
+    fake.wait_for("getUpdates", polls + 5);
+    stop.cancel();
+    handle.join().unwrap().unwrap();
+    assert_eq!(fake.calls("sendMessage").len(), 1);
+    assert_eq!(fake.calls("editMessageText").len(), 1);
+}
+
 #[test]
 fn reminder_plans_follow_the_daemon_index_instead_of_walking_the_vault() {
     use crate::scan_runtime::{CacheFreshnessState, ScanCompletion, VaultScanTracker};

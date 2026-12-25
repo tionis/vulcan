@@ -154,6 +154,27 @@ pub fn plan_source_reminders(
     planned
 }
 
+/// The generation of every source with reminders on: a plan built while
+/// these hold stays right, so a caller that keeps plans replans when one
+/// moves (a refresh that changed the source, by any process).
+#[must_use]
+pub fn source_reminder_generations(paths: &VaultPaths, config: &VaultConfig) -> Vec<(String, u64)> {
+    reference_routes(config)
+        .filter(|(_, route)| {
+            route
+                .reminders
+                .as_ref()
+                .is_some_and(|settings| settings.mode != SourceReminderMode::None)
+        })
+        .map(|(name, _)| {
+            let generation = Replica::open_read_only(&replica_path(paths, name))
+                .and_then(|replica| replica.generation().ok())
+                .unwrap_or(0);
+            (name.clone(), generation)
+        })
+        .collect()
+}
+
 /// Whether `settings` reminds a user known by any of `names`.
 fn reminds(settings: &SourceRemindersConfig, names: &[&str]) -> bool {
     settings.recipients.is_empty()
@@ -828,5 +849,35 @@ mod tests {
             &berlin(),
         );
         assert_eq!(planned, SourceReminders::default());
+    }
+
+    #[test]
+    fn generations_cover_the_sources_with_reminders_on() {
+        let (_dir, paths, mut config) = setup();
+        let rules = vec![rule(Some("15m"), None, &[])];
+        for (name, mode) in [
+            ("work", SourceReminderMode::Rules),
+            ("off", SourceReminderMode::None),
+            ("new", SourceReminderMode::Rules),
+        ] {
+            let rules = if mode == SourceReminderMode::Rules {
+                rules.clone()
+            } else {
+                Vec::new()
+            };
+            config.integrations.routes.insert(
+                name.into(),
+                source(IntegrationConnectorConfig::Caldav, mode, rules, &[]),
+            );
+        }
+        store(&paths, "work", WORK, None);
+        Replica::open(&replica_path(&paths, "work"))
+            .unwrap()
+            .set_generation(4)
+            .unwrap();
+        assert_eq!(
+            source_reminder_generations(&paths, &config),
+            [("new".to_string(), 0), ("work".to_string(), 4)]
+        );
     }
 }
