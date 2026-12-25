@@ -28,6 +28,7 @@ Use this skill for coordinated vault-wide rewrites where link safety matters.
 - Start with `--dry-run` whenever the command offers it.
 - Use the most specific refactor command available instead of a generic text replacement.
 - Prefer link-aware operations like `move` and `rename-*` over raw search-and-replace.
+- In `[silverbullet]` space folders, `move` (and an editor rename) rewrites links in SilverBullet syntax: full space paths or a still-unique bare name for wiki links, relative destinations for Markdown links, with `#header`, `$name`, positions, carets, and aliases kept; links that still reach the page are left as written. Do not convert them to Obsidian-style shortest paths afterwards.
 - Use `vulcan refactor split-note <source> --from-level <n> --through-level <n> --dry-run` to preview a large document's generated folder-note tree, source-span ownership, and link rewrites before materializing it.
 - Review the split plan's generated paths, duplicate-heading diagnostics, preserved HTML page anchors, inbound rewrites, and asset destinations. Repair unresolved links and ambiguous linked headings before applying the plan.
 - Use `vulcan refactor folder-notes --dry-run` before changing folder-note placement or naming. Review every planned move, overwrite or case-insensitive collision, and the resulting shared convention.

@@ -99,6 +99,9 @@ exits.
   enables its startup scripts and plugins.
 - Editor renames work with unsaved buffers: each one is rewritten from its own text. Only moving a
   note that itself has unsaved changes is refused; save it first.
+- Notes in `[silverbullet]` space folders get SilverBullet's link rules in the editor too:
+  diagnostics, go-to-definition (to the `#header`, `$name`, or position named), completion of the
+  space's own files as SilverBullet writes them, and renames in SilverBullet syntax.
 - Do not start `vulcan lsp` interactively; it speaks JSON-RPC on stdout and waits for a client.
 - A note bound to a HedgeDoc note a profile serves syncs live while it is open in an editor:
   others' edits merge into the buffer, typing is sent as it happens, and the file changes only

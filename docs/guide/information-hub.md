@@ -453,7 +453,9 @@ In those folders:
 - `$…$` is not math, since `$` starts anchors and `${…}` directives there.
 - Caret links (`[[^Library/Std]]`) name SilverBullet's own `Library/` pages, which routes never pull, and are not reported as missing.
 
-`vulcan doctor` lists, under `silverbullet_links`, every link there that SilverBullet and Obsidian resolve differently, with both targets: information for deciding which links to rewrite, never counted as an issue. Notes outside these folders keep Obsidian's rules. The rules follow SilverBullet 3.0.1 and are checked against upstream's own resolution cases.
+`vulcan doctor` lists, under `silverbullet_links`, every link there that SilverBullet and Obsidian resolve differently, with both targets: information for deciding which links to rewrite, never counted as an issue. Notes outside these folders keep Obsidian's rules.
+
+The same rules apply wherever Vulcan follows a link from a note in those folders: the note checks after `vulcan note create`, `append`, `set`, and `patch`; the editor and `vulcan lsp` (diagnostics, go-to-definition, which jumps to the `#header`, `$name`, or position a link names, completion, which offers only the space's own files as SilverBullet writes them, and rename); embeds and links in rendered and exported notes; and Link values in DataviewJS. Moving or renaming a note in a space (`vulcan move`, an editor rename) rewrites links there in SilverBullet syntax: a wiki link gets the page's path from the space root (or its bare name, if it had none and the name stays unambiguous), a Markdown link a relative destination, and `#header`, `$name`, positions, carets, and aliases are kept. Links that still reach the moved page are left alone. Dataview and Bases expressions (`[[Page]].field`) still resolve by Obsidian's rules. The rules follow SilverBullet 3.0.1 and are checked against upstream's own resolution cases.
 
 #### Reviewing SilverBullet and Git wiki conflicts
 
