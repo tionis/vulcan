@@ -138,11 +138,29 @@ fn markdown_inside_an_unclosed_attribute_cannot_escape_it() {
         html.contains("<p>b\" onmouseover=\"alert(1)\"&gt;</p>"),
         "{html}"
     );
-    // An open element whose attribute swallows the slot drops the
-    // Markdown it would have held.
+    // An open element whose attribute swallows the slot: each tag is
+    // sanitized alone and the Markdown stays outside the attribute.
     let html = render("<div><span title=\"a\n\n**b** onmouseover=x\n\n</div>\n\nafter");
-    assert!(!html.contains("<strong>"), "{html}");
+    assert!(
+        html.contains("<p><strong>b</strong> onmouseover=x</p>"),
+        "{html}"
+    );
     assert!(html.ends_with("<p>after</p>\n"), "{html}");
+}
+
+#[test]
+fn an_unclosed_raw_text_element_keeps_the_text_after_it() {
+    let html = render("a thread \"Reminder: <title>\" from `reminders`, *kept*");
+    assert!(!html.contains("vulcan-slot"), "{html}");
+    assert!(
+        html.contains("<code>reminders</code>, <em>kept</em>"),
+        "{html}"
+    );
+    let html = render("<script>\n\n**x**\n\n</script>");
+    assert!(
+        !html.contains("vulcan-slot") && !html.contains("<script"),
+        "{html}"
+    );
 }
 
 #[test]

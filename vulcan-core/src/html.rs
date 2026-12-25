@@ -535,7 +535,19 @@ struct TreeRenderContext<'a, 'e> {
 
 impl EmitContext for TreeRenderContext<'_, '_> {
     fn link(&mut self, link: &TreeLink) -> LinkTarget {
-        let destination = link.destination.as_str();
+        // A wikilink wrapped across lines names its target with spaces, as
+        // the index reads it.
+        let wrapped;
+        let destination = if link.syntax == LinkSyntax::Wiki && link.destination.contains('\n') {
+            wrapped = link
+                .destination
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            wrapped.as_str()
+        } else {
+            link.destination.as_str()
+        };
         if link.syntax == LinkSyntax::Autolink {
             return LinkTarget::External(destination.to_string());
         }
@@ -562,7 +574,16 @@ impl EmitContext for TreeRenderContext<'_, '_> {
             LinkRewrite::Href(href) => link_target(encode_url(&href)),
             LinkRewrite::Unresolved => LinkTarget::Unresolved,
             LinkRewrite::Keep if destination.is_empty() => LinkTarget::Text,
-            LinkRewrite::Keep => link_target(encode_url(destination)),
+            LinkRewrite::Keep if is_external_href(destination) => {
+                link_target(encode_url(destination))
+            }
+            // A vault path as written; its fragment names an element.
+            LinkRewrite::Keep => match destination.split_once('#') {
+                Some((path, fragment)) if !fragment.is_empty() => {
+                    link_target(encode_url(&format!("{path}#{}", fragment_id(fragment))))
+                }
+                _ => link_target(encode_url(destination)),
+            },
         }
     }
 
@@ -3046,6 +3067,23 @@ mod tests {
                 "Sub Folder/Deep Note.md",
                 "files/report.pdf",
             ]
+        );
+    }
+
+    #[test]
+    fn a_wikilink_wrapped_across_lines_links_its_target() {
+        let (_temp_dir, paths) = build_render_vault();
+        let html = render_note_fragment_html(
+            &paths,
+            Some("Dashboard.md"),
+            "See [[People/Alice#Some\n    heading|Alice]].",
+        )
+        .html;
+        assert!(
+            html.contains(
+                r#"<a class="internal-link" href="People/Alice#h-some-heading">Alice</a>"#
+            ),
+            "{html}"
         );
     }
 

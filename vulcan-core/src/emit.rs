@@ -788,9 +788,12 @@ fn tag_depth_change(mut depth: usize, html: &str) -> usize {
 }
 
 /// Sanitize raw tags together with slots for the HTML between them, then
-/// put that HTML into the slots. A slot the sanitizer dropped (inside a
-/// `<script>`, swallowed into an attribute) drops its content; the slot
-/// marker carries a per-render nonce, so the note cannot forge one.
+/// put that HTML into the slots. The slot marker carries a per-render
+/// nonce, so the note cannot forge one. When a slot does not come back
+/// exactly once as an element (a raw-text element such as `<title>` or
+/// `<script>` turned it into text, an unclosed attribute swallowed it),
+/// each tag is sanitized on its own instead and the HTML between them
+/// kept as it is.
 fn sanitize_group(parts: &[Part<'_>], nonce: &str) -> (String, bool) {
     let slot = |index: usize| format!("<vulcan-slot data-n=\"{nonce}-{index}\"></vulcan-slot>");
     let mut input = String::new();
@@ -803,6 +806,10 @@ fn sanitize_group(parts: &[Part<'_>], nonce: &str) -> (String, bool) {
             }
             Part::Safe(_) => input.push_str(&slot(index)),
         }
+    }
+    let changed = sanitize_raw_html(&raw_only) != raw_only;
+    if !parts.iter().any(|part| matches!(part, Part::Safe(_))) {
+        return (sanitize_raw_html(&raw_only), changed);
     }
     let nonce_prefix = format!("{nonce}-");
     let mut sanitizer = raw_html_sanitizer();
@@ -820,34 +827,29 @@ fn sanitize_group(parts: &[Part<'_>], nonce: &str) -> (String, bool) {
             }
         });
     let mut cleaned = sanitizer.clean(&input).to_string();
-    let changed = sanitize_raw_html(&raw_only) != raw_only;
     for (index, part) in parts.iter().enumerate() {
         let Part::Safe(html) = part else {
             continue;
         };
         let marker = slot(index);
-        match cleaned.matches(&marker).count() {
-            0 => {}
-            1 => cleaned = cleaned.replacen(&marker, html, 1),
-            _ => {
-                // Unreachable without the nonce; never guess.
-                return (escape_parts(parts), true);
-            }
+        if cleaned.matches(&marker).count() != 1 {
+            return (sanitize_parts(parts), true);
         }
+        cleaned = cleaned.replacen(&marker, html, 1);
     }
     let cleaned = cleaned.replace("<vulcan-slot></vulcan-slot>", "");
     (cleaned, changed)
 }
 
-fn escape_parts(parts: &[Part<'_>]) -> String {
-    let mut html = String::new();
-    for part in parts {
-        match part {
-            Part::Raw(raw) => push_text(&mut html, raw),
-            Part::Safe(safe) => html.push_str(safe),
-        }
-    }
-    html
+/// Each raw tag sanitized on its own, the HTML between them as it is.
+fn sanitize_parts(parts: &[Part<'_>]) -> String {
+    parts
+        .iter()
+        .map(|part| match part {
+            Part::Raw(raw) => sanitize_raw_html(raw),
+            Part::Safe(html) => html.clone(),
+        })
+        .collect()
 }
 
 /// The policy for raw HTML in notes and in script output: ammonia's
