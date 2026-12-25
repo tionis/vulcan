@@ -6,7 +6,9 @@ daily notes with frontmatter, time-log list items carrying inline fields,
 nested children, and tasks; project notes that the journal links to; and
 dashboards whose scripts read `dv.pages()`, `file.lists`, `file.tasks`,
 frontmatter, and links the way real vaults do. The three "Due" dashboards
-ask one task question through DataviewJS, DQL, and a Tasks query.
+ask one task question through DataviewJS, DQL, and a Tasks query; "Inline"
+has no queries, only inline expressions, a Meta Bind view, and an embed,
+which read single notes.
 
 Usage: generate_dataviewjs_vault.py <output-dir> [--days N] [--projects N]
 """
@@ -103,6 +105,18 @@ not done
 due on 2024-03-10
 path includes Journal/
 ```
+""",
+    # No queries: what it reads are single notes.
+    "Inline.md": """---
+status: review
+---
+# Inline
+
+Status `= this.status`, project `= [[Project 01]].status` owned by `= [[Project 01]].owner`.
+
+View `VIEW[{status}]`.
+
+![[Project 01]]
 """,
 }
 

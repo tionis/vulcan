@@ -13,7 +13,8 @@
 //!
 //! Variables: `VULCAN_DV_BENCH_SAMPLES` (warm renders per dashboard,
 //! default 5), `VULCAN_DV_BENCH_ONLY` (a comma-separated subset of dashboard
-//! names, such as `Due DQL,Due Tasks`), and `VULCAN_DV_BENCH_REPORT` (a path
+//! names, such as `Due DQL,Due Tasks`), `VULCAN_DV_BENCH_MODE` (`html`
+//! renders HTML instead of Markdown), and `VULCAN_DV_BENCH_REPORT` (a path
 //! for the JSON report). For each dashboard it reports a cold render (a new
 //! host loads the universe and notes), the warm median and maximum, the
 //! first render after the newest journal note is edited and scanned (the
@@ -79,13 +80,14 @@ struct Host<'a> {
     paths: &'a VaultPaths,
     session: NoteStoreSession,
     guard: &'a ProfilePermissionGuard,
+    mode: NoteReadMode,
 }
 
 impl Host<'_> {
     fn options<'n>(&'n self, note: &'n str) -> NoteGetOptions<'n> {
         NoteGetOptions {
             note,
-            mode: NoteReadMode::Markdown,
+            mode: self.mode,
             section_id: None,
             heading: None,
             block_ref: None,
@@ -208,6 +210,10 @@ fn dataview_dashboard_benchmark() {
         session: NoteStoreSession::new(paths.clone()),
         paths: &paths,
         guard: &guard,
+        mode: match std::env::var("VULCAN_DV_BENCH_MODE").as_deref() {
+            Ok("html") => NoteReadMode::Html,
+            _ => NoteReadMode::Markdown,
+        },
     };
 
     let mut rows = Vec::new();
@@ -243,7 +249,8 @@ fn dataview_dashboard_benchmark() {
             millis(edited),
             cached_median.map_or_else(|| "-".to_string(), |hit| format!("{:.2} ms", millis(hit))),
         );
-        if name.starts_with("Due ") {
+        // HTML lists tasks differently; the routes compare in Markdown.
+        if name.starts_with("Due ") && host.mode == NoteReadMode::Markdown {
             due_answers.push((name.clone(), open_tasks(&content)));
         }
         rows.push(serde_json::json!({
