@@ -740,14 +740,29 @@ pub fn apply_task_add(
     apply_task_add_with_guard(paths, request, None)
 }
 
-#[allow(clippy::too_many_lines)]
 pub fn apply_task_add_with_guard(
     paths: &VaultPaths,
     request: &TaskAddRequest,
     guard: Option<&ProfilePermissionGuard>,
 ) -> Result<TaskAddReport, AppError> {
+    apply_task_add_in_folder(paths, request, guard, None)
+}
+
+/// [`apply_task_add_with_guard`] with the new note in `folder` (a
+/// vault-relative folder) instead of the `TaskNotes` tasks folder, as the
+/// calendar task inbox creates them.
+#[allow(clippy::too_many_lines)]
+pub fn apply_task_add_in_folder(
+    paths: &VaultPaths,
+    request: &TaskAddRequest,
+    guard: Option<&ProfilePermissionGuard>,
+    folder: Option<&str>,
+) -> Result<TaskAddReport, AppError> {
     preflight_task_mutation_guard(paths, guard)?;
-    let config = load_vault_config(paths).config;
+    let mut config = load_vault_config(paths).config;
+    if let Some(folder) = folder {
+        config.tasknotes.tasks_folder = folder.trim().trim_matches('/').to_string();
+    }
     let reference_ms = tasknote_reference_ms(&config);
     let raw_title = request.text.trim();
     if raw_title.is_empty() {

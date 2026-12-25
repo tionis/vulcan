@@ -1567,6 +1567,14 @@ Named connector profiles and external-content routes: topology, authority, confl
   Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.routes.players '{ profile = "wiki", direction = "mirror", authority = "review", local_root = "Players/Wiki" }'`
+- `integrations.routes.<name>.task_inbox.after` — type: `enum`; target: `shared`; default: `complete`; values: `complete`, `delete`
+  Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.routes.players '{ profile = "wiki", direction = "mirror", authority = "review", local_root = "Players/Wiki" }'`
+- `integrations.routes.<name>.task_inbox.folder` — type: `string`; target: `shared`
+  Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.routes.players '{ profile = "wiki", direction = "mirror", authority = "review", local_root = "Players/Wiki" }'`
 - `integrations.routes.<name>.webhook_debounce_seconds` — type: `integer`; target: `shared`
   Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
   Preferred command: `vulcan config set`

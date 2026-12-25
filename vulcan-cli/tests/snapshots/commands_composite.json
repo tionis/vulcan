@@ -24401,6 +24401,66 @@
             "subcommands": []
           },
           {
+            "about": "Turn new tasks of CalDAV task lists with `task_inbox` into TaskNotes, then complete or delete them on the server",
+            "name": "inbox",
+            "options": [
+              {
+                "help": "Sources to run; default every source with `task_inbox` that applies here",
+                "id": "sources",
+                "long": null,
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "SOURCES"
+                ]
+              },
+              {
+                "help": "Show what would be created and completed",
+                "id": "dry_run",
+                "long": "dry-run",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "DRY_RUN"
+                ]
+              },
+              {
+                "help": "Suppress auto-commit for this invocation",
+                "id": "no_commit",
+                "long": "no-commit",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NO_COMMIT"
+                ]
+              },
+              {
+                "help": "Use the replica as it is instead of refreshing first",
+                "id": "offline",
+                "long": "offline",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "OFFLINE"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
             "about": "Create a meeting note from an event: bound to it, with attendees as [[Person]] links",
             "name": "meeting-note",
             "options": [

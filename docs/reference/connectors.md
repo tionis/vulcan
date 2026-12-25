@@ -53,6 +53,7 @@ Revisions: `server` means a server-issued revision or `ETag` conditions writes o
 | `poll_max_seconds` | - | - | - | - | - | yes | yes | yes |
 | `push` | - | - | - | - | - | yes | yes | yes |
 | `reminders` | - | - | - | - | - | yes | yes | yes |
+| `task_inbox` | - | - | - | - | - | - | yes | - |
 | `max_attachments` | yes | - | - | - | - | - | - | - |
 | `max_attachment_bytes` | yes | - | - | - | - | - | - | - |
 | `max_total_attachment_bytes` | yes | - | - | - | - | - | - | - |

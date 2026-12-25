@@ -1105,6 +1105,9 @@ fn validate_reference_route(
     if let Some(reminders) = &route.reminders {
         validate_source_reminders(name, route.connector, reminders, diagnostics);
     }
+    if let Some(inbox) = &route.task_inbox {
+        validate_task_inbox(name, route, inbox, diagnostics);
+    }
     let (poll_min, poll_max) = crate::pim::sources::route_poll_bounds_seconds(route);
     if route.poll_min_seconds.is_some() && route.poll_max_seconds.is_some() && poll_min > poll_max {
         error(
@@ -1146,6 +1149,39 @@ fn validate_reference_route(
         return;
     };
     validate_connector_profile(name, route.connector, profile, diagnostics);
+}
+
+/// Checks a `CalDAV` source's `task_inbox`: it writes notes and server
+/// tasks, so it needs the one device that may (`owner_device`), and its
+/// folder must be a vault-relative path.
+fn validate_task_inbox(
+    name: &str,
+    route: &IntegrationRouteConfig,
+    inbox: &vulcan_core::config::TaskInboxConfig,
+    diagnostics: &mut Vec<RouteDiagnostic>,
+) {
+    if route.owner_device.is_none() {
+        error(
+            diagnostics,
+            name,
+            "task_inbox",
+            "the task inbox creates notes and changes server tasks, so it needs `owner_device` (`vulcan device show`)",
+        );
+    }
+    if let Some(folder) = inbox.folder.as_deref() {
+        let trimmed = folder.trim().trim_matches('/');
+        let unsafe_part = trimmed
+            .split(['/', '\\'])
+            .any(|part| part.is_empty() || part == ".." || part.starts_with('.'));
+        if trimmed.is_empty() || unsafe_part || folder.starts_with('/') {
+            error(
+                diagnostics,
+                name,
+                "task_inbox.folder",
+                "use a vault-relative folder without `..` or hidden parts, such as `Inbox/Tasks`",
+            );
+        }
+    }
 }
 
 /// Checks a source's `reminders` table: rules only with `mode = "rules"`,
@@ -3561,6 +3597,49 @@ mod tests {
             all_fields(&report),
             ["direction", "authority", "local_root", "max_attachments"]
         );
+    }
+
+    #[test]
+    fn task_inboxes_need_an_owner_a_safe_folder_and_caldav() {
+        use vulcan_core::config::{TaskInboxAfterConfig, TaskInboxConfig};
+        let mut config = VaultConfig::default();
+        config.integrations.profiles.insert(
+            "team".into(),
+            IntegrationProfileConfig {
+                connector: Some(IntegrationConnectorConfig::Caldav),
+                url: Some("https://dav.example.invalid/tasks/".into()),
+                ..IntegrationProfileConfig::default()
+            },
+        );
+        let inbox = |folder: Option<&str>| TaskInboxConfig {
+            folder: folder.map(str::to_string),
+            after: TaskInboxAfterConfig::Delete,
+        };
+        let mut route = reference_route(IntegrationConnectorConfig::Caldav);
+        route.task_inbox = Some(inbox(Some("../Outside")));
+        config.integrations.routes.insert("shopping".into(), route);
+        assert_eq!(
+            all_fields(&validate_routes(&config)),
+            ["task_inbox", "task_inbox.folder"]
+        );
+
+        let mut route = reference_route(IntegrationConnectorConfig::Caldav);
+        route.owner_device = Some("vdev1_hub".into());
+        route.task_inbox = Some(inbox(Some("Inbox/Tasks")));
+        config.integrations.routes.insert("shopping".into(), route);
+        let report = validate_routes(&config);
+        assert!(report.valid, "{:?}", report.diagnostics);
+
+        // Only CalDAV task lists have tasks to take in.
+        config
+            .integrations
+            .profiles
+            .insert("team".into(), webcal_profile());
+        let mut route = reference_route(IntegrationConnectorConfig::Webcal);
+        route.owner_device = Some("vdev1_hub".into());
+        route.task_inbox = Some(inbox(None));
+        config.integrations.routes.insert("shopping".into(), route);
+        assert_eq!(all_fields(&validate_routes(&config)), ["task_inbox"]);
     }
 
     #[test]

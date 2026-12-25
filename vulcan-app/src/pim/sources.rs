@@ -71,6 +71,10 @@ pub struct RefreshReport {
     /// empty delta and on other devices.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fan_out: Option<super::fanout::SourceFanOut>,
+    /// The run of the source's `task_inbox` after the refresh, on its owner
+    /// device.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_inbox: Option<super::inbox::TaskInboxRun>,
 }
 
 #[cfg_attr(not(feature = "web"), allow(dead_code))]
@@ -356,23 +360,87 @@ pub fn refresh_for_read(
 /// `integration run --scheduled` read. After the replica is committed, a
 /// change fans out on the route's owner device
 /// ([`super::fanout::fan_out_source_change`]).
+///
+/// Then, on the owner device of a source with a `task_inbox`, the inbox runs
+/// ([`super::inbox::run_task_inbox`]) under the vault's default permission
+/// profile; its outcome is in `task_inbox` and never fails the refresh.
 pub fn refresh_route(
     paths: &VaultPaths,
     config: &VaultConfig,
     name: &str,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<RefreshReport, AppError> {
+    refresh_route_with(paths, config, name, env, true)
+}
+
+/// [`refresh_route`], running the source's task inbox afterwards only if
+/// `task_inbox` is set; `calendar inbox` runs it itself.
+pub fn refresh_route_with(
+    paths: &VaultPaths,
+    config: &VaultConfig,
+    name: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+    task_inbox: bool,
+) -> Result<RefreshReport, AppError> {
     let run = begin_route_run(paths, name, false)?;
     match refresh_source(paths, config, name, env) {
         Ok(mut report) => {
             run.finish("completed", None)?;
             report.fan_out = super::fanout::fan_out_source_change(paths, config, name, &report);
+            if task_inbox {
+                report.task_inbox = run_route_inbox(paths, config, name, env);
+            }
             Ok(report)
         }
         Err(error) => {
             run.finish("failed", Some(error.to_string()))?;
             Err(error)
         }
+    }
+}
+
+/// The task inbox after a refresh: only for a source that has one, on its
+/// owner device (a route without `owner_device` fails validation).
+#[cfg_attr(not(feature = "web"), allow(unused_variables))]
+fn run_route_inbox(
+    paths: &VaultPaths,
+    config: &VaultConfig,
+    name: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Option<super::inbox::TaskInboxRun> {
+    let route = config.integrations.routes.get(name)?;
+    route.task_inbox.as_ref()?;
+    route.owner_device.as_ref()?;
+    crate::integrations::ensure_route_owner(name, route).ok()?;
+    #[cfg(feature = "web")]
+    {
+        let run = || -> Result<super::inbox::TaskInboxReport, AppError> {
+            let profile = vulcan_core::resolve_selected_permission_profile(paths, None)
+                .map_err(AppError::operation)?;
+            let guard = vulcan_core::ProfilePermissionGuard::new(paths, profile);
+            let server = super::inbox::caldav_task_server(paths, config, name, env)?;
+            super::inbox::run_task_inbox(
+                paths,
+                config,
+                name,
+                &guard,
+                None,
+                server.as_ref(),
+                super::inbox::InboxOptions::default(),
+            )
+        };
+        Some(run().map_or_else(
+            |error| super::inbox::TaskInboxRun::Failed {
+                error: error.to_string(),
+            },
+            super::inbox::TaskInboxRun::Ran,
+        ))
+    }
+    #[cfg(not(feature = "web"))]
+    {
+        Some(super::inbox::TaskInboxRun::Failed {
+            error: "the task inbox writes to CalDAV and requires the `web` feature".to_string(),
+        })
     }
 }
 

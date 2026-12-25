@@ -399,6 +399,7 @@ mod tests {
                 ..SourceDelta::default()
             },
             fan_out: None,
+            task_inbox: None,
         }
     }
 

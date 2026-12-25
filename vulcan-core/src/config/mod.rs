@@ -3422,6 +3422,43 @@ pub struct SourceRemindersConfig {
     pub recipients: Vec<String>,
 }
 
+/// What the task inbox does with a server task once its `TaskNote` is
+/// written and committed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskInboxAfterConfig {
+    /// Mark it completed on the server (`STATUS:COMPLETED`), so it stays in
+    /// the list's history.
+    #[default]
+    Complete,
+    /// Delete it from the server.
+    Delete,
+}
+
+impl TaskInboxAfterConfig {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Complete => "complete",
+            Self::Delete => "delete",
+        }
+    }
+}
+
+/// `task_inbox` of a `CalDAV` task-list source: on the route's owner device,
+/// each new open task of the list becomes a `TaskNote` once, bound to it with
+/// a `reference` binding, and the server task is then completed or deleted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct TaskInboxConfig {
+    /// The vault folder the notes are created in; unset means the `TaskNotes`
+    /// tasks folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    #[serde(default)]
+    pub after: TaskInboxAfterConfig,
+}
+
 /// Durable topology and reconciliation policy for one external content route.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -3474,6 +3511,11 @@ pub struct IntegrationRouteConfig {
     /// Unset means none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reminders: Option<SourceRemindersConfig>,
+    /// `CalDAV` task-list sources: turn each new server task into a
+    /// `TaskNote` once, then complete or delete it on the server. Unset means
+    /// off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_inbox: Option<TaskInboxConfig>,
     pub max_attachments: Option<usize>,
     pub max_attachment_bytes: Option<usize>,
     pub max_total_attachment_bytes: Option<usize>,
@@ -3559,6 +3601,7 @@ impl Default for IntegrationRouteConfig {
             poll_max_seconds: None,
             push: None,
             reminders: None,
+            task_inbox: None,
             max_attachments: None,
             max_attachment_bytes: None,
             max_total_attachment_bytes: None,

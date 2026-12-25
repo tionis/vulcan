@@ -9064,6 +9064,20 @@ pub enum CalendarCommand {
         offline: bool,
     },
     #[command(
+        about = "Turn new tasks of CalDAV task lists with `task_inbox` into TaskNotes, then complete or delete them on the server",
+        long_about = "Run the task inbox of every CalDAV source with `task_inbox` (or the named ones): refresh the source unless --offline, write one TaskNote per new open task, bound to it with a `reference` binding, commit it as auto-commit says, and only then complete or delete the server task (`task_inbox.after`), conditional on its ETag. A device-local ledger keyed by the task UID makes reruns and crashes safe: a task never gets a second note. In a Git vault the server task waits until its note is committed. Recurring tasks are skipped. Live runs happen only on the route's `owner_device`, which also runs the inbox after every refresh; --dry-run plans without writing or contacting the server."
+    )]
+    Inbox {
+        #[arg(help = "Sources to run; default every source with `task_inbox` that applies here")]
+        sources: Vec<String>,
+        #[arg(long, help = "Show what would be created and completed")]
+        dry_run: bool,
+        #[arg(long, help = "Suppress auto-commit for this invocation")]
+        no_commit: bool,
+        #[arg(long, help = "Use the replica as it is instead of refreshing first")]
+        offline: bool,
+    },
+    #[command(
         about = "Create a meeting note from an event: bound to it, with attendees as [[Person]] links"
     )]
     MeetingNote {

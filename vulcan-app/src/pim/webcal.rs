@@ -102,6 +102,7 @@ pub(super) fn refresh(
                 generation: 0,
                 delta: SourceDelta::default(),
                 fan_out: None,
+                task_inbox: None,
             })
         }
         Fetched::Body {
@@ -142,6 +143,7 @@ pub(super) fn refresh(
                 generation: 0,
                 delta: SourceDelta::default(),
                 fan_out: None,
+                task_inbox: None,
             })
         }
     }

@@ -1462,6 +1462,7 @@ fn dynamic_config_descriptors() -> Vec<ConfigDescriptor> {
         ("integrations.routes.<name>.schedule", None),
         ("integrations.routes.<name>.owner_device", None),
         ("integrations.routes.<name>.webhook_secret_env", None),
+        ("integrations.routes.<name>.task_inbox.folder", None),
     ] {
         push(
             key,
@@ -1520,6 +1521,11 @@ fn dynamic_config_descriptors() -> Vec<ConfigDescriptor> {
             "integrations.routes.<name>.reminders.mode",
             "none",
             &["none", "alarms", "rules"][..],
+        ),
+        (
+            "integrations.routes.<name>.task_inbox.after",
+            "complete",
+            &["complete", "delete"][..],
         ),
     ] {
         push(

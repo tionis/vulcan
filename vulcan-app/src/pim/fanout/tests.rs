@@ -110,6 +110,7 @@ fn report(source: &str, baseline: bool, delta_keys: bool) -> RefreshReport {
             removed: Vec::new(),
         },
         fan_out: None,
+        task_inbox: None,
     }
 }
 

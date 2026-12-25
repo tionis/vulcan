@@ -1114,3 +1114,94 @@ fn doctor_reports_failing_sources_and_uids_read_twice() {
     );
     assert!(hidden.get("sources").is_none(), "{hidden}");
 }
+
+#[test]
+fn the_task_inbox_plans_then_turns_server_tasks_into_task_notes_once() {
+    use vulcan_app::pim::replica::{meta, replica_path, Replica, Resource};
+    let base = serve(vec![
+        "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+    ]);
+    let vault = TempDir::new().expect("temp dir");
+    std::fs::create_dir_all(vault.path().join(".vulcan")).expect("vulcan dir");
+    std::fs::write(
+        vault.path().join(".vulcan/config.toml"),
+        format!(
+            r#"
+[integrations.profiles.home]
+connector = "caldav"
+url = "{base}/cal/home/"
+max_retries = 0
+
+[integrations.routes.shopping]
+connector = "caldav"
+profile = "home"
+direction = "pull"
+authority = "remote"
+owner_device = "hub"
+task_inbox = {{ folder = "Inbox", after = "delete" }}
+"#
+        ),
+    )
+    .expect("config");
+    let paths = vulcan_core::VaultPaths::new(vault.path());
+    let collection = format!("{base}/cal/home/");
+    Replica::open(&replica_path(&paths, "shopping"))
+        .expect("replica")
+        .replace_all(
+            &[Resource {
+                href: "/cal/home/milk.ics".into(),
+                etag: Some("\"1\"".into()),
+                body: b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:milk\r\nSUMMARY:Milk\r\nDUE;VALUE=DATE:20261228\r\nEND:VTODO\r\nEND:VCALENDAR\r\n".to_vec(),
+            }],
+            &[
+                (meta::REFRESHED, Some("1796083200")),
+                (meta::COLLECTION, Some(collection.as_str())),
+            ],
+        )
+        .expect("store");
+    let root = vault.path().to_str().expect("utf-8 path");
+    vulcan().args(["--root", root, "scan"]).assert().success();
+    let inbox = |extra: &[&str]| {
+        let mut command = vulcan();
+        command
+            .env("VULCAN_RUNNER", "hub")
+            .args(["--root", root, "--output", "json", "calendar", "inbox"])
+            .args(extra);
+        command
+    };
+
+    let planned = json(&inbox(&["--dry-run", "--offline"]).assert().success());
+    let item = &planned["inboxes"][0]["items"][0];
+    assert_eq!(item["uid"], "milk");
+    assert_eq!(item["note"], "Inbox/Milk.md");
+    assert_eq!(item["note_action"], "created");
+    assert_eq!(item["server"], "planned");
+    assert_eq!(planned["inboxes"][0]["after"], "delete");
+    assert!(!vault.path().join("Inbox").exists());
+
+    // Another device refuses live runs.
+    vulcan()
+        .env("VULCAN_RUNNER", "laptop")
+        .args(["--root", root, "calendar", "inbox", "shopping", "--offline"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("owner_device"));
+
+    let ran = json(&inbox(&["--offline"]).assert().success());
+    let item = &ran["inboxes"][0]["items"][0];
+    assert_eq!(item["note_action"], "created");
+    assert_eq!(item["server"], "deleted");
+    let note = std::fs::read_to_string(vault.path().join("Inbox/Milk.md")).expect("note");
+    assert!(note.contains("due: 2026-12-28"), "{note}");
+    assert!(note.contains("remote_id: milk"), "{note}");
+
+    // The replica still lists the task until the next refresh; nothing happens twice.
+    let again = json(&inbox(&["--offline"]).assert().success());
+    assert_eq!(again["inboxes"][0]["items"], serde_json::json!([]));
+    assert_eq!(
+        std::fs::read_dir(vault.path().join("Inbox"))
+            .expect("inbox")
+            .count(),
+        1
+    );
+}

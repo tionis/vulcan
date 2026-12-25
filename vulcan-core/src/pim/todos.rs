@@ -292,6 +292,79 @@ pub fn current_tasks(calendar: &Calendar, zones: &ZoneResolver, window: &Window)
     result
 }
 
+/// Marks the to-do `uid` of an iCalendar object completed at `now`:
+/// `STATUS:COMPLETED`, `COMPLETED`, `PERCENT-COMPLETE:100`, and fresh
+/// `DTSTAMP` and `LAST-MODIFIED`, replacing the lines it has and adding the
+/// others before its `END:VTODO`. Every other byte is kept.
+///
+/// Refuses a recurring to-do (`RRULE`, `RDATE` or an override), which RFC
+/// 5545 completes by advancing to the next occurrence instead.
+pub fn complete_todo(text: &str, uid: &str, now: Timestamp) -> Result<String, String> {
+    use super::contentline::{ContentLine, Document, Edit};
+    let document = Document::parse(text);
+    let lines = document.lines();
+    let mut depth = 0_usize;
+    let mut start = None;
+    let mut found = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        match line.name.as_str() {
+            "BEGIN" => {
+                depth += 1;
+                if depth == 2 && line.value.trim().eq_ignore_ascii_case("VTODO") {
+                    start = Some(index);
+                }
+            }
+            "END" => {
+                if let Some(begin) = start.filter(|_| depth == 2) {
+                    let own = &lines[begin..index];
+                    let ours = own
+                        .iter()
+                        .any(|line| line.name == "UID" && line.value.trim() == uid);
+                    if ours {
+                        found.push((begin, index));
+                    }
+                    start = None;
+                }
+                depth = depth.saturating_sub(1);
+            }
+            _ => {}
+        }
+    }
+    let (begin, end) = match found.as_slice() {
+        [] => return Err(format!("the object has no to-do with UID `{uid}`")),
+        [one] => *one,
+        _ => return Err(format!("to-do `{uid}` recurs (it has overrides)")),
+    };
+    let component = &lines[begin..end];
+    if component
+        .iter()
+        .any(|line| matches!(line.name.as_str(), "RRULE" | "RDATE" | "RECURRENCE-ID"))
+    {
+        return Err(format!("to-do `{uid}` recurs"));
+    }
+    let stamp = now.strftime("%Y%m%dT%H%M%SZ").to_string();
+    let wanted = [
+        ("STATUS", "COMPLETED".to_string()),
+        ("COMPLETED", stamp.clone()),
+        ("PERCENT-COMPLETE", "100".to_string()),
+        ("DTSTAMP", stamp.clone()),
+        ("LAST-MODIFIED", stamp),
+    ];
+    let mut edits = Vec::new();
+    for (name, value) in wanted {
+        let existing = component
+            .iter()
+            .position(|line| line.name == name)
+            .map(|offset| begin + offset);
+        let line = ContentLine::new(name, value);
+        edits.push(match existing {
+            Some(index) => Edit::Replace(index, line),
+            None => Edit::InsertBefore(end, line),
+        });
+    }
+    Ok(document.apply(&edits))
+}
+
 /// Dated instances first, by time; then undated ones by summary.
 fn sort(tasks: &mut [TaskInstance]) {
     tasks.sort_by(|left, right| match (left.at, right.at) {
@@ -308,6 +381,26 @@ mod tests {
     use crate::pim::contentline::Document;
     use crate::pim::ical::project;
     use jiff::tz::TimeZone;
+
+    #[test]
+    fn completing_a_todo_changes_only_its_status_lines() {
+        let text = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:milk\r\nDTSTAMP:20261201T000000Z\r\nSUMMARY:Milk\r\nSTATUS:NEEDS-ACTION\r\nX-APPLE-SORT-ORDER:12\r\nEND:VTODO\r\nBEGIN:VTODO\r\nUID:eggs\r\nSUMMARY:Eggs\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
+        let now: Timestamp = "2026-12-25T10:30:00Z".parse().unwrap();
+        let done = complete_todo(text, "milk", now).unwrap();
+        assert_eq!(
+            done,
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:milk\r\nDTSTAMP:20261225T103000Z\r\nSUMMARY:Milk\r\nSTATUS:COMPLETED\r\nX-APPLE-SORT-ORDER:12\r\nCOMPLETED:20261225T103000Z\r\nPERCENT-COMPLETE:100\r\nLAST-MODIFIED:20261225T103000Z\r\nEND:VTODO\r\nBEGIN:VTODO\r\nUID:eggs\r\nSUMMARY:Eggs\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
+        );
+        let (calendar, _) = project(&Document::parse(done.as_str()));
+        assert!(calendar.todos[0].is_completed());
+        assert!(!calendar.todos[1].is_completed());
+
+        assert!(complete_todo(text, "bread", now).is_err());
+        let recurring = text.replace("SUMMARY:Milk", "SUMMARY:Milk\r\nRRULE:FREQ=WEEKLY");
+        assert!(complete_todo(&recurring, "milk", now)
+            .unwrap_err()
+            .contains("recurs"));
+    }
 
     const LIST: &str = "BEGIN:VCALENDAR\r
 VERSION:2.0\r

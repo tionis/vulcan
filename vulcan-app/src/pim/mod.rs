@@ -14,6 +14,7 @@ pub mod fanout;
 pub mod feed;
 pub mod free;
 pub mod full_calendar;
+pub mod inbox;
 #[cfg(feature = "web")]
 pub mod jmap;
 pub mod js;
@@ -37,9 +38,9 @@ pub use query::{
     SourceTask,
 };
 pub use sources::{
-    list_sources, reference_routes, refresh_for_read, refresh_route, refresh_source,
-    resolve_endpoint, route_max_age_seconds, route_poll_bounds_seconds, ReadRefresh, ReadScope,
-    RefreshOutcome, RefreshReport, SourceStatus, StaleSource,
+    list_sources, reference_routes, refresh_for_read, refresh_route, refresh_route_with,
+    refresh_source, resolve_endpoint, route_max_age_seconds, route_poll_bounds_seconds,
+    ReadRefresh, ReadScope, RefreshOutcome, RefreshReport, SourceStatus, StaleSource,
 };
 pub use tasks::{source_tasks, SourceTasks, TaskStatusFilter};
 

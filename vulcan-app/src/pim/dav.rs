@@ -28,6 +28,7 @@ use vulcan_core::config::{
 };
 
 use super::delta::SourceDelta;
+use super::inbox::{ServerWrite, TaskServer};
 use super::replica::{meta, Replica, Resource};
 use super::sources::{
     count_contacts, count_events, endpoint_digest, resolve_auth, resolve_endpoint, Auth,
@@ -179,7 +180,72 @@ pub(super) fn refresh(
         generation: 0,
         delta: SourceDelta::default(),
         fan_out: None,
+        task_inbox: None,
     })
+}
+
+/// Conditional writes to the items of a `CalDAV` source's collection, for
+/// the task inbox. The collection is the one the replica's refreshes
+/// discovered.
+pub(super) struct CollectionWriter {
+    dav: Dav,
+    collection: Url,
+}
+
+impl CollectionWriter {
+    pub(super) fn open(
+        replica: &Replica,
+        profile: &IntegrationProfileConfig,
+        env: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<Self, AppError> {
+        let collection = replica
+            .meta(meta::COLLECTION)?
+            .and_then(|stored| Url::parse(&stored).ok())
+            .ok_or_else(|| AppError::operation("the source has not been refreshed yet"))?;
+        let dav = Dav::new(profile, resolve_auth(profile, env)?, None)?;
+        Ok(Self { dav, collection })
+    }
+
+    fn write(
+        &self,
+        method: &str,
+        href: &str,
+        etag: Option<&str>,
+        body: Option<&str>,
+    ) -> Result<ServerWrite, AppError> {
+        let url = join(&self.collection, href)?;
+        let headers: Vec<(&str, String)> = etag
+            .map(|etag| ("If-Match", etag.to_string()))
+            .into_iter()
+            .collect();
+        let reply = self.dav.send_with(
+            method,
+            &url,
+            &headers,
+            body.map(|body| ("text/calendar; charset=utf-8", body)),
+        )?;
+        match reply.status.as_u16() {
+            200..=299 => Ok(ServerWrite::Applied),
+            404 | 410 => Ok(ServerWrite::Gone),
+            412 => Ok(ServerWrite::Changed),
+            _ => Err(status_error(reply.status)),
+        }
+    }
+}
+
+impl TaskServer for CollectionWriter {
+    fn complete(
+        &self,
+        href: &str,
+        etag: Option<&str>,
+        body: &str,
+    ) -> Result<ServerWrite, AppError> {
+        self.write("PUT", href, etag, Some(body))
+    }
+
+    fn delete(&self, href: &str, etag: Option<&str>) -> Result<ServerWrite, AppError> {
+        self.write("DELETE", href, etag, None)
+    }
 }
 
 /// One refresh of one collection.
@@ -522,10 +588,30 @@ impl Dav {
         depth: Option<&str>,
         body: Option<&str>,
     ) -> Result<Reply, AppError> {
+        let headers: Vec<(&str, String)> = depth
+            .map(|depth| ("Depth", depth.to_string()))
+            .into_iter()
+            .collect();
+        self.send_with(
+            method,
+            url,
+            &headers,
+            body.map(|body| ("application/xml; charset=utf-8", body)),
+        )
+    }
+
+    /// [`Self::send`] with any request headers and a body of any type.
+    fn send_with(
+        &self,
+        method: &str,
+        url: &Url,
+        headers: &[(&str, String)],
+        body: Option<(&str, &str)>,
+    ) -> Result<Reply, AppError> {
         let method = Method::from_bytes(method.as_bytes()).map_err(AppError::operation)?;
         let mut url = url.clone();
         for _ in 0..=self.max_redirects {
-            let response = self.send_once(&method, &url, depth, body)?;
+            let response = self.send_once(&method, &url, headers, body)?;
             let status = response.status();
             let location = response
                 .headers()
@@ -572,18 +658,18 @@ impl Dav {
         &self,
         method: &Method,
         url: &Url,
-        depth: Option<&str>,
-        body: Option<&str>,
+        headers: &[(&str, String)],
+        body: Option<(&str, &str)>,
     ) -> Result<reqwest::blocking::Response, AppError> {
         let mut attempt = 0;
         loop {
             let mut request = self.client.request(method.clone(), url.clone());
-            if let Some(depth) = depth {
-                request = request.header("Depth", depth);
+            for (name, value) in headers {
+                request = request.header(*name, value);
             }
-            if let Some(body) = body {
+            if let Some((content_type, body)) = body {
                 request = request
-                    .header(CONTENT_TYPE, "application/xml; charset=utf-8")
+                    .header(CONTENT_TYPE, content_type)
                     .body(body.to_string());
             }
             request = match &self.auth {

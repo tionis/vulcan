@@ -122,6 +122,7 @@ pub enum RouteField {
     PollMaxSeconds,
     Push,
     Reminders,
+    TaskInbox,
     MaxAttachments,
     MaxAttachmentBytes,
     MaxTotalAttachmentBytes,
@@ -150,6 +151,7 @@ impl RouteField {
         Self::PollMaxSeconds,
         Self::Push,
         Self::Reminders,
+        Self::TaskInbox,
         Self::MaxAttachments,
         Self::MaxAttachmentBytes,
         Self::MaxTotalAttachmentBytes,
@@ -179,6 +181,7 @@ impl RouteField {
             Self::PollMaxSeconds => "poll_max_seconds",
             Self::Push => "push",
             Self::Reminders => "reminders",
+            Self::TaskInbox => "task_inbox",
             Self::MaxAttachments => "max_attachments",
             Self::MaxAttachmentBytes => "max_attachment_bytes",
             Self::MaxTotalAttachmentBytes => "max_total_attachment_bytes",
@@ -212,6 +215,7 @@ impl RouteField {
             Self::PollMaxSeconds => route.poll_max_seconds.is_some(),
             Self::Push => route.push.is_some(),
             Self::Reminders => route.reminders.is_some(),
+            Self::TaskInbox => route.task_inbox.is_some(),
             Self::MaxAttachments => route.max_attachments.is_some(),
             Self::MaxAttachmentBytes => route.max_attachment_bytes.is_some(),
             Self::MaxTotalAttachmentBytes => route.max_total_attachment_bytes.is_some(),
@@ -311,6 +315,18 @@ const REFERENCE_FIELDS: &[RouteField] = &[
     RouteField::PollMaxSeconds,
     RouteField::Push,
     RouteField::Reminders,
+];
+
+/// `CalDAV` sources also take the task inbox.
+const CALDAV_FIELDS: &[RouteField] = &[
+    RouteField::MaxDocuments,
+    RouteField::MaxContentBytes,
+    RouteField::MaxAgeSeconds,
+    RouteField::PollMinSeconds,
+    RouteField::PollMaxSeconds,
+    RouteField::Push,
+    RouteField::Reminders,
+    RouteField::TaskInbox,
 ];
 
 const FOLDER_MODES: &[RouteMode] = &[
@@ -542,7 +558,7 @@ pub const CONNECTORS: &[ConnectorDescriptor] = &[
         family: ConnectorFamily::ReferenceSource,
         profile_table: "integrations.profiles",
         modes: REFERENCE_MODES,
-        fields: REFERENCE_FIELDS,
+        fields: CALDAV_FIELDS,
         capabilities: ConnectorCapabilities {
             get: true,
             incremental: true,
@@ -832,6 +848,7 @@ mod tests {
             shared_bindings = true
             permissions = "players"
             max_removals = 3
+            task_inbox = { after = "delete" }
             [document_bindings]
             id = "Note.md"
             [pull_properties]

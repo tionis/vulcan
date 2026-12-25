@@ -361,7 +361,7 @@ There are two classes of tasks, and nothing merges them:
 
 An optional route can treat one server list as an inbox: on the owner device it turns each new
 task into a TaskNote once, with a `reference` binding, and then completes or deletes the server
-task. No collection is ever synchronized both ways.
+task. No collection is ever synchronized both ways. Implemented as `task_inbox`; see [Task inbox](#task-inbox).
 
 ## Coexisting clients
 
@@ -589,6 +589,40 @@ sources = { read = "all", write = ["personal", "shopping"], operations = { perso
 - Messages: `📅 <title>` (or `🎂 <name>'s birthday (<age>)`), then the source and location under
   `bot.reminders.privacy = "full"`, then the item's start; no buttons. Path-based
   `privacy_overrides` do not apply to sources.
+
+### Task inbox
+
+- Implemented (2026-12-25) in `vulcan-app/src/pim/inbox.rs`. `task_inbox = { folder, after }`
+  is a `caldav`-only route field (`folder` defaults to the `TaskNotes` tasks folder, `after` to
+  `complete`); validation requires `owner_device` and a vault-relative folder.
+- Runs: `vulcan calendar inbox [<source>...] [--dry-run] [--no-commit] [--offline]` refreshes
+  each source and runs its inbox under the caller's permission profile, and `refresh_route`
+  runs it after every refresh on the owner device (the daemon's watcher, reads, `calendar
+  refresh`, `integration run`) under the vault's default profile, reported in
+  `RefreshReport.task_inbox` and never failing the refresh. Live runs need the owner device and
+  `sources.read` and `sources.write` for the source plus write access to the folder; dry runs
+  plan without writing or contacting the server.
+- Each open, non-recurring `VTODO` without a ledger entry becomes a `TaskNote` (through the
+  `tasks add` path, without NLP): summary as title, `DUE` as due, `DTSTART` as scheduled (dates
+  stay dates, times become local times of the vault zone), `PRIORITY` 1–4/5/6–9 as the vault's
+  `high`/`normal`/`low` priority when configured, `CATEGORIES` as tags, `DESCRIPTION` as the
+  body, and `vulcan.bindings[]` with a `reference` binding (`remote_type = "task"`). Recurring
+  tasks (`RRULE`, `RDATE` or overrides) are skipped with a diagnostic, since completing them
+  would advance them rather than end them; cancelled ones are ignored.
+- Idempotency: a ledger at `integrations/pim/<route>/inbox.sqlite` in the operational state
+  directory (owner-only, never synced), keyed by UID, records `creating` with the planned path
+  before the note is written, `noted` once it is, and `done` after the server write. A rerun
+  resumes from the ledger; with no ledger entry, a note already bound to the task (synced from
+  another device, or after the ledger was lost) is adopted instead of creating a second one.
+- The server write waits until the note is committed: in a Git vault the note must be tracked
+  and unchanged against `HEAD` (immediate or batched auto-commit, or a manual commit; until then
+  the item reports `waiting_for_commit`); outside Git, written is enough. `after = "complete"`
+  `PUT`s the replica's item with `STATUS:COMPLETED`, `COMPLETED`, `PERCENT-COMPLETE:100` and fresh
+  `DTSTAMP`/`LAST-MODIFIED` (`vulcan_core::pim::todos::complete_todo`, every other byte kept);
+  `after = "delete"` sends `DELETE`. Both carry `If-Match` with the replica's `ETag`. A 412 leaves
+  the entry `noted` (`changed`) for the next run after a refresh; 404 or 410 counts as done; other
+  failures are reported per item and retried on the next run. These are the inbox's own
+  conditional writes, not the write journal below, which is still on hold (15.11.5).
 
 ### Write journal
 

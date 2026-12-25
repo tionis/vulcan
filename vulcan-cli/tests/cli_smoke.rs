@@ -13743,6 +13743,8 @@ fn bases_evaluation_applies_read_and_policy_scope() {
     assert!(task_skill.contains("`tasks pomodoro status` shows only sessions"));
     assert!(task_skill.contains("set-bot-user ... --reminders"));
     assert!(task_skill.contains("never message the bot or touch its device state"));
+    assert!(task_skill.contains("`calendar inbox --dry-run`"));
+    assert!(task_skill.contains("only after its note is committed"));
 }
 
 #[test]

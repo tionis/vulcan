@@ -552,3 +552,172 @@ fn multistatus_parsing_handles_prefixes_and_failed_propstats() {
     assert_eq!(normalize_href("https://h/c/a.ics"), "/c/a.ics");
     assert_eq!(escape("a&b<c>"), "a&amp;b&lt;c&gt;");
 }
+
+#[test]
+#[allow(clippy::too_many_lines)] // One scripted server for the whole inbox walk.
+fn the_task_inbox_completes_server_tasks_with_if_match_after_writing_notes() {
+    use crate::pim::inbox::{run_task_inbox, InboxOptions, NoteAction, ServerAction};
+    use vulcan_core::pim::replica::replica_path;
+    use vulcan_core::VaultPaths;
+
+    let todo = |uid: &str, summary: &str| {
+        format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:{uid}\r\nSUMMARY:{summary}\r\nEND:VTODO\r\nEND:VCALENDAR\r\n")
+    };
+    let items: Items = Arc::new(Mutex::new(BTreeMap::from([(
+        "/c/milk.ics".to_string(),
+        ("\"m1\"".to_string(), todo("milk", "Milk")),
+    )])));
+    // The first PUT fails as if the connection dropped after the note was written.
+    let fail_next_put = Arc::new(Mutex::new(true));
+    let state = Arc::clone(&items);
+    let failing = Arc::clone(&fail_next_put);
+    let (base, log) = server(Box::new(move |request: &Req| {
+        match request.method.as_str() {
+            "PROPFIND" => {
+                let ctag: String = state
+                    .lock()
+                    .unwrap()
+                    .values()
+                    .map(|(etag, _)| etag.clone())
+                    .collect();
+                (207, String::new(), listing_reply(&state, "/c/", &ctag))
+            }
+            "REPORT" if request.body.contains("sync-collection") => {
+                (501, String::new(), String::new())
+            }
+            "REPORT" => (
+                207,
+                String::new(),
+                multiget_reply(&state, request, "c:calendar-data"),
+            ),
+            "PUT" => {
+                if std::mem::take(&mut *failing.lock().unwrap()) {
+                    return (503, String::new(), String::new());
+                }
+                let mut items = state.lock().unwrap();
+                let Some((etag, _)) = items.get(&request.path).cloned() else {
+                    return (404, String::new(), String::new());
+                };
+                if !request
+                    .headers
+                    .to_ascii_lowercase()
+                    .contains(&format!("if-match: {etag}"))
+                {
+                    return (412, String::new(), String::new());
+                }
+                items.insert(
+                    request.path.clone(),
+                    (format!("{etag}-done"), request.body.clone()),
+                );
+                (204, String::new(), String::new())
+            }
+            _ => (405, String::new(), String::new()),
+        }
+    }));
+
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("vault");
+    std::fs::create_dir_all(root.join(".vulcan")).unwrap();
+    std::fs::write(
+        root.join(".vulcan/config.toml"),
+        format!(
+            r#"
+[integrations.profiles.dav]
+connector = "caldav"
+url = "{base}/c/"
+username = "me"
+password_env = "DAV_PASSWORD"
+max_retries = 0
+
+[integrations.routes.shopping]
+connector = "caldav"
+profile = "dav"
+direction = "pull"
+authority = "remote"
+owner_device = "vdev1_hub"
+task_inbox = {{ folder = "Inbox" }}
+"#
+        ),
+    )
+    .unwrap();
+    let paths = VaultPaths::new(&root);
+    vulcan_core::scan_vault(&paths, vulcan_core::ScanMode::Full).unwrap();
+    let shared = vulcan_core::load_vault_config(&paths).config;
+    let mut config = shared.clone();
+    let guard = vulcan_core::ProfilePermissionGuard::new(
+        &paths,
+        vulcan_core::resolve_permission_profile(&paths, None).unwrap(),
+    );
+    // The owner check is the route's business; this test is about the server.
+    config
+        .integrations
+        .routes
+        .get_mut("shopping")
+        .unwrap()
+        .owner_device = None;
+    let refresh =
+        || crate::pim::sources::refresh_source(&paths, &shared, "shopping", &env).unwrap();
+    let inbox = || {
+        let server =
+            crate::pim::inbox::caldav_task_server(&paths, &config, "shopping", &env).unwrap();
+        run_task_inbox(
+            &paths,
+            &config,
+            "shopping",
+            &guard,
+            None,
+            server.as_ref(),
+            InboxOptions::default(),
+        )
+        .unwrap()
+    };
+    let notes = || std::fs::read_dir(root.join("Inbox")).unwrap().count();
+
+    refresh();
+    let first = inbox();
+    assert_eq!(first.items[0].note_action, NoteAction::Created);
+    assert_eq!(first.items[0].server, ServerAction::Failed);
+    assert_eq!(notes(), 1);
+
+    // Someone edits the task on a phone before the retry: the stale ETag is refused.
+    items.lock().unwrap().insert(
+        "/c/milk.ics".to_string(),
+        ("\"m2\"".to_string(), todo("milk", "Oat milk")),
+    );
+    let second = inbox();
+    assert_eq!(second.items[0].note_action, NoteAction::Existing);
+    assert_eq!(second.items[0].server, ServerAction::Changed);
+
+    // After a refresh the retry completes it, still with one note.
+    refresh();
+    let third = inbox();
+    assert_eq!(third.items[0].server, ServerAction::Completed);
+    assert_eq!(notes(), 1);
+    let put = log
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|request| request.method == "PUT")
+        .cloned()
+        .unwrap();
+    assert!(put
+        .headers
+        .to_ascii_lowercase()
+        .contains("if-match: \"m2\""));
+    assert!(put
+        .headers
+        .to_ascii_lowercase()
+        .contains("content-type: text/calendar"));
+    assert!(put.body.contains("SUMMARY:Oat milk"));
+    assert!(put.body.contains("STATUS:COMPLETED"));
+    assert!(put.body.contains("PERCENT-COMPLETE:100"));
+    assert!(items.lock().unwrap()["/c/milk.ics"]
+        .1
+        .contains("STATUS:COMPLETED"));
+    // Deleting the replica never brings the task back in.
+    std::fs::remove_file(replica_path(&paths, "shopping")).unwrap();
+    refresh();
+    assert!(inbox().items.is_empty());
+    assert_eq!(notes(), 1);
+}

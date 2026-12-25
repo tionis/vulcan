@@ -67,6 +67,7 @@ pub(crate) fn handle_calendar_command(
             *no_commit,
             *offline,
         ),
+        CalendarCommand::Inbox { .. } => inbox_command(cli, paths, command),
         CalendarCommand::FullCalendar { command } => full_calendar(cli, paths, command),
         CalendarCommand::Types {
             command: crate::CalendarTypesCommand::Install { dry_run, no_commit },
@@ -1056,6 +1057,234 @@ fn meeting_note(
         eprintln!("note: `{name}` matches several person notes; written as plain text");
     }
     Ok(())
+}
+
+/// `calendar inbox`: refresh each task-inbox source (unless `offline`),
+/// then run its inbox under the caller's permission profile.
+fn inbox_command(cli: &Cli, paths: &VaultPaths, command: &CalendarCommand) -> Result<(), CliError> {
+    let CalendarCommand::Inbox {
+        sources: names,
+        dry_run,
+        no_commit,
+        offline,
+    } = command
+    else {
+        return Ok(());
+    };
+    let options = vulcan_app::pim::inbox::InboxOptions {
+        dry_run: *dry_run,
+        no_commit: *no_commit,
+    };
+    let config = load_config(paths)?;
+    let guard = crate::selected_permission_guard(cli, paths)?;
+    let names: Vec<String> = if names.is_empty() {
+        let all: Vec<String> = reference_routes(&config)
+            .filter(|(_, route)| {
+                route.enabled
+                    && route.task_inbox.is_some()
+                    && (options.dry_run || route_applies_on_this_device(route))
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        if all.is_empty() {
+            return Err(CliError::operation(
+                "no enabled calendar source with `task_inbox` applies on this device",
+            ));
+        }
+        all
+    } else {
+        names.clone()
+    };
+    let mut reports = Vec::new();
+    let mut failed = Vec::new();
+    for name in &names {
+        match run_inbox(cli, paths, &config, &guard, name, options, *offline) {
+            Ok(report) => reports.push(report),
+            Err(error) => {
+                if cli.output != OutputFormat::Json {
+                    eprintln!("{name}: {error}");
+                }
+                failed.push(json!({"source": name, "error": error.to_string()}));
+            }
+        }
+    }
+    if cli.output == OutputFormat::Json {
+        print_json(&json!({"inboxes": reports, "failed": failed}))?;
+    } else {
+        for report in &reports {
+            print_inbox(report);
+        }
+    }
+    let failures = failed.len()
+        + reports
+            .iter()
+            .filter(|report| report.has_failures())
+            .count();
+    if failures > 0 {
+        return Err(CliError::issues(format!(
+            "{failures} of {} task inbox(es) failed or left tasks to retry",
+            names.len()
+        )));
+    }
+    Ok(())
+}
+
+/// One source's inbox for `calendar inbox`: refresh it unless `offline`,
+/// then run the inbox under the caller's profile.
+fn run_inbox(
+    cli: &Cli,
+    paths: &VaultPaths,
+    config: &VaultConfig,
+    guard: &vulcan_core::ProfilePermissionGuard,
+    name: &str,
+    options: vulcan_app::pim::inbox::InboxOptions,
+    offline: bool,
+) -> Result<vulcan_app::pim::inbox::TaskInboxReport, vulcan_app::AppError> {
+    let route = config
+        .integrations
+        .routes
+        .get(name)
+        .filter(|route| route.task_inbox.is_some())
+        .ok_or_else(|| {
+            vulcan_app::AppError::operation(format!(
+                "no calendar source with `task_inbox` named `{name}`"
+            ))
+        })?;
+    if !options.dry_run {
+        ensure_route_owner(name, route)?;
+    }
+    if !offline {
+        guard
+            .check_source_read(name)
+            .map_err(vulcan_app::AppError::operation)?;
+        if let Err(error) =
+            vulcan_app::pim::refresh_route_with(paths, config, name, &environment, false)
+        {
+            eprintln!("warning: {name}: refresh failed, using the replica: {error}");
+        }
+    }
+    if options.dry_run {
+        return vulcan_app::pim::inbox::run_task_inbox(
+            paths,
+            config,
+            name,
+            guard,
+            cli.permissions.as_deref(),
+            &NoServer,
+            options,
+        );
+    }
+    inbox_live(
+        paths,
+        config,
+        name,
+        guard,
+        cli.permissions.as_deref(),
+        options,
+    )
+}
+
+#[cfg(feature = "web")]
+fn inbox_live(
+    paths: &VaultPaths,
+    config: &VaultConfig,
+    name: &str,
+    guard: &vulcan_core::ProfilePermissionGuard,
+    permission_profile: Option<&str>,
+    options: vulcan_app::pim::inbox::InboxOptions,
+) -> Result<vulcan_app::pim::inbox::TaskInboxReport, vulcan_app::AppError> {
+    let server = vulcan_app::pim::inbox::caldav_task_server(paths, config, name, &environment)?;
+    vulcan_app::pim::inbox::run_task_inbox(
+        paths,
+        config,
+        name,
+        guard,
+        permission_profile,
+        server.as_ref(),
+        options,
+    )
+}
+
+#[cfg(not(feature = "web"))]
+fn inbox_live(
+    _paths: &VaultPaths,
+    _config: &VaultConfig,
+    _name: &str,
+    _guard: &vulcan_core::ProfilePermissionGuard,
+    _permission_profile: Option<&str>,
+    _options: vulcan_app::pim::inbox::InboxOptions,
+) -> Result<vulcan_app::pim::inbox::TaskInboxReport, vulcan_app::AppError> {
+    Err(vulcan_app::AppError::operation(
+        "the task inbox writes to CalDAV and requires the `web` feature",
+    ))
+}
+
+/// The server of a dry run, which never writes.
+struct NoServer;
+
+impl vulcan_app::pim::inbox::TaskServer for NoServer {
+    fn complete(
+        &self,
+        _href: &str,
+        _etag: Option<&str>,
+        _body: &str,
+    ) -> Result<vulcan_app::pim::inbox::ServerWrite, vulcan_app::AppError> {
+        Err(vulcan_app::AppError::operation("a dry run writes nothing"))
+    }
+
+    fn delete(
+        &self,
+        _href: &str,
+        _etag: Option<&str>,
+    ) -> Result<vulcan_app::pim::inbox::ServerWrite, vulcan_app::AppError> {
+        Err(vulcan_app::AppError::operation("a dry run writes nothing"))
+    }
+}
+
+fn print_inbox(report: &vulcan_app::pim::inbox::TaskInboxReport) {
+    use vulcan_app::pim::inbox::{NoteAction, ServerAction};
+    if report.items.is_empty() {
+        println!("{}: no new tasks", report.source);
+    }
+    for item in &report.items {
+        let title = item.summary.as_deref().unwrap_or(&item.uid);
+        let note = item.note.as_deref().unwrap_or("-");
+        let note_part = match item.note_action {
+            NoteAction::Created if report.dry_run => format!("would create {note}"),
+            NoteAction::Created => format!("created {note}"),
+            NoteAction::Adopted => format!("adopted {note}"),
+            NoteAction::Existing => format!("note {note}"),
+            NoteAction::None => "no note".to_string(),
+        };
+        let server_part = match item.server {
+            ServerAction::Completed => "completed on the server",
+            ServerAction::Deleted => "deleted from the server",
+            ServerAction::Gone => "already gone from the server",
+            ServerAction::Planned => match report.after {
+                vulcan_core::config::TaskInboxAfterConfig::Complete => {
+                    "would complete it on the server"
+                }
+                vulcan_core::config::TaskInboxAfterConfig::Delete => {
+                    "would delete it from the server"
+                }
+            },
+            ServerAction::WaitingForCommit => "waiting for the note to be committed",
+            ServerAction::Changed => "changed on the server; retried after the next refresh",
+            ServerAction::Failed => "failed",
+            ServerAction::None => "",
+        };
+        println!("{}: {title}: {note_part}; {server_part}", report.source);
+        if let Some(message) = item
+            .message
+            .as_deref()
+            .filter(|_| item.server == ServerAction::Failed)
+        {
+            eprintln!("  {message}");
+        }
+    }
+    for diagnostic in &report.diagnostics {
+        eprintln!("note: {}: {diagnostic}", report.source);
+    }
 }
 
 fn list_sources_command(cli: &Cli, paths: &VaultPaths) -> Result<(), CliError> {
