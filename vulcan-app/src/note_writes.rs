@@ -6,8 +6,8 @@
 //! validated, journaled mdbase transaction, ordinary companion notes
 //! included, so a bulk edit can neither break a record's schema nor skip its
 //! lifecycle and recovery. Otherwise the changes are published as one
-//! crash-safe ordinary write batch, or, for refactors that only rewrite
-//! existing notes, on the rewrite journal, which has no batch size limit.
+//! crash-safe ordinary write batch, or, when the planner asks for it, as one
+//! change on the rewrite journal, which has no batch size limit.
 
 use crate::mdbase::{
     apply_managed_mdbase_note_writes, load_mdbase_routing_collection,
@@ -18,7 +18,6 @@ use crate::AppError;
 use std::collections::BTreeMap;
 use vulcan_core::mdbase::is_mdbase_record_path;
 use vulcan_core::ordinary_write::OrdinaryWriteChange;
-use vulcan_core::rewrite_journal::JournaledRewrite;
 use vulcan_core::{
     resolve_permission_profile, scan_vault, ProfilePermissionGuard, ScanMode, VaultPaths, Verbosity,
 };
@@ -44,7 +43,7 @@ pub struct PlannedNoteWrite<'a> {
     pub dry_run: bool,
     pub permission_profile: Option<&'a str>,
     pub verbosity: Verbosity,
-    /// Publish in-place rewrites on the rewrite journal instead of an
+    /// Publish an ordinary batch on the rewrite journal instead of an
     /// ordinary write batch.
     pub rewrite_journal: bool,
 }
@@ -80,13 +79,15 @@ impl<'a> PlannedNoteWrite<'a> {
         self
     }
 
-    /// Publish a batch that only rewrites existing notes on the rewrite
-    /// journal ([`vulcan_core::rewrite_journal`]) rather than an ordinary
-    /// write batch, which holds at most 32 changes, so a vault-wide refactor
-    /// stays all or nothing at any size: a failed write restores the notes
-    /// already written and a crash is rolled back by the next scan, move, or
-    /// refactor. Batches with creates, deletes, or renames, and batches that
-    /// touch an mdbase record, keep their usual route.
+    /// Publish the batch on the rewrite journal
+    /// ([`vulcan_core::rewrite_journal`]) rather than an ordinary write
+    /// batch, which holds at most 32 changes, so a vault-wide refactor stays
+    /// all or nothing at any size: a note edited since planning refuses the
+    /// batch (`rewrite_stale`), a failed write restores the notes already
+    /// written (`rewrite_rolled_back`), and a crash is rolled back by the
+    /// next scan, move, or refactor. Creates, deletes, and renames are
+    /// journaled too. Batches that touch an mdbase record keep their
+    /// validated route.
     #[must_use]
     pub fn rewrite_journal(mut self) -> Self {
         self.rewrite_journal = true;
@@ -138,11 +139,10 @@ fn apply_planned_note_write_with(
     if write.dry_run {
         return Ok(NoteWriteRoute::Ordinary);
     }
-    if let Some(rewrites) = journaled_rewrites(write, renames) {
-        apply_on_rewrite_journal(paths, write, &rewrites)?;
-        if scan {
-            scan_vault(paths, ScanMode::Incremental).map_err(AppError::operation)?;
-        }
+    if write.rewrite_journal {
+        apply_on_rewrite_journal(paths, write.changes, renames, scan, || {
+            recheck_ordinary_routes(paths, write)
+        })?;
         return Ok(NoteWriteRoute::Ordinary);
     }
     vulcan_core::ordinary_write::apply_ordinary_write_batch_with_renames_and_preflight(
@@ -159,44 +159,51 @@ fn apply_planned_note_write_with(
     Ok(NoteWriteRoute::Ordinary)
 }
 
-/// The batch as rewrites of existing notes, when it asked for the rewrite
-/// journal and holds nothing else.
-fn journaled_rewrites(
-    write: &PlannedNoteWrite<'_>,
-    renames: &BTreeMap<String, String>,
-) -> Option<Vec<JournaledRewrite>> {
-    if !write.rewrite_journal || !renames.is_empty() {
-        return None;
-    }
-    write
-        .changes
-        .iter()
-        .map(|change| {
-            Some(JournaledRewrite {
-                path: change.path.clone(),
-                original_contents: change.before.clone()?,
-                updated_contents: change.after.clone()?,
-            })
-        })
-        .collect()
-}
-
-/// Publish `rewrites` as one journaled change under the vault write lock,
-/// after repairing an interrupted one. A note edited since planning fails
-/// the whole batch without writing anything.
-fn apply_on_rewrite_journal(
+/// Publish whole-file `changes` (`renames` maps a moved note's destination
+/// to its source) as one journaled change under the vault write lock, after
+/// repairing an interrupted one and running `preflight` under the lock. A
+/// note edited since planning, or a path created since, fails the whole
+/// batch without writing anything (`rewrite_stale`); a failed write rolls
+/// back (`rewrite_rolled_back`). A batch with renames always finishes with
+/// a rename-aware scan; otherwise `scan` asks for an incremental one.
+pub(crate) fn apply_on_rewrite_journal(
     paths: &VaultPaths,
-    write: &PlannedNoteWrite<'_>,
-    rewrites: &[JournaledRewrite],
+    changes: &[OrdinaryWriteChange],
+    renames: &BTreeMap<String, String>,
+    scan: bool,
+    preflight: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), AppError> {
-    let _lock = vulcan_core::write_lock::acquire_write_lock(paths).map_err(AppError::operation)?;
-    vulcan_core::ordinary_write::ensure_no_pending_ordinary_write_batch(paths)
-        .map_err(|error| AppError::operation_with_code(error.code, error.message))?;
-    vulcan_core::rewrite_journal::recover_before_mutation(paths).map_err(rewrite_journal_error)?;
-    recheck_ordinary_routes(paths, write)
-        .map_err(|message| AppError::operation_with_code("ordinary_write_preflight", message))?;
-    vulcan_core::rewrite_journal::apply_journaled_rewrites(paths, rewrites)
-        .map_err(rewrite_journal_error)
+    let moved = {
+        let _lock =
+            vulcan_core::write_lock::acquire_write_lock(paths).map_err(AppError::operation)?;
+        vulcan_core::ordinary_write::ensure_no_pending_ordinary_write_batch(paths)
+            .map_err(|error| AppError::operation_with_code(error.code, error.message))?;
+        vulcan_core::rewrite_journal::recover_before_mutation(paths)
+            .map_err(rewrite_journal_error)?;
+        preflight().map_err(|message| {
+            AppError::operation_with_code("ordinary_write_preflight", message)
+        })?;
+        let mut session = vulcan_core::rewrite_journal::RewriteSession::begin(paths);
+        session
+            .change_with_renames(changes, renames)
+            .map_err(rewrite_journal_error)?;
+        let moved = session.moved_files();
+        if moved {
+            session
+                .commit_pending_rename_scan()
+                .map_err(rewrite_journal_error)?;
+            // Scans with the journal's rename hints, then clears it.
+            vulcan_core::rewrite_journal::recover_before_mutation(paths)
+                .map_err(rewrite_journal_error)?;
+        } else {
+            session.commit().map_err(rewrite_journal_error)?;
+        }
+        moved
+    };
+    if scan && !moved {
+        scan_vault(paths, ScanMode::Incremental).map_err(AppError::operation)?;
+    }
+    Ok(())
 }
 
 /// A rewrite journal error, with a code for a stale note and a rollback.
@@ -441,5 +448,70 @@ mod tests {
             );
             assert_eq!(read(&paths, "Plain.md"), "# Plain\nedited\n");
         }
+    }
+
+    fn moved_plain(
+        destination_contents: &str,
+        index_before: &str,
+    ) -> (Vec<OrdinaryWriteChange>, BTreeMap<String, String>) {
+        let changes = vec![
+            OrdinaryWriteChange {
+                path: "Plain.md".to_string(),
+                before: Some("# Plain\n".to_string()),
+                after: None,
+            },
+            OrdinaryWriteChange {
+                path: "Moved/Plain.md".to_string(),
+                before: None,
+                after: Some(destination_contents.to_string()),
+            },
+            change("Index.md", index_before, "[[Moved/Plain]]\n"),
+        ];
+        let renames = BTreeMap::from([("Moved/Plain.md".to_string(), "Plain.md".to_string())]);
+        (changes, renames)
+    }
+
+    fn document_id(paths: &VaultPaths, path: &str) -> Option<String> {
+        rusqlite::Connection::open(paths.cache_db())
+            .unwrap()
+            .query_row("SELECT id FROM documents WHERE path = ?1", [path], |row| {
+                row.get(0)
+            })
+            .ok()
+    }
+
+    #[test]
+    fn a_journaled_move_keeps_its_identity_and_a_stale_note_refuses_it() {
+        let (_dir, paths) = vault(false);
+        fs::write(paths.vault_root().join("Index.md"), "[[Plain]]\n").unwrap();
+        scan_vault(&paths, ScanMode::Incremental).unwrap();
+        let id = document_id(&paths, "Plain.md").expect("indexed");
+
+        let (stale, renames) = moved_plain("# Plain\nmoved\n", "edited\n");
+        let error = apply_planned_note_write(
+            &paths,
+            &PlannedNoteWrite::new(&stale, None)
+                .renames(&renames)
+                .rewrite_journal(),
+        )
+        .expect_err("stale index");
+        assert_eq!(error.code(), Some("rewrite_stale"), "{error}");
+        assert_eq!(read(&paths, "Plain.md"), "# Plain\n");
+        assert!(!paths.vault_root().join("Moved/Plain.md").exists());
+
+        let (changes, renames) = moved_plain("# Plain\nmoved\n", "[[Plain]]\n");
+        let route = apply_planned_note_write(
+            &paths,
+            &PlannedNoteWrite::new(&changes, None)
+                .renames(&renames)
+                .rewrite_journal(),
+        )
+        .unwrap();
+        assert_eq!(route, NoteWriteRoute::Ordinary);
+        assert_eq!(read(&paths, "Moved/Plain.md"), "# Plain\nmoved\n");
+        assert_eq!(read(&paths, "Index.md"), "[[Moved/Plain]]\n");
+        // The content changed with the move, yet the hint kept the identity.
+        assert_eq!(document_id(&paths, "Moved/Plain.md"), Some(id));
+        assert!(!vulcan_core::rewrite_journal::rewrite_journal_may_be_pending(&paths));
     }
 }

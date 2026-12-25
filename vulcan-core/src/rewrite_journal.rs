@@ -19,7 +19,7 @@ use crate::paths::{
 use crate::VaultPaths;
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
 use std::fmt::{Display, Formatter};
 use std::fs;
@@ -64,6 +64,13 @@ enum JournalStep {
     },
 }
 
+/// A file moved as a deletion and a creation, because the move also changed its contents.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RenameHint {
+    source_path: String,
+    destination_path: String,
+}
+
 /// While `applied` is false the journal is rolled back on recovery. A journal whose steps all
 /// landed and that moved files is kept with `applied = true` until the rename-aware scan
 /// commits, so a crash in between still preserves the moved documents' identity.
@@ -73,6 +80,9 @@ struct RewriteJournal {
     #[serde(default)]
     applied: bool,
     steps: Vec<JournalStep>,
+    /// Moves recorded as a `Delete` of the source and a `Create` of the destination.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    renames: Vec<RenameHint>,
 }
 
 impl RewriteJournal {
@@ -89,6 +99,11 @@ impl RewriteJournal {
                 | JournalStep::Create { .. }
                 | JournalStep::Delete { .. } => None,
             })
+            .chain(
+                self.renames
+                    .iter()
+                    .map(|hint| (hint.destination_path.clone(), hint.source_path.clone())),
+            )
             .collect()
     }
 }
@@ -128,6 +143,7 @@ impl From<MoveJournalV1> for RewriteJournal {
             version: JOURNAL_VERSION,
             applied: journal.applied,
             steps,
+            renames: Vec::new(),
         }
     }
 }
@@ -249,8 +265,26 @@ pub(crate) fn remove_journal(paths: &VaultPaths) -> std::io::Result<()> {
 }
 
 /// Rejects journal paths that are absolute, escape the vault, or are not already in normalized
-/// vault-relative form.
+/// vault-relative form, and rename hints that do not pair a recorded deletion with a recorded
+/// creation.
 fn validate_journal(journal: &RewriteJournal) -> std::io::Result<()> {
+    for hint in &journal.renames {
+        let deleted = journal.steps.iter().any(
+            |step| matches!(step, JournalStep::Delete { path, .. } if *path == hint.source_path),
+        );
+        let created = journal.steps.iter().any(
+            |step| matches!(step, JournalStep::Create { path, .. } if *path == hint.destination_path),
+        );
+        if !deleted || !created {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "rewrite journal renames {:?} to {:?} without deleting and creating them",
+                    hint.source_path, hint.destination_path
+                ),
+            ));
+        }
+    }
     for step in &journal.steps {
         let paths: &[&String] = match step {
             JournalStep::Move {
@@ -463,6 +497,7 @@ impl<'a> RewriteSession<'a> {
                 version: JOURNAL_VERSION,
                 applied: false,
                 steps: Vec::new(),
+                renames: Vec::new(),
             },
             applied_steps: 0,
             published: false,
@@ -500,6 +535,18 @@ impl<'a> RewriteSession<'a> {
     /// file, one with no `after` deletes it. Refuses, before writing, any file that no longer
     /// holds its `before` contents, or that exists when it is to be created.
     pub fn change(&mut self, changes: &[OrdinaryWriteChange]) -> Result<(), RewriteJournalError> {
+        self.change_with_renames(changes, &BTreeMap::new())
+    }
+
+    /// [`RewriteSession::change`] where some changes move a file: `renames` maps each
+    /// destination, created by one change, to its source, deleted by another. The rename-aware
+    /// scan after [`RewriteSession::commit_pending_rename_scan`] keeps the moved documents'
+    /// identity although their contents changed.
+    pub fn change_with_renames(
+        &mut self,
+        changes: &[OrdinaryWriteChange],
+        renames: &BTreeMap<String, String>,
+    ) -> Result<(), RewriteJournalError> {
         let changes = changes
             .iter()
             .filter(|change| change.before != change.after)
@@ -512,30 +559,43 @@ impl<'a> RewriteSession<'a> {
                 ));
             }
         }
-        self.run(
-            changes
-                .into_iter()
-                .map(|change| {
-                    let path = change.path.clone();
-                    match (&change.before, &change.after) {
-                        (Some(original), Some(updated)) => JournalStep::Rewrite {
-                            path,
-                            original_contents: original.clone(),
-                            updated_contents: updated.clone(),
-                        },
-                        (None, Some(contents)) => JournalStep::Create {
-                            path,
-                            contents: contents.clone(),
-                        },
-                        (Some(original), None) => JournalStep::Delete {
-                            path,
-                            original_contents: original.clone(),
-                        },
-                        (None, None) => unreachable!("unchanged changes are filtered out"),
-                    }
-                })
-                .collect(),
-        )
+        let steps = changes
+            .into_iter()
+            .map(|change| {
+                let path = change.path.clone();
+                match (&change.before, &change.after) {
+                    (Some(original), Some(updated)) => JournalStep::Rewrite {
+                        path,
+                        original_contents: original.clone(),
+                        updated_contents: updated.clone(),
+                    },
+                    (None, Some(contents)) => JournalStep::Create {
+                        path,
+                        contents: contents.clone(),
+                    },
+                    (Some(original), None) => JournalStep::Delete {
+                        path,
+                        original_contents: original.clone(),
+                    },
+                    (None, None) => unreachable!("unchanged changes are filtered out"),
+                }
+            })
+            .collect::<Vec<_>>();
+        if steps.is_empty() {
+            return Ok(());
+        }
+        let first_hint = self.journal.renames.len();
+        self.journal
+            .renames
+            .extend(renames.iter().map(|(destination, source)| RenameHint {
+                source_path: source.clone(),
+                destination_path: destination.clone(),
+            }));
+        let result = self.run(steps);
+        if result.is_err() {
+            self.journal.renames.truncate(first_hint);
+        }
+        result
     }
 
     /// Moves `source_path` to `destination_path` (which must not exist) and then applies
@@ -954,5 +1014,81 @@ mod tests {
         assert_eq!(read(&paths, "New/D.md"), "user\n");
         assert_eq!(read(&paths, "B.md"), "recreated\n");
         assert_eq!(read(&paths, "A.md"), "a\n");
+    }
+
+    fn archive_move() -> (Vec<OrdinaryWriteChange>, BTreeMap<String, String>) {
+        let changes = vec![
+            OrdinaryWriteChange {
+                path: "Archive/A.md".to_string(),
+                before: None,
+                after: Some("archived a\n".to_string()),
+            },
+            OrdinaryWriteChange {
+                path: "A.md".to_string(),
+                before: Some("a\n".to_string()),
+                after: None,
+            },
+        ];
+        let renames = BTreeMap::from([("Archive/A.md".to_string(), "A.md".to_string())]);
+        (changes, renames)
+    }
+
+    #[test]
+    fn a_rewritten_move_keeps_its_rename_hint_until_the_scan() {
+        let (_temp_dir, paths) = vault();
+        let (changes, renames) = archive_move();
+        let mut session = RewriteSession::begin(&paths);
+        session
+            .change_with_renames(&changes, &renames)
+            .expect("apply");
+        assert!(session.moved_files());
+        session.commit_pending_rename_scan().expect("commit");
+
+        assert_eq!(read(&paths, "Archive/A.md"), "archived a\n");
+        assert!(!paths.vault_root().join("A.md").exists());
+        assert_eq!(
+            recover_interrupted_rewrites(&paths).expect("recover"),
+            RewriteRecovery::Applied {
+                renames: vec![("Archive/A.md".to_string(), "A.md".to_string())]
+            }
+        );
+    }
+
+    #[test]
+    fn an_interrupted_rewritten_move_rolls_back() {
+        for kill_after in 1..=2 {
+            let (_temp_dir, paths) = vault();
+            let (changes, renames) = archive_move();
+            interrupt_after_steps_for_tests(Some(kill_after));
+            let mut session = RewriteSession::begin(&paths);
+            let error = session
+                .change_with_renames(&changes, &renames)
+                .expect_err("killed");
+            assert!(matches!(error, RewriteJournalError::Interrupted));
+            drop(session);
+
+            assert_eq!(
+                recover_interrupted_rewrites(&paths).expect("recover"),
+                RewriteRecovery::RolledBack
+            );
+            assert_eq!(read(&paths, "A.md"), "a\n", "kill point {kill_after}");
+            assert!(
+                !paths.vault_root().join("Archive/A.md").exists(),
+                "kill point {kill_after}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_rename_hint_must_pair_a_deletion_with_a_creation() {
+        let (_temp_dir, paths) = vault();
+        let (changes, _) = archive_move();
+        let renames = BTreeMap::from([("Archive/A.md".to_string(), "B.md".to_string())]);
+        let error = RewriteSession::begin(&paths)
+            .change_with_renames(&changes, &renames)
+            .expect_err("unpaired hint");
+        assert!(error.to_string().contains("without deleting"), "{error}");
+        assert_eq!(read(&paths, "A.md"), "a\n");
+        assert!(!journal_exists(&paths).expect("exists"));
     }
 }
