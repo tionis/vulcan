@@ -17,6 +17,7 @@ pub mod jmap;
 pub mod meeting;
 pub mod person;
 pub mod query;
+pub mod reminders;
 pub mod replica;
 pub mod sources;
 pub mod types;

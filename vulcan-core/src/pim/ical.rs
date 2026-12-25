@@ -442,6 +442,10 @@ pub struct Alarm {
     pub trigger: Option<Trigger>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Whether the alarm carries `ACKNOWLEDGED` (RFC 9074): a client
+    /// dismissed it, so it should not fire again.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub acknowledged: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -796,11 +800,13 @@ fn project_alarm(
         action: None,
         trigger: None,
         description: None,
+        acknowledged: false,
     };
     for (_, line) in component.property_lines(document) {
         match line.name.as_str() {
             "ACTION" => alarm.action = Some(line.value.trim().to_ascii_uppercase()),
             "DESCRIPTION" => alarm.description = Some(unescape_text(&line.value)),
+            "ACKNOWLEDGED" => alarm.acknowledged = true,
             "TRIGGER" => {
                 let absolute = line
                     .param_value("VALUE")
@@ -879,6 +885,21 @@ UID:todo@example.com\r
 END:VTODO\r
 END:VCALENDAR\r
 ";
+
+    #[test]
+    fn acknowledged_alarms_are_marked() {
+        let text = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a\r\nDTSTART:20261201T090000Z\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT5M\r\nACKNOWLEDGED:20261201T085600Z\r\nEND:VALARM\r\nBEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER;VALUE=DATE-TIME:20261201T080000Z\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let (calendar, _) = project(&Document::parse(text));
+        let alarms = &calendar.events[0].alarms;
+        assert!(alarms[0].acknowledged);
+        assert!(!alarms[1].acknowledged);
+        assert!(matches!(
+            alarms[1].trigger,
+            Some(Trigger::Absolute {
+                at: DateValue::Utc(_)
+            })
+        ));
+    }
 
     #[test]
     fn projects_events_overrides_and_alarms() {

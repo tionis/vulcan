@@ -1618,3 +1618,60 @@ fn validation_checks_announce_each_new_problem_once() {
     let none = validation::chat_validation_check(&vault, "notes", &next.problems).unwrap();
     assert!(none.problems.is_empty() && none.alert.is_none());
 }
+
+#[test]
+fn source_reminders_join_the_plan_for_their_recipients() {
+    let fixture = Fixture::new(
+        "[tasks.reminders]\ntimezone = \"UTC\"\n\n\
+         [integrations.profiles.team]\nconnector = \"webcal\"\nurl = \"https://example.com/team.ics\"\n\n\
+         [integrations.routes.team]\nconnector = \"webcal\"\nprofile = \"team\"\ndirection = \"pull\"\nauthority = \"remote\"\n\n\
+         [integrations.routes.team.reminders]\nmode = \"rules\"\nrules = [{ before = \"15m\" }]\nrecipients = [\"eric\"]\n",
+        &[],
+    );
+    let mut replica = crate::pim::replica::Replica::open(&crate::pim::replica::replica_path(
+        &fixture.paths,
+        "team",
+    ))
+    .unwrap();
+    replica
+        .replace_all(
+            &[crate::pim::replica::Resource {
+                href: "feed".into(),
+                etag: None,
+                body: b"BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:review\r\nDTSTART:20261107T090000Z\r\nSUMMARY:Review\r\nLOCATION:Room 2\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n".to_vec(),
+            }],
+            &[],
+        )
+        .unwrap();
+    let guard = fixture.guard("unrestricted");
+    let vault = vault_for(&fixture, &guard, "unrestricted");
+    let now = "2026-11-07T08:00:00Z"
+        .parse::<jiff::Timestamp>()
+        .unwrap()
+        .as_millisecond();
+    let mut plan = reminders::plan_chat_reminders(&vault).unwrap();
+    reminders::add_source_reminders(&mut plan, &vault, &["eric"], now).unwrap();
+    assert_eq!(plan.sources_from_ms, Some(now - plan.catch_up_ms));
+    let source = plan
+        .reminders
+        .iter()
+        .find(|r| r.occurrence_id.starts_with("pim:"))
+        .expect("the event is planned");
+    assert_eq!(
+        source.occurrence_id,
+        "pim:team:review:2026-11-07T09:00:00Z:rule0"
+    );
+    assert_eq!(source.notify_ms, now + 45 * 60 * 1_000);
+    assert!(source.actions.is_empty(), "nothing to complete or snooze");
+    assert!(source
+        .message(false)
+        .starts_with("📅 Review\nteam · Room 2\n"));
+    assert!(source.message(false).ends_with("09:00"));
+
+    let mut other = reminders::plan_chat_reminders(&vault).unwrap();
+    reminders::add_source_reminders(&mut other, &vault, &["someone-else"], now).unwrap();
+    assert!(other
+        .reminders
+        .iter()
+        .all(|r| !r.occurrence_id.starts_with("pim:")));
+}

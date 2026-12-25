@@ -198,6 +198,9 @@ pub fn refresh_source(
                 generation += 1;
                 replica.set_generation(generation)?;
             }
+            if report.delta.baseline {
+                replica.set_meta(meta::BASELINE, Some(&now.to_string()))?;
+            }
             report.generation = generation;
             Ok(report)
         }

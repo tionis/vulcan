@@ -86,6 +86,10 @@ pub mod meta {
     /// The replica's generation: it increases with every refresh that changed
     /// something, and never goes backwards, even across a replaced file.
     pub const GENERATION: &str = "generation";
+    /// Unix seconds of the last refresh whose delta was a baseline (a first
+    /// load, a full resync, a replaced replica): what was due before it is
+    /// not news, so reminders that came due earlier are not sent.
+    pub const BASELINE: &str = "baseline_unix_seconds";
 }
 
 /// One stored resource: a whole feed body, or one DAV object.

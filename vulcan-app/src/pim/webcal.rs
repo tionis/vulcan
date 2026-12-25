@@ -450,6 +450,15 @@ mod tests {
         assert_eq!(third.delta.removed, [key("a")]);
         assert_eq!(third.generation, 2);
 
+        // Only the baseline recorded when it happened, for reminders.
+        let replica =
+            crate::pim::replica::Replica::open_read_only(&replica_path(&paths, "team")).unwrap();
+        let baseline = replica
+            .meta(crate::pim::replica::meta::BASELINE)
+            .unwrap()
+            .expect("the first load is recorded");
+        assert!(baseline.parse::<u64>().unwrap() > 1_700_000_000);
+
         let guard = vulcan_core::ProfilePermissionGuard::new(
             &paths,
             vulcan_core::resolve_permission_profile(&paths, None).unwrap(),

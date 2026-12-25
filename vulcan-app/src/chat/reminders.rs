@@ -15,7 +15,7 @@ use crate::tasks::{
 };
 use crate::AppError;
 use std::collections::BTreeMap;
-use vulcan_core::config::{BotReminderPrivacy, BotRemindersConfig};
+use vulcan_core::config::{BotReminderPrivacy, BotRemindersConfig, SourceReminderKind};
 use vulcan_core::expression::functions::{parse_date_like_string, parse_duration_string};
 use vulcan_core::{load_vault_config, PermissionGuard};
 
@@ -51,6 +51,9 @@ pub struct PlannedReminder {
     /// Button actions to offer: `done` and the snooze options, or none when
     /// the user may not write the task's note.
     pub actions: Vec<String>,
+    /// Never send this reminder; record it as expired when due. Source
+    /// reminders that came due before their source's last baseline.
+    pub silent: bool,
 }
 
 impl PlannedReminder {
@@ -68,6 +71,14 @@ pub struct ReminderPlan {
     pub reminders: Vec<PlannedReminder>,
     /// Missed reminders older than this are not sent.
     pub catch_up_ms: i64,
+    /// Where source reminders were planned from, when they were: ledger
+    /// entries of sources (`pim:` keys) due earlier are retired without
+    /// touching their message, and all of them are left alone when sources
+    /// were not planned.
+    pub sources_from_ms: Option<i64>,
+    /// Sources whose reminders could not be planned this time; their
+    /// ledger entries are left alone.
+    pub skipped_sources: Vec<String>,
 }
 
 /// Plan the open reminders of `vault` visible to its guard.
@@ -125,13 +136,85 @@ pub fn plan_chat_reminders_from_index(vault: &ChatVault<'_>) -> Result<ReminderP
                 when: message_time(settings.timezone.local_datetime(notify_ms), vault.today),
                 heading,
                 actions,
+                silent: false,
             })
         })
         .collect();
     Ok(ReminderPlan {
         reminders,
         catch_up_ms,
+        sources_from_ms: None,
+        skipped_sources: Vec::new(),
     })
+}
+
+/// The ledger key prefix of source reminders.
+pub const SOURCE_REMINDER_PREFIX: &str = "pim:";
+
+/// Add the reminders of calendar and contact sources that remind
+/// `recipient` (the names a bot user goes by: its `hub_human`, its platform
+/// id) to `plan`: those due from the plan's catch-up window before `now_ms`
+/// to 48 hours after it, of the sources this device owns
+/// (`docs/specs/calendars-and-contacts.md`, Reminders). Source reminders
+/// have no buttons: there is nothing to complete or snooze.
+pub fn add_source_reminders(
+    plan: &mut ReminderPlan,
+    vault: &ChatVault<'_>,
+    recipient: &[&str],
+    now_ms: i64,
+) -> Result<(), AppError> {
+    let config = load_vault_config(vault.paths).config;
+    let settings = ReminderSettings::from_config(&config.tasks.reminders)?;
+    let privacy = config.bot.reminders.privacy;
+    let from_ms = now_ms.saturating_sub(plan.catch_up_ms);
+    let planned = crate::pim::reminders::plan_source_reminders(
+        vault.paths,
+        &config,
+        vault.guard,
+        recipient,
+        from_ms,
+        now_ms.saturating_add(crate::pim::reminders::SOURCE_REMINDER_HORIZON_MS),
+        settings.timezone.time_zone(),
+    );
+    for reminder in planned.reminders {
+        let start = settings.timezone.local_datetime(reminder.start_ms);
+        let when = match reminder.kind {
+            SourceReminderKind::Timed | SourceReminderKind::Task => {
+                message_time(start, vault.today)
+            }
+            SourceReminderKind::AllDay | SourceReminderKind::Birthday => {
+                super::calendar_date(start.date(), vault.today)
+            }
+        };
+        let icon = if reminder.kind == SourceReminderKind::Birthday {
+            "🎂"
+        } else {
+            "📅"
+        };
+        let heading = match privacy {
+            BotReminderPrivacy::Full => {
+                let mut details = vec![reminder.source.clone()];
+                details.extend(reminder.location.clone());
+                format!("{icon} {}\n{}", reminder.title, details.join(" · "))
+            }
+            BotReminderPrivacy::TitleOnly => format!("{icon} {}", reminder.title),
+        };
+        plan.reminders.push(PlannedReminder {
+            occurrence_id: reminder.key.clone(),
+            task_key: reminder.item_key,
+            task: reminder.key,
+            path: String::new(),
+            notify_ms: reminder.notify_ms,
+            when,
+            heading,
+            actions: Vec::new(),
+            silent: reminder.silent,
+        });
+    }
+    plan.reminders.sort_by_key(|reminder| reminder.notify_ms);
+    plan.sources_from_ms = Some(from_ms);
+    plan.skipped_sources = planned.skipped;
+    Ok(())
 }
 
 /// The configured snooze options, validated.
@@ -389,7 +472,7 @@ pub fn reminder_steps(
             continue;
         }
         let behind = now_ms - reminder.notify_ms;
-        steps.push(if behind > plan.catch_up_ms {
+        steps.push(if reminder.silent || behind > plan.catch_up_ms {
             ReminderStep::Expire {
                 reminder: reminder.clone(),
             }
@@ -414,6 +497,33 @@ pub fn reminder_steps(
             .reminders
             .iter()
             .find(|reminder| reminder.task_key == entry.task_key);
+        if let Some(source) = entry.occurrence_id.strip_prefix(SOURCE_REMINDER_PREFIX) {
+            let source = source.split(':').next().unwrap_or_default();
+            let Some(from_ms) = plan.sources_from_ms else {
+                continue;
+            };
+            if plan.skipped_sources.iter().any(|skipped| skipped == source) {
+                continue;
+            }
+            if entry.notify_ms < from_ms {
+                // Past the plan's window, not changed: retire the entry and
+                // leave its message as it is.
+                let mut entry = entry.clone();
+                entry.message_id = None;
+                let text = entry.text.clone();
+                steps.push(ReminderStep::Resolve { entry, text });
+                continue;
+            }
+            let outcome = next.map_or_else(
+                || "No longer in the calendar: cancelled or removed.".to_string(),
+                |next| format!("Moved to {}.", next.when),
+            );
+            steps.push(ReminderStep::Resolve {
+                entry: entry.clone(),
+                text: format!("{}\n\n{outcome}", entry.text),
+            });
+            continue;
+        }
         let outcome = next.map_or_else(
             || "No longer open: completed, cancelled, or removed.".to_string(),
             |next| format!("Next reminder: {}.", next.when),
@@ -440,6 +550,7 @@ mod tests {
             when: format!("t{notify_ms}"),
             heading: format!("⏰ {key}"),
             actions: Vec::new(),
+            silent: false,
         }
     }
 
@@ -474,6 +585,8 @@ mod tests {
                 planned("sent", "e", now - HOUR),
             ],
             catch_up_ms: 24 * HOUR,
+            sources_from_ms: None,
+            skipped_sources: Vec::new(),
         };
         let ledger = [entry("sent", "e", ReminderState::Open, now - HOUR)];
         let steps = reminder_steps(&plan, &ledger, now);
@@ -502,6 +615,8 @@ mod tests {
         let plan = ReminderPlan {
             reminders: vec![planned("x", "a", now - 2_000)],
             catch_up_ms: 24 * HOUR,
+            sources_from_ms: None,
+            skipped_sources: Vec::new(),
         };
         let fresh = [entry("x", "a", ReminderState::Sending, now - 1_000)];
         assert!(reminder_steps(&plan, &fresh, now).is_empty());
@@ -523,6 +638,8 @@ mod tests {
         let plan = ReminderPlan {
             reminders: vec![planned("moved-new", "moved", now + HOUR)],
             catch_up_ms: 24 * HOUR,
+            sources_from_ms: None,
+            skipped_sources: Vec::new(),
         };
         let ledger = [
             entry("done", "done", ReminderState::Open, now - HOUR),
@@ -546,5 +663,68 @@ mod tests {
             texts[1],
             format!("⏰ moved\n\nNext reminder: t{}.", now + HOUR)
         );
+    }
+
+    #[test]
+    fn silent_source_reminders_expire_and_changed_sources_resolve_their_messages() {
+        let now = 100 * HOUR;
+        let mut silent = planned("pim:work:a:t1:rule0", "pim:work:a:", now - 1_000);
+        silent.silent = true;
+        let moved = planned("pim:work:m:t2:rule0", "pim:work:m:", now + HOUR);
+        let plan = ReminderPlan {
+            reminders: vec![silent, moved],
+            catch_up_ms: 24 * HOUR,
+            sources_from_ms: Some(now - 24 * HOUR),
+            skipped_sources: vec!["broken".to_string()],
+        };
+        let sent = |id: &str, key: &str, notify_ms: i64| ReminderLedgerEntry {
+            notify_ms,
+            ..entry(id, key, ReminderState::Open, notify_ms)
+        };
+        let ledger = [
+            sent("pim:work:m:t1:rule0", "pim:work:m:", now - HOUR),
+            sent("pim:work:gone:t1:rule0", "pim:work:gone:", now - HOUR),
+            sent("pim:broken:x:t1:rule0", "pim:broken:x:", now - HOUR),
+            sent("pim:work:old:t0:rule0", "pim:work:old:", now - 30 * HOUR),
+        ];
+        let steps = reminder_steps(&plan, &ledger, now);
+        assert_eq!(steps.len(), 4, "{steps:?}");
+        assert!(
+            matches!(&steps[0], ReminderStep::Expire { reminder } if reminder.occurrence_id == "pim:work:a:t1:rule0")
+        );
+        let resolved = steps[1..]
+            .iter()
+            .map(|step| match step {
+                ReminderStep::Resolve { entry, text } => (
+                    entry.occurrence_id.as_str(),
+                    entry.message_id,
+                    text.as_str(),
+                ),
+                other => panic!("{other:?}"),
+            })
+            .collect::<Vec<_>>();
+        let moved_text = format!("⏰ pim:work:m:\n\nMoved to t{}.", now + HOUR);
+        assert_eq!(
+            resolved,
+            [
+                ("pim:work:m:t1:rule0", Some(42), moved_text.as_str()),
+                (
+                    "pim:work:gone:t1:rule0",
+                    Some(42),
+                    "⏰ pim:work:gone:\n\nNo longer in the calendar: cancelled or removed."
+                ),
+                // Past the window: retired, its message left as it is.
+                ("pim:work:old:t0:rule0", None, "⏰ pim:work:old:"),
+            ]
+        );
+
+        // Without planned sources, their entries are left alone.
+        let tasks_only = ReminderPlan {
+            reminders: Vec::new(),
+            catch_up_ms: 24 * HOUR,
+            sources_from_ms: None,
+            skipped_sources: Vec::new(),
+        };
+        assert!(reminder_steps(&tasks_only, &ledger, now).is_empty());
     }
 }
