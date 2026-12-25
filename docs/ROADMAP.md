@@ -7828,6 +7828,7 @@ Extend the cache schema and scanner to handle `.canvas` files:
 - [x] Text node content indexed in FTS5: each text node becomes a search chunk with `chunk_strategy = "canvas_text"`, heading_path set to `["<canvas filename>", "<group label if any>"]` (2026-12-24)
 - [x] File node references registered as links in the existing `links` table (link type: `canvas_file_ref`), so they appear in backlinks and graph queries (2026-12-24): group backgrounds too; resolved by exact vault path only (`LinkKind::CanvasFileRef`), the subpath as heading or block, the labels of the node's edges as display text.
 - [x] Link nodes (external URLs) stored but not indexed as vault links (2026-12-24)
+- [x] Links in text nodes indexed as links (2026-12-25): a text node's Markdown is parsed like a note's; its wikilinks, embeds and Markdown links resolve from the canvas's folder and are stored with their offset inside the node's JSON string (escapes counted), so backlinks (context: canvas name and the node's line), graph, doctor's link checks and move rewriting (in place in the JSON string, relative links following a moved canvas) treat them as a note's. The canvas index version mixes in the parser version.
 - [x] Incremental rescan: canvas files are rescanned on change like any other document (2026-12-24): canvases indexed as attachments before are re-read, their index version being new.
 - [x] Schema migration: bump `SCHEMA_VERSION`, add migration for new tables (2026-12-24): v43, additive.
 

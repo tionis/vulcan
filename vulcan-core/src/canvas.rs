@@ -9,8 +9,9 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::ops::Range;
 
 /// A parsed canvas: its nodes in z-order and the edges between them.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -336,8 +337,9 @@ fn parse_edge(value: &Value, location: &str) -> Result<CanvasEdge, CanvasError> 
 }
 
 /// The version of what the index stores for each canvas (nodes, edges,
-/// text chunks, file references); a change re-reads every canvas.
-pub const CANVAS_INDEX_VERSION: u32 = 1;
+/// text chunks, file references, links in text nodes); a change re-reads
+/// every canvas.
+pub const CANVAS_INDEX_VERSION: u32 = 2;
 
 /// Which field of a node names a vault file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -461,6 +463,273 @@ pub fn id_offset(source: &str, id: &str) -> usize {
         .ok()
         .and_then(|quoted| source.find(&quoted))
         .unwrap_or(0)
+}
+
+/// A link written in a text node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CanvasTextLink {
+    /// The link as parsed from the node's text, its `byte_offset` moved to
+    /// where the JSON writes it (escapes counted), so lines, ranges and
+    /// context point into the node.
+    pub link: crate::RawLink,
+    /// The node's `text` literal in the JSON, quotes included.
+    pub literal: Range<usize>,
+    /// Where the link starts in the node's decoded text.
+    pub text_offset: usize,
+}
+
+/// The links in a canvas's text nodes, parsed as Markdown, in node order.
+#[must_use]
+pub fn text_links(
+    source: &str,
+    canvas: &Canvas,
+    config: &crate::VaultConfig,
+) -> Vec<CanvasTextLink> {
+    let literals = text_literal_spans(source);
+    let mut links = Vec::new();
+    for node in &canvas.nodes {
+        let CanvasNode::Text { id, text, .. } = node else {
+            continue;
+        };
+        let Some(literal) = literals.get(id) else {
+            continue;
+        };
+        for mut link in crate::parse_document(text, config).links {
+            let text_offset = link.byte_offset;
+            link.byte_offset = literal_source_offset(source, literal, text_offset);
+            links.push(CanvasTextLink {
+                link,
+                literal: literal.clone(),
+                text_offset,
+            });
+        }
+    }
+    links
+}
+
+/// Where each text node's `text` is written in `source`, by node ID: the
+/// byte range of its JSON string literal, quotes included. Reads only the
+/// top-level `nodes` array; a malformed file yields what was found.
+#[must_use]
+pub fn text_literal_spans(source: &str) -> HashMap<String, Range<usize>> {
+    let bytes = source.as_bytes();
+    let mut spans = HashMap::new();
+    let mut index = skip_whitespace(bytes, 0);
+    if bytes.get(index) != Some(&b'{') {
+        return spans;
+    }
+    index += 1;
+    while let Some((key, value)) = next_member(bytes, &mut index) {
+        if key_is(source, &key, "nodes") && bytes.get(value.start) == Some(&b'[') {
+            let mut element = value.start + 1;
+            while let Some(node) = next_element(bytes, &mut element) {
+                if bytes.get(node.start) != Some(&b'{') {
+                    continue;
+                }
+                let (mut id, mut kind, mut text) = (None, None, None);
+                let mut field = node.start + 1;
+                while let Some((key, value)) = next_member(bytes, &mut field) {
+                    let string = || {
+                        (bytes.get(value.start) == Some(&b'"'))
+                            .then(|| serde_json::from_str::<String>(&source[value.clone()]).ok())
+                            .flatten()
+                    };
+                    if key_is(source, &key, "id") {
+                        id = string();
+                    } else if key_is(source, &key, "type") {
+                        kind = string();
+                    } else if key_is(source, &key, "text") && bytes.get(value.start) == Some(&b'"')
+                    {
+                        text = Some(value);
+                    }
+                }
+                if let (Some(id), Some("text"), Some(text)) = (id, kind.as_deref(), text) {
+                    spans.insert(id, text);
+                }
+            }
+        }
+    }
+    spans
+}
+
+/// The byte of `source` where byte `offset` of the decoded JSON string
+/// literal at `literal` (quotes included) is written. An escape counts as
+/// the bytes it decodes to; an offset inside one maps to its end.
+#[must_use]
+pub fn literal_source_offset(source: &str, literal: &Range<usize>, offset: usize) -> usize {
+    let mut position = literal.start + 1;
+    let mut decoded = 0;
+    for (written, length) in literal_steps(source, literal) {
+        if decoded >= offset {
+            break;
+        }
+        position += written;
+        decoded += length;
+    }
+    position
+}
+
+/// The byte of the decoded JSON string literal at `literal` (quotes
+/// included) that `source_offset` falls in, the inverse of
+/// [`literal_source_offset`].
+#[must_use]
+pub fn literal_decoded_offset(source: &str, literal: &Range<usize>, source_offset: usize) -> usize {
+    let mut position = literal.start + 1;
+    let mut decoded = 0;
+    for (written, length) in literal_steps(source, literal) {
+        if position + written > source_offset {
+            break;
+        }
+        position += written;
+        decoded += length;
+    }
+    decoded
+}
+
+/// The line of a text node's decoded text that the byte `offset` of
+/// `source` falls in, if it falls in a text node's `text`.
+#[must_use]
+pub fn text_line_at(source: &str, offset: usize) -> Option<String> {
+    let literal = text_literal_spans(source)
+        .into_values()
+        .find(|literal| literal.start < offset && offset < literal.end)?;
+    let text = serde_json::from_str::<String>(&source[literal.clone()]).ok()?;
+    let decoded = literal_decoded_offset(source, &literal, offset).min(text.len());
+    let start = text[..decoded].rfind('\n').map_or(0, |index| index + 1);
+    let end = text[decoded..]
+        .find('\n')
+        .map_or(text.len(), |index| decoded + index);
+    Some(text[start..end].trim_end_matches('\r').to_string())
+}
+
+/// For each character or escape of a string literal's content, how many
+/// bytes it takes in the source and how many it decodes to.
+fn literal_steps<'a>(
+    source: &'a str,
+    literal: &Range<usize>,
+) -> impl Iterator<Item = (usize, usize)> + 'a {
+    let bytes = source.as_bytes();
+    let end = literal.end.saturating_sub(1).min(bytes.len());
+    let mut index = literal.start + 1;
+    std::iter::from_fn(move || {
+        if index >= end {
+            return None;
+        }
+        let step = if bytes[index] == b'\\' {
+            if bytes.get(index + 1) == Some(&b'u') {
+                let unit = |at: usize| {
+                    source
+                        .get(at..at + 4)
+                        .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+                };
+                let high = unit(index + 2).unwrap_or(0);
+                let low = (bytes.get(index + 6) == Some(&b'\\')
+                    && bytes.get(index + 7) == Some(&b'u'))
+                .then(|| unit(index + 8))
+                .flatten();
+                match low {
+                    Some(low)
+                        if (0xD800..0xDC00).contains(&high) && (0xDC00..0xE000).contains(&low) =>
+                    {
+                        (12, 4)
+                    }
+                    _ => (6, char::from_u32(high).map_or(3, char::len_utf8)),
+                }
+            } else {
+                (2, 1)
+            }
+        } else {
+            // A character is written as itself.
+            let length = source[index..].chars().next().map_or(1, char::len_utf8);
+            (length, length)
+        };
+        index += step.0;
+        Some(step)
+    })
+}
+
+fn key_is(source: &str, key: &Range<usize>, name: &str) -> bool {
+    serde_json::from_str::<String>(&source[key.clone()]).is_ok_and(|key| key == name)
+}
+
+fn skip_whitespace(bytes: &[u8], mut index: usize) -> usize {
+    while bytes.get(index).is_some_and(u8::is_ascii_whitespace) {
+        index += 1;
+    }
+    index
+}
+
+/// The next `"key": value` of an object whose `{` is behind `index`, as the
+/// ranges of the key's literal and the value; `None` at its `}`.
+fn next_member(bytes: &[u8], index: &mut usize) -> Option<(Range<usize>, Range<usize>)> {
+    *index = skip_whitespace(bytes, *index);
+    if bytes.get(*index) == Some(&b',') {
+        *index = skip_whitespace(bytes, *index + 1);
+    }
+    if bytes.get(*index) != Some(&b'"') {
+        return None;
+    }
+    let key = *index..skip_value(bytes, *index);
+    *index = skip_whitespace(bytes, key.end);
+    if bytes.get(*index) != Some(&b':') {
+        return None;
+    }
+    let start = skip_whitespace(bytes, *index + 1);
+    let value = start..skip_value(bytes, start);
+    *index = value.end;
+    Some((key, value))
+}
+
+/// The next value of an array whose `[` is behind `index`; `None` at its `]`.
+fn next_element(bytes: &[u8], index: &mut usize) -> Option<Range<usize>> {
+    *index = skip_whitespace(bytes, *index);
+    if bytes.get(*index) == Some(&b',') {
+        *index = skip_whitespace(bytes, *index + 1);
+    }
+    if matches!(bytes.get(*index), None | Some(b']')) {
+        return None;
+    }
+    let value = *index..skip_value(bytes, *index);
+    *index = value.end;
+    Some(value)
+}
+
+/// The end of the JSON value starting at `start`.
+fn skip_value(bytes: &[u8], start: usize) -> usize {
+    let mut index = start;
+    let mut depth = 0usize;
+    while let Some(&byte) = bytes.get(index) {
+        match byte {
+            b'"' => {
+                index += 1;
+                while let Some(&byte) = bytes.get(index) {
+                    index += if byte == b'\\' { 2 } else { 1 };
+                    if byte == b'"' {
+                        break;
+                    }
+                }
+                if depth == 0 {
+                    return index.min(bytes.len());
+                }
+                continue;
+            }
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => {
+                if depth == 0 {
+                    return index;
+                }
+                depth -= 1;
+                if depth == 0 {
+                    return index + 1;
+                }
+            }
+            b',' | b':' if depth == 0 => return index,
+            byte if byte.is_ascii_whitespace() && depth == 0 => return index,
+            _ => {}
+        }
+        index += 1;
+    }
+    bytes.len()
 }
 
 /// `source` with every `file` and `background` value naming `from` (as a
@@ -608,6 +877,37 @@ mod tests {
 
     fn error_of(content: &str) -> String {
         parse_canvas(content).expect_err("invalid").to_string()
+    }
+
+    #[test]
+    fn text_offsets_map_between_node_text_and_the_json() {
+        let source = "{\n  \"nodes\": [\n    {\"id\": \"f\", \"type\": \"file\", \"file\": \"A.md\", \"x\": 0, \"y\": 0, \"width\": 1, \"height\": 1},\n    {\"type\": \"text\", \"text\": \"Line \\\"one\\\"\\n\\u00e9 ü \\ud83d\\ude00 see [[Alpha]]\", \"id\": \"t\", \"x\": 0, \"y\": 0, \"width\": 1, \"height\": 1}\n  ],\n  \"edges\": []\n}";
+        let canvas = parse_canvas(source).expect("canvas");
+        let CanvasNode::Text { text, .. } = &canvas.nodes[1] else {
+            panic!("text node");
+        };
+        let spans = text_literal_spans(source);
+        assert_eq!(spans.len(), 1);
+        let literal = &spans["t"];
+        assert_eq!(
+            serde_json::from_str::<String>(&source[literal.clone()]).expect("literal"),
+            *text
+        );
+        let link = text.find("[[Alpha]]").expect("link");
+        let written = literal_source_offset(source, literal, link);
+        assert!(source[written..].starts_with("[[Alpha]]"));
+        assert_eq!(literal_decoded_offset(source, literal, written), link);
+        let quote = text.find("one").expect("word");
+        assert!(source[literal_source_offset(source, literal, quote)..].starts_with("one"));
+        assert_eq!(
+            text_line_at(source, written).as_deref(),
+            Some("é ü 😀 see [[Alpha]]")
+        );
+        assert_eq!(
+            text_line_at(source, literal_source_offset(source, literal, 2)).as_deref(),
+            Some("Line \"one\"")
+        );
+        assert_eq!(text_line_at(source, 0), None);
     }
 
     #[test]

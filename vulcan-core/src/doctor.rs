@@ -1723,6 +1723,38 @@ mod tests {
     }
 
     #[test]
+    fn doctor_checks_links_in_canvas_text_nodes() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let vault_root = temp_dir.path().join("vault");
+        copy_fixture_vault("canvas", &vault_root);
+        let source = concat!(
+            "{\"nodes\":[\n",
+            "{\"id\":\"t\",\"type\":\"text\",\"text\":\"\\\"Quoted\\\"\\nSee [[Ghost]]\\n",
+            "and [[Alpha#Nope]]\",\"x\":0,\"y\":0,\"width\":1,\"height\":1}\n",
+            "],\"edges\":[]}\n"
+        );
+        fs::write(vault_root.join("Boards/Links.canvas"), source).unwrap();
+        let paths = VaultPaths::new(&vault_root);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+        let report = doctor_vault(&paths).expect("doctor should succeed");
+
+        assert_eq!(report.summary.unresolved_links, 1);
+        let issue = &report.unresolved_links[0];
+        assert_eq!(issue.document_path.as_deref(), Some("Boards/Links.canvas"));
+        assert_eq!(issue.target.as_deref(), Some("Ghost"));
+        assert_eq!(issue.line, Some(2));
+        let range = issue.byte_range.as_ref().expect("byte range");
+        assert_eq!(&source[range.start..range.end], "[[Ghost]]");
+
+        assert_eq!(report.summary.broken_subpaths, 1);
+        let issue = &report.broken_subpaths[0];
+        assert_eq!(issue.document_path.as_deref(), Some("Boards/Links.canvas"));
+        assert_eq!(issue.code.as_deref(), Some("missing-heading"));
+        let range = issue.byte_range.as_ref().expect("byte range");
+        assert_eq!(&source[range.start..range.end], "[[Alpha#Nope]]");
+    }
+
+    #[test]
     fn doctor_reports_ambiguous_and_unresolved_links() {
         let temp_dir = TempDir::new().expect("temp dir should be created");
         let ambiguous_root = temp_dir.path().join("ambiguous");

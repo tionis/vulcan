@@ -1162,16 +1162,27 @@ pub fn query_backlinks_with_filter(
                 load_context(paths, &row.source_path, row.byte_offset, &mut source_cache);
             // A canvas's or drawing's JSON line says little: name the file
             // and the labels of the edges at the node (a drawing link's
-            // display text) instead.
-            if row.link_kind == "canvas_file_ref" || is_excalidraw_path(&row.source_path) {
+            // display text), or the line of the canvas text node the link
+            // is written in, instead.
+            let is_canvas = is_canvas_path(&row.source_path);
+            let text_line = (is_canvas && row.link_kind != "canvas_file_ref")
+                .then(|| {
+                    source_cache
+                        .get(&row.source_path)
+                        .and_then(Option::as_deref)
+                        .and_then(|source| crate::canvas::text_line_at(source, row.byte_offset))
+                })
+                .flatten();
+            if is_canvas || is_excalidraw_path(&row.source_path) {
                 if let Some(context) = context.as_mut() {
                     let name = row
                         .source_path
                         .rsplit_once('/')
                         .map_or(row.source_path.as_str(), |(_, name)| name);
-                    context.text = match row.display_text.as_deref() {
-                        Some(labels) => format!("{name}: {labels}"),
-                        None => name.to_string(),
+                    context.text = match (text_line, row.display_text.as_deref()) {
+                        (Some(line), _) => format!("{name}: {line}"),
+                        (None, Some(labels)) => format!("{name}: {labels}"),
+                        (None, None) => name.to_string(),
                     };
                 }
             }
@@ -3185,6 +3196,48 @@ mod tests {
                 "Home.md".to_string(),
                 "Boards/Plan.canvas".to_string(),
                 "Projects/Beta.md".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn links_in_canvas_text_nodes_are_backlinks_with_their_line_as_context() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let vault_root = temp_dir.path().join("vault");
+        copy_fixture_vault("canvas", &vault_root);
+        std::fs::write(
+            vault_root.join("Boards/Links.canvas"),
+            concat!(
+                "{\"nodes\":[{\"id\":\"t\",\"type\":\"text\",",
+                "\"text\":\"# Notes\\nBeta \\\"next\\\": [[Beta]]\\nmore\",",
+                "\"x\":0,\"y\":0,\"width\":1,\"height\":1}],\"edges\":[]}"
+            ),
+        )
+        .unwrap();
+        let paths = VaultPaths::new(&vault_root);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+
+        let beta = query_backlinks(&paths, "Projects/Beta").expect("query should succeed");
+        let texts = beta
+            .backlinks
+            .iter()
+            .map(|backlink| {
+                (
+                    backlink.source_path.as_str(),
+                    backlink.link_kind.as_str(),
+                    backlink.context.as_ref().map(|c| c.text.as_str()),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            texts,
+            [
+                (
+                    "Boards/Links.canvas",
+                    "wikilink",
+                    Some("Links.canvas: Beta \"next\": [[Beta]]")
+                ),
+                ("Boards/Plan.canvas", "canvas_file_ref", Some("Plan.canvas")),
             ]
         );
     }

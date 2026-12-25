@@ -759,9 +759,14 @@ fn plan_rewrites(
             crate::paths::secure_read_to_string(paths.vault_root(), Path::new(&original_path))?;
         if is_canvas_path(&original_path) {
             plans.push(plan_canvas_rewrite(
+                &CanvasMove {
+                    source_path,
+                    destination_path,
+                    document_paths_after_move,
+                    config,
+                    resolution_mode,
+                },
                 &original_path,
-                source_path,
-                destination_path,
                 &links,
                 source_contents,
             ));
@@ -850,26 +855,50 @@ fn is_canvas_path(path: &str) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("canvas"))
 }
 
+/// A move as a canvas rewrite sees it.
+struct CanvasMove<'a> {
+    source_path: &'a str,
+    destination_path: &'a str,
+    document_paths_after_move: &'a [String],
+    config: &'a crate::VaultConfig,
+    resolution_mode: LinkResolutionMode,
+}
+
 /// A canvas names files by vault path, so only references to the moved
 /// file change, wherever the canvas itself lives: their `file` (or group
 /// `background`) becomes the destination, keeping the rest of the JSON.
+/// Links written in text nodes are rewritten as a note's are (relative ones
+/// follow a moved canvas too), inside the node's JSON string, so the rest of
+/// the file stays byte for byte.
 fn plan_canvas_rewrite(
+    canvas_move: &CanvasMove<'_>,
     canvas_path: &str,
-    source_path: &str,
-    destination_path: &str,
     links: &[CachedMoveLink],
     source_contents: String,
 ) -> FileRewritePlan {
+    let CanvasMove {
+        source_path,
+        destination_path,
+        ..
+    } = *canvas_move;
     let output_path = if canvas_path == source_path {
         destination_path.to_string()
     } else {
         canvas_path.to_string()
     };
     let mut changes = Vec::new();
-    let mut updated_contents = source_contents.clone();
+    let (edits, text_changes) = canvas_text_link_edits(
+        canvas_move,
+        canvas_path,
+        &output_path,
+        links,
+        &source_contents,
+    );
+    changes.extend(text_changes);
+    let mut updated_contents = apply_edits(&source_contents, &edits);
     if links.iter().any(|link| link.target_path == source_path) {
         let (rewritten, count) =
-            crate::canvas::rewrite_file_paths(&source_contents, source_path, destination_path);
+            crate::canvas::rewrite_file_paths(&updated_contents, source_path, destination_path);
         updated_contents = rewritten;
         changes.extend((0..count).map(|_| LinkChange {
             before: source_path.to_string(),
@@ -883,6 +912,81 @@ fn plan_canvas_rewrite(
         updated_contents,
         changes,
     }
+}
+
+/// Edits to the links in a canvas's text nodes that the move affects, as
+/// JSON-escaped replacements of the link's bytes in the canvas source.
+fn canvas_text_link_edits(
+    canvas_move: &CanvasMove<'_>,
+    canvas_path: &str,
+    output_path: &str,
+    links: &[CachedMoveLink],
+    source_contents: &str,
+) -> (Vec<TextEdit>, Vec<LinkChange>) {
+    let mut edits = Vec::new();
+    let mut changes = Vec::new();
+    let Ok(canvas) = crate::canvas::parse_canvas(source_contents) else {
+        return (edits, changes);
+    };
+    let text_links = crate::canvas::text_links(source_contents, &canvas, canvas_move.config);
+    for move_link in links {
+        let Some(text_link) = text_links.iter().find(|text_link| {
+            text_link.link.byte_offset == move_link.byte_offset
+                && text_link.link.raw_text == move_link.raw_text
+        }) else {
+            // A file node or background, rewritten as a vault path.
+            continue;
+        };
+        let raw_link = &text_link.link;
+        let target_path = if move_link.target_path == canvas_move.source_path {
+            canvas_move.destination_path
+        } else {
+            &move_link.target_path
+        };
+        let link_resolution_mode =
+            if raw_link
+                .target_path_candidate
+                .as_deref()
+                .is_some_and(|authored| {
+                    keeps_vault_path(
+                        canvas_move.resolution_mode,
+                        authored,
+                        canvas_path,
+                        &move_link.target_path,
+                    )
+                })
+            {
+                LinkResolutionMode::Absolute
+            } else {
+                canvas_move.resolution_mode
+            };
+        let replacement = rewrite_link(
+            raw_link,
+            output_path,
+            target_path,
+            canvas_move.document_paths_after_move,
+            link_resolution_mode,
+            canvas_move.config.link_style,
+        );
+        if replacement == raw_link.raw_text {
+            continue;
+        }
+        let escaped = serde_json::to_string(&replacement).unwrap_or_default();
+        edits.push(TextEdit {
+            start: raw_link.byte_offset,
+            end: crate::canvas::literal_source_offset(
+                source_contents,
+                &text_link.literal,
+                text_link.text_offset + raw_link.raw_text.len(),
+            ),
+            replacement: escaped[1..escaped.len().saturating_sub(1)].to_string(),
+        });
+        changes.push(LinkChange {
+            before: raw_link.raw_text.clone(),
+            after: replacement,
+        });
+    }
+    (edits, changes)
 }
 
 fn rewrite_link(
@@ -1398,6 +1502,54 @@ mod tests {
         let report = crate::doctor_vault(&paths).expect("doctor");
         assert_eq!(report.summary.unresolved_links, 0);
         assert_eq!(report.summary.broken_canvas_refs, 1);
+    }
+
+    #[test]
+    fn moves_rewrite_links_in_canvas_text_nodes_inside_their_json_string() {
+        let temporary = TempDir::new().expect("temporary vault");
+        let vault_root = temporary.path().join("vault");
+        copy_fixture_vault("canvas", &vault_root);
+        let source = concat!(
+            "{\"nodes\":[\n",
+            "{\"id\":\"t\",\"type\":\"text\",\"text\":\"\\u00e9 [beta](../Projects/Beta.md)\\n",
+            "and [[Projects/Alpha|\\\"A\\\"]]\",\"x\":0,\"y\":0,\"width\":1,\"height\":1}\n",
+            "],\"edges\":[]}\n"
+        );
+        fs::write(vault_root.join("Boards/Links.canvas"), source).unwrap();
+        let paths = VaultPaths::new(&vault_root);
+        scan_vault(&paths, ScanMode::Full).expect("scan");
+
+        let preview =
+            move_note(&paths, "Projects/Alpha.md", "Archive/Alpha.md", true).expect("preview");
+        let links_changes = preview
+            .rewritten_files
+            .iter()
+            .find(|file| file.path == "Boards/Links.canvas")
+            .expect("text node links are rewritten");
+        assert_eq!(
+            links_changes.changes,
+            vec![LinkChange {
+                before: "[[Projects/Alpha|\"A\"]]".to_string(),
+                after: "[[Alpha|\"A\"]]".to_string(),
+            }]
+        );
+        move_note(&paths, "Projects/Alpha.md", "Archive/Alpha.md", false).expect("move");
+        let after = fs::read_to_string(vault_root.join("Boards/Links.canvas")).unwrap();
+        assert_eq!(after, source.replace("[[Projects/Alpha|", "[[Alpha|"));
+
+        // A moved canvas's relative links follow it, written as the link
+        // style says, as a note's are.
+        move_note(
+            &paths,
+            "Boards/Links.canvas",
+            "Old/Deep/Links.canvas",
+            false,
+        )
+        .expect("move canvas");
+        let moved = fs::read_to_string(vault_root.join("Old/Deep/Links.canvas")).unwrap();
+        assert_eq!(moved, after.replace("(../Projects/Beta.md)", "(Beta.md)"));
+        let report = crate::doctor_vault(&paths).expect("doctor");
+        assert_eq!(report.summary.unresolved_links, 0);
     }
 
     #[test]

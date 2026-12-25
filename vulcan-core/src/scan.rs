@@ -380,18 +380,35 @@ impl PreparedDrawing {
 struct PreparedCanvasContent {
     source: String,
     canvas: Result<crate::canvas::Canvas, String>,
+    /// The links written in text nodes, at their place in the JSON.
+    text_links: Vec<crate::RawLink>,
 }
 
 impl PreparedCanvasContent {
-    fn new(bytes: Vec<u8>) -> Self {
+    fn new(bytes: Vec<u8>, config: &crate::VaultConfig) -> Self {
         match String::from_utf8(bytes) {
-            Ok(source) => Self {
-                canvas: crate::canvas::parse_canvas(&source).map_err(|error| error.to_string()),
-                source,
-            },
+            Ok(source) => {
+                let canvas =
+                    crate::canvas::parse_canvas(&source).map_err(|error| error.to_string());
+                let text_links = canvas.as_ref().map_or_else(
+                    |_| Vec::new(),
+                    |canvas| {
+                        crate::canvas::text_links(&source, canvas, config)
+                            .into_iter()
+                            .map(|text_link| text_link.link)
+                            .collect()
+                    },
+                );
+                Self {
+                    source,
+                    canvas,
+                    text_links,
+                }
+            }
             Err(error) => Self {
                 source: String::new(),
                 canvas: Err(format!("not UTF-8: {error}")),
+                text_links: Vec::new(),
             },
         }
     }
@@ -1145,6 +1162,7 @@ fn prepare_derived_content(
                 Some(bytes) => bytes,
                 None => fs::read(&file.absolute_path)?,
             },
+            config,
         ))),
         DocumentKind::Excalidraw => Ok(PreparedDerivedContent::Drawing(Box::new(
             PreparedDrawing::of_file(
@@ -1978,22 +1996,23 @@ fn prepare_full_scan_document(
 ) -> Result<PreparedFullScanDocument, ScanError> {
     let bytes = fs::read(&file.absolute_path)?;
     let content_hash = blake3::hash(&bytes).as_bytes().to_vec();
-    let derived = match file.kind {
-        DocumentKind::Note => {
-            let source = decode_note_source(bytes, &file.absolute_path)?;
-            PreparedDerivedContent::Note(PreparedNoteContent::new(file, source, config))
-        }
-        DocumentKind::Attachment => PreparedDerivedContent::Attachment(extract_attachment_chunks(
-            config,
-            &file.absolute_path,
-            &file.relative_path,
-        )?),
-        DocumentKind::Canvas => PreparedDerivedContent::Canvas(PreparedCanvasContent::new(bytes)),
-        DocumentKind::Excalidraw => PreparedDerivedContent::Drawing(Box::new(
-            PreparedDrawing::of_file(&file.relative_path, bytes, config),
-        )),
-        DocumentKind::Base => PreparedDerivedContent::None,
-    };
+    let derived =
+        match file.kind {
+            DocumentKind::Note => {
+                let source = decode_note_source(bytes, &file.absolute_path)?;
+                PreparedDerivedContent::Note(PreparedNoteContent::new(file, source, config))
+            }
+            DocumentKind::Attachment => PreparedDerivedContent::Attachment(
+                extract_attachment_chunks(config, &file.absolute_path, &file.relative_path)?,
+            ),
+            DocumentKind::Canvas => {
+                PreparedDerivedContent::Canvas(PreparedCanvasContent::new(bytes, config))
+            }
+            DocumentKind::Excalidraw => PreparedDerivedContent::Drawing(Box::new(
+                PreparedDrawing::of_file(&file.relative_path, bytes, config),
+            )),
+            DocumentKind::Base => PreparedDerivedContent::None,
+        };
 
     Ok(PreparedFullScanDocument {
         file: file.clone(),
@@ -2509,7 +2528,9 @@ fn replace_canvas_rows(
     };
     let chunks = insert_canvas_nodes(transaction, document_id, document_path, content, canvas)?;
     insert_canvas_edges(transaction, document_id, canvas)?;
-    let links = canvas_links(&content.source, canvas);
+    let mut links = canvas_links(&content.source, canvas);
+    links.extend(content.text_links.iter().cloned());
+    links.sort_by_key(|link| link.byte_offset);
     insert_links(transaction, document_id, document_path, &links)?;
     insert_chunks_with_search(
         transaction,
@@ -4408,8 +4429,11 @@ fn document_index_version(kind: DocumentKind, config: &crate::VaultConfig) -> u3
         DocumentKind::Attachment => attachment_index_version(config),
         DocumentKind::Note | DocumentKind::Base => PARSER_VERSION,
         // Distinct from every parser version, so canvases indexed as
-        // attachments before are re-read.
-        DocumentKind::Canvas => 0x4356_0000 | crate::canvas::CANVAS_INDEX_VERSION,
+        // attachments before are re-read; the parser's version is mixed in,
+        // as it reads the links in text nodes.
+        DocumentKind::Canvas => {
+            0x4356_0000 | ((PARSER_VERSION & 0xff) << 8) | crate::canvas::CANVAS_INDEX_VERSION
+        }
         // Likewise for drawings, which were attachments before. Drawings in
         // notes follow PARSER_VERSION.
         DocumentKind::Excalidraw => 0x4558_0000 | crate::excalidraw::EXCALIDRAW_INDEX_VERSION,
@@ -5439,6 +5463,66 @@ mod tests {
             "{}",
             invalid.1
         );
+    }
+
+    #[test]
+    fn links_in_canvas_text_nodes_are_indexed_where_the_json_writes_them() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let vault_root = temp_dir.path().join("vault");
+        copy_fixture_vault("canvas", &vault_root);
+        let source = concat!(
+            "{\"nodes\":[\n",
+            "{\"id\":\"t\",\"type\":\"text\",\"text\":\"\\\"Quoted\\\" \\u00e9\\nSee [[Alpha]] and ",
+            "[beta](../Projects/Beta.md)\\n[[Nowhere]]\",\"x\":0,\"y\":0,\"width\":1,\"height\":1}\n",
+            "],\"edges\":[]}\n"
+        );
+        fs::write(vault_root.join("Boards/Links.canvas"), source).unwrap();
+        let paths = VaultPaths::new(&vault_root);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+        let database = CacheDatabase::open(&paths).expect("database should open");
+        let links = database
+            .connection()
+            .prepare(
+                "SELECT links.raw_text, links.link_kind, links.byte_offset, target.path
+                 FROM links
+                 JOIN documents AS source ON source.id = links.source_document_id
+                 LEFT JOIN documents AS target ON target.id = links.resolved_target_id
+                 WHERE source.path = 'Boards/Links.canvas' ORDER BY links.byte_offset",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    usize::try_from(row.get::<_, i64>(2)?).unwrap(),
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let summary = links
+            .iter()
+            .map(|(raw, kind, _, target)| (raw.as_str(), kind.as_str(), target.as_deref()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            summary,
+            [
+                ("[[Alpha]]", "wikilink", Some("Projects/Alpha.md")),
+                (
+                    "[beta](../Projects/Beta.md)",
+                    "markdown",
+                    Some("Projects/Beta.md")
+                ),
+                ("[[Nowhere]]", "wikilink", None),
+            ]
+        );
+        for (raw, _, offset, _) in &links {
+            assert!(
+                source[*offset..].starts_with(raw.as_str()),
+                "{raw} at {offset}"
+            );
+        }
     }
 
     #[test]

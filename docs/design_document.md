@@ -623,6 +623,7 @@ Key design points:
 
 - **Text nodes are searchable.** Each text node becomes a search chunk with `chunk_strategy = "canvas_text"`, heading path set to the canvas filename and optional group label. This means `vulcan search` finds content inside canvases.
 - **File nodes create graph edges.** A canvas file node referencing a vault note is stored as a link (type `canvas_file_ref`) in the existing `links` table. This integrates canvases into backlinks, graph analytics, and doctor validation.
+- **Links in text nodes are links.** A text node's Markdown is parsed like a note's: its wikilinks, embeds and Markdown links are stored in `links` with their byte offset where the JSON string writes them (escapes counted), so backlinks, graph, doctor and move rewriting treat them as they treat a note's.
 - **Canvas-internal edges are canvas-scoped.** Edges between canvas nodes are stored in `canvas_edges` but do not participate in the vault-level knowledge graph. They are a layout concern, not a semantic link.
 - **Move/rename rewriting applies.** When a note referenced by a canvas file node is moved, the rewrite engine updates the canvas JSON `file` field, matching the existing wikilink rewrite mechanism.
 
