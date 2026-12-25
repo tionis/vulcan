@@ -1,43 +1,57 @@
 # Web co-editing design (R2: roadmap 14.1, 16.5)
 
-Status: design, 2026-12-25. No code yet. This is the design step of package R2 in
-[`docs/roadmap-ready.md`](../roadmap-ready.md); it refines [`docs/specs/web-app.md`](../specs/web-app.md)
-§6 against the code as it stands and was reviewed adversarially before any implementation (§14).
-Where it settles something §6 left open, the spec is updated when the matching step lands, not
-before.
+Status: design, 2026-12-25, revised after two independent adversarial reviews (§15). No code yet.
+This is the design step of package R2 in [`docs/roadmap-ready.md`](../roadmap-ready.md); it refines
+[`docs/specs/web-app.md`](../specs/web-app.md) §6 against the code as it stands. Where it settles
+something §6 left open, the spec is updated when the matching step lands, not before. The
+implementation steps are listed under R2 in the ready list and in §17.
 
 ## 1. Goals and non-goals
 
 **Goals.** Several people (and agents) edit one note at once in the web app, each seeing the
 others' text, cursors and selections live; the `.md` file stays canonical and receives the shared
 text through the ordinary note-write workflow; writes from anywhere else reach open editors without
-loss; a crash of the serving process loses at most the last second of typing; an editor that loses
-its connection keeps working and merges on reconnect.
+loss; a crash of the serving process loses nothing an editor was told was safe; an editor that
+loses its connection keeps working and merges on reconnect without duplicating text.
 
 **Non-goals for milestone 2.** Realtime co-editing between two devices that each run their own
-Vulcan (they converge through files and sync, §11); offline persistence in the browser across a
+Vulcan (they converge through files and sync, §9.5); offline persistence in the browser across a
 page reload (16.6 candidate); rich-text or block editing; syncing Yjs state anywhere (the update
 log is device-local); live preview, completion and the properties form (R9, built on this editor).
+
+**Invariants** every part below is checked against (the reviews attacked these):
+
+- **I1 No lost write.** Text an editor was acknowledged for reaches the file or a recovery record,
+  never nowhere. An outside write to the file is merged into the document before the document is
+  written back.
+- **I2 No duplicated text.** Text is merged into the document either as Yjs items (deduplicated by
+  id) or as a three-way merge from a base the file and the document provably shared. A merge never
+  uses a base the target already moved past.
+- **I3 No authority bypass.** Only updates from connections whose current profile may write the
+  note are applied; only connections whose current profile may read the note receive anything.
+- **I4 Bounded resources.** Every queue, document and log has a cap that closes the offending
+  connection or refuses the new document; no cap is enforced by silently discarding an update.
 
 ## 2. The pieces
 
 ```
-browser tab ── CodeMirror 6 ── y-codemirror.next ── Y.Doc ── VulcanProvider (y-websocket protocol)
-                                                                     │  WS <endpoint>/app/collab?vault=&path=
+browser tab ── CodeMirror 6 ── y-codemirror.next ── Y.Doc ── VulcanProvider (y-protocols messages)
+                                                                     │  WS <endpoint>/app/collab?vault=&path=&epoch=
 listener process (daemon's named MCP listener, or `vulcan mcp --transport http`)
-  vulcan-daemon::collab_ws   upgrade, auth, frames  ──►  per-note actor (one task per open note)
-  vulcan-app::collab         CollabDoc: yrs Doc + Awareness, protocol, LiveDocument impl,
-                             CollabFile host (flush, outside writes), update log, recovery
-  vulcan-app::notes          note-write workflow (permission, plugin hooks, mdbase, CAS write,
-                             rescan, auto-commit)
-  vulcan-app::integrations   sessions (claim), live (LiveDocument, LiveText)
+  vulcan-daemon::collab_ws   upgrade, auth, socket tasks, permits, drain on shutdown
+  vulcan-app::collab         CollabDoc (yrs Doc + Awareness), update validation, protocol,
+                             CollabHost actor (flush, outside writes, authority), update log,
+                             recovery, recovery records
+  vulcan-app::notes          note-write workflow (apply_note_set_expecting: permission, hooks,
+                             mdbase, CAS write)
+  vulcan-app::integrations   sessions (claim, request files), live (LiveDocument, LiveText)
 ```
 
-Business logic (the document, protocol handling, flush, merge, log, recovery, authority checks) is
-synchronous and lives in `vulcan-app::collab`, following the contributor boundary rule. The daemon
-crate only upgrades connections, moves frames between sockets and the actor, and schedules blocking
-work with `spawn_blocking`. Nothing in `vulcan-core` changes beyond what the note-write workflow
-already offers.
+Business logic (document, validation, protocol, flush, merge, log, recovery, authority checks) is
+synchronous and lives in `vulcan-app::collab`, following the contributor boundary rule. Each open
+document is driven by its own actor **thread** (not a task on the listener's two-worker tokio
+runtime, which yrs applies, diffs, merges and log writes would starve). The daemon crate only
+upgrades connections, moves frames between sockets and actor channels, and holds the permits.
 
 ## 3. Versions
 
@@ -46,276 +60,336 @@ Pinned exactly in `web/package.json` (no ranges; the lockfile is committed) and 
 
 | Package | Version | Why this one |
 |---|---|---|
-| `yrs` (Rust) | `=0.28.2` | Current release; ships `yrs::sync` (y-websocket sync and awareness messages, `Awareness`, `Protocol`), so no second crate is needed. Encodes and decodes the Yjs v1 update format the browser's Yjs 13 speaks. Pinned exactly because pre-1.0 minors break the API. |
-| `yjs` | `13.6.33` | Latest stable 13.x. Yjs 14 is in beta (`14.0.0-16`) and changes internals that y-codemirror.next and y-protocols do not yet declare support for (their peer range is `^13.5.6`). Revisit when 14 is stable and the binding supports it. |
-| `y-protocols` | `1.0.7` | The sync and awareness encoders the provider uses; the version y-websocket 3.1 depends on. |
-| `y-websocket` | `3.1.0` | Client only (the 3.x line split the Node server out, which we do not use). We use its `WebsocketProvider` for reconnect with backoff, the sync handshake and awareness, with `disableBc: true` (no BroadcastChannel between tabs: every tab goes through the server and its authority) and custom message handlers for Vulcan's messages (§5.3). |
-| `lib0` | `0.2.121` | Encoding helpers for the custom messages; matches what yjs 13.6.33 resolves. |
+| `yrs` (Rust) | `=0.28.2` | Current release; ships `yrs::sync` (sync and awareness messages, `Awareness`) and the public `Update::insertions`, `state_vector_lower` and `delete_set` that the validator (§8.3) needs. Encodes and decodes the Yjs v1 update format Yjs 13 speaks. Pinned exactly because pre-1.0 minors break the API. |
+| `yjs` | `13.6.33` | Latest stable 13.x. Yjs 14 is in beta (`14.0.0-16`) and its dependants (y-codemirror.next, y-protocols) declare only `^13.5.6`. Revisit when 14 is stable and the binding supports it. |
+| `y-protocols` | `1.0.7` | The sync and awareness encoders and decoders, used directly by Vulcan's provider. |
+| `lib0` | `0.2.121` | Encoding helpers for Vulcan's messages; what yjs 13.6.33 resolves. |
 | `y-codemirror.next` | `0.3.6` | The CodeMirror 6 binding: text sync, remote cursors and selections from awareness, and `yUndoManagerKeymap` (undo that only undoes your own edits). |
 | `@codemirror/state` | `6.7.6` | Current 6.x. |
 | `@codemirror/view` | `6.44.5` | Current 6.x. |
 | `@codemirror/commands` | `6.11.2` | Keymaps; the default history is *not* used (Yjs undo replaces it). |
 | `@codemirror/lang-markdown` | `6.5.3` | Markdown highlighting. |
 
-`codemirror` (the meta package) is not used, to keep the bundle to what the editor needs. Version
-bumps are deliberate commits that rerun the convergence tests of §13.
+**Not used: `y-websocket`.** Its `WebsocketProvider` sends sync step 1 and local updates the moment
+the socket opens, applies any step 2 it receives, drops the connection after 30 s without an
+incoming message (WebSocket pings do not count), treats close codes 4400–4499 as terminal, and has
+a fixed 200 ms backoff start. Each of these breaks the epoch gate (§5.3), the keep-alive or the
+limit handling, and working around all of them means replacing most of the class. Vulcan's
+provider (`web/src/lib/collab/provider.ts`, about 300 lines over `y-protocols`) does what this
+design needs and nothing else. `codemirror` (the meta package) is not used either.
+
+Version bumps are deliberate commits that rerun the convergence tests of §13.
 
 **Offsets.** Yjs counts text positions in UTF-16 code units; `yrs` defaults to bytes. Every server
 document is created with `Options { offset_kind: OffsetKind::Utf16, .. }`, and server-side diffs use
-`hedgesync_core::diff::diff`, which already yields UTF-16 lengths and never splits a surrogate pair.
-A unit test with astral characters (emoji, CJK extension B) on both sides guards this.
+`hedgesync_core::diff::diff`, which yields UTF-16 lengths and never splits a surrogate pair.
 
 ## 4. The document
 
 - **One `Y.Doc` per open note per process**, with one root `Y.Text` named `content` holding the
-  whole note, frontmatter included (§9.1). Any other root a client creates is never materialized;
-  updates that add other roots close the connection (§8.3).
+  whole note, frontmatter included (§9.1), as plain string content only (§8.3).
+- **Keyed by the resolved path.** The `path` parameter is resolved to the note's indexed path
+  (exact case and Unicode form) before anything else; the claim, the log and the document are keyed
+  on that path, and `hello` tells the client the canonical spelling. Two spellings of one file can
+  never get two documents or two claims.
 - **Normalized text.** The document holds the file's text decoded as UTF-8, without a byte-order
-  mark, with line endings normalized to `\n`. CodeMirror counts `\r\n` as one position while Yjs
-  counts two, so a CRLF in the shared text would shift every binding position after it. The file's
-  original style (BOM present, CRLF if most line breaks were CRLF) is recorded at seeding and
-  reapplied on every flush; outside writes are normalized the same way before they are diffed in.
-  A file that is not valid UTF-8 cannot be co-edited (§9.3).
-- **Epoch.** Each document has an epoch, a ULID minted when it is seeded from the file. The epoch
-  names one Yjs history: a client may sync its local `Y.Doc` with the server's only when both carry
-  the same epoch. Two documents seeded separately from the same text are different histories, and
-  syncing them would duplicate the whole text. The epoch survives a crash (the update log replays
-  the same history) and parking (§6.4); it ends only when the document is discarded.
-- **Seeding** inserts the normalized file text in one transaction with a fixed server client id per
-  epoch, so replaying the log rebuilds the identical items.
+  mark, with line endings normalized to `\n` (CodeMirror counts `\r\n` as one position while Yjs
+  counts two). The file's original style (BOM present, CRLF if most line breaks were CRLF) is
+  recorded at seeding and reapplied on every flush; outside writes are normalized the same way
+  before they are diffed in. A file that is not valid UTF-8 cannot be co-edited (§9.3).
+- **Epoch.** Each document has an epoch, a ULID minted when it is seeded. The epoch names one Yjs
+  history: a client may sync its local `Y.Doc` with the server's only when both carry the same
+  epoch. Two documents seeded separately from the same text are different histories, and syncing
+  them would duplicate the whole text. The epoch survives a crash (the log replays the same
+  history) and parking (§6.4); it ends when the document is discarded or rolled over (§6.4).
+- **Client ids.** Seeding uses a seed client id fixed per epoch, so replay rebuilds identical items.
+  Every *process run* that hosts the document after that uses a fresh random server client id,
+  recorded in the log, for its own transactions (outside-write merges). A run that lost the
+  unsynced end of the log after a power failure can therefore never mint items whose ids collide
+  with lost items a browser still holds.
 
 ## 5. Protocol
 
 ### 5.1 Endpoint and upgrade
 
-`GET <endpoint>/app/collab?vault=<id>&path=<note path>` with `Upgrade: websocket`. The hyper-based
-listener (`mcp_transport`) handles the request like any other up to authentication: the synchronous
-handler authenticates (web session cookie or bearer token, as `/app/api`), resolves the vault and
-the person's profile, checks the path (§8), and decides the mode (`edit` or `read`). Only then does
-the adapter answer `101` and take the connection over with `hyper::upgrade::on`, wrapping it in
-`tokio_tungstenite::WebSocketStream::from_raw_socket` (tokio-tungstenite 0.29 is already in the
-lockfile through axum's `ws` feature). A refused request gets an ordinary JSON error before the
-upgrade: 401 unauthenticated, 404 for a note that is missing or outside the read paths (the same
-answer, as everywhere in the app), 403 for a cross-origin request, 409 `not_coeditable` (§9.3),
-503 with `Retry-After` when a limit is reached (§10).
+`GET <endpoint>/app/collab?vault=<id>&path=<note path>[&epoch=<ulid>]` with
+`Upgrade: websocket`.
 
-**Origin.** Browsers always send `Origin` on a WebSocket handshake and `SameSite=Strict` does not
-stop cross-site WebSocket hijacking from a same-site page. For a cookie-authenticated upgrade the
-`Origin` header is required and must equal the listener's origin; a bearer-authenticated upgrade
-(a program) may omit it. CSP `connect-src 'self'` covers same-origin `ws:`/`wss:` in current
-browsers; the Playwright run (§13) fails on any CSP violation, so this is checked, not assumed.
+**Listener changes** (`mcp_transport`, needed before anything else; today an upgrade is impossible):
+`serve_connection` is built `.with_upgrades()`; `read_request` takes the request's `OnUpgrade`
+from its extensions before `into_parts` discards them; `Head` gains an `Upgrade` variant through
+which the synchronous handler, having authorized the request, asks the adapter to answer `101` and
+hand the upgraded I/O to the collab host; the connection-limit slot and a collab permit move into
+the socket task, so open WebSockets keep counting against the 256-connection limit.
 
-Each open collab connection holds a stream slot (§10) and leaves the request limit once upgraded.
+The synchronous handler authenticates (web session cookie or bearer token, as `/app/api`), resolves
+the vault and the caller's profile, resolves the path (§4), checks authority (§8.1), and decides
+the mode (`edit` or `read`) before the upgrade. A refused request gets an ordinary JSON error:
+401 unauthenticated, 404 for a note that is missing or outside the read paths (the same answer),
+403 for a foreign `Origin`, 409 `not_coeditable` (§9.3), 503 with `Retry-After` at a limit (§10).
 
-### 5.2 y-websocket messages
+**Origin.** Whenever an `Origin` header is present, in every auth mode (cookie, bearer, tokenless
+loopback), it must equal the listener's own origin exactly, port included. A WebSocket has no CORS
+preflight, so the looser `localhost` rule of `http_policy` (any port) would let any page on
+localhost edit through a tokenless loopback listener. A cookie-authenticated upgrade must carry
+`Origin` (browsers always send it). CSP `connect-src 'self'` covers same-origin `ws:`/`wss:` in
+current browsers; the Playwright run fails on any CSP violation, so this is checked.
 
-Frames are binary, as y-websocket sends them: `varUint messageType` then the payload.
+### 5.2 Sync and awareness messages
 
-- `0` sync: step 1 (state vector), step 2 (missing updates), update. On connect the server sends
-  step 1 and answers the client's step 1 with step 2. In `read` mode the server answers the
-  client's step 1 but discards every step 2 and update the client sends.
-- `1` awareness: cursor, selection and the `user` field. See §8.4 for what the server rewrites.
-- `3` query awareness: answered with the full awareness state.
-- `2` auth: not used by the server; the client ignores it.
+Frames are binary, as y-protocols encodes them: `varUint messageType` then the payload. `0` sync
+(step 1, step 2, update), `1` awareness, `3` query awareness. Type `2` (auth) is unused.
 
-### 5.3 Vulcan messages (type `100`)
+### 5.3 Vulcan messages (type `100`) and the epoch gate
 
-The provider registers a handler for type `100`, a JSON payload (`varString`):
+A JSON payload (`varString`). The first frame on every connection is the server's `hello`, and
+**neither side sends or applies a sync message until `hello` has settled the epoch**:
 
-- server → client `hello`: `{t: "hello", epoch, mode: "edit"|"read", reason?, path, maxBytes}`
-  first on every connection and again whenever mode or path changes (a profile change, a rename,
-  an orphaned note).
-- client → server `resume`: `{t: "resume", epoch}` sent by the client before its sync step 1
-  when its `Y.Doc` already has content from an earlier connection. If the epoch matches the
-  server's (live or parked, §6.4) the ordinary sync proceeds. If not, the server answers
-  `{t: "stale", epoch}` and the client must not sync its document (§6.5).
-- server → client `ack`: `{t: "ack", clock}`: the highest clock of this client's own updates the
-  server has applied *and written to the update log*, sent at most every 250 ms while the client
-  has unacknowledged updates. The client uses it to know whether it holds edits the server may not
-  have (the disconnect warning and the stale path, §6.5).
-- server → client `status`: `{t: "status", saved: bool, flushedAt?, error?, commit?}`: whether the
-  file holds the current text, and why not (a refused flush, §6.2).
-- server → client `closing`: `{t: "closing", reason}` before a deliberate close: `deleted`,
-  `orphaned`, `revoked`, `shutdown`, `limit`. Close codes mirror it (4410, 4404, 4403, 1001, 4429).
+- server → client `hello`: `{t: "hello", epoch, mode: "edit"|"read", reason?, path, maxBytes,
+  settled: "fresh"|"resume"|"stale", flushed?}`:
+  - `fresh`: the client sent no `epoch`; it must start from an empty `Y.Doc` (it has one) and sync;
+  - `resume`: the client's `epoch` equals the document's (live, parked or recovered); ordinary sync;
+  - `stale`: the client's `epoch` is unknown or ended. The server sends no sync messages to this
+    connection and ignores any it receives. `flushed: true` when the server knows the old epoch's
+    text reached the file (its log ended with a completed flush and was discarded cleanly);
+    `false` when it does not (the log was moved aside, became a recovery record, or is unknown).
+  After `hello`, the server sends sync step 1 and awareness (except for `stale`).
+  `hello` is sent again when mode or path changes (§8.1, §9.4).
+- server → client `ack`: `{t: "ack", clocks: {<clientId>: clock}}`: per client id bound to this
+  connection, the highest clock the server has applied *and synced to the update log*. Sent at most
+  every 250 ms while there is anything new to acknowledge.
+- server → client `status`: `{t: "status", saved: bool, flushedAt?, error?}`.
+- either way `ping`/`pong`, every 10 s from the server; the client reconnects after 30 s without
+  any frame, the server closes after 45 s.
+- server → client `closing`: `{t: "closing", reason, retry: bool}` before a deliberate close
+  (`deleted`, `orphaned`, `revoked`, `shutdown`, `limit`, `invalid_update`, `overloaded`). The
+  provider reconnects only when `retry` says so; close codes are informative only.
+
+The provider (§11) holds back its sync step 1 and every local update until `hello`, and replaces
+the default sync handler with one that drops sync messages unless the connection settled `fresh` or
+`resume`. The server enforces the same gate on its side, so a client that ignores it still cannot
+merge a stale history into the document.
 
 ## 6. Server lifecycle
 
 ### 6.1 Opening
 
-The first `edit` connection for a note with no document:
+The first `edit` connection for a note with no live document:
 
-1. claims the note in `integrations::sessions` with `connector = "app"`, `holder = "app"` (or
-   `"daemon"` when the daemon hosts it), `remote_url = "<endpoint>/app/<vault>/n/<path>"`. If the
-   claim fails (`state_locked`: a HedgeDoc share, an editor's live session, or another Vulcan process
-   already co-editing the note) the connection is accepted in `read` mode with `reason: "held"` and
-   the holder from the session record, and the app shows a read-only view that follows
-   `vault.changed`; no document is created;
-2. looks for a parked document or an update log for the path (§6.4, §6.6) and revives it;
-   otherwise seeds a new document from the file (§4);
-3. spawns the actor.
+1. claims the note in `integrations::sessions` (`connector = "app"`, `holder = "app"` or
+   `"daemon"`). If the claim fails (a HedgeDoc share, an editor's live session, or another Vulcan
+   process co-editing the note) the connection gets `hello {mode: "read", reason: "held",
+   holder: {connector, holder}}` (never the session record's `remote_url`, which may be a writable
+   HedgeDoc link); no document is created and the app shows a read-only view following
+   `vault.changed`;
+2. takes the exclusive lock on the note's log (§6.6), then revives a parked document or recovers a
+   log for the path if there is one, else seeds a new document;
+3. starts the actor thread.
 
-A `read` connection never creates a document by itself: with no document it is answered
-`{mode: "read", reason: "not_open"}` and the client shows the rendered note, upgrading to the live
-document when it learns one exists (the `presence` event of §12).
+A `read` connection never creates a document: with none live it gets `hello {mode: "read",
+reason: "not_open"}`, and the client shows the rendered note until the `presence` event (§11) says
+a document exists.
 
 ### 6.2 Flushing
 
-The actor holds `flushed`, the normalized text the file is known to hold, with `flushed_hash`, the
-file's BLAKE3 hash as last read or written. A flush is due:
+The actor holds `base`, the normalized text the file is known to hold, and `base_hash`, the file's
+BLAKE3 hash. A flush is due 2 s after the last change, at most 30 s after the first unflushed change
+while typing continues, when the last `edit` connection has been gone for 5 s (a grace that absorbs
+reconnects), on shutdown (§6.7), and on a flush-and-re-key request (§9.4).
 
-- 2 s after the last change (quiet period);
-- at most 30 s after the first unflushed change while typing continues;
-- when the last `edit` connection leaves;
-- on graceful shutdown (§6.7);
-- before a Vulcan move or delete of the note (§9.4).
+A flush:
 
-A flush takes a snapshot `T` of the document text, denormalizes it (BOM, CRLF) and runs, on a
-blocking thread, `mcp_notes::note_set` with `expected_hash = flushed_hash`,
-`preserve_frontmatter = false`, under the flush authority (§8.2). The actor keeps applying updates
-meanwhile. Outcomes:
+1. appends `flush_intent {T, old_hash = base_hash}` to the log, where `T` is a snapshot of the
+   document text, and pauses outside-write detection (§6.3) for this note;
+2. on a blocking thread, calls `notes::apply_note_set_expecting` directly (not the MCP wrapper,
+   which drops the written content and stringifies error codes) with the denormalized `T`,
+   `expected_hash = base_hash`, and the flush authority's profile (§8.2). This is the commit point:
+   once it returns `Ok`, the file holds `W` (`NoteSetReport.content`, which mdbase lifecycle rules
+   may have extended beyond `T`; plugin hooks cannot change content);
+3. appends `flushed {hash(W), W}` and sets `base := normalize(W)`, `base_hash := hash(W)`. If
+   `W != T`, the difference is merged into the document as an outside write with base `T` (§6.3:
+   the file moved from `T` to `W`, the document from `T` to `D`), and `base` stays `W`;
+4. rereads the file's hash and resumes outside-write detection. A hash other than `hash(W)` is an
+   outside write with base `W`;
+5. then, best effort and never undoing step 3: `refresh_cache_for_paths`, write attribution, and
+   the auto-commit policy (`no_commit` for intermediate flushes; the commit-bearing flush is the
+   one at last-leave or parking). A failed refresh or commit is reported through `status` and
+   `record_commit_failure`, as for other writes, and does not count as a failed flush.
 
-- **Written.** `note_set` returns the content `W` actually written; plugin hooks and mdbase
-  lifecycle rules may have changed it. `flushed := normalize(W)`, `flushed_hash := hash(W)`. If
-  `W != T` the difference is applied to the document as an outside write with base `T` (§6.3), so
-  editors see what hooks added. The update log is compacted (§6.6). `status {saved}` goes out once
-  the document text equals `flushed`.
-- **Stale** (`expected_hash` no longer matches: something wrote the file meanwhile). The outside
-  write is merged in first (§6.3), then the flush is retried at once. A flush never overwrites a
-  file whose contents it has not merged.
-- **Refused** (permission revoked, mdbase validation, a hook's veto, I/O). The document keeps its
-  text, `status {saved: false, error}` tells editors why, and the flush is retried on the next
-  change and every 60 s. The document is not discarded while unflushed (§6.4).
+Outcomes of step 2:
 
-Commits. Intermediate flushes pass `no_commit = true`; the flush on last disconnect and on
-parking passes `no_commit = false`, so `AutoCommitPolicy` decides as for any write (per-write
-strategy commits once per editing session, batched strategy waits for quiet). Every flush records
-write attribution for each person who contributed since the previous commit (§8.2), so a batched
-commit names them all. With per-write auto-commit, a crash between intermediate flushes leaves
-uncommitted text on disk, which the next commit or batched worker picks up; Git sync defers a pull
-touching that file until it is committed (none-mode, step 2), as for any uncommitted edit.
+- **Stale** (`stale_content` from `check_expected_hash`, or the recheck under the vault write lock;
+  that recheck gains the same `stale_content` code as part of step 1 of the implementation): append
+  `flush_aborted`, merge the outside write (§6.3), retry. Three immediate retries, then backoff from
+  1 s to 60 s, so a writer that rewrites the file continuously cannot livelock the actor; editors
+  see `status {saved: false, error: "the file keeps changing"}`.
+- **Refused** (permission, mdbase validation, a hook's veto, I/O before the write): append
+  `flush_aborted`; the document keeps its text; `status {saved: false, error}`; retried on the next
+  change and every 60 s. The document does not park while unflushed (§6.4).
+
+With per-write auto-commit, a crash between intermediate flushes leaves uncommitted text on disk,
+which the next commit or batched worker picks up; Git sync defers a pull touching that file until it
+is committed (none-mode, step 2), as for any uncommitted edit.
 
 ### 6.3 Outside writes
 
 Anything else that writes the file (Obsidian, Git sync, the CLI, an agent's `note_patch`, a
-connector route, a restore from history) is seen by the actor, which compares the file's hash with
-`flushed_hash` every 250 ms (a stat first, hashing only when size or mtime changed; only open notes
-are watched, and the daemon's watcher, when present, wakes the actor early). On a difference:
+connector route, a restore) is seen by the actor: it stats the file every 250 ms and hashes it when
+size or mtime changed, and hashes it unconditionally every 2 s (a same-size write that keeps its
+mtime, as Syncthing and `rsync -t` do, is still seen). The daemon's watcher, when present, wakes the
+actor early. Detection is paused while a flush runs (§6.2), so the actor never mistakes its own
+write for someone else's. On a difference:
 
-1. read the file `F` (normalized); if it is unchanged after normalization, only `flushed_hash`
-   moves;
-2. merge: the file moved from `flushed` to `F`, the document moved from `flushed` to `D`. The
-   document becomes `merge(base = flushed, local = F, current = D)` (the three-way merge
-   `LiveText` uses, `hedgesync_core::merge`), applied to the `Y.Text` as the minimal diff
-   `diff(D, merged)` in one transaction with origin `outside`;
-3. `flushed := F`, `flushed_hash := hash(F)`; editors see the change arrive as an edit.
+1. read the file `F` (normalized); if it equals `base` after normalization, only `base_hash` moves;
+2. the file moved from `base` to `F`, the document from `base` to `D`. The document becomes
+   `merge(base, F, D)` (`hedgesync_core::merge`, the merge `LiveText` uses), applied to the `Y.Text`
+   as the minimal diff `diff(D, merged)` in one transaction under this run's server client id;
+3. append, as one log record, the transaction's update and `base {hash(F), F}`; then
+   `base := F`, `base_hash := hash(F)`. Editors see the change arrive as an edit.
 
-The actor's single thread makes steps 1–3 atomic with respect to editor updates. This is exactly
-`LiveText::sync` with the file as the local copy and the Yjs document as the `LiveDocument`; the
-implementation reuses `LiveText` by implementing `LiveDocument` for `CollabDoc` (§7) rather than
-writing a second merge.
+The actor thread makes steps 1–3 atomic with respect to editor updates. The merge is `LiveText::sync`
+with the file as the local copy and the document as the `LiveDocument` (§7); `LiveText::start`
+is never used, since its empty-side rule would let an emptied file or an emptied document win
+without a merge.
 
-Removing the read-side race: the note-write workflow writes only while the file still holds the
-expected text (checked under the vault write lock), so two Vulcan writers never overwrite each
-other. A writer outside Vulcan that does not take the lock (an editor saving at the same instant)
-can still lose to the flush's atomic rename in the microseconds between the recheck and the
-rename; this is the same window every Vulcan write has today and is not widened here. After every
-flush the actor rereads the hash; anything other than `hash(W)` is handled as an outside write
-with base `T`, so it is at worst the outside writer's save that is lost, never the document's text.
+The merge duplicates text when both sides made the same insertion from the base (`merge("ab",
+"aXb", "aXb") = "aXXb"`). I2 holds because the base is always a text the file held *and* the
+document was derived from, and the document never receives the file's change other than through
+this merge: the flush updates `base` to what it wrote before detection resumes, and every merge
+moves `base` in the same log record as the update.
 
-### 6.4 Leaving, parking and discarding
+A writer outside Vulcan that does not take the vault write lock (an editor saving at the same
+instant) can still lose to the flush's atomic rename in the microseconds between the recheck and
+the rename; every Vulcan write has this window today, and it is not widened here. Step 4 of the
+flush catches any later write.
 
-When the last connection leaves, the actor flushes with commit. Once flushed and quiet for 60 s it
-**parks**: it drops the in-memory document but keeps the update log, compacted to one update, with
-`flushed_hash` and the epoch in its header, and releases the session claim. A parked document is
-revived (same epoch, same history) when a client resumes with its epoch or when anyone opens the
-note within the retention period (24 h, `[web] collab_park_hours`); on revival the file is compared
-with `flushed_hash` and any outside write merged as in §6.3 before the first sync. After the
-retention period the log is deleted and the epoch ends.
+### 6.4 Leaving, parking, rollover and discarding
 
-An unflushed document (its last flush refused) does not park: it stays in memory with its claim
-until it flushes, its retention period passes, or someone discards it, and it appears in
-`vulcan doctor` as `collab_unflushed` with the reason. After retention, its text is kept as a
-recovery record (§6.6), never dropped.
+When the last `edit` connection has been gone for 5 s, the actor flushes with commit. Once flushed
+and with no connection for 60 s it **parks**: it compacts the log to one state update plus the
+current `base` record, drops the in-memory document, stops the thread and releases the claim and
+log lock. A parked document is revived (same epoch) when a client resumes with its epoch or anyone
+opens the note within 24 h (`[web] collab_park_hours`); on revival the file is compared with
+`base_hash` and any outside write merged as in §6.3 before the first sync. After the retention
+period the log is deleted and the epoch ends with `flushed: true` recorded in the epoch index
+(§6.6), so a late client gets `stale` with `flushed: true` and can discard safely.
+
+**Rollover.** Tombstones never shrink within an epoch. When a parking document's encoded state
+exceeds 4 × its text size, it parks as a fresh epoch re-seeded from `base` (the old epoch is ended
+with `flushed: true`). While editors are connected, reaching the encoded cap (§10) forces the same:
+flush, end the epoch, `hello {settled: "stale", flushed: true}` to everyone; clients whose updates
+are all acknowledged reload fresh, the others take the copy path (§6.5).
+
+An unflushed document (its last flush refused) does not park: it keeps its thread, claim and log
+until it flushes, 24 h pass, or someone discards it, and appears in `vulcan doctor` as
+`collab_unflushed` with the reason. After 24 h its text becomes a recovery record (§9.4), never
+dropped; the epoch ends with `flushed: false`.
 
 ### 6.5 Clients through disconnects
 
-The client keeps editing its local `Y.Doc` while disconnected (y-codemirror keeps working; the
-editor shows "offline, n unsaved changes"). On reconnect the provider sends `resume` with its
-epoch:
+The client keeps editing its local `Y.Doc` while disconnected (the editor shows "offline, n unsaved
+changes"). It reconnects with `&epoch=`:
 
-- **Same epoch** (the server document is live, parked, or recovered after a crash): the ordinary
-  Yjs sync. Yjs deduplicates by item id, so edits the server already had are not applied twice and
-  nothing is duplicated, whatever was acknowledged.
-- **Stale epoch** (the document was discarded, or this is another process): if every local update
-  is acknowledged (`ack.clock` covers the client's own clock), the client discards its document and
-  syncs fresh; nothing is lost because the server had it all. If not, the client never merges
-  automatically, since it cannot know which unacknowledged edits reached the file: it keeps its
-  text, opens the note read-only, and offers "Save my version as a copy" (creates
-  `<name> (offline copy <date>).md` through the create route, under the person's write
-  authority) and "Discard". The 24 h parking makes this path rare.
+- **`resume`**: ordinary Yjs sync; Yjs deduplicates by item id, so edits the server already had are
+  not applied twice, whatever was acknowledged.
+- **`stale` with `flushed: true`** and every local update acknowledged (per client id): the client
+  drops its document and reconnects without an epoch (`fresh`). Nothing is lost: the server logged
+  every acknowledged update and the epoch ended with its text in the file.
+- **`stale` otherwise**: the client never merges automatically, since it cannot know which of its
+  edits reached the file. It keeps its text, opens the note read-only, and offers "Save my version
+  as a copy" (creates `<name> (offline copy <date>).md` through the create route, under the
+  person's write authority) and "Discard". Because sync messages never flowed on the stale
+  connection, the saved text is exactly the client's own document, never a doubled one.
 
-`beforeunload` warns while the client holds unacknowledged updates, since a reload loses them
-(no browser persistence in milestone 2).
+`beforeunload` warns while the client holds unacknowledged updates (no browser persistence in
+milestone 2).
 
 ### 6.6 The update log and crash recovery
 
-Per document, in device-local operational state
-(`device_state::path(paths, "collab/<key>.ylog")`, the same keying as sessions; never inside the
-vault, never synced):
+In device-local operational state (`device_state::path(paths, "collab/")`, never inside the vault,
+never synced):
 
-- a header: format version, vault path, note path, epoch, server client id, `flushed_hash`, the
-  line-ending and BOM style, and the profiles and people who contributed since the last commit;
-- frames: `u32 length | u32 crc32 | Yjs v1 update`, one per applied update (local editors' and
-  outside-write transactions alike), appended before the update is acknowledged or broadcast;
-- a sidecar `<key>.base`: `flushed` itself, written with `durable_file::replace` at each flush,
-  needed to merge an outside write into a recovered document.
+- `collab/epochs/<epoch>.ylog`, one log per epoch, keyed by epoch (not path, so a note deleted and
+  recreated at the same path never revives the deleted note's history);
+- `collab/index.json`: path → live or parked epoch, and ended epochs with `flushed: bool` and their
+  end time (pruned after 30 days), rewritten with `durable_file::replace` under its own lock;
+- an exclusive OS lock per log (`<epoch>.lock`, `StateLock`), held by whichever process hosts or
+  recovers that epoch. Together with the session claim this makes a second process (a separate
+  `vulcan mcp` beside the daemon) unable to replay, flush or compact a log another process is
+  appending to.
 
-Durability: frames are written immediately and `fsync`ed in groups at most every 250 ms; `ack`
-is sent only after the frame is synced. A process crash loses nothing acknowledged; a power loss
-loses at most the unsynced group, which no client was told was safe. Compaction after each
-successful flush or every 1,000 frames replaces the log atomically with one frame holding the
-full state (`encode_state_as_update_v1` from the empty state vector).
+A log is a header (format version, note path, epoch, seed client id, line-ending and BOM style)
+followed by records `u32 length | u32 crc32 | kind | payload`:
 
-**Recovery** runs when the listener starts serving a vault and when a note with a log is opened:
+| Kind | Payload | Written |
+|---|---|---|
+| `run` | this run's server client id | when a process starts hosting the epoch |
+| `update` | Yjs v1 update, contributor (person or grant) | per applied editor update, before it is acknowledged or broadcast |
+| `merge` | Yjs v1 update **and** `base {hash, text}` | per outside-write merge, one record |
+| `flush_intent` | `T`, `old_hash` | before a flush writes |
+| `flushed` | `hash(W)`, `W` | after the write returned |
+| `flush_aborted` | reason | after a stale or refused flush |
+| `snapshot` | full state update, `base {hash, text}`, contributors since the last commit | at compaction (replaces everything before it) |
 
-1. read the header; truncate a torn last frame (bad length or crc); replay the frames into a
-   document with the recorded client id; the result has the original epoch and items;
-2. compare the file with `flushed_hash`:
-   - equal: the document is newer than the file or the same; it becomes a live document (no
-     clients yet) and flushes under the recorded authority, rechecked now (§8.2);
-   - different: merge the file in as an outside write with base `<key>.base` (§6.3), then flush;
-   - the file is gone: the document becomes an *orphan* (§9.4);
-3. a log that cannot be read (unknown version, corrupt header) is moved aside to
-   `collab/broken/` and reported by `vulcan doctor` (`collab_recovery_failed`), never replayed
-   partially into the file.
+Durability: records are written at once and `fsync`ed in groups at most every 250 ms. An `ack` is
+sent and an editor's update broadcast to *other* clients only after its record is synced; the
+server's own merge transactions are synced before they are broadcast. A process crash or power loss
+therefore loses only records no client has seen or been told were safe. Compaction (after a
+completed flush, or every 1,000 records) writes a new log holding `run`, `snapshot` and nothing
+else, and replaces the old one atomically.
 
-A recovered document keeps its epoch, so clients that were connected when the process died resume
-without duplication (§6.5).
+**Recovery** runs for a log with no live host: when the listener starts serving a vault (for every
+indexed live epoch), and when a note with a parked or orphaned log is opened. It needs the note's
+session claim and the log's lock; it skips (and retries later) any log whose lock another process
+holds.
+
+1. Replay: truncate a torn last record; apply the records in order into a document with the seed
+   client id; track the latest `base` (from `snapshot`, `merge` or `flushed`) and an unmatched
+   `flush_intent`.
+2. Resolve an unmatched intent: if the file's hash is `old_hash`, the write did not happen (base
+   unchanged); else if it is `hash(denormalize(T))`, or mdbase-extended (the file matches what an
+   mdbase-validated `T` would be: the recovery reruns the validation on `T` and compares), it did
+   (`base := file`); otherwise the file was written and then changed by someone else, and the
+   recovery uses `base := T`, the text the flush handed over, which is the closest shared ancestor.
+3. Compare the file with `base`: equal → the document is newer or the same; different → outside
+   write, merged as in §6.3 (with a new `run` id); file gone → orphan (§9.4).
+4. The document becomes live (no clients yet; same epoch, so clients that were connected when the
+   process died resume without duplication) and flushes under the recorded contributors' authority,
+   re-resolved now (§8.2). If no contributor may write any more, it stays unflushed (§6.4).
+5. A log that cannot be read (unknown version, corrupt header) is moved to `collab/broken/`, its
+   epoch ended with `flushed: false`, and reported by `vulcan doctor` (`collab_recovery_failed`);
+   it is never replayed partially into the file.
 
 ### 6.7 Shutdown
 
-On graceful shutdown the collab host stops accepting upgrades, sends `closing {shutdown}`, flushes
-every document with commit (bounded by 10 s overall, before the listener's 2 s response grace),
-and syncs the logs. Anything not flushed in time stays in its log for recovery.
+The listener gains a drain phase before its stop signal reaches `accept_loop` (today the runtime is
+shut down with a 2 s grace that would drop collab tasks mid-flush): the collab host stops accepting
+upgrades, sends `closing {shutdown, retry: true}`, flushes every document with commit (10 s overall,
+the actor threads outliving the tokio runtime's grace), syncs and releases the logs, then lets the
+listener stop. Anything not flushed in time stays in its log, and a flush cut off mid-write is
+exactly the unmatched-intent case of recovery.
 
 ## 7. Integration with live sessions
 
-- `CollabDoc` implements `LiveDocument`: `connector()` is `"app"`, `text()` the normalized
-  document text, `merge(base, local)` applies `diff(text, merge(base, local, text))` to the
-  `Y.Text`, `replace` sets the text by a diff, `next_event` reports `Changed` when editors changed
-  the document, `flush` is a no-op (editors are local to the process), `record_agreed` writes the
-  `.base` sidecar. The *file* is the local copy, as in `run_file_session`.
-- The host is not `run_file_session` itself: that writes the file directly with
-  `secure_write_atomic` after every remote change, while co-editing must write through the
-  note-write workflow and only when a flush is due. `CollabFile` is a second host over `LiveText`
-  with the same structure (claim, tick, sync) whose write step is §6.2.
+- `CollabDoc` implements `LiveDocument`: `connector()` is `"app"`, `text()` the normalized document
+  text, `merge(base, local)` applies `diff(text, merge(base, local, text))` to the `Y.Text`,
+  `replace` sets the text by a diff, `next_event` returns `None` (the actor is driven by its
+  channel, not by blocking pulls), `flush` is a no-op (editors are local to the process), and
+  `record_agreed` is a no-op (the log's `base` records hold the agreed text). The actor keeps a
+  `LiveText` over it and calls only `sync(file_text)` and `applied(written)`.
+- The host is not `run_file_session`: that writes the file directly with `secure_write_atomic`
+  after every remote change, while co-editing writes through the note-write workflow when a flush
+  is due.
 - **Exclusion.** The claim makes the app, `vulcan hedgedoc share` (terminal or daemon), an
   editor's HedgeDoc session and another listener process mutually exclusive per note, whichever
-  comes first. HedgeDoc routes already skip claimed notes (`hedgedoc/mod.rs`), so a HedgeDoc pull
-  is deferred until the document parks rather than merged; other connectors' route writes are
-  outside writes (§6.3). `vulcan hedgedoc sessions` lists app claims too, and
-  `vulcan hedgedoc stop <note>` on an app claim makes the actor flush, send `closing {revoked}` and
-  release, which is how a person takes a note over for HedgeDoc.
+  comes first. HedgeDoc routes already skip claimed notes when planning (`hedgedoc/mod.rs`), so a
+  HedgeDoc pull is deferred until the document parks rather than merged; the claim of an unflushed
+  document is bounded by its 24 h. Other connectors' route writes are outside writes (§6.3).
+  `vulcan hedgedoc sessions` lists app claims too, and `vulcan hedgedoc stop <note>` on an app claim
+  makes the actor flush, send `closing {revoked, retry: false}`, park and release.
+- **Request files.** `integrations::sessions` gains a second request kind beside `stop`:
+  `flush_rekey {to}`, which the holder answers by flushing, claiming `to`, and re-keying (§9.4),
+  then writing a reply file the requester waits for (bounded, like `request_stop`).
 
 ## 8. Authority
 
@@ -323,112 +397,149 @@ and syncs the logs. Anything not flushed in time stays in its log for recovery.
 
 Every check uses the profile that bounds the caller in the app (the person's
 `[hub.humans.<name>] profile`, capped by the listener's ceiling, or the bearer grant's profile),
-the same guard `web_api` builds.
+built as `web_api` builds its guard.
 
 - **Join** needs read access to the path; otherwise 404 before the upgrade.
-- **Edit** needs `check_write_path` as well (the same check `note_set` makes); otherwise the
-  connection is `read`: the server discards its sync step 2 and updates and does not acknowledge
-  them. The client also sets CodeMirror read-only, but the server is what enforces it.
-- **Changes of authority.** The actor rechecks each connection's authority at least every 5 s and
-  on every flush (reusing the profile-generation check that ends `/app/live` streams). A lost write
-  grant turns the connection to `read` with a new `hello`; a lost read grant closes it (4403). A
-  signed-out session or expired grant closes it.
+- **Edit** needs write access to the path as well; otherwise the connection is `read`: the server
+  applies nothing it sends except awareness and acknowledges nothing.
+- **Rechecks** re-resolve the profile from configuration (not just its name: `/app/live` today
+  compares only the human and profile name, which misses edited profile rules) at least every 5 s,
+  before every flush, and before the first broadcast after a move. A lost write grant turns the
+  connection to `read` with a new `hello`; a lost read grant closes it (`closing {revoked, retry:
+  false}`); a signed-out session or expired grant closes it.
+- **Rules that depend on content.** When the profile's read or write rules depend on tags or
+  properties (permission rules read them from the indexed file), the actor evaluates those rules
+  against the **live document's** frontmatter whenever a transaction touches the frontmatter, and
+  rechecks every connection *before* broadcasting that transaction. A co-editor who adds a tag that
+  hides the note from a guest therefore closes the guest's connection before the guest receives the
+  text that carried the tag. Joins are checked against the live document when one exists.
 
 ### 8.2 The flush's authority
 
 The document's text is authorized by construction: only `edit` connections' updates are applied,
-and outside writes came through their own authority. The flush still needs one profile to run the
-note-write workflow (permission check, plugin hooks, attribution):
+and outside writes came through their own authority. The flush still runs the note-write workflow
+under one profile (permission check, plugin hooks, mdbase, attribution):
 
-- it runs under the profile of the most recent contributor whose connection still has write access
-  (contributors are recorded per update in the actor and in the log header);
-- if no contributor still has write access, the flush is refused (`status {saved: false,
-  error: "no editor may write this note now"}`) and the document is kept as unflushed (§6.4);
-- write attribution records every contributor since the last commit, so a batched commit carries
-  all of them, as batched commits do for MCP clients.
+- the candidates are the people and grants who contributed since the last completed flush, as
+  recorded per update in the log (not their connections, which may all be gone at last-leave,
+  parking or recovery);
+- each candidate's profile is re-resolved now, and the flush runs under the most recent contributor
+  whose current profile may write the note, passed as `permission_profile` to
+  `apply_note_set_expecting`, so hooks and mdbase see that profile;
+- if no candidate may write any more, the flush is refused (`status {saved: false, error: "no
+  editor may write this note now"}`) and the document stays unflushed (§6.4);
+- write attribution records every contributor in the per-path ledger
+  (`.vulcan/write-attribution.json`, which keeps the 8 most recent writers per path), so a batched
+  commit names them in its trailers as it does for MCP clients; a per-write commit names the
+  flush's profile.
 
-This means a contributor whose grant was revoked after typing can have that text written under
-another editor's authority. That editor saw the text in their editor, and the alternative (dropping
-the revoked person's edits from a merged CRDT text) is not possible without losing others' edits
-that depend on them. See open question Q1.
+This means text a since-revoked contributor typed can be written under another editor's authority.
+That editor had the text in front of them, and dropping the revoked person's items from a CRDT text
+others built on is not possible without corrupting their edits. Open question Q1.
 
 Trusted-commit rules (10.8) bind configuration and scripts, not note content; a flush is an
-ordinary note write and needs no signature. Plugin note-write hooks run as for any `note_set`,
-under the vault's sandbox tier.
+ordinary note write and needs no signature.
 
-### 8.3 Untrusted input
+### 8.3 Untrusted updates
 
-Every frame is bounded (1 MiB per WebSocket message, `maxBytes` text cap per document, §9.3) and
-decoded in full before it is applied. An update that fails to decode, would push the document over
-its encoded-size cap (8 × `maxBytes`), or integrates into a root other than `content` closes the
-connection (4400) and is not logged. Pending updates the server cannot integrate yet (missing
-dependencies) count towards the cap; more than 1,000 pending structs closes the connection.
+Every incoming update is validated **before** it is applied, since `apply_update` cannot be rolled
+back and yrs keeps an item's fields private:
+
+- **Shape** (a small lib0 v1 pre-parser in `collab::validate`, about 200 lines, fuzzed): every item
+  is string content (`ContentString`) or deleted content (`ContentDeleted`); an item without an
+  origin names the root `content` as its parent (`parent = Named("content")`); no `parent_sub` (map
+  keys), no parent given by id (nested types), no embeds, formats, types or subdocuments. Since no
+  other root or nested type can ever be created, an item with an origin is necessarily inside
+  `content`. This also keeps embeds, which would shift CodeMirror positions like CRLF does, out of
+  the text.
+- **Identity** (`Update::insertions`, `state_vector_lower`): every client id the update inserts
+  under is bound to this connection (the first unseen id a connection uses is bound; at most 2 per
+  connection, since Yjs changes a client's id on a detected collision); the run's server id and the
+  seed id are reserved; for each client the update's lowest clock is at most the document's current
+  clock for it (no gap), so no update ever goes pending and a writer cannot author items in another
+  client's name (which would make Yjs drop that client's real edits as duplicates).
+- **Size**: the bytes and the inserted text length are counted from the parsed update before
+  applying; an update that would push the text past `maxBytes` or the encoded state past its cap is
+  refused.
+
+A refused update closes the connection (`closing {invalid_update | limit, retry: …}`): the client
+already applied it locally, so discarding it silently would leave every later update of that client
+pending and its text lost (I4). On reconnect the client resumes; an over-size document stays over
+size and the client is told to save a copy.
+
+Delete sets may delete anyone's items: an editor may delete any text, as in any editor.
 
 ### 8.4 Presence
 
-Awareness entries are accepted only for the client ids bound to that connection (the first id a
-connection uses is bound; at most 2 per connection for a page that recreated its document). The
-server overwrites `user.name` (the person's name from `[hub.humans]`, or the grant's client name)
-and `user.color` (derived from the name), and passes on only `cursor`/`selection` (relative
-positions) and `user`; other fields are dropped. A connection that leaves has its entries removed
-for everyone at once. Awareness messages are limited to 20 per second per connection (excess
-dropped, not queued). A `read` connection may publish presence (people like to see who is
-watching).
+Awareness entries are accepted only for client ids bound to the connection. The server overwrites
+`user.name` (the person's name from `[hub.humans]`, or the grant's client name) and `user.color`
+(derived from the name), passes on only `cursor` and `selection` (relative positions) and `user`,
+and removes a leaving connection's entries for everyone at once. The server echoes a client's own
+awareness back, so a lone editor still receives frames. At most 20 awareness messages per second per
+connection (excess dropped: awareness is state, the next message supersedes). A `read` connection
+may publish presence.
 
 ## 9. Cases
 
 ### 9.1 Frontmatter
 
-The whole file is one `Y.Text`; the frontmatter is edited as YAML text in the editor. Splitting it
-off (as the HedgeDoc connector does) would add a second channel with its own merge seam for no
-gain: mdbase validation and hooks see the whole file at flush either way. R9's properties form
-edits the frontmatter by applying minimal text diffs to the same `Y.Text`, so a form edit and a
-person typing in the YAML merge like any two edits. A flush that mdbase rejects (invalid
-frontmatter for a managed collection) is a refused flush (§6.2): the text stays, editors see the
-validation message, and the next valid edit flushes.
+The whole file is one `Y.Text`; the frontmatter is edited as YAML in the editor. Splitting it off
+(as the HedgeDoc connector does) would add a second channel with its own merge seam for no gain:
+mdbase validation sees the whole file at flush either way. R9's properties form edits the
+frontmatter by applying minimal text diffs to the same `Y.Text`. A flush that mdbase rejects is a
+refused flush (§6.2). Frontmatter changes also drive the content-dependent permission rechecks of
+§8.1.
 
 ### 9.2 Agents
 
 An agent's `note_patch` or `note_set` on an open note writes the file through the workflow and
-reaches editors as an outside write within 250 ms; it never waits for the editors. An agent may
-also join over the WebSocket with a bearer token like any client. `expected_hash` on agent writes
-compares against the file, which may lag the document by up to the quiet period; agents that read
-through `note_get` see the file, not unflushed editor text. Open question Q3.
+reaches editors as an outside write within 250 ms; it never waits for the editors. Its
+`expected_hash` compares against the file, which may lag the document by up to the quiet period,
+and `note_get` reads the file, not unflushed editor text (open question Q3). An agent may also join
+over the WebSocket with a bearer token like any client.
 
 ### 9.3 Large and odd notes
 
 `maxBytes` defaults to 1 MiB of text (`[web] collab_max_note_bytes`). A larger note, a non-UTF-8
-file, or a file that is not a note (`.canvas`, drawings) answers 409 `not_coeditable` and the app
-shows it read-only with a notice. A note that grows past the cap while open stops accepting
-updates that would exceed it (the update is discarded and the editor told by `status`). The
-server diff (`hedgesync_core::diff`) has a work budget and falls back to replacing the changed
-middle on huge rewrites; in Yjs a concurrent insert inside a replaced range survives (deletes do
-not remove concurrent inserts), so the fallback can misplace text but not lose it.
+file, or a file that is not a note (`.canvas`, drawings) answers 409 `not_coeditable` and is shown
+read-only. An update that would take the text past the cap is refused as in §8.3. The server diff
+has a work budget and falls back to replacing the changed middle on huge rewrites; a concurrent
+insert inside a replaced range survives in Yjs, so the fallback can misplace text but not lose it.
 
 ### 9.4 Renames and deletes while open
 
-- **Vulcan move** (the app's move route, `note move`, MCP `note_move`, refactors): the move
-  workflow checks for an app claim on the source; the actor flushes first, then the move runs; the
-  actor claims the destination, re-keys its log, keeps its epoch and sends `hello` with the new
-  path. Clients change their address without resyncing. The move's link rewrites in *other* open
-  notes are outside writes to those notes.
-- **Vulcan delete**: the delete preview reports open editors (`live_editors: n`); the delete flushes
-  nothing further, sends `closing {deleted}` and parks the log as a recovery record for the
-  retention period.
-- **Outside rename or delete** (Obsidian, Git, a shell): the file disappears. Within the next scan,
-  if a new note appeared whose hash equals `flushed_hash`, it is taken as the rename and handled as
+- **Vulcan move** (the app's move route, `note move`, MCP `note_move`, refactors): the move workflow
+  sees the app claim on the source (or a parked epoch in the index) and sends `flush_rekey {to}`
+  (§7). The holder flushes, takes the destination's claim, re-keys the index entry (logs are keyed by
+  epoch, so the log itself does not move) and acknowledges; the move then runs, and the actor takes
+  the move's own rewrite of links *inside* the moved note as an ordinary outside write at the new
+  path. Each connection's authority is rechecked for the new path before `hello {path}` goes out;
+  a connection that may not read the destination is closed as if the note were missing, so the new
+  path never leaks. Parked epochs are re-keyed in the index by the move workflow itself. Clients
+  resuming at the old path are resolved by epoch through the index, not by path, so they find the
+  document (or `stale`) instead of a 404. A holder that does not answer within 10 s makes the move
+  fail with `live_session_busy`.
+- **Vulcan delete**: the delete preview reports open editors (`live_editors: n`); the delete sends
+  `flush_rekey` with no destination, which makes the holder flush, close everyone with
+  `closing {deleted, retry: false}`, and turn the log into a recovery record. The epoch ends with
+  `flushed: true`.
+- **Outside rename or delete** (Obsidian, Git, a shell): the file disappears. If, within the next
+  scan, a new note appeared whose hash equals `base_hash`, it is taken as the rename and handled as
   a Vulcan move. Otherwise the document becomes an **orphan**: flushing stops, editors get
-  `hello {mode: "read", reason: "orphaned"}` and the choices "Recreate here" (creates the note at
-  the old path with the document text, through the create route) and "Save as copy"; the log stays
-  as a recovery record. `vulcan doctor` reports orphans and recovery records
-  (`collab_recovery`), and `vulcan web collab recoveries [--restore|--discard]` lists, restores or
-  drops them (CLI over a `vulcan-app::collab::recovery` service).
+  `hello {mode: "read", reason: "orphaned"}` with "Recreate here" (creates the note at the old path
+  with the document text, through the create route) and "Save as copy"; the log stays as a recovery
+  record.
+- **Recovery records** live in `collab/recovery/` (the final text, path, epoch, contributors, time
+  and reason), count against the log quota (§10), and are listed by `vulcan doctor`
+  (`collab_recovery`) and `vulcan web collab recoveries [--restore <id> | --discard <id>]` (a CLI
+  over a `vulcan-app::collab::recovery` service). They are never deleted automatically; when they
+  fill the quota, new documents are refused and `doctor` says why.
 
 ### 9.5 Several processes and devices
 
-- Two Vulcan processes on one device serving the same vault (the daemon's listener and a separate
-  `vulcan mcp --transport http`): the claim makes the second one read-only for notes the first is
-  co-editing, with a notice naming the holder.
+- Two Vulcan processes on one device serving the same vault: the claim and the log locks make the
+  second one read-only for notes the first is co-editing, and keep it from recovering logs the first
+  holds.
 - Two devices with their own Vulcan: each co-edits its own document; the texts meet through the
   files and sync. Concurrent edits to one note on two devices are a Git divergence handled by
   `sync.branch_pull` (merge, rebase or pause), exactly as for edits made in Obsidian on both. To
@@ -439,51 +550,58 @@ not remove concurrent inserts), so the fallback can misplace text but not lose i
 
 ## 10. Limits
 
+Collab connections have their own semaphore (128 per process, `[web] collab_max_connections`), not
+the 128 stream slots that `/app/live`, hub event streams and MCP listening share, so editors cannot
+lock agents out of the hub. Each socket still holds a connection-limit slot.
+
 | Limit | Default | Over it |
 |---|---|---|
-| Collab connections per process | count against the stream limit (128) | 503, `Retry-After: 5` |
-| Open documents per vault | 64 (`[web] collab_max_documents`) | 503 `collab_busy` for a new one; parked documents do not count |
+| Collab connections per process | 128 | 503, `Retry-After: 5` |
+| Live documents per vault | 64 (`[web] collab_max_documents`) | 503 `collab_busy` for a new one; parked documents do not count |
 | Connections per document | 32 | 503 |
 | Connections per person or grant | 16 | 503 |
-| Text per document | 1 MiB | 409 `not_coeditable`, or the update discarded |
-| Encoded document | 8 × text cap | connection closed (4400) |
-| WebSocket message | 1 MiB | connection closed (1009) |
-| Awareness messages | 20 /s per connection | dropped |
-| Update log | compacted at 1,000 frames or each flush; 64 MiB per vault of logs | over the vault total, new documents are refused (503) and `doctor` warns |
+| Text per document | 1 MiB | 409 `not_coeditable`, or the update refused (§8.3) |
+| Encoded document | 8 × text cap | the update refused; forced rollover (§6.4) |
+| WebSocket message | 1 MiB | `closing {limit, retry: false}` |
+| Outgoing queue per connection | 256 frames or 8 MiB | the connection is closed (`overloaded`, `retry: true`); the actor never waits for a slow socket |
+| Incoming per connection | 200 updates/s, 4 MiB/s | `closing {limit, retry: true}` after a 2 s burst |
+| Awareness | 20/s per connection | dropped |
+| Update logs and recovery records | 1,000 records per log before compaction; 256 MiB per vault in total | new documents refused (503) and `doctor` warns |
 
-The keep-alive is a WebSocket ping every 15 s; a connection silent for 45 s is closed and its
-presence removed.
+Live actor threads are bounded by the live-document limit across vaults; parked documents cost a
+file and an index entry.
 
 ## 11. Client
 
-- `web/src/lib/collab/provider.ts`: wraps `WebsocketProvider` (`disableBc: true`, the app's
-  backoff of 1 s doubling to 60 s) and adds the type-100 handler: `hello` (epoch, mode, path),
-  `resume`/`stale` (§6.5), `ack` (tracks the acknowledged clock), `status`, `closing`.
+- `web/src/lib/collab/provider.ts`: Vulcan's provider over `y-protocols` (§3): one WebSocket,
+  `hello` first, the epoch gate, sync and awareness, `ack` tracking per client id, `status`,
+  `ping`/`pong` with the 30 s watchdog, `closing` with its `retry` flag, and the app's backoff
+  (1 s doubling to 60 s, with jitter).
 - `web/src/lib/collab/editor.ts`: a CodeMirror 6 `EditorView` with `yCollab(ytext, awareness,
-  {undoManager})`, the Markdown language, `EditorState.readOnly` from the mode, and a keymap with
+  {undoManager})`, the Markdown language, `EditorState.readOnly` from the mode, and
   `yUndoManagerKeymap` instead of the default history.
-- `web/src/views/EditNote.svelte` at `/app/<vault>/e/<note path>` (a new client route; the note view
-  gains an Edit action when the person may write): the editor, the status line (saved, saving,
-  offline with n unsaved changes, read-only and why, refused flush with the reason), and the people
-  present.
-- `presence` on `/app/live` (§5 of the spec): `{vault, path, people: [{name, color, mode}]}` when
-  someone joins or leaves a document, filtered by read paths, so note views and the explorer can
-  show who is editing.
-- No `Y.Doc` persistence in the browser (IndexedDB is 16.6); `beforeunload` warns about
-  unacknowledged edits.
+- `web/src/views/EditNote.svelte` at `/app/<vault>/e/<note path>` (the note view gains an Edit
+  action when the person may write): the editor; the status line (saved, saving, offline with n
+  unsaved changes, read-only and why, refused flush with the reason); the people present; and the
+  stale-copy, orphan and over-size dialogs.
+- `presence` on `/app/live` (spec §5): `{path, people: [{name, color, mode}]}` when someone joins or
+  leaves a document, filtered by read paths and the same live-document rechecks as §8.1.
+- No `Y.Doc` persistence in the browser; `beforeunload` warns about unacknowledged edits.
 
 ## 12. Where the code goes
 
-- `vulcan-app/src/collab/`: `doc.rs` (`CollabDoc`, normalization, epoch, `LiveDocument`),
-  `protocol.rs` (decode/encode over `yrs::sync`, Vulcan messages, input bounds), `awareness.rs`
-  (binding and rewriting), `host.rs` (`CollabFile`: flush scheduling, outside writes, authority
-  rechecks; a synchronous state machine driven by `tick(now)` and `on_frame`, so tests drive it
-  without sockets or clocks), `log.rs` (update log and compaction), `recovery.rs` (recovery,
-  orphans, the recovery-record service).
-- `vulcan-daemon/src/collab_ws.rs`: upgrade on the hyper listener, socket tasks, one actor task per
-  document, `spawn_blocking` for flushes and file reads, limits, shutdown.
-- `vulcan-app/src/web_api` gains the `presence` live event and `live_editors` in previews;
-  `vulcan-app::notes` move gains the claim check (§9.4).
+- `vulcan-app/src/collab/`: `doc.rs` (`CollabDoc`, normalization, epoch, client ids,
+  `LiveDocument`), `validate.rs` (the v1 pre-parser, identity and size checks), `protocol.rs`
+  (messages, the epoch gate), `awareness.rs`, `host.rs` (`CollabHost`: a synchronous state machine
+  driven by `on_frame`, `on_file_event` and `tick(now)`, so tests drive it without sockets or real
+  clocks: flush, outside writes, authority, limits), `log.rs` (records, group sync, compaction,
+  locks, the epoch index), `recovery.rs` (recovery, orphans, recovery records).
+- `vulcan-daemon/src/mcp_transport.rs`: upgrades and the drain phase (§5.1, §6.7).
+- `vulcan-daemon/src/collab_ws.rs`: the upgrade handler, socket tasks with bounded queues, actor
+  threads, permits.
+- `vulcan-app::integrations::sessions`: the `flush_rekey` request; `vulcan-app::notes`: the
+  `stale_content` code on the locked recheck, the claim check in move and delete;
+  `vulcan-app::web_api`: `presence` and `live_editors`.
 
 ## 13. Testing
 
@@ -491,67 +609,144 @@ presence removed.
 
 - Offsets: edits with astral characters and CJK from both sides converge byte-identically.
 - Normalization round trip: CRLF, BOM, mixed endings, trailing newline or not.
-- `CollabFile` state machine with a fake clock: quiet-period and 30 s flushes; last-disconnect
-  flush with commit; stale `expected_hash` merges then retries; hook-changed content flows back;
-  refused flush keeps text and retries; authority loss turns `edit` into `read`.
-- Outside writes: the file changed between two editor updates, during a flush, and twice in one
-  tick; each ends with file and document equal and no text lost or duplicated.
-- Log: torn tail truncated; replay yields the same state vector and text; compaction preserves
-  state; `ack` only after sync.
-- Recovery: file unchanged, file changed (merge with `.base`), file gone (orphan), unreadable log
-  (moved aside); a recovered document accepts a resumed client with the old epoch without
-  duplication (two `yrs` clients simulate browsers).
-- Protocol bounds: oversize message, undecodable update, foreign root, pending-struct flood,
-  awareness for an unbound client id, spoofed `user` rewritten.
-- Exclusion: an app claim blocks `hedgedoc share` and vice versa; HedgeDoc routes skip it.
+- Validation: each forbidden shape (map key, nested type, embed, format, subdocument, foreign root),
+  each identity breach (unbound id, reserved id, gap, another client's clock range), over-size;
+  every refusal closes and nothing is applied. `cargo fuzz` target for the pre-parser (run in the
+  fuzz CI job, not `cargo test`).
+- `CollabHost` with a fake clock and a fake file: quiet-period, 30 s and last-leave flushes; the
+  actor's own flush is never taken for an outside write (the regression for review A1); mdbase
+  `W != T` flows back once and a later reread does not duplicate it (A3); stale retries back off;
+  refused flushes keep text; a commit failure after the write leaves `base` at `W` (A2); authority
+  loss turns `edit` into `read`; a tag added in the live frontmatter closes a guest before the
+  broadcast (B9).
+- Outside writes: between two editor updates, during a flush, twice in one tick, a same-size
+  same-mtime write; each ends with file and document equal and no text lost or duplicated.
+- Log and recovery: torn tail; replay equals the state vector and text; a crash at every record
+  boundary (before and after `update`, `merge`, `flush_intent`, the write, `flushed`, compaction),
+  each recovered against the expected text with no duplication (A4); an outside revert of the file
+  after a flush is not undone (A4c); a recovered epoch accepts a resumed client without duplication;
+  a fresh run id after a simulated power loss keeps a browser-held lost item and a new server item
+  distinct (A5); a second process cannot recover a locked log (A8); a deleted-and-recreated note
+  does not revive the old epoch (A12).
+- Exclusion and requests: an app claim blocks `hedgedoc share` and vice versa; HedgeDoc routes skip
+  it; `flush_rekey` moves a live and a parked epoch; a resume at the old path finds the epoch.
 
-**Property test.** Random interleavings of N simulated clients (yrs), outside writes and flushes,
-with random disconnects and reconnects: at quiescence every client, the server document and the
-file hold the same text, and every inserted marker string appears exactly once unless a later
-delete removed it.
+**Property test.** Random interleavings of N simulated clients (yrs, behaving like the provider,
+gate included), outside writes, flushes, disconnects, process restarts with log truncation at random
+synced points, and moves: at quiescence every resumed client, the server document and the file hold
+the same text, and every inserted marker string appears exactly once unless a later delete removed
+it.
 
-**Daemon tests (HTTP driver).** Upgrade authority: unauthenticated 401, hidden note 404 (same as
-missing), foreign `Origin` 403, read-only profile gets `read` and its updates are dropped, write
-profile edits and the file changes through `note_set` (auto-commit and attribution checked),
-limits answer 503, revoked grant closes, shutdown flushes.
+**Daemon tests (HTTP driver).** The listener upgrades (and refuses an upgrade on every non-collab
+route); 401, 404 for hidden and missing alike, 403 for a foreign `Origin` in each auth mode
+(including a `localhost` page on another port against a tokenless loopback listener); a read-only
+profile's updates are not applied; a write profile edits and the file changes through the workflow
+(auto-commit and attribution checked); every limit; a slow consumer is closed without stalling the
+others; an edited profile rule is noticed; shutdown drains and flushes.
 
-**Fault injection** (a `collab::faults` test hook compiled only for tests):
+**Fault injection** (`collab::faults`, compiled only for tests): kill the actor at each log record
+boundary and inside the write; make the workflow fail before and after the write; delay the file
+watch so an outside write and a flush race; drop, duplicate and reorder frames between a simulated
+client and the actor (convergence holds and acks never cover unapplied updates); fill each quota.
 
-- kill the actor between applying an update and logging it, between logging and fsync, during a
-  flush (after the write, before `flushed_hash` moves), and during compaction; restart and check
-  recovery against the expected text;
-- make `note_set` fail (permission, mdbase, I/O) and succeed later;
-- delay the file-watch tick so an outside write and a flush race; assert the CAS path;
-- drop, duplicate and reorder WebSocket frames between a simulated client and the actor; Yjs must
-  still converge and acks must never cover unapplied updates;
-- fill the log quota and the document limits.
+**Vitest.** The provider: `hello` first, the gate (no sync before `hello`, none on `stale`), `ack`
+per client id, `retry` handling, the watchdog, backoff; the stale-path decision; the status line;
+read-only mode.
 
-**Vitest.** Provider message handling (`hello`, `resume`/`stale`, `ack` tracking, `status`), the
-stale-epoch decision, the status line, read-only mode.
-
-**Playwright** (`web/e2e/coedit.spec.ts`, against `vulcan mcp --transport http` as the other
-specs):
+**Playwright** (`web/e2e/coedit.spec.ts`, against `vulcan mcp --transport http` as the other specs):
 
 - two browser contexts open one note; typing in each appears in the other with a remote cursor;
   after both close, the file holds both texts once;
 - a note edited on disk while open appears in both editors without losing their unsaved typing;
 - one context goes offline (`context.setOffline(true)`), types, comes back: its text merges once;
+- the server process is killed while a client types and restarted: the client resumes, the file
+  ends with everything acknowledged, nothing twice;
 - a read-only profile (signin project) sees edits and cannot type;
-- a note shared through HedgeDoc (the hedgesync test server) opens read-only with the holder
-  named;
-- the server process is killed while a client types and restarted: the client resumes and the
-  file ends with everything acknowledged;
-- axe and the no-console-error rule apply as in the other specs; the CSP check covers the
-  WebSocket.
+- a note shared through HedgeDoc (the hedgesync test server) opens read-only with the holder named
+  and no HedgeDoc URL in the page;
+- axe and the no-console-error rule apply; the CSP check covers the WebSocket.
 
 ## 14. Adversarial review
 
-Recorded in §15 once the reviews have run.
+Two reviewers (subagents with no view of the author's reasoning) were each told to break the first
+draft (commit 4ad7dc8d), verifying claims against the code, the pinned `yrs` source, and the
+client libraries' code; reviewer A on lost writes, duplicated text, flush races and recovery,
+reviewer B on authority bypass, resource exhaustion and feasibility. A ran `hedgesync_core::merge`
+at the pinned revision to confirm the duplication cases; B read the installed y-websocket and
+y-codemirror.next. Both found the draft unbuildable as written. Every finding is recorded in §15
+with its resolution in this revision or a pointer to an open question in §16.
 
 ## 15. Review record
 
-(Filled in by the review step.)
+Severity: C critical, M major, m minor. "→" gives the resolution and the section that now holds it.
+
+**Reviewer A (data integrity)**
+
+| # | Sev | Finding | Resolution |
+|---|---|---|---|
+| A1 | C | The 250 ms poll sees the actor's own flush (written before `note_set` returns, which also rescans and commits) as an outside write and merges it again: identical inserts duplicate (`merge("ab","aXb","aXb") = "aXXb"`, verified). | → Detection paused during a flush; `base` moves to `W` before it resumes (§6.2 steps 1–4, §6.3). Regression test in §13. |
+| A2 | C | Errors after the write (rescan, commit) were treated as a refused flush, leaving the old base → duplication; `mcp_notes::note_set` does not return `W` and stringifies error codes; the locked recheck has no code. | → Call `apply_note_set_expecting` directly; the write is the commit point; rescan and commit are best effort afterwards; the recheck gets `stale_content` (§6.2). |
+| A3 | M | The post-flush reread used base `T` instead of `W`, duplicating mdbase additions; plugin hooks cannot change content, contrary to the draft. | → Base `W` after the flush; claim corrected (§6.2 steps 3–4). |
+| A4 | C | Header, `.base` sidecar and `flushed_hash` disagreed after crashes: a crash after the write, an outside-write merge not moving the base, and an outside revert to the old hash each duplicated or resurrected text. | → The base lives in the log: `merge` records carry the base in the same record; `flush_intent`/`flushed`/`flush_aborted` records; recovery resolves an unmatched intent (§6.6). Sidecar removed. Per-boundary crash tests (§13). |
+| A5 | M | A fixed server client id per epoch plus broadcast-before-fsync let a recovered server reuse (client, clock) ids of lost items browsers still hold: silent permanent divergence. | → Fresh server client id per process run (`run` record); updates broadcast to others and server merges only after sync (§4, §6.6). |
+| A6 | M | y-websocket sends step 1 and local updates on open and applies any step 2, so the `resume` message could not gate a stale client; the server's step 1 drew out the stale client's whole document. | → Epoch in the URL; `hello` first; neither side syncs until settled; y-websocket replaced by Vulcan's provider (§3, §5.3). |
+| A7 | M | y-websocket drops connections after 30 s without an incoming message (pings invisible), so a lone editor reconnects every 30 s, each time triggering a last-leave flush and commit. | → App-level `ping`, awareness echo, 5 s last-leave grace (§5.3, §6.2, §8.4). |
+| A8 | M | Recovery at listener start did not take the claim: a second process could replay, flush and compact a live log. | → Recovery needs the claim and the per-log lock (§6.6, §9.5). |
+| A9 | M | "All acknowledged → discard" lost edits when an epoch ended unflushed (broken log, expired unflushed document): an ack means "in the log", not "in the file". | → `stale` carries `flushed`; discard only with `flushed: true` (§5.3, §6.5). |
+| A10 | M | Moves had no mechanism: sessions offer only `request_stop`; a move rewriting links inside the note orphaned it; parked logs were not re-keyed; old-path resumes got 404. | → `flush_rekey` request (§7), move workflow re-keys parked epochs, logs keyed by epoch with a path index, resumes resolved by epoch (§9.4). |
+| A11 | m | `LiveText::start`'s empty-side rule would let an emptied file or document win without a merge. | → `start` is never used; always merge against the base (§6.3, §7). |
+| A12 | m | A note deleted and recreated at the same path within 24 h revived the deleted note's epoch. | → Logs keyed by epoch; delete ends the epoch into a recovery record (§6.6, §9.4). |
+| A13 | m | Shutdown grace (2 s, runtime dropped at once) cannot hold a 10 s flush; no `with_upgrades`, `OnUpgrade` discarded; stat-first poll misses same-size same-mtime writes; one `ack` clock cannot cover Yjs client-id changes. | → Drain phase (§6.7); listener changes (§5.1); unconditional hash every 2 s (§6.3); per-client-id acks (§5.3). Also: close codes 4400–4499 are terminal in y-websocket → the provider's `retry` flag (§5.3). |
+
+**Reviewer B (authority, resources, feasibility)**
+
+| # | Sev | Finding | Resolution |
+|---|---|---|---|
+| B1 | C | The listener cannot upgrade (no `with_upgrades`, `OnUpgrade` discarded, no hand-over head, the connection slot released on upgrade); shutdown drops tasks after 2 s; a two-worker runtime would be starved by actors. | → Listener changes (§5.1), drain phase (§6.7), actors on their own threads (§2). |
+| B2 | C | "Reject updates touching another root" is impossible with yrs (private fields, no rollback, origins carry no parent); embeds and nested types in `content` were not covered and would shift CodeMirror positions. | → A lib0 v1 pre-parser admitting only string and deleted content under root `content`, before applying (§8.3). |
+| B3 | M | Client ids in sync updates could be spoofed: a writer authoring items under a victim's id makes Yjs drop the victim's real edits. | → Identity checks with `insertions` and `state_vector_lower`; reserved server ids (§8.3). |
+| B4 | M | Pending updates are per document, persist through compaction and cannot be attributed, so a per-connection pending cap is unenforceable. | → Updates with gaps are refused, so nothing goes pending (§8.3). |
+| B5 | M | Discarding an over-cap or read-mode update silently diverges the client; caps measured after applying cost O(document) per keystroke. | → Refuse by closing, measured from the parsed update before applying (§8.3, I4). Read-mode connections never had their updates applied and are told so by `hello`. |
+| B6 | M | Tombstones never shrink: one writer can grow a document to the encoded cap and bring the per-vault log quota down for everyone. | → Rollover at parking and a forced rollover at the cap (§6.4); a per-connection incoming rate limit; quota raised to 256 MiB and counting recovery records explicitly (§10). Q4 asks about per-person insert budgets. |
+| B7 | M | `resume` could not precede step 1 with the stock provider (= A6). | → As A6. |
+| B8 | M | Flush authority "contributor whose *connection* still writes" refuses every last-leave, parking and recovery flush; flushing under another profile skipped profile-bound hooks and mdbase; per-write commits name one profile; the attribution ledger keeps 8 writers. | → Contributors recorded per update, profiles re-resolved now, the chosen profile passed to the workflow; attribution and trailers as the ledger allows (§8.2). Q1 stays open. |
+| B9 | M | Rechecks compared profile names, not rules; tag-based rules read the file, so a tag typed in the live document reached guests until the flush (or forever if refused); `hello` after a move leaked the destination. | → Re-resolve the profile's rules; evaluate content-dependent rules on the live frontmatter before broadcasting; recheck before `hello {path}` (§8.1, §9.4). |
+| B10 | M | The Origin check was cookie-only; the loopback policy admits any `localhost` port, and WebSockets have no preflight. | → Exact own origin whenever `Origin` is present, in every auth mode (§5.1). |
+| B11 | M | Collab shared the 128 stream slots with `/app/live`, hub streams and MCP listening; broadcast backpressure was unspecified. | → Own semaphore; bounded per-connection queues closing on overflow (§10). |
+| B12 | m | Claims keyed by the raw path string: another case or Unicode form gets a second document and bypasses the HedgeDoc exclusion. | → Resolve to the indexed path first (§4). |
+| B13 | m | `hello {held}` would show the session record's `remote_url`, often a writable HedgeDoc link. | → Only connector and holder (§6.1). |
+| B14 | m | Server client id reuse after power loss (= A5). | → As A5. |
+| B15 | m | "All acknowledged → discard" (= A9). | → As A9. |
+| B16 | m | y-websocket close-code semantics (4429 terminal, 1009 retried in a loop), the 30 s watchdog, and a fixed 200 ms backoff. | → Vulcan's provider with `closing.retry`, `ping`, and its own backoff (§3, §5.3, §11). |
+| B17 | m | An unflushed document holds its claim indefinitely, so HedgeDoc routes skip the note forever. | → Bounded by the 24 h unflushed retention, then a recovery record (§6.4, §7). |
+| B18 | m | The stale-flush retry "at once" could livelock against a writer that keeps rewriting the file. | → Three immediate retries, then backoff (§6.2). |
+| B19 | m | `LiveText::sync` hands back text every tick and `next_event` blocks: it does not fit an actor as is. | → Only `sync` and `applied` are used; `next_event` returns `None` (§7). |
 
 ## 16. Open questions
 
-(Filled in by the review step.)
+For Eric (each with the design's current answer, which stands unless he decides otherwise):
+
+- **Q1 Flushing text a revoked contributor typed.** When someone's write grant is revoked
+  mid-session, their already-merged text is flushed under another current editor's authority
+  (§8.2). The alternative is to refuse every flush of that document until an editor confirms, which
+  turns a revocation into a stuck note. *Current answer: flush under the remaining editor; the
+  commit records both.*
+- **Q2 Stale clients with unflushed old epochs.** After 24 h parking (or a broken log), a client
+  with unacknowledged offline edits can only save a copy, never merge (§6.5). A merge view (three-way,
+  person-confirmed) would be friendlier but is a new UI. *Current answer: copy only in milestone 2;
+  a merge view later if copies turn out common.*
+- **Q3 Agents and unflushed text.** `note_get` and `expected_hash` see the file, which lags open
+  editors by up to the quiet period (2–30 s). Should `note_get` on an open note return the live
+  document text (and its hash), so agents patch what people see? That is more consistent but makes
+  reads depend on the listener process holding the document. *Current answer: the file; agents'
+  writes still merge correctly as outside writes.*
+- **Q4 Per-person insert budgets.** A misbehaving editor can churn tombstones until a forced
+  rollover moves everyone to a fresh epoch (§6.4). A per-person budget would contain that further
+  at the cost of another limit to tune. *Current answer: rate limits and rollover only.*
+- **Q5 Retention and quota numbers.** 24 h parking, 256 MiB of logs and recovery records per vault,
+  1 MiB notes, 64 live documents per vault. *Current answer: these defaults, all configurable
+  under `[web]`.*
+
+## 17. Implementation steps
+
+Listed with their tests and roadmap boxes under R2 in [`docs/roadmap-ready.md`](../roadmap-ready.md).
