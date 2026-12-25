@@ -178,6 +178,7 @@ The Rust workspace separates reusable synchronous semantics and workflows from U
 | `vulcan-sync` | Synchronous Git synchronization engine and backend boundaries |
 | `vulcan-embed` | Embedding providers and vector-store abstractions |
 | `vulcan-winacl` | Windows private-path ACL helpers |
+| `vulcan-test-support` | Test-only helpers shared across the crates (`patient` deadlines scaled by `VULCAN_TEST_TIME_SCALE`) |
 
 The `vulcan-app` crate is the shared workflow layer used today; the planned **Vulcan Apps** platform is a separate product capability.
 

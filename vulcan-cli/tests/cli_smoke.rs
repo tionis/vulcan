@@ -17,6 +17,7 @@ use std::thread;
 use tempfile::TempDir;
 use vulcan_core::mdbase::list_mdbase_write_outbox;
 use vulcan_core::{CacheDatabase, VaultPaths};
+use vulcan_test_support::patient;
 use zip::ZipArchive;
 
 const FIXED_NOW: &str = "2026-04-04T12:00:00Z";
@@ -953,24 +954,6 @@ fn test_host_print_argv(text: &str) -> Vec<String> {
             format!("printf %s {text}"),
         ]
     }
-}
-
-/// `duration` stretched by `VULCAN_TEST_TIME_SCALE` (a number of at least
-/// 1, default 1). Every deadline and read timeout a test waits on goes
-/// through this, so a slow runner (CI sets 3 on Windows) gets more patience
-/// without slowing a test that succeeds: waits poll and return as soon as
-/// their condition holds. Sleeps that measure the product's own windows (a
-/// 5 s retract window, a debounce) must not be scaled.
-fn patient(duration: std::time::Duration) -> std::time::Duration {
-    static SCALE: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    let scale = *SCALE.get_or_init(|| {
-        std::env::var("VULCAN_TEST_TIME_SCALE")
-            .ok()
-            .and_then(|value| value.trim().parse::<f64>().ok())
-            .filter(|scale| scale.is_finite() && *scale >= 1.0)
-            .unwrap_or(1.0)
-    });
-    duration.mul_f64(scale)
 }
 
 struct McpSession {

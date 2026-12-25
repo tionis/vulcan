@@ -1,5 +1,5 @@
 [workspace]
-members = ["vulcan-app", "vulcan-cli", "vulcan-core", "vulcan-daemon", "vulcan-embed", "vulcan-lsp", "vulcan-secrets", "vulcan-sync", "vulcan-winacl"]
+members = ["vulcan-app", "vulcan-cli", "vulcan-core", "vulcan-daemon", "vulcan-embed", "vulcan-lsp", "vulcan-secrets", "vulcan-sync", "vulcan-test-support", "vulcan-winacl"]
 exclude = ["fuzz"]
 resolver = "2"
 

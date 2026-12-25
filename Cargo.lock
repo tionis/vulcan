@@ -5647,6 +5647,7 @@ dependencies = [
  "vulcan-core",
  "vulcan-secrets",
  "vulcan-sync",
+ "vulcan-test-support",
  "vulcan-winacl",
  "yaml_serde",
  "zeroize",
@@ -5692,6 +5693,7 @@ dependencies = [
  "vulcan-daemon",
  "vulcan-lsp",
  "vulcan-secrets",
+ "vulcan-test-support",
  "yaml_serde",
  "zip",
 ]
@@ -5737,6 +5739,7 @@ dependencies = [
  "unicode-normalization",
  "vulcan-embed",
  "vulcan-sync",
+ "vulcan-test-support",
  "yaml_serde",
  "zip",
 ]
@@ -5776,6 +5779,7 @@ dependencies = [
  "vulcan-core",
  "vulcan-secrets",
  "vulcan-sync",
+ "vulcan-test-support",
 ]
 
 [[package]]
@@ -5806,6 +5810,7 @@ dependencies = [
  "url",
  "vulcan-app",
  "vulcan-core",
+ "vulcan-test-support",
 ]
 
 [[package]]
@@ -5837,8 +5842,13 @@ dependencies = [
  "tempfile",
  "ulid",
  "unicode-normalization",
+ "vulcan-test-support",
  "wait-timeout",
 ]
+
+[[package]]
+name = "vulcan-test-support"
+version = "0.6.0"
 
 [[package]]
 name = "vulcan-winacl"

@@ -22,6 +22,7 @@ wait-timeout.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
+vulcan-test-support = { path = "../vulcan-test-support" }
 
 [lints]
 workspace = true

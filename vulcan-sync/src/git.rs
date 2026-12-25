@@ -8142,13 +8142,8 @@ mod tests {
         // Slow runners (Windows CI sets VULCAN_TEST_TIME_SCALE) start each
         // `sh` loop step late enough that 150 ms sleeps can look like 400 ms
         // of silence, so the limit scales with the runner.
-        let scale = std::env::var("VULCAN_TEST_TIME_SCALE")
-            .ok()
-            .and_then(|value| value.trim().parse::<f64>().ok())
-            .filter(|scale| scale.is_finite() && *scale >= 1.0)
-            .unwrap_or(1.0);
-        let engine =
-            GitCliEngine::default().with_command_timeout(Duration::from_millis(400).mul_f64(scale));
+        let engine = GitCliEngine::default()
+            .with_command_timeout(vulcan_test_support::patient(Duration::from_millis(400)));
         // Steady output keeps a command alive past the silence limit.
         let mut chatty = Command::new("sh");
         chatty.args([
@@ -8181,7 +8176,7 @@ mod tests {
             GitEngineError::CommandTimedOut { stalled: true, .. }
         ));
         assert!(error.to_string().contains("no progress for"));
-        assert!(started.elapsed() < Duration::from_secs(3).mul_f64(scale));
+        assert!(started.elapsed() < vulcan_test_support::patient(Duration::from_secs(3)));
     }
 
     #[test]

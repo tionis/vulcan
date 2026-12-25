@@ -730,6 +730,7 @@ mod tests {
     use crate::hedgedoc::notes::resolve_target;
     use hedgesync_testserver::TestServer;
     use vulcan_core::config::{HedgeDocProfileConfig, VaultConfig};
+    use vulcan_test_support::patient;
 
     struct Fixture {
         _dir: tempfile::TempDir,
@@ -774,18 +775,6 @@ mod tests {
             .and_then(|(_, rest)| rest.split_once("---\n"))
             .map(|(_, body)| body.to_string())
             .unwrap()
-    }
-
-    /// `duration` stretched by `VULCAN_TEST_TIME_SCALE` (at least 1,
-    /// default 1), which CI raises on slow runners; see `patient` in
-    /// `vulcan-cli/tests/cli_smoke.rs`.
-    fn patient(duration: Duration) -> Duration {
-        let scale = std::env::var("VULCAN_TEST_TIME_SCALE")
-            .ok()
-            .and_then(|value| value.trim().parse::<f64>().ok())
-            .filter(|scale| scale.is_finite() && *scale >= 1.0)
-            .unwrap_or(1.0);
-        duration.mul_f64(scale)
     }
 
     fn wait_for(what: &str, condition: impl Fn() -> bool) {

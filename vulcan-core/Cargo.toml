@@ -57,6 +57,7 @@ rquickjs.workspace = true
 [dev-dependencies]
 ed25519-dalek.workspace = true
 proptest.workspace = true
+vulcan-test-support = { path = "../vulcan-test-support" }
 
 [lints]
 workspace = true

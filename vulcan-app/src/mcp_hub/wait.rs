@@ -118,6 +118,7 @@ mod tests {
 
     use serde_json::{json, Map, Value};
     use vulcan_core::{PermissionProfile, VaultPaths};
+    use vulcan_test_support::patient;
 
     use crate::execution::ExecutionCancellationToken;
     use crate::mcp_authority::McpClientAttribution;
@@ -148,18 +149,6 @@ holders = ["grant:hub-sprite"]
             grant_name: Some(name.to_string()),
             ..McpClientAttribution::default()
         }
-    }
-
-    /// `duration` stretched by `VULCAN_TEST_TIME_SCALE` (at least 1,
-    /// default 1), which CI raises on slow runners; see `patient` in
-    /// `vulcan-cli/tests/cli_smoke.rs`.
-    fn patient(duration: Duration) -> Duration {
-        let scale = std::env::var("VULCAN_TEST_TIME_SCALE")
-            .ok()
-            .and_then(|value| value.trim().parse::<f64>().ok())
-            .filter(|scale| scale.is_finite() && *scale >= 1.0)
-            .unwrap_or(1.0);
-        duration.mul_f64(scale)
     }
 
     #[allow(clippy::needless_pass_by_value)] // call sites pass `json!` literals

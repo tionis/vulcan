@@ -60,6 +60,7 @@ semver.workspace = true
 sha2.workspace = true
 ssh-key.workspace = true
 vulcan-secrets = { path = "../vulcan-secrets", version = "0.6.0" }
+vulcan-test-support = { path = "../vulcan-test-support" }
 yaml_serde.workspace = true
 
 [lints]
