@@ -201,12 +201,26 @@ pub struct LiveUpdate {
 /// `base` is the text the local copy was last known to share with the
 /// remote: either the copy as last sent (the remote has every edit in it)
 /// or a remote text the copy confirmed it took ([`LiveText::applied`]).
-pub struct LiveText {
-    document: Box<dyn LiveDocument>,
+///
+/// It is generic over the document so a host that owns a concrete document
+/// (co-editing's `CollabDoc`) can still reach it; connectors use the default
+/// `dyn LiveDocument`.
+pub struct LiveText<D: LiveDocument + ?Sized = dyn LiveDocument> {
+    document: Box<D>,
     base: String,
 }
 
-impl LiveText {
+impl<D: LiveDocument + ?Sized> LiveText<D> {
+    /// Resumes from `base`, a text the local copy and the document are known
+    /// to share, without [`Self::start`]'s empty-side rule: every difference
+    /// is merged from `base`, so an emptied side never wins unmerged.
+    pub fn with_base(document: Box<D>, base: impl Into<String>) -> Self {
+        Self {
+            document,
+            base: base.into(),
+        }
+    }
+
     /// Starts from the local copy `local`: equal texts, or an empty side,
     /// take the other; two different texts merge from `agreed`; without it
     /// they are refused. Returns the text the local copy should hold.
@@ -216,7 +230,7 @@ impl LiveText {
     /// `conflict` for two different texts never synced; the document's
     /// errors.
     pub fn start(
-        mut document: Box<dyn LiveDocument>,
+        mut document: Box<D>,
         local: &str,
         agreed: Option<&str>,
         path: &str,
@@ -253,11 +267,11 @@ impl LiveText {
     }
 
     #[must_use]
-    pub fn document(&self) -> &dyn LiveDocument {
+    pub fn document(&self) -> &D {
         self.document.as_ref()
     }
 
-    pub fn document_mut(&mut self) -> &mut dyn LiveDocument {
+    pub fn document_mut(&mut self) -> &mut D {
         self.document.as_mut()
     }
 
