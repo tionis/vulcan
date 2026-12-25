@@ -575,7 +575,8 @@ pub struct IndieAuthEndpoints {
 }
 
 pub fn discover_indieauth_endpoints(me: &str) -> Result<IndieAuthEndpoints, OAuthError> {
-    let profile_url = parse_https_url(me, "IndieAuth profile URL")?;
+    let local = identity_is_loopback(me);
+    let profile_url = parse_indieauth_url(me, "IndieAuth profile URL", local)?;
     let response = indieauth_http_client(INDIEAUTH_DISCOVERY_TIMEOUT)?
         .get(profile_url)
         .header("Accept", "text/html, application/xhtml+xml, */*")
@@ -603,7 +604,7 @@ pub fn discover_indieauth_endpoints(me: &str) -> Result<IndieAuthEndpoints, OAut
                 .and_then(|url| resolve_url(base_url, &url))
         })
     {
-        return fetch_indieauth_metadata(&metadata_url);
+        return fetch_indieauth_metadata(me, &metadata_url);
     }
     let authorization_endpoint = discover_link_header_rel(&headers, "authorization_endpoint")
         .or_else(|| {
@@ -623,8 +624,7 @@ pub fn discover_indieauth_endpoints(me: &str) -> Result<IndieAuthEndpoints, OAut
         .and_then(|url| resolve_url(base_url, &url));
     match (authorization_endpoint, token_endpoint) {
         (Some(authorization_endpoint), Some(token_endpoint)) => {
-            ensure_https_url(&authorization_endpoint, "IndieAuth authorization endpoint")?;
-            ensure_https_url(&token_endpoint, "IndieAuth token endpoint")?;
+            check_indieauth_endpoints(Some(me), &authorization_endpoint, &token_endpoint)?;
             Ok(IndieAuthEndpoints {
                 authorization_endpoint,
                 token_endpoint,
@@ -643,7 +643,9 @@ pub fn exchange_indieauth_code(
     client_id: &str,
     code_verifier: &str,
 ) -> Result<String, OAuthError> {
-    let token_endpoint = parse_https_url(token_endpoint, "IndieAuth token endpoint")?;
+    // Plain HTTP to loopback only reaches here for a loopback identity: the
+    // endpoint passed `check_indieauth_endpoints` when it was configured.
+    let token_endpoint = parse_indieauth_url(token_endpoint, "IndieAuth token endpoint", true)?;
     let response = indieauth_http_client(INDIEAUTH_TOKEN_TIMEOUT)?
         .post(token_endpoint)
         .header("Accept", "application/json")
@@ -731,8 +733,15 @@ struct IndieAuthMetadata {
     token_endpoint: String,
 }
 
-fn fetch_indieauth_metadata(metadata_url: &str) -> Result<IndieAuthEndpoints, OAuthError> {
-    let metadata_url = parse_https_url(metadata_url, "IndieAuth metadata endpoint")?;
+fn fetch_indieauth_metadata(
+    me: &str,
+    metadata_url: &str,
+) -> Result<IndieAuthEndpoints, OAuthError> {
+    let metadata_url = parse_indieauth_url(
+        metadata_url,
+        "IndieAuth metadata endpoint",
+        identity_is_loopback(me),
+    )?;
     let response = indieauth_http_client(INDIEAUTH_DISCOVERY_TIMEOUT)?
         .get(metadata_url)
         .send()
@@ -746,11 +755,11 @@ fn fetch_indieauth_metadata(metadata_url: &str) -> Result<IndieAuthEndpoints, OA
     let metadata = serde_json::from_str::<IndieAuthMetadata>(&body).map_err(|error| {
         OAuthError::Network(format!("invalid IndieAuth metadata JSON: {error}"))
     })?;
-    ensure_https_url(
+    check_indieauth_endpoints(
+        Some(me),
         &metadata.authorization_endpoint,
-        "IndieAuth authorization endpoint",
+        &metadata.token_endpoint,
     )?;
-    ensure_https_url(&metadata.token_endpoint, "IndieAuth token endpoint")?;
     Ok(IndieAuthEndpoints {
         authorization_endpoint: metadata.authorization_endpoint,
         token_endpoint: metadata.token_endpoint,
@@ -798,18 +807,62 @@ fn read_bounded_indieauth_text(
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn parse_https_url(raw: &str, label: &str) -> Result<reqwest::Url, OAuthError> {
+/// An `IndieAuth` URL: HTTPS, or with `loopback_http` also plain HTTP to this
+/// machine.
+fn parse_indieauth_url(
+    raw: &str,
+    label: &str,
+    loopback_http: bool,
+) -> Result<reqwest::Url, OAuthError> {
     let url = reqwest::Url::parse(raw).map_err(|error| {
         OAuthError::Network(format!("{label} must be an absolute URL: {error}"))
     })?;
-    if url.scheme() != "https" {
+    let local_http = loopback_http && url.scheme() == "http" && is_loopback_host(&url);
+    if url.scheme() != "https" && !local_http {
         return Err(OAuthError::Network(format!("{label} must use HTTPS")));
     }
     Ok(url)
 }
 
-fn ensure_https_url(raw: &str, label: &str) -> Result<(), OAuthError> {
-    parse_https_url(raw, label).map(|_| ())
+/// Whether an `IndieAuth` identity is on this machine (a local test issuer).
+/// Only such an identity may use plain HTTP, for itself and the endpoints it
+/// names: an HTTPS identity's profile could otherwise point Vulcan's code
+/// exchange at services listening on the server's loopback.
+fn identity_is_loopback(me: &str) -> bool {
+    reqwest::Url::parse(me)
+        .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && is_loopback_host(&url))
+}
+
+/// Checks endpoints against the identity they serve: HTTPS, and plain HTTP to
+/// loopback only for a loopback identity. Discovery applies it, and a
+/// listener applies it to its configured endpoints, so the token endpoint
+/// [`exchange_indieauth_code`] posts to has passed it.
+pub fn check_indieauth_endpoints(
+    me: Option<&str>,
+    authorization_endpoint: &str,
+    token_endpoint: &str,
+) -> Result<(), OAuthError> {
+    let local = me.is_some_and(identity_is_loopback);
+    parse_indieauth_url(
+        authorization_endpoint,
+        "IndieAuth authorization endpoint",
+        local,
+    )?;
+    parse_indieauth_url(token_endpoint, "IndieAuth token endpoint", local)?;
+    Ok(())
+}
+
+/// Whether `url` names this machine. Plain HTTP to it never leaves the
+/// host, so an issuer there (a local test issuer) may skip TLS.
+fn is_loopback_host(url: &reqwest::Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let address = host.trim_start_matches('[').trim_end_matches(']');
+    address.parse::<std::net::IpAddr>().map_or_else(
+        |_| host.eq_ignore_ascii_case("localhost"),
+        |ip| ip.is_loopback(),
+    )
 }
 
 fn discover_link_header_rel(
@@ -1314,11 +1367,15 @@ mod tests {
 
     #[test]
     fn indieauth_network_urls_must_use_https() {
-        assert!(parse_https_url("https://example.test/profile", "profile").is_ok());
-        assert!(parse_https_url("http://example.test/profile", "profile")
-            .unwrap_err()
-            .to_string()
-            .contains("must use HTTPS"));
+        assert!(parse_indieauth_url("https://example.test/profile", "profile", false).is_ok());
+        assert!(
+            parse_indieauth_url("http://example.test/profile", "profile", false)
+                .unwrap_err()
+                .to_string()
+                .contains("must use HTTPS")
+        );
+        // Loopback HTTP is no exception on its own: only a loopback identity grants it.
+        assert!(parse_indieauth_url("http://127.0.0.1:8080/profile", "profile", false).is_err());
         assert!(exchange_indieauth_code(
             "http://example.test/token",
             "code",
@@ -1329,6 +1386,131 @@ mod tests {
         .unwrap_err()
         .to_string()
         .contains("must use HTTPS"));
+    }
+
+    #[test]
+    fn only_a_loopback_identity_may_name_plain_http_endpoints() {
+        let remote = "https://example.test/eric";
+        assert!(check_indieauth_endpoints(
+            Some(remote),
+            "https://example.test/auth",
+            "https://example.test/token"
+        )
+        .is_ok());
+        // An HTTPS identity's profile must not aim the code exchange at the
+        // server's own loopback services.
+        for local in [
+            "http://127.0.0.1:8080/token",
+            "http://[::1]/token",
+            "http://localhost/token",
+        ] {
+            assert!(
+                check_indieauth_endpoints(Some(remote), "https://example.test/auth", local)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("must use HTTPS"),
+                "{local}"
+            );
+            assert!(
+                check_indieauth_endpoints(Some(remote), local, "https://example.test/token")
+                    .is_err(),
+                "{local}"
+            );
+            assert!(
+                check_indieauth_endpoints(None, local, local).is_err(),
+                "{local}"
+            );
+        }
+        // A lookalike host is not loopback.
+        assert!(check_indieauth_endpoints(
+            Some("http://127.0.0.1.example.test/eric"),
+            "http://127.0.0.1/auth",
+            "http://127.0.0.1/token"
+        )
+        .is_err());
+
+        for identity in [
+            "http://127.0.0.1:8080/eric",
+            "https://localhost/eric",
+            "http://[::1]/eric",
+        ] {
+            assert!(
+                check_indieauth_endpoints(
+                    Some(identity),
+                    "http://127.0.0.1:8080/auth",
+                    "http://localhost:8080/token"
+                )
+                .is_ok(),
+                "{identity}"
+            );
+            // Still only loopback: a local identity cannot name plain HTTP elsewhere.
+            assert!(
+                check_indieauth_endpoints(
+                    Some(identity),
+                    "http://127.0.0.1:8080/auth",
+                    "http://10.0.0.1/token"
+                )
+                .is_err(),
+                "{identity}"
+            );
+        }
+        // Nor can such a subject sign in for an HTTPS identity.
+        assert!(!subjects_match(remote, "http://127.0.0.1:8080/eric"));
+    }
+
+    /// Answers one HTTP request on a loopback port with `response`.
+    fn serve_once(response: String) -> (std::net::SocketAddr, std::thread::JoinHandle<()>) {
+        use std::io::Write;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let address = listener.local_addr().expect("address");
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("client");
+            let mut request = Vec::new();
+            let mut byte = [0; 1];
+            while !request.ends_with(b"\r\n\r\n") {
+                stream.read_exact(&mut byte).expect("request bytes");
+                request.push(byte[0]);
+            }
+            stream.write_all(response.as_bytes()).expect("response");
+        });
+        (address, server)
+    }
+
+    #[test]
+    fn a_loopback_identity_discovers_its_plain_http_endpoints() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("port");
+        let port = listener.local_addr().expect("address").port();
+        drop(listener);
+        let body = "<title>Eric</title>";
+        let (address, server) = serve_once(format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\
+             Link: <http://127.0.0.1:{port}/auth>; rel=\"authorization_endpoint\"\r\n\
+             Link: </token>; rel=\"token_endpoint\"\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ));
+        let endpoints =
+            discover_indieauth_endpoints(&format!("http://{address}/eric")).expect("endpoints");
+        server.join().expect("server");
+        assert_eq!(
+            endpoints.authorization_endpoint,
+            format!("http://127.0.0.1:{port}/auth")
+        );
+        assert_eq!(endpoints.token_endpoint, format!("http://{address}/token"));
+    }
+
+    #[test]
+    fn discovery_refuses_redirects_so_none_can_move_it_to_loopback() {
+        let (address, server) = serve_once(
+            "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:9/eric\r\n\
+             Content-Length: 0\r\nConnection: close\r\n\r\n"
+                .to_string(),
+        );
+        let error = discover_indieauth_endpoints(&format!("http://{address}/eric"))
+            .expect_err("a redirect must fail discovery");
+        server.join().expect("server");
+        assert!(error.to_string().contains("redirected"), "{error}");
     }
 
     #[test]

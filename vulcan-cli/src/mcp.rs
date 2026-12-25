@@ -53,7 +53,10 @@ use vulcan_core::ClientIdMetadataDocument;
 #[cfg(all(test, feature = "oauth"))]
 use vulcan_core::PermissionGuard;
 #[cfg(feature = "oauth")]
-use vulcan_core::{discover_indieauth_endpoints, LocalOAuthIssuer, LocalOAuthIssuerConfig};
+use vulcan_core::{
+    check_indieauth_endpoints, discover_indieauth_endpoints, LocalOAuthIssuer,
+    LocalOAuthIssuerConfig,
+};
 use vulcan_core::{VaultPaths, WatchOptions};
 use vulcan_daemon::host::{
     HostSupervisor, RestartPolicy, ServiceDefinition, ServiceId, ServiceLifecycleState,
@@ -1735,6 +1738,14 @@ fn build_indieauth_config(
                 .map(|endpoints| endpoints.token_endpoint.clone())
         })
         .ok_or_else(|| CliError::operation("IndieAuth token endpoint is required"))?;
+    // Endpoints given directly pass the same check as discovered ones, so the
+    // code exchange only reaches loopback HTTP for a loopback identity.
+    check_indieauth_endpoints(
+        options.oauth_indieauth_me.as_deref(),
+        &authorization_endpoint,
+        &token_endpoint,
+    )
+    .map_err(CliError::operation)?;
     let public_url = options
         .public_url
         .as_deref()

@@ -24,7 +24,9 @@ The defaults are a loopback bind and the `readonly` ceiling and consent profile.
 wildcard like `0.0.0.0:8765`. Named remotes always require IndieAuth sign-in and Vulcan consent, so
 a wider bind does not admit unauthenticated requests, but the hop between proxy and Vulcan is plain
 HTTP unless the network encrypts it. `--identity` is your canonical HTTPS IndieAuth
-identity, not the MCP client's identity. Discovery does not follow redirects.
+identity, not the MCP client's identity; plain HTTP is accepted only for an identity on loopback,
+such as the test issuer of the web app's end-to-end tests. An HTTPS identity's profile must name
+HTTPS endpoints. Discovery does not follow redirects.
 
 Forward the exact public MCP path, its `/operations/<id>` subpath,
 `/.well-known/oauth-protected-resource/mcp`,

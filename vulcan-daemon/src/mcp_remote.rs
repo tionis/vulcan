@@ -181,7 +181,7 @@ pub(crate) fn validate_definition(
     validate_https_url(&definition.public_url, "public URL")?;
     match &definition.authentication {
         McpRemoteAuthentication::IndieAuth { identity } => {
-            validate_https_url(identity, "IndieAuth identity")?;
+            validate_identity_url(identity)?;
         }
     }
     if definition.vaults.is_empty() {
@@ -236,7 +236,7 @@ fn normalize_definition(
     definition.public_url = normalized_https_url(&definition.public_url, "public URL")?;
     match &mut definition.authentication {
         McpRemoteAuthentication::IndieAuth { identity } => {
-            *identity = normalized_https_url(identity, "IndieAuth identity")?;
+            *identity = normalized_url(identity, "IndieAuth identity", true)?;
         }
     }
     for host in &mut definition.redirect_hosts {
@@ -265,12 +265,29 @@ fn validate_https_url(value: &str, label: &str) -> Result<(), McpRemoteValidatio
     normalized_https_url(value, label).map(|_| ())
 }
 
+/// An `IndieAuth` identity is HTTPS, or plain HTTP on this machine (a local
+/// test issuer), like the endpoints Vulcan discovers from it. The public URL
+/// stays HTTPS.
+fn validate_identity_url(value: &str) -> Result<(), McpRemoteValidationError> {
+    normalized_url(value, "IndieAuth identity", true).map(|_| ())
+}
+
 fn normalized_https_url(value: &str, label: &str) -> Result<String, McpRemoteValidationError> {
+    normalized_url(value, label, false)
+}
+
+fn normalized_url(
+    value: &str,
+    label: &str,
+    loopback_http: bool,
+) -> Result<String, McpRemoteValidationError> {
     let url = reqwest::Url::parse(value).map_err(|error| {
         McpRemoteValidationError::new(format!("remote MCP {label} is invalid: {error}"))
     })?;
+    let scheme_allowed =
+        url.scheme() == "https" || (loopback_http && url.scheme() == "http" && is_loopback(&url));
     if value.len() > MAX_URL_BYTES
-        || url.scheme() != "https"
+        || !scheme_allowed
         || url.host_str().is_none()
         || !url.username().is_empty()
         || url.password().is_some()
@@ -282,6 +299,20 @@ fn normalized_https_url(value: &str, label: &str) -> Result<String, McpRemoteVal
         )));
     }
     Ok(url.to_string())
+}
+
+/// Whether `url` names this machine, where plain HTTP never leaves the host.
+pub(crate) fn is_loopback(url: &reqwest::Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    host.trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse::<std::net::IpAddr>()
+        .map_or_else(
+            |_| host.eq_ignore_ascii_case("localhost"),
+            |ip| ip.is_loopback(),
+        )
 }
 
 fn validate_profile_name(value: &str, label: &str) -> Result<(), McpRemoteValidationError> {
@@ -325,6 +356,25 @@ mod tests {
         request.public_url = "https://mcp.example.test/personal/../notes".to_string();
         normalize_definition(&mut request).expect("normalized definition");
         assert_eq!(request.public_url, "https://mcp.example.test/notes");
+    }
+
+    #[test]
+    fn only_a_loopback_identity_may_use_plain_http() {
+        let mut local = definition();
+        local.authentication = McpRemoteAuthentication::IndieAuth {
+            identity: "http://127.0.0.1:8080/eric".to_string(),
+        };
+        validate_definition(&local).expect("a loopback identity may be HTTP");
+
+        let mut remote = definition();
+        remote.authentication = McpRemoteAuthentication::IndieAuth {
+            identity: "http://example.test/eric".to_string(),
+        };
+        assert!(validate_definition(&remote).is_err());
+
+        let mut public = definition();
+        public.public_url = "http://127.0.0.1:8080/mcp".to_string();
+        assert!(validate_definition(&public).is_err());
     }
 
     #[test]

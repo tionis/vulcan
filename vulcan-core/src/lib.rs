@@ -324,9 +324,10 @@ pub use note_titles::{
 };
 #[cfg(feature = "oauth")]
 pub use oauth::{
-    discover_indieauth_endpoints, exchange_indieauth_code, fetch_client_id_metadata,
-    pkce_s256_challenge, subjects_match, ClientIdMetadataDocument, IndieAuthEndpoints,
-    LocalOAuthIssuer, LocalOAuthIssuerConfig, LocalOAuthTokenIdentity, OAuthError,
+    check_indieauth_endpoints, discover_indieauth_endpoints, exchange_indieauth_code,
+    fetch_client_id_metadata, pkce_s256_challenge, subjects_match, ClientIdMetadataDocument,
+    IndieAuthEndpoints, LocalOAuthIssuer, LocalOAuthIssuerConfig, LocalOAuthTokenIdentity,
+    OAuthError,
 };
 pub use parser::{
     fragment_parser_options, parse_document, strip_comments, ChunkText, InlineNumeralsMode,

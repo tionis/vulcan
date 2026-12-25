@@ -1176,9 +1176,9 @@ fn validate_create_grant(request: &CreateConnectionGrant) -> Result<(), McpState
         validate_grant_name(name)?;
     }
     validate_text(&request.client_id, "OAuth client ID", 2_048)?;
-    validate_https_url(&request.subject, "subject")?;
+    validate_url(&request.subject, "subject", true)?;
     validate_text(&request.permission_profile, "permission profile", 128)?;
-    validate_https_url(&request.audience, "audience")?;
+    validate_url(&request.audience, "audience", false)?;
     validate_string_set(&request.scopes, "scopes", 32, 128)?;
     if request.expires_at <= request.created_at {
         return Err(McpStateError::Invalid(
@@ -1437,11 +1437,17 @@ fn validate_text(value: &str, label: &str, maximum: usize) -> Result<(), McpStat
     Ok(())
 }
 
-fn validate_https_url(value: &str, label: &str) -> Result<(), McpStateError> {
+/// An HTTPS URL; with `loopback_http`, plain HTTP on this machine too (an
+/// `IndieAuth` subject from a local test issuer). A grant's subject is the
+/// remote's identity, which is plain HTTP only when it is itself on loopback
+/// (`mcp_remote::validate_definition`), so an HTTPS remote never gets one.
+fn validate_url(value: &str, label: &str, loopback_http: bool) -> Result<(), McpStateError> {
     let url = reqwest::Url::parse(value)
         .map_err(|error| McpStateError::Invalid(format!("invalid {label}: {error}")))?;
+    let scheme_allowed = url.scheme() == "https"
+        || (loopback_http && url.scheme() == "http" && crate::mcp_remote::is_loopback(&url));
     if value.len() > 2_048
-        || url.scheme() != "https"
+        || !scheme_allowed
         || url.host_str().is_none()
         || !url.username().is_empty()
         || url.password().is_some()
