@@ -107,8 +107,9 @@ content-free `source.changed` hub record, the `on_source_change` hook, agenda an
 by generation; then reminders for source events through the bot ledger; then live companion views
 and a `doctor` check for stale sources and duplicate UIDs. Boxes: 15.11.7 fan-out, reminders, live
 companion views, doctor, tests. Risks: the daemon test runtime and memory limits named in the
-handoff; the hub record must match `docs/specs/agent-hub.md`. Part 1 (fan-out) and part 2 (reminders) done
-2026-12-25; the ROADMAP notes what live views and the doctor check need.
+handoff; the hub record must match `docs/specs/agent-hub.md`. Parts 1 (fan-out), 2 (reminders) and 3 (live
+companion views, the doctor check, tests) done 2026-12-25; what stays open in 15.11.7 needs Eric
+(Stalwart, the JMAP spike).
 
 ### R6. SilverBullet Markdown and link semantics, SB.2 (L, split in two)
 
