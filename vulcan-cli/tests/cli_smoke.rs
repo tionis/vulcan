@@ -1119,13 +1119,10 @@ impl McpHttpSession {
         extra_args: &[&str],
         env: &[(&str, &str)],
     ) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("listener should bind");
-        let bind_addr = listener
-            .local_addr()
-            .expect("listener should expose its local address")
-            .to_string();
-        drop(listener);
-
+        // The server picks its own port and reports it: reserving one here
+        // and handing it over raced parallel tests, whose servers could take
+        // the port in between, so this one failed to bind while the
+        // readiness probe reached the other test's server.
         let mut command = ProcessCommand::new(assert_cmd::cargo::cargo_bin("vulcan"));
         command
             .envs(env.iter().copied())
@@ -1135,20 +1132,20 @@ impl McpHttpSession {
                 "--transport",
                 "http",
                 "--bind",
-                &bind_addr,
+                "127.0.0.1:0",
                 "--endpoint",
                 endpoint,
             ])
             .args(extra_args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         if let Some(token) = auth_token {
             command.args(["--auth-token", token]);
         }
 
         let mut child = command.spawn().expect("MCP HTTP server should start");
-        wait_for_http_server_ready(&mut child, &bind_addr);
+        let bind_addr = wait_for_http_server_address(&mut child);
 
         Self {
             child,
@@ -1451,25 +1448,39 @@ fn dechunk_http_body(mut body: &[u8]) -> Vec<u8> {
     decoded
 }
 
-fn wait_for_http_server_ready(child: &mut Child, bind_addr: &str) {
-    let deadline = std::time::Instant::now() + patient(std::time::Duration::from_secs(10));
-    while std::time::Instant::now() < deadline {
-        if TcpStream::connect(bind_addr).is_ok_and(|stream| !is_self_connected(&stream)) {
-            return;
+/// Reads the address the MCP HTTP server reports once its listener is bound,
+/// then keeps draining its stderr so the server never blocks on it.
+fn wait_for_http_server_address(child: &mut Child) -> String {
+    let stderr = child
+        .stderr
+        .take()
+        .expect("MCP HTTP server stderr is piped");
+    let (sender, receiver) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let mut seen = Vec::new();
+        let mut lines = BufReader::new(stderr).lines().map_while(Result::ok);
+        for line in lines.by_ref() {
+            if let Some(rest) = line.strip_prefix("MCP HTTP server listening on http://") {
+                let address = rest.split('/').next().unwrap_or(rest).to_string();
+                let _ = sender.send(Ok(address));
+                lines.for_each(drop);
+                return;
+            }
+            seen.push(line);
         }
-        if let Some(status) = child.try_wait().expect("child status should be readable") {
-            panic!("MCP HTTP server exited before it started listening: {status}");
+        let _ = sender.send(Err(seen.join("\n")));
+    });
+    match receiver.recv_timeout(patient(std::time::Duration::from_secs(10))) {
+        Ok(Ok(address)) => address,
+        Ok(Err(stderr)) => {
+            let status = child.wait().expect("child status should be readable");
+            panic!("MCP HTTP server exited before it started listening: {status}\n{stderr}");
         }
-        thread::sleep(std::time::Duration::from_millis(20));
+        Err(_) => {
+            let _ = child.kill();
+            panic!("MCP HTTP server did not report a listening address");
+        }
     }
-    panic!("MCP HTTP server did not start listening at {bind_addr}");
-}
-
-/// Linux can connect a socket to itself when it dials a free local port
-/// from the ephemeral range and picks that same port as its source: the
-/// connect succeeds with nothing listening. Such a stream is not a server.
-fn is_self_connected(stream: &TcpStream) -> bool {
-    matches!((stream.local_addr(), stream.peer_addr()), (Ok(local), Ok(peer)) if local == peer)
 }
 
 fn read_http_response(mut stream: TcpStream) -> HttpResponse {
