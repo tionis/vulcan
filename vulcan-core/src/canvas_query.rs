@@ -342,6 +342,18 @@ pub fn list_canvases(
         })
     })?;
     let mut canvases = rows.collect::<Result<Vec<_>, _>>()?;
+    canvases.retain(|item| visible(filter, &item.path));
+    if filter.is_some() {
+        // A reference to a file the reader may not see counts as broken.
+        for item in &mut canvases {
+            let id = document_id(database.connection(), &item.path)?;
+            let nodes = load_nodes(database.connection(), &id)?;
+            item.broken_refs = load_refs(database.connection(), &id, &nodes, filter)?
+                .iter()
+                .filter(|reference| reference.status == "missing")
+                .count();
+        }
+    }
     let mut statement = database.connection().prepare(
         "SELECT documents.id, documents.path,
              (SELECT COUNT(*) FROM excalidraw_elements WHERE drawing_document_id = documents.id),
@@ -366,21 +378,24 @@ pub fn list_canvases(
         })?
         .collect::<Result<Vec<_>, _>>()?;
     for (id, mut item) in drawings {
+        if !visible(filter, &item.path) {
+            continue;
+        }
         let elements = load_elements(database.connection(), &id)?;
-        item.broken_refs = load_drawing_refs(database.connection(), &id, &elements)?
+        item.broken_refs = load_drawing_refs(database.connection(), &id, &elements, filter)?
             .iter()
             .filter(|reference| reference.status == "missing")
             .count();
         canvases.push(item);
     }
-    canvases.retain(|item| filter.is_none_or(|filter| filter.is_allowed(&item.path)));
     canvases.sort_by(|left, right| left.path.cmp(&right.path));
     Ok(canvases)
 }
 
 /// The indexed canvas or drawing `reference` names: its path, the path
 /// without `.canvas`, `.excalidraw`, `.excalidraw.md`, or `.md`, or a file
-/// name that only one of them has.
+/// name that only one of them has. Documents `filter` hides are not
+/// candidates, so a hidden canvas reads exactly like a missing one.
 ///
 /// # Errors
 ///
@@ -388,9 +403,23 @@ pub fn list_canvases(
 pub fn resolve_canvas_path(
     paths: &VaultPaths,
     reference: &str,
+    filter: Option<&PermissionFilter>,
 ) -> Result<String, CanvasQueryError> {
     let database = open_cache(paths)?;
-    resolve_in(database.connection(), reference, None).map(|(_, path)| path)
+    resolve_in(database.connection(), reference, None, filter).map(|(_, path)| path)
+}
+
+/// Whether `filter` lets the reader see `path`.
+fn visible(filter: Option<&PermissionFilter>, path: &str) -> bool {
+    filter.is_none_or(|filter| filter.is_allowed(path))
+}
+
+fn document_id(connection: &Connection, path: &str) -> Result<String, CanvasQueryError> {
+    Ok(
+        connection.query_row("SELECT id FROM documents WHERE path = ?1", [path], |row| {
+            row.get(0)
+        })?,
+    )
 }
 
 /// Suffixes a reference may leave off, longest first.
@@ -404,8 +433,9 @@ fn resolve_in(
     connection: &Connection,
     reference: &str,
     expected: Option<CanvasKind>,
+    filter: Option<&PermissionFilter>,
 ) -> Result<(String, String), CanvasQueryError> {
-    let found = find_in(connection, reference)?;
+    let found = find_in(connection, reference, filter)?;
     match expected {
         Some(expected) if CanvasKind::of_path(&found.1) != expected => {
             Err(CanvasQueryError::WrongKind {
@@ -417,7 +447,11 @@ fn resolve_in(
     }
 }
 
-fn find_in(connection: &Connection, reference: &str) -> Result<(String, String), CanvasQueryError> {
+fn find_in(
+    connection: &Connection,
+    reference: &str,
+    filter: Option<&PermissionFilter>,
+) -> Result<(String, String), CanvasQueryError> {
     let reference = reference.trim_start_matches("./");
     let lowercase = reference.to_ascii_lowercase();
     let suffix = SUFFIXES
@@ -433,7 +467,8 @@ fn find_in(connection: &Connection, reference: &str) -> Result<(String, String),
             [reference],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
-        .optional()?;
+        .optional()?
+        .filter(|(_, path): &(String, String)| visible(filter, path));
     if let Some(found) = exact {
         return Ok(found);
     }
@@ -450,6 +485,7 @@ fn find_in(connection: &Connection, reference: &str) -> Result<(String, String),
             Ok((row.get(0)?, row.get(1)?))
         })?
         .collect::<Result<Vec<(String, String)>, _>>()?;
+    matches.retain(|(_, path)| visible(filter, path));
     if matches.is_empty() {
         let name = stem.rsplit_once('/').map_or(stem, |(_, name)| name);
         let mut statement = connection.prepare(&format!(
@@ -469,6 +505,7 @@ fn find_in(connection: &Connection, reference: &str) -> Result<(String, String),
                 path.ends_with(suffix) || path.ends_with(&format!("{suffix}.md"))
             });
         }
+        matches.retain(|(_, path)| visible(filter, path));
     }
     match matches.len() {
         1 => Ok(matches.into_iter().next().expect("one match")),
@@ -480,7 +517,8 @@ fn find_in(connection: &Connection, reference: &str) -> Result<(String, String),
     }
 }
 
-/// One canvas as the last scan indexed it.
+/// One canvas as the last scan indexed it. A canvas `filter` hides is not
+/// found, and a file it hides reads as `missing`, as an absent one does.
 ///
 /// # Errors
 ///
@@ -488,10 +526,11 @@ fn find_in(connection: &Connection, reference: &str) -> Result<(String, String),
 pub fn load_indexed_canvas(
     paths: &VaultPaths,
     reference: &str,
+    filter: Option<&PermissionFilter>,
 ) -> Result<IndexedCanvas, CanvasQueryError> {
     let database = open_cache(paths)?;
     let connection = database.connection();
-    let (id, path) = resolve_in(connection, reference, Some(CanvasKind::Canvas))?;
+    let (id, path) = resolve_in(connection, reference, Some(CanvasKind::Canvas), filter)?;
     let error = connection
         .query_row(
             "SELECT message FROM diagnostics WHERE document_id = ?1 AND kind = 'parse_error'",
@@ -505,7 +544,7 @@ pub fn load_indexed_canvas(
         .map(|node| (node.id.clone(), node.preview.clone()))
         .collect::<HashMap<_, _>>();
     let edges = load_edges(connection, &id, &previews)?;
-    let refs = load_refs(connection, &id, &nodes)?;
+    let refs = load_refs(connection, &id, &nodes, filter)?;
     Ok(IndexedCanvas {
         path,
         valid: error.is_none(),
@@ -580,6 +619,7 @@ fn load_refs(
     connection: &Connection,
     document_id: &str,
     nodes: &[CanvasNodeRecord],
+    filter: Option<&PermissionFilter>,
 ) -> Result<Vec<CanvasRefRecord>, CanvasQueryError> {
     let mut statement = connection.prepare(
         "SELECT links.target_path_candidate, target.path
@@ -592,7 +632,11 @@ fn load_refs(
         })?
         .collect::<Result<HashMap<_, _>, _>>()?;
     let reference = |node: &CanvasNodeRecord, field, target: &String, subpath| {
-        let resolved_path = resolved.get(target).cloned().flatten();
+        let resolved_path = resolved
+            .get(target)
+            .cloned()
+            .flatten()
+            .filter(|path| visible(filter, path));
         CanvasRefRecord {
             node_id: node.id.clone(),
             field,
@@ -627,8 +671,9 @@ fn load_refs(
 pub fn summarize_canvas(
     paths: &VaultPaths,
     reference: &str,
+    filter: Option<&PermissionFilter>,
 ) -> Result<CanvasSummary, CanvasQueryError> {
-    let canvas = load_indexed_canvas(paths, reference)?;
+    let canvas = load_indexed_canvas(paths, reference, filter)?;
     let mut node_counts = BTreeMap::new();
     for node in &canvas.nodes {
         *node_counts.entry(node.node_type.clone()).or_default() += 1;
@@ -671,7 +716,7 @@ pub fn summarize_canvas(
 /// `invalid_canvas` error otherwise), and warns of nodes overlapping
 /// (groups aside, which hold nodes by overlapping them) and of file
 /// references naming no vault file. `reference` names an indexed canvas
-/// or a `.canvas` path in the vault.
+/// or a `.canvas` path in the vault. Files `filter` hides read as absent.
 ///
 /// # Errors
 ///
@@ -679,13 +724,9 @@ pub fn summarize_canvas(
 pub fn validate_canvas(
     paths: &VaultPaths,
     reference: &str,
+    filter: Option<&PermissionFilter>,
 ) -> Result<CanvasValidationReport, CanvasQueryError> {
-    let path = if paths.vault_root().join(reference).is_file() {
-        reference.trim_start_matches("./").to_string()
-    } else {
-        let database = open_cache(paths)?;
-        resolve_in(database.connection(), reference, Some(CanvasKind::Canvas))?.1
-    };
+    let path = written_path(paths, reference, Some(CanvasKind::Canvas), filter)?;
     let source =
         std::fs::read_to_string(paths.vault_root().join(&path)).map_err(CanvasQueryError::Io)?;
     let mut report = CanvasValidationReport {
@@ -724,7 +765,7 @@ pub fn validate_canvas(
     }
     for reference in canvas.file_refs() {
         let target = reference.path.trim_start_matches('/');
-        if !paths.vault_root().join(target).is_file() {
+        if !visible(filter, target) || !paths.vault_root().join(target).is_file() {
             report.warnings.push(CanvasIssue {
                 code: "broken_canvas_ref",
                 message: format!(
@@ -738,7 +779,8 @@ pub fn validate_canvas(
     Ok(report)
 }
 
-/// One drawing as the last scan indexed it.
+/// One drawing as the last scan indexed it; `filter` hides as
+/// [`load_indexed_canvas`] does.
 ///
 /// # Errors
 ///
@@ -746,10 +788,11 @@ pub fn validate_canvas(
 pub fn load_indexed_drawing(
     paths: &VaultPaths,
     reference: &str,
+    filter: Option<&PermissionFilter>,
 ) -> Result<IndexedDrawing, CanvasQueryError> {
     let database = open_cache(paths)?;
     let connection = database.connection();
-    let (id, path) = resolve_in(connection, reference, Some(CanvasKind::Excalidraw))?;
+    let (id, path) = resolve_in(connection, reference, Some(CanvasKind::Excalidraw), filter)?;
     let (format, error) = connection.query_row(
         "SELECT format, error FROM excalidraw_drawings WHERE document_id = ?1",
         [&id],
@@ -761,7 +804,7 @@ pub fn load_indexed_drawing(
         },
     )?;
     let elements = load_elements(connection, &id)?;
-    let refs = load_drawing_refs(connection, &id, &elements)?;
+    let refs = load_drawing_refs(connection, &id, &elements, filter)?;
     Ok(IndexedDrawing {
         path,
         format,
@@ -780,8 +823,9 @@ pub fn load_indexed_drawing(
 pub fn summarize_drawing(
     paths: &VaultPaths,
     reference: &str,
+    filter: Option<&PermissionFilter>,
 ) -> Result<DrawingSummary, CanvasQueryError> {
-    let drawing = load_indexed_drawing(paths, reference)?;
+    let drawing = load_indexed_drawing(paths, reference, filter)?;
     let mut element_counts = BTreeMap::new();
     for element in &drawing.elements {
         *element_counts
@@ -875,6 +919,7 @@ fn load_drawing_refs(
     connection: &Connection,
     document_id: &str,
     elements: &[DrawingElementRecord],
+    filter: Option<&PermissionFilter>,
 ) -> Result<Vec<CanvasRefRecord>, CanvasQueryError> {
     let mut statement = connection.prepare(
         "SELECT links.target_path_candidate, target.path
@@ -897,7 +942,11 @@ fn load_drawing_refs(
             let Some((target, subpath)) = text.as_deref().and_then(link_target) else {
                 continue;
             };
-            let resolved_path = resolved.get(&target).cloned().flatten();
+            let resolved_path = resolved
+                .get(&target)
+                .cloned()
+                .flatten()
+                .filter(|path| visible(filter, path));
             refs.push(CanvasRefRecord {
                 node_id: element.id.clone(),
                 field,
@@ -925,18 +974,9 @@ fn load_drawing_refs(
 pub fn validate_drawing(
     paths: &VaultPaths,
     reference: &str,
+    filter: Option<&PermissionFilter>,
 ) -> Result<CanvasValidationReport, CanvasQueryError> {
-    let path = if paths.vault_root().join(reference).is_file() {
-        reference.trim_start_matches("./").to_string()
-    } else {
-        let database = open_cache(paths)?;
-        resolve_in(
-            database.connection(),
-            reference,
-            Some(CanvasKind::Excalidraw),
-        )?
-        .1
-    };
+    let path = written_path(paths, reference, Some(CanvasKind::Excalidraw), filter)?;
     let source =
         std::fs::read_to_string(paths.vault_root().join(&path)).map_err(CanvasQueryError::Io)?;
     let parsed = if path.to_ascii_lowercase().ends_with(".md") {
@@ -959,6 +999,22 @@ pub fn validate_drawing(
         errors,
         warnings: Vec::new(),
     })
+}
+
+/// The file a validation reads: `reference` itself when it is a vault file
+/// the reader may see, else the indexed document it names.
+fn written_path(
+    paths: &VaultPaths,
+    reference: &str,
+    expected: Option<CanvasKind>,
+    filter: Option<&PermissionFilter>,
+) -> Result<String, CanvasQueryError> {
+    let direct = reference.trim_start_matches("./");
+    if visible(filter, direct) && paths.vault_root().join(direct).is_file() {
+        return Ok(direct.to_string());
+    }
+    let database = open_cache(paths)?;
+    Ok(resolve_in(database.connection(), reference, expected, filter)?.1)
 }
 
 fn count(value: i64) -> usize {
@@ -1048,25 +1104,25 @@ mod tests {
         let (_temp, paths) = fixture();
         for reference in ["Boards/Plan.canvas", "Boards/Plan", "./Boards/Plan", "Plan"] {
             assert_eq!(
-                resolve_canvas_path(&paths, reference).unwrap(),
+                resolve_canvas_path(&paths, reference, None).unwrap(),
                 "Boards/Plan.canvas"
             );
         }
         fs::write(paths.vault_root().join("Plan.canvas"), "{}").unwrap();
         scan_vault(&paths, ScanMode::Incremental).unwrap();
         assert!(matches!(
-            resolve_canvas_path(&paths, "Plan.canvas"),
+            resolve_canvas_path(&paths, "Plan.canvas", None),
             Ok(path) if path == "Plan.canvas"
         ));
         assert!(matches!(
-            resolve_canvas_path(&paths, "Boards/Nope"),
+            resolve_canvas_path(&paths, "Boards/Nope", None),
             Err(CanvasQueryError::NotFound(_))
         ));
         fs::create_dir_all(paths.vault_root().join("Other")).unwrap();
         fs::write(paths.vault_root().join("Other/Broken.canvas"), "{}").unwrap();
         scan_vault(&paths, ScanMode::Incremental).unwrap();
         assert!(matches!(
-            resolve_canvas_path(&paths, "Broken"),
+            resolve_canvas_path(&paths, "Broken", None),
             Err(CanvasQueryError::Ambiguous { matches, .. }) if matches.len() == 2
         ));
     }
@@ -1074,7 +1130,7 @@ mod tests {
     #[test]
     fn summaries_count_nodes_and_resolve_references() {
         let (_temp, paths) = fixture();
-        let summary = summarize_canvas(&paths, "Plan").unwrap();
+        let summary = summarize_canvas(&paths, "Plan", None).unwrap();
         assert_eq!(
             summary.node_counts,
             BTreeMap::from([
@@ -1108,15 +1164,62 @@ mod tests {
                 ("gone", "file", "missing"),
             ]
         );
-        let broken = summarize_canvas(&paths, "Broken").unwrap();
+        let broken = summarize_canvas(&paths, "Broken", None).unwrap();
         assert!(!broken.valid);
         assert!(broken.error.unwrap().contains("nodes[0]"));
     }
 
     #[test]
+    fn hidden_canvases_and_files_read_as_missing() {
+        use crate::permissions::{PathPermission, ResourceSpecifier};
+        let (_temp, paths) = fixture();
+        let filter = PermissionFilter::new(PathPermission {
+            allow: vec![ResourceSpecifier::All],
+            deny: vec![
+                ResourceSpecifier::Note("Projects/Beta.md".to_string()),
+                ResourceSpecifier::Note("Boards/Broken.canvas".to_string()),
+            ],
+        });
+        let filter = Some(&filter);
+        let summary = summarize_canvas(&paths, "Plan", filter).unwrap();
+        assert_eq!((summary.refs_found, summary.refs_missing), (2, 2));
+        let beta = summary.refs.iter().find(|r| r.node_id == "beta").unwrap();
+        assert_eq!(
+            (beta.status, beta.resolved_path.as_deref()),
+            ("missing", None)
+        );
+        // A hidden canvas is not found, with the message a missing one gets.
+        for reference in ["Broken", "Boards/Broken.canvas"] {
+            let hidden = load_indexed_canvas(&paths, reference, filter).unwrap_err();
+            assert_eq!(
+                hidden.to_string(),
+                format!("no indexed canvas or drawing matches `{reference}`")
+            );
+            assert!(validate_canvas(&paths, reference, filter).is_err());
+        }
+        let listed = list_canvases(&paths, filter).unwrap();
+        assert_eq!(
+            listed
+                .iter()
+                .map(|item| (item.path.as_str(), item.broken_refs))
+                .collect::<Vec<_>>(),
+            vec![("Boards/Plan.canvas", 2)]
+        );
+        let report = validate_canvas(&paths, "Plan", filter).unwrap();
+        assert_eq!(
+            report
+                .warnings
+                .iter()
+                .filter(|issue| issue.code == "broken_canvas_ref")
+                .count(),
+            2
+        );
+    }
+
+    #[test]
     fn edges_carry_previews_of_their_nodes() {
         let (_temp, paths) = fixture();
-        let canvas = load_indexed_canvas(&paths, "Plan").unwrap();
+        let canvas = load_indexed_canvas(&paths, "Plan", None).unwrap();
         assert_eq!(
             canvas.edges[0].from_preview,
             "Brainstorm about quokkas and their habitats"
@@ -1130,7 +1233,7 @@ mod tests {
     #[test]
     fn validation_reports_errors_overlaps_and_missing_files() {
         let (_temp, paths) = fixture();
-        let report = validate_canvas(&paths, "Boards/Plan.canvas").unwrap();
+        let report = validate_canvas(&paths, "Boards/Plan.canvas", None).unwrap();
         assert!(report.valid);
         assert!(report.errors.is_empty());
         assert_eq!(
@@ -1141,7 +1244,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![("broken_canvas_ref", vec!["gone".to_string()])]
         );
-        let broken = validate_canvas(&paths, "Broken").unwrap();
+        let broken = validate_canvas(&paths, "Broken", None).unwrap();
         assert!(!broken.valid);
         assert_eq!(broken.errors[0].code, "invalid_canvas");
 
@@ -1155,7 +1258,7 @@ mod tests {
             ]}"#,
         )
         .unwrap();
-        let fresh = validate_canvas(&paths, "Fresh.canvas").unwrap();
+        let fresh = validate_canvas(&paths, "Fresh.canvas", None).unwrap();
         assert_eq!(fresh.warnings.len(), 1);
         assert_eq!(fresh.warnings[0].code, "overlapping_nodes");
         assert_eq!(fresh.warnings[0].nodes, vec!["a", "b"]);
@@ -1245,23 +1348,23 @@ mod tests {
             ("Broken.excalidraw", "Drawings/Broken.excalidraw"),
             ("Broken.canvas", "Boards/Broken.canvas"),
         ] {
-            assert_eq!(resolve_canvas_path(&paths, reference).unwrap(), path);
+            assert_eq!(resolve_canvas_path(&paths, reference, None).unwrap(), path);
         }
         assert!(matches!(
-            resolve_canvas_path(&paths, "Broken"),
+            resolve_canvas_path(&paths, "Broken", None),
             Err(CanvasQueryError::Ambiguous { matches, .. }) if matches.len() == 2
         ));
         // Plain notes are neither.
         assert!(matches!(
-            resolve_canvas_path(&paths, "Projects/Alpha"),
+            resolve_canvas_path(&paths, "Projects/Alpha", None),
             Err(CanvasQueryError::NotFound(_))
         ));
         assert!(matches!(
-            load_indexed_canvas(&paths, "Map"),
+            load_indexed_canvas(&paths, "Map", None),
             Err(CanvasQueryError::WrongKind { .. })
         ));
         assert!(matches!(
-            load_indexed_drawing(&paths, "Plan"),
+            load_indexed_drawing(&paths, "Plan", None),
             Err(CanvasQueryError::WrongKind { .. })
         ));
     }
@@ -1269,7 +1372,7 @@ mod tests {
     #[test]
     fn drawing_summaries_count_elements_and_resolve_references() {
         let (_temp, paths) = drawings();
-        let summary = summarize_drawing(&paths, "Map").unwrap();
+        let summary = summarize_drawing(&paths, "Map", None).unwrap();
         assert_eq!(summary.format.as_deref(), Some("compressed-json"));
         assert_eq!(summary.element_counts.len(), 6);
         assert_eq!(summary.text, vec!["Overview", "Quokka habitats"]);
@@ -1295,14 +1398,14 @@ mod tests {
             ]
         );
         // URLs are not vault references.
-        let sketch = load_indexed_drawing(&paths, "Sketch").unwrap();
+        let sketch = load_indexed_drawing(&paths, "Sketch", None).unwrap();
         assert_eq!(sketch.refs.len(), 1);
         assert_eq!(
             sketch.elements[2].link.as_deref(),
             Some("https://excalidraw.com")
         );
         assert_eq!(sketch.elements[0].preview, "kangaroo outline");
-        let broken = summarize_drawing(&paths, "Drawings/Broken.excalidraw").unwrap();
+        let broken = summarize_drawing(&paths, "Drawings/Broken.excalidraw", None).unwrap();
         assert!(!broken.valid);
         assert!(broken.error.unwrap().contains("elements[0]"));
     }
@@ -1310,8 +1413,8 @@ mod tests {
     #[test]
     fn drawing_validation_reads_the_file_as_written() {
         let (_temp, paths) = drawings();
-        assert!(validate_drawing(&paths, "Map").unwrap().valid);
-        let broken = validate_drawing(&paths, "Drawings/Broken.excalidraw").unwrap();
+        assert!(validate_drawing(&paths, "Map", None).unwrap().valid);
+        let broken = validate_drawing(&paths, "Drawings/Broken.excalidraw", None).unwrap();
         assert!(!broken.valid);
         assert_eq!(broken.errors[0].code, "invalid_drawing");
         fs::write(
@@ -1319,13 +1422,13 @@ mod tests {
             "---\nexcalidraw-plugin: parsed\n---\n# Text only\n",
         )
         .unwrap();
-        let fresh = validate_drawing(&paths, "Fresh.excalidraw.md").unwrap();
+        let fresh = validate_drawing(&paths, "Fresh.excalidraw.md", None).unwrap();
         assert_eq!(
             fresh.errors[0].message,
             "no `## Drawing` json or compressed-json block"
         );
         assert!(matches!(
-            validate_drawing(&paths, "Plan"),
+            validate_drawing(&paths, "Plan", None),
             Err(CanvasQueryError::WrongKind { .. })
         ));
     }

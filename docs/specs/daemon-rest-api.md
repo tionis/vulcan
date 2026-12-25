@@ -87,8 +87,8 @@ configuration checks fail with 403 and the guard's message. The daemon adds no p
 
 ## Routes
 
-`{id}` is a registered wiki ID. Paths after `notes/`, `links/`, `backlinks/`, and `history/` are
-vault-relative and may contain `/`.
+`{id}` is a registered wiki ID. Paths after `notes/`, `links/`, `backlinks/`, `canvas/`, and
+`history/` are vault-relative and may contain `/`.
 
 ### Daemon
 
@@ -124,6 +124,17 @@ indexed, under the registration's profile. Their responses are the CLI's JSON re
   `vulcan metabind list --output json` reports them (JS views under the vault's DataviewJS policy).
 - `GET /{id}/links/{path}` and `GET /{id}/backlinks/{path}`: outgoing and incoming links, filtered
   by the profile.
+- `GET /{id}/canvas`: the canvases and Excalidraw drawings the profile can read, as
+  `vulcan canvas list --output json` reports them, as one array of its lines.
+- `GET /{id}/canvas/{path}?view=summary|nodes|edges|refs|validate`: one canvas or drawing, as
+  `vulcan canvas <view> <path> --output json` reports it (`summary`, the default, is
+  `vulcan canvas show`); `path` may also be the path without its extension or a unique name. A
+  canvas the profile hides is the same 404, with the same message, as a missing one, and is no
+  candidate when a name is resolved; a file a node names that the profile hides reads as `missing`
+  (no `resolved_path`) and counts among the missing and broken references, exactly like an absent
+  one, so no answer reveals which hidden files exist. A drawing has no `edges` (400); an invalid
+  canvas validates as a 200 report with `valid: false`. The CLI and these routes share
+  `vulcan_app::canvas`.
 - `GET /{id}/graph/stats`, `/{id}/graph/hubs`, and `/{id}/graph/path?from=...&to=...`: from the
   daemon's retained graph, the same one routed CLI graph reports use.
 - `GET /{id}/graph/dead-ends` and `/{id}/graph/components`: from the cache, filtered by the profile.

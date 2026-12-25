@@ -48,6 +48,7 @@ pub mod bindings;
 pub mod branch_replay;
 pub mod browse;
 pub mod bundled_skills;
+pub mod canvas;
 pub mod changesets;
 pub mod chat;
 pub mod checkbox;

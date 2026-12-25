@@ -398,3 +398,64 @@ fn status_and_cache_inspect_count_canvases_and_drawings_as_their_own_kinds() {
     assert_eq!(cache["canvases"], 0);
     assert_eq!(cache["attachments"], 1, "{cache}");
 }
+
+#[test]
+fn a_profile_reads_hidden_canvases_and_files_as_missing() {
+    let (_temp, root) = vault();
+    fs::write(
+        Path::new(&root).join("Projects/Beta.md"),
+        "---\ntags: [secret]\n---\n# Beta\n",
+    )
+    .expect("write note");
+    fs::write(
+        Path::new(&root).join(".vulcan/config.local.toml"),
+        "[permissions.profiles.reader]\nread = { allow = [\"folder:**\"], deny = [\"tag:secret\", \"note:Boards/Broken.canvas\"] }\n",
+    )
+    .expect("write config");
+    vulcan(&root).args(["scan"]).assert().success();
+    let as_reader = |args: &[&str]| {
+        let mut all = vec!["--permissions", "reader"];
+        all.extend_from_slice(args);
+        all.into_iter().map(str::to_string).collect::<Vec<_>>()
+    };
+    let run = |args: &[&str]| {
+        json(
+            &root,
+            &as_reader(args)
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+        )
+    };
+
+    let summary = run(&["canvas", "Plan"]);
+    assert_eq!(summary["refs_found"], 2);
+    assert_eq!(summary["refs_missing"], 2);
+    let beta = &summary["refs"][2];
+    assert_eq!(beta["target"], "Projects/Beta.md");
+    assert_eq!(beta["status"], "missing");
+    assert!(beta.get("resolved_path").is_none());
+
+    let rows = json_lines(
+        &root,
+        &as_reader(&["canvas", "list"])
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["broken_refs"], 2);
+
+    // A hidden canvas fails exactly as a missing one does.
+    let failure = |reference: &str| {
+        let assert = vulcan(&root)
+            .args(as_reader(&["canvas", "show", reference]))
+            .assert()
+            .failure();
+        String::from_utf8_lossy(&assert.get_output().stderr).replace(reference, "<ref>")
+    };
+    assert_eq!(
+        failure("Boards/Broken.canvas"),
+        failure("Boards/Nowhere.canvas")
+    );
+}

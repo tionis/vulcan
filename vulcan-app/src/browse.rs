@@ -174,8 +174,8 @@ fn canvas_title(path: &str) -> &str {
 /// and its edges with their labels. An invalid canvas shows why.
 pub fn canvas_preview_markdown(paths: &VaultPaths, path: &str) -> Result<String, AppError> {
     use std::fmt::Write as _;
-    let canvas =
-        vulcan_core::canvas_query::load_indexed_canvas(paths, path).map_err(AppError::operation)?;
+    let canvas = vulcan_core::canvas_query::load_indexed_canvas(paths, path, None)
+        .map_err(AppError::operation)?;
     let mut markdown = format!("# {}\n\n", canvas_title(&canvas.path));
     if let Some(error) = canvas.error.as_deref() {
         let _ = writeln!(markdown, "> [!danger] Invalid canvas\n> {error}");

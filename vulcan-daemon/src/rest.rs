@@ -75,6 +75,7 @@ pub const REST_VAULT_SEGMENTS: &[&str] = &[
     "info",
     "links",
     "backlinks",
+    "canvas",
     "graph",
     "query",
     "related",
@@ -219,6 +220,8 @@ pub(crate) fn routes() -> Router<CompanionHttpState> {
         .route("/{id}/info/{*path}", get(note_info))
         .route("/{id}/links/{*path}", get(links))
         .route("/{id}/backlinks/{*path}", get(backlinks))
+        .route("/{id}/canvas", get(crate::rest_canvas::list))
+        .route("/{id}/canvas/{*path}", get(crate::rest_canvas::show))
         .route("/{id}/graph/{report}", get(graph))
         .route("/{id}/tasks.ics", get(task_feed))
         .route("/{id}/agenda.ics", get(agenda_feed))
@@ -1558,6 +1561,7 @@ pub fn openapi_document() -> Value {
     }
     add_write_documents(&mut paths, &id_parameter);
     add_integration_documents(&mut paths, &id_parameter);
+    add_canvas_documents(&mut paths, &id_parameter, &path_parameter);
     paths.insert(
         "/{id}/tasks.ics".to_string(),
         json!({ "get": {
@@ -1600,6 +1604,37 @@ pub fn openapi_document() -> Value {
         "security": [{ "bearer": [] }],
         "paths": paths,
     })
+}
+
+/// The canvas endpoints of [`crate::rest_canvas`].
+fn add_canvas_documents(
+    paths: &mut serde_json::Map<String, Value>,
+    id_parameter: &Value,
+    path_parameter: &Value,
+) {
+    paths.insert(
+        "/{id}/canvas".to_string(),
+        json!({ "get": {
+            "summary": "The canvases and Excalidraw drawings the registration's profile can read, as `vulcan canvas list --output json` reports them (an array of its lines)",
+            "parameters": [id_parameter],
+            "responses": { "200": { "description": "The CLI's JSON report" } }
+        }}),
+    );
+    paths.insert(
+        "/{id}/canvas/{path}".to_string(),
+        json!({ "get": {
+            "summary": "One canvas or drawing, as `vulcan canvas <view> <path> --output json` reports it; `path` may also be the path without its extension or a unique name. A canvas the profile hides is the same 404 as a missing one, and a file it names that the profile hides reads as `missing`.",
+            "parameters": [
+                id_parameter,
+                path_parameter,
+                {"name": "view", "in": "query", "required": false, "schema": {"type": "string", "enum": ["summary", "nodes", "edges", "refs", "validate"], "default": "summary"}},
+            ],
+            "responses": {
+                "200": { "description": "The CLI's JSON report" },
+                "404": { "description": "No canvas or drawing the profile can read matches `path`" }
+            }
+        }}),
+    );
 }
 
 /// The integration route endpoints of [`crate::rest_integrations`].
@@ -1843,6 +1878,115 @@ mod tests {
         paths.sort();
         paths.dedup();
         paths
+    }
+
+    /// The listing at `uri` once it has `rows` rows.
+    async fn listing(served: &Served, bearer: &str, uri: &str, rows: usize) -> Value {
+        for _ in 0..300 {
+            let (status, value) = get(served, bearer, uri).await;
+            if status == StatusCode::OK && value.as_array().is_some_and(|all| all.len() >= rows) {
+                return value;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        panic!("{uri} never listed {rows} rows");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn canvas_routes_answer_like_the_cli_and_hide_what_the_profile_hides() {
+        let served = served();
+        let device = device(&served);
+        for id in ["notes", "projects"] {
+            let vault = served.temporary.path().join(id);
+            std::fs::write(
+                vault.join("Projects/Board.canvas"),
+                r#"{"nodes":[
+                    {"id":"plan","type":"file","file":"Projects/Plan.md","x":0,"y":0,"width":100,"height":100},
+                    {"id":"diary","type":"file","file":"Private/Diary.md","x":200,"y":0,"width":100,"height":100},
+                    {"id":"gone","type":"file","file":"Projects/Gone.md","x":400,"y":0,"width":100,"height":100}
+                ],"edges":[{"id":"e","fromNode":"plan","toNode":"diary"}]}"#,
+            )
+            .unwrap();
+            std::fs::write(vault.join("Private/Secret.canvas"), r#"{"nodes":[]}"#).unwrap();
+        }
+        // The watchers index the new files shortly.
+        let listed = listing(&served, &device, "/notes/canvas", 2).await;
+        assert_eq!(listed[0]["path"], "Private/Secret.canvas", "{listed}");
+        assert_eq!(listed[1]["broken_refs"], 1, "{listed}");
+        let restricted = listing(&served, &served.token, "/projects/canvas", 1).await;
+        // The token sees the board only, and the hidden diary as broken.
+        assert_eq!(restricted.as_array().unwrap().len(), 1, "{restricted}");
+        assert_eq!(restricted[0]["path"], "Projects/Board.canvas");
+        assert_eq!(restricted[0]["broken_refs"], 2);
+
+        let (status, summary) = get(&served, &device, "/notes/canvas/Projects/Board.canvas").await;
+        assert_eq!(status, StatusCode::OK, "{summary}");
+        assert_eq!(
+            (
+                summary["refs_found"].clone(),
+                summary["refs_missing"].clone()
+            ),
+            (json!(2), json!(1))
+        );
+        let (status, summary) = get(&served, &served.token, "/projects/canvas/Board").await;
+        assert_eq!(status, StatusCode::OK, "{summary}");
+        assert_eq!(
+            (
+                summary["refs_found"].clone(),
+                summary["refs_missing"].clone()
+            ),
+            (json!(1), json!(2))
+        );
+        let diary = &summary["refs"][1];
+        assert_eq!(diary["target"], "Private/Diary.md");
+        assert_eq!(diary["status"], "missing");
+        assert!(diary.get("resolved_path").is_none(), "{diary}");
+
+        let (status, edges) = get(
+            &served,
+            &served.token,
+            "/projects/canvas/Projects/Board.canvas?view=edges",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{edges}");
+        assert_eq!(edges["edges"][0]["to_node"], "diary");
+        let (status, report) = get(
+            &served,
+            &served.token,
+            "/projects/canvas/Projects/Board.canvas?view=validate",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{report}");
+        assert_eq!(report["warnings"].as_array().unwrap().len(), 2, "{report}");
+
+        // A hidden canvas is the same 404 as a missing one.
+        let (hidden_status, hidden) = get(
+            &served,
+            &served.token,
+            "/projects/canvas/Private/Secret.canvas",
+        )
+        .await;
+        let (missing_status, missing) = get(
+            &served,
+            &served.token,
+            "/projects/canvas/Private/Nowhere.canvas",
+        )
+        .await;
+        assert_eq!(hidden_status, StatusCode::NOT_FOUND, "{hidden}");
+        assert_eq!(missing_status, StatusCode::NOT_FOUND, "{missing}");
+        assert_eq!(
+            hidden["detail"].as_str().unwrap().replace("Secret", "X"),
+            missing["detail"].as_str().unwrap().replace("Nowhere", "X")
+        );
+        let (status, _) = get(
+            &served,
+            &served.token,
+            "/projects/canvas/Private/Secret.canvas?view=validate",
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = get(&served, &device, "/notes/canvas/Board?view=bogus").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test(flavor = "multi_thread")]
