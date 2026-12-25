@@ -456,7 +456,18 @@ fn render_tree_html(
         .enumerate()
         .map(|(index, replacement)| (replacement.start..replacement.end, index))
         .collect::<Vec<_>>();
-    let _ = tree.splice_rendered(source, &ranges);
+    let missed = tree.splice_rendered(source, &ranges);
+    if !missed.is_empty() {
+        // Such as an inline field whose range cuts a link or code span:
+        // its source shows as written.
+        diagnostics.push(HtmlRenderDiagnostic {
+            kind: "dynamic_content_unplaced".to_string(),
+            message: format!(
+                "{} inline field(s) or query result(s) could not be placed and show as written",
+                missed.len()
+            ),
+        });
+    }
     let fragments = replacements
         .into_iter()
         .map(|replacement| SafeHtml::trusted(replacement.replacement))
@@ -486,6 +497,30 @@ fn render_tree_html(
             },
         )
     };
+    push_raw_html_diagnostics(&emitted, &mut diagnostics);
+    let headings = emitted
+        .headings
+        .into_iter()
+        .map(|heading| HtmlRenderHeading {
+            level: heading.level,
+            text: heading.text,
+            id: heading.id,
+        })
+        .collect::<Vec<_>>();
+    HtmlRenderResult {
+        version: HTML_RENDER_VERSION,
+        html: emitted.html,
+        title: select_render_title(source_path, &headings),
+        headings,
+        diagnostics,
+    }
+}
+
+/// What the emitter did to raw HTML, for the author.
+fn push_raw_html_diagnostics(
+    emitted: &crate::emit::Emitted,
+    diagnostics: &mut Vec<HtmlRenderDiagnostic>,
+) {
     if emitted.raw_html_sanitized > 0 {
         diagnostics.push(HtmlRenderDiagnostic {
             kind: "raw_html_sanitized".to_string(),
@@ -503,22 +538,6 @@ fn render_tree_html(
                 emitted.raw_html_stripped
             ),
         });
-    }
-    let headings = emitted
-        .headings
-        .into_iter()
-        .map(|heading| HtmlRenderHeading {
-            level: heading.level,
-            text: heading.text,
-            id: heading.id,
-        })
-        .collect::<Vec<_>>();
-    HtmlRenderResult {
-        version: HTML_RENDER_VERSION,
-        html: emitted.html,
-        title: select_render_title(source_path, &headings),
-        headings,
-        diagnostics,
     }
 }
 

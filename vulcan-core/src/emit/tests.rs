@@ -344,3 +344,11 @@ fn fragments_render_without_frontmatter_handling() {
     .html;
     assert!(html.starts_with("<hr>"), "{html}");
 }
+
+#[test]
+fn pathological_nesting_emits() {
+    let html = render(&(">".repeat(50_000) + " deep"));
+    assert!(html.contains("deep"));
+    let html = render(&("*".repeat(30_000) + "x" + &"*".repeat(30_000)));
+    assert!(html.contains('x'));
+}

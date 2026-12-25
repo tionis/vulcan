@@ -376,6 +376,13 @@ impl<'a> Builder<'a> {
             } => Open::Image(link_type, dest_url.into_string(), title.into_string()),
             _ => Open::Other,
         };
+        // Containers nested deeper than any note needs merge into their
+        // parent, so walking the tree cannot exhaust the stack.
+        let open = if self.stack.len() > MAX_NESTING && nests(&open) {
+            Open::Other
+        } else {
+            open
+        };
         if is_block_container(&open) {
             self.top().flush_plain();
         }
@@ -553,6 +560,25 @@ impl<'a> Builder<'a> {
         root.flush_plain();
         (root.blocks, self.footnotes, self.frontmatter)
     }
+}
+
+/// How deep containers nest before deeper ones merge into their parent.
+const MAX_NESTING: usize = 64;
+
+/// Containers that can hold their own kind, so nesting is unbounded.
+fn nests(open: &Open) -> bool {
+    matches!(
+        open,
+        Open::Quote
+            | Open::List(_)
+            | Open::Item { .. }
+            | Open::Footnote(_)
+            | Open::Emphasis
+            | Open::Strong
+            | Open::Strikethrough
+            | Open::Link(..)
+            | Open::Image(..)
+    )
 }
 
 fn is_block_container(open: &Open) -> bool {

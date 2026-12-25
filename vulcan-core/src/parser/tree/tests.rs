@@ -446,3 +446,40 @@ footnote "1" 7..23
 "#,
     );
 }
+
+fn walk(blocks: &[Block], depth: &mut usize, deepest: &mut usize) {
+    *depth += 1;
+    *deepest = (*deepest).max(*depth);
+    for block in blocks {
+        match &block.kind {
+            BlockKind::Quote(children) => walk(children, depth, deepest),
+            BlockKind::List { items, .. } => {
+                for item in items {
+                    walk(&item.blocks, depth, deepest);
+                }
+            }
+            _ => {}
+        }
+    }
+    *depth -= 1;
+}
+
+#[test]
+fn pathological_nesting_is_flattened_instead_of_exhausting_the_stack() {
+    for source in [
+        ">".repeat(50_000) + " deep",
+        "*".repeat(30_000) + "x" + &"*".repeat(30_000),
+        (0..5_000).fold(String::new(), |mut list, depth| {
+            list.push_str(&"  ".repeat(depth));
+            list.push_str("- item\n");
+            list
+        }),
+        "[".repeat(20_000) + "x" + &"](y)".repeat(20_000),
+    ] {
+        let tree = parse_tree(&source);
+        let mut depth = 0;
+        let mut deepest = 0;
+        walk(&tree.blocks, &mut depth, &mut deepest);
+        assert!(deepest <= 70, "nesting {deepest}");
+    }
+}
