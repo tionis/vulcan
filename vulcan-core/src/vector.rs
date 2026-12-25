@@ -3107,7 +3107,7 @@ mod tests {
     }
 
     fn read_request_fallible(stream: &mut std::net::TcpStream) -> Option<CapturedRequest> {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + vulcan_test_support::patient(Duration::from_secs(5));
         let mut buffer = Vec::new();
         let mut header_end = None;
 

@@ -13617,7 +13617,9 @@ globalThis._error = undefined;
                 DataviewJsError::Message(message)
                     if message.contains("timed out after 1 second")
             ));
-            assert!(started.elapsed() < Duration::from_secs(5));
+            // The loop never ends on its own; the bound only needs to sit
+            // above the 1 s limit plus a loaded runner's delays.
+            assert!(started.elapsed() < vulcan_test_support::patient(Duration::from_secs(10)));
         }
 
         /// A loop that only starts after an `await` runs as a queued job:
@@ -13649,7 +13651,7 @@ globalThis._error = undefined;
                     if message.contains("timed out after 1 second")),
                 "unexpected error: {error}"
             );
-            assert!(started.elapsed() < Duration::from_secs(5));
+            assert!(started.elapsed() < vulcan_test_support::patient(Duration::from_secs(10)));
         }
 
         #[test]
@@ -13663,7 +13665,7 @@ globalThis._error = undefined;
             fs::write(
                 vault_root.join(".vulcan/config.toml"),
                 r#"[dataview]
-js_timeout_seconds = 5
+js_timeout_seconds = 60
 
 [permissions.profiles.fast]
 read = "all"
@@ -13695,7 +13697,8 @@ cpu_limit_ms = 25
                 DataviewJsError::Message(message)
                     if message.contains("timed out after 25 ms")
             ));
-            assert!(started.elapsed() < Duration::from_secs(1));
+            // Far below the 60 s the vault allows, so the profile's cap won.
+            assert!(started.elapsed() < vulcan_test_support::patient(Duration::from_secs(10)));
         }
 
         #[test]
@@ -15856,7 +15859,7 @@ cpu_limit_ms = 25
             let started = Instant::now();
             let timeout_result = evaluate_dataview_js_with_options(
                 &paths,
-                &format!("host.exec({timeout_argv}, {{ timeout_ms: 5000 }})"),
+                &format!("host.exec({timeout_argv}, {{ timeout_ms: 120000 }})"),
                 Some("Dashboard.md"),
                 DataviewJsEvalOptions {
                     timeout: Some(Duration::from_millis(75)),
@@ -15866,8 +15869,8 @@ cpu_limit_ms = 25
                 },
             )
             .expect("timed-out host.exec should still return a report");
-            // The runtime's 75 ms limit wins over the call's own 5 s.
-            assert!(started.elapsed() < Duration::from_secs(4));
+            // The runtime's 75 ms limit wins over the call's own 120 s.
+            assert!(started.elapsed() < vulcan_test_support::patient(Duration::from_secs(20)));
             let timeout_value = timeout_result
                 .value
                 .expect("timed-out host.exec should return a value");

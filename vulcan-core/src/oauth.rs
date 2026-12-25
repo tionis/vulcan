@@ -1086,15 +1086,19 @@ mod tests {
     fn indieauth_http_client_times_out_on_a_stalled_response() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
         let address = listener.local_addr().expect("address");
+        // The server holds the connection open until the client gave up, so
+        // a late timer on a loaded runner cannot see it closed instead.
+        let (gave_up, client_done) = std::sync::mpsc::channel::<()>();
         let server = std::thread::spawn(move || {
             let (_stream, _) = listener.accept().expect("client");
-            std::thread::sleep(Duration::from_millis(200));
+            let _ = client_done.recv();
         });
         let error = indieauth_http_client(Duration::from_millis(50))
             .expect("client")
             .get(format!("http://{address}/profile"))
             .send()
             .expect_err("stalled response must time out");
+        drop(gave_up);
         assert!(error.is_timeout());
         server.join().expect("server");
     }

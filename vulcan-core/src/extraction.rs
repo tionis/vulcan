@@ -443,7 +443,7 @@ mod tests {
             &attachment_path,
             "guide.pdf",
             "pdf",
-            Duration::from_secs(2),
+            Duration::from_secs(60),
         )
         .expect_err("unlimited extractor output should be rejected");
 
@@ -454,7 +454,8 @@ mod tests {
                 limit: 1024
             }
         ));
-        assert!(started.elapsed() < Duration::from_secs(1));
+        // Stopped at the limit, long before the 60 s timeout.
+        assert!(started.elapsed() < vulcan_test_support::patient(Duration::from_secs(10)));
     }
 
     #[test]
@@ -513,6 +514,6 @@ mod tests {
         .expect_err("non-terminating extractor should time out");
 
         assert!(matches!(error, AttachmentExtractionError::TimedOut { .. }));
-        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(started.elapsed() < vulcan_test_support::patient(Duration::from_secs(10)));
     }
 }

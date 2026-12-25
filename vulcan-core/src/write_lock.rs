@@ -289,7 +289,11 @@ mod tests {
             waited >= Duration::from_millis(100),
             "gave up after {waited:?}"
         );
-        assert!(waited < Duration::from_secs(2), "waited {waited:?}");
+        // The writer never leaves on its own: any bound proves the give-up.
+        assert!(
+            waited < vulcan_test_support::patient(Duration::from_secs(10)),
+            "waited {waited:?}"
+        );
         drop(writer);
         assert!(acquire_read_lock_within(&paths, Duration::from_millis(100))
             .expect("read")
@@ -355,7 +359,12 @@ mod tests {
             stop.store(true, Ordering::SeqCst);
             waited
         });
-        assert!(waited < Duration::from_secs(1), "writer waited {waited:?}");
+        // Starved, the writer would wait until the readers stop, which they
+        // only do after it got the lock.
+        assert!(
+            waited < vulcan_test_support::patient(Duration::from_secs(10)),
+            "writer waited {waited:?}"
+        );
     }
 
     #[test]

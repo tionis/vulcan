@@ -812,7 +812,7 @@ mod tests {
             (stop, owner, seen, handle)
         };
         let wait = |condition: &dyn Fn() -> bool| {
-            let deadline = Instant::now() + Duration::from_secs(10);
+            let deadline = Instant::now() + vulcan_test_support::patient(Duration::from_secs(10));
             while !condition() && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(20));
             }
@@ -1494,7 +1494,10 @@ mod tests {
         watch_vault_until_with_registered_watcher(
             &paths,
             WatchOptions { debounce_ms: 1_000 },
-            || stop.load(Ordering::Acquire) || start.elapsed() > Duration::from_secs(15),
+            || {
+                stop.load(Ordering::Acquire)
+                    || start.elapsed() > vulcan_test_support::patient(Duration::from_secs(15))
+            },
             |report| {
                 if report.startup {
                     started.send(()).unwrap();

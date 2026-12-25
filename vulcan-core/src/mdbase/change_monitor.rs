@@ -252,7 +252,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     fn wait_for(condition: impl Fn() -> bool) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + vulcan_test_support::patient(Duration::from_secs(5));
         while Instant::now() < deadline {
             if condition() {
                 return true;
@@ -271,7 +271,7 @@ mod tests {
         let monitor = MdbaseChangeMonitor::watch(&root).unwrap();
         // FSEvents may still deliver the directory creations above; drain
         // them before taking the baseline.
-        assert!(monitor.barrier(Duration::from_secs(5)));
+        assert!(monitor.barrier(vulcan_test_support::patient(Duration::from_secs(5))));
         let start = monitor.generation().unwrap();
         std::fs::write(root.join(".vulcan/cache.db"), "derived").unwrap();
         std::thread::sleep(Duration::from_millis(200));
@@ -295,7 +295,7 @@ mod tests {
         std::fs::write(root.join("notes/a.md"), "a").unwrap();
         std::fs::write(root.join("b.md"), "b").unwrap();
         // The barrier returns only after both writes were observed.
-        assert!(monitor.barrier(Duration::from_secs(5)));
+        assert!(monitor.barrier(vulcan_test_support::patient(Duration::from_secs(5))));
         let now = monitor.generation().unwrap();
         let changed = monitor.changed_between(start, now).unwrap();
         assert!(

@@ -1854,8 +1854,10 @@ mod tests {
         let path = temporary.path().join("held.md");
         fs::write(&path, "old").expect("seed");
         let reader = fs::File::open(&path).expect("open");
+        // Well inside the retries' half second, so a loaded runner that
+        // starts the holder late still releases the file in time.
         let holder = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            std::thread::sleep(std::time::Duration::from_millis(30));
             drop(reader);
         });
         secure_replace(temporary.path(), Path::new("held.md"), "new").expect("replaced");
