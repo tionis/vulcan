@@ -85,6 +85,7 @@ fn section_context_reuse_survives_rejected_batches_and_zero_limit() {
             Ok(SearchCandidate {
                 hit: SearchHit {
                     document_path: "Large.md".into(),
+                    document_type: SearchDocumentType::Note,
                     chunk_id: index.to_string(),
                     heading_path: vec![],
                     snippet: String::new(),
@@ -128,6 +129,7 @@ fn candidate_stream_is_bounded_and_continues_after_rejected_batches() {
         Ok(SearchCandidate {
             hit: SearchHit {
                 document_path: format!("{index}.md"),
+                document_type: SearchDocumentType::Note,
                 chunk_id: index.to_string(),
                 heading_path: vec![],
                 snippet: String::new(),
@@ -1754,4 +1756,22 @@ fn search_filters_select_excalidraw_drawings_by_type() {
         hit_paths("wombat type:note"),
         ["Drawings/Hidden.excalidraw.md", "Wombats.md"]
     );
+}
+
+#[test]
+fn hits_name_their_document_type_by_path() {
+    for (path, expected) in [
+        ("Notes/Plan.md", SearchDocumentType::Note),
+        ("Boards/Plan.CANVAS", SearchDocumentType::Canvas),
+        ("Drawings/Sketch.excalidraw", SearchDocumentType::Excalidraw),
+        ("Drawings/Map.excalidraw.md", SearchDocumentType::Excalidraw),
+    ] {
+        assert_eq!(SearchDocumentType::of_path(path), expected, "{path}");
+    }
+    let hit: SearchHit = serde_json::from_value(serde_json::json!({
+        "document_path": "Old.md", "chunk_id": "c", "heading_path": [],
+        "snippet": "", "rank": 0.0
+    }))
+    .expect("a hit written before document_type reads as a note");
+    assert_eq!(hit.document_type, SearchDocumentType::Note);
 }

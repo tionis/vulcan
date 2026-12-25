@@ -11045,6 +11045,7 @@ fn search_hit_rows(report: &SearchReport, hits: &[SearchHit]) -> Vec<Value> {
                 .as_ref()
                 .map(|plan| plan.parsed_query_explanation.clone()),
             "document_path": Value::Null,
+            "document_type": Value::Null,
             "chunk_id": Value::Null,
             "heading_path": Vec::<String>::new(),
             "snippet": Value::Null,
@@ -11072,6 +11073,7 @@ fn search_hit_rows(report: &SearchReport, hits: &[SearchHit]) -> Vec<Value> {
                     .as_ref()
                     .map(|plan| plan.parsed_query_explanation.clone()),
                 "document_path": hit.document_path,
+                "document_type": hit.document_type,
                 "chunk_id": hit.chunk_id,
                 "heading_path": hit.heading_path,
                 "snippet": hit.snippet,

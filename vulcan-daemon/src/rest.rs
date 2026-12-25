@@ -1313,11 +1313,24 @@ fn serve_route_documents(id_parameter: &Value) -> serde_json::Map<String, Value>
                 }));
             }
         }
+        let mut ok = json!({ "description": "The CLI's JSON report" });
+        if capability.path == "/search" {
+            ok["content"] = json!({ "application/json": { "schema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" },
+                    "hits": {
+                        "type": "array",
+                        "items": vulcan_app::mcp_schemas::search_hit_output_schema(),
+                    },
+                },
+            } } });
+        }
         paths.insert(
             format!("/{{id}}{}", capability.path),
             json!({ "get": {
                 "parameters": parameters,
-                "responses": { "200": { "description": "The CLI's JSON report" } }
+                "responses": { "200": ok }
             }}),
         );
     }
@@ -1987,6 +2000,64 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
         let (status, _) = get(&served, &device, "/notes/canvas/Board?view=bogus").await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn search_hits_and_openapi_name_the_document_type() {
+        let served = served();
+        let device = device(&served);
+        std::fs::write(
+            served.temporary.path().join("notes/Projects/Board.canvas"),
+            r#"{"nodes":[{"id":"t","type":"text","text":"A canvas dashboard","x":0,"y":0,"width":100,"height":100}]}"#,
+        )
+        .unwrap();
+        let mut types = Vec::new();
+        for _ in 0..300 {
+            let (status, report) = get(&served, &device, "/notes/search?q=dashboard").await;
+            assert_eq!(status, StatusCode::OK, "{report}");
+            types = report["hits"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|hit| {
+                    format!(
+                        "{}:{}",
+                        hit["document_path"].as_str().unwrap(),
+                        hit["document_type"].as_str().unwrap()
+                    )
+                })
+                .collect::<Vec<_>>();
+            if types.iter().any(|hit| hit.ends_with(".canvas:canvas")) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert!(
+            types.contains(&"Projects/Board.canvas:canvas".to_string()),
+            "{types:?}"
+        );
+        assert!(
+            types.contains(&"Projects/Plan.md:note".to_string()),
+            "{types:?}"
+        );
+
+        let (_, capabilities) = get(&served, &device, "/capabilities").await;
+        assert!(capabilities["rest"]["vault_route_groups"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("canvas")));
+        let (_, openapi) = get(&served, &device, "/openapi.json").await;
+        let hit = &openapi["paths"]["/{id}/search"]["get"]["responses"]["200"]["content"]
+            ["application/json"]["schema"]["properties"]["hits"]["items"];
+        assert_eq!(
+            hit["properties"]["document_type"]["enum"],
+            json!(["note", "canvas", "excalidraw"])
+        );
+        assert!(openapi["paths"]["/{id}/canvas"]["get"].is_object());
+        assert_eq!(
+            openapi["paths"]["/{id}/canvas/{path}"]["get"]["parameters"][2]["name"],
+            "view"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

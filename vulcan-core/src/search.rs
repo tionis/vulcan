@@ -251,9 +251,39 @@ pub struct StaticSearchIndexEntry {
     pub aliases_text: String,
 }
 
+/// What kind of document a [`SearchHit`] is in, decided by its name as the
+/// `type:` operator decides it: `.canvas` files are canvases, `.excalidraw`
+/// files and `.excalidraw.md` notes drawings, and everything else notes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SearchDocumentType {
+    #[default]
+    Note,
+    Canvas,
+    Excalidraw,
+}
+
+impl SearchDocumentType {
+    /// The type of the document at `path`.
+    #[must_use]
+    pub fn of_path(path: &str) -> Self {
+        let path = path.to_ascii_lowercase();
+        if path.ends_with(".canvas") {
+            Self::Canvas
+        } else if path.ends_with(".excalidraw") || path.ends_with(".excalidraw.md") {
+            Self::Excalidraw
+        } else {
+            Self::Note
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SearchHit {
     pub document_path: String,
+    /// `note`, `canvas`, or `excalidraw`.
+    #[serde(default)]
+    pub document_type: SearchDocumentType,
     pub chunk_id: String,
     pub heading_path: Vec<String>,
     pub snippet: String,
@@ -747,9 +777,11 @@ fn keyword_search_hits(
 
 fn search_candidate_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SearchCandidate> {
     let heading_path = row.get::<_, String>(2)?;
+    let document_path: String = row.get(0)?;
     Ok(SearchCandidate {
         hit: SearchHit {
-            document_path: row.get(0)?,
+            document_type: SearchDocumentType::of_path(&document_path),
+            document_path,
             chunk_id: row.get(1)?,
             heading_path: serde_json::from_str(&heading_path).map_err(|error| {
                 rusqlite::Error::FromSqlConversionFailure(
@@ -1521,6 +1553,7 @@ fn hybrid_search_hits(
             .entry(hit.chunk_id.clone())
             .or_insert_with(|| SearchHit {
                 document_path: hit.document_path.clone(),
+                document_type: SearchDocumentType::of_path(&hit.document_path),
                 chunk_id: hit.chunk_id.clone(),
                 heading_path: hit.heading_path.clone(),
                 snippet: hit.snippet.clone(),

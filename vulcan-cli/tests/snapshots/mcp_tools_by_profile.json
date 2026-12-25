@@ -401,6 +401,47 @@
             "description": "Structured search hits.",
             "items": {
               "additionalProperties": true,
+              "properties": {
+                "chunk_id": {
+                  "description": "Indexed chunk the hit is in.",
+                  "type": "string"
+                },
+                "document_path": {
+                  "description": "Vault-relative path of the document hit.",
+                  "type": "string"
+                },
+                "document_type": {
+                  "description": "The kind of document, by its name as `type:` decides: `canvas` for `.canvas` files, `excalidraw` for `.excalidraw` files and `.excalidraw.md` notes, `note` otherwise. The concise MCP form leaves out `note`.",
+                  "enum": [
+                    "note",
+                    "canvas",
+                    "excalidraw"
+                  ],
+                  "type": "string"
+                },
+                "heading_path": {
+                  "description": "Headings above the chunk (a canvas's file name and group, a drawing's file name and frame).",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "matched_line": {
+                  "description": "Line of the first match.",
+                  "type": "integer"
+                },
+                "section_id": {
+                  "description": "Semantic section id, for scoped reads.",
+                  "type": "string"
+                },
+                "snippet": {
+                  "description": "Matching text with the match marked.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "document_path"
+              ],
               "type": "object"
             },
             "type": "array"

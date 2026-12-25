@@ -163,6 +163,7 @@ fn canvases_show_in_search_backlinks_and_doctor() {
     let hits = json_lines(&root, &["search", "quokkas"]);
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0]["document_path"], "Boards/Plan.canvas");
+    assert_eq!(hits[0]["document_type"], "canvas");
     assert_eq!(hits[0]["heading_path"][1], "Research");
 
     let backlinks = json_lines(&root, &["note", "backlinks", "Projects/Alpha"]);
@@ -283,6 +284,10 @@ fn validate_reads_drawings_and_search_finds_their_text() {
 
     let hits = json_lines(&root, &["search", "kangaroo type:excalidraw"]);
     assert_eq!(hits[0]["document_path"], "Drawings/Sketch.excalidraw");
+    assert_eq!(hits[0]["document_type"], "excalidraw");
+    let hits = json_lines(&root, &["search", "quokka type:excalidraw"]);
+    assert_eq!(hits[0]["document_path"], "Drawings/Map.excalidraw.md");
+    assert_eq!(hits[0]["document_type"], "excalidraw");
     let backlinks = json_lines(&root, &["note", "backlinks", "Projects/Beta"]);
     let sources = backlinks
         .iter()

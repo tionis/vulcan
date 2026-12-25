@@ -398,9 +398,9 @@ pub use scan::{
 };
 pub use search::{
     export_static_search_index, export_static_search_index_with_filter, search_vault,
-    search_vault_scoped, search_vault_with_filter, SearchError, SearchFuzzyExpansion, SearchHit,
-    SearchHitExplain, SearchMode, SearchPlan, SearchQuery, SearchReport, SearchSort,
-    StaticSearchIndexEntry, StaticSearchIndexReport, SEARCH_OPERATORS,
+    search_vault_scoped, search_vault_with_filter, SearchDocumentType, SearchError,
+    SearchFuzzyExpansion, SearchHit, SearchHitExplain, SearchMode, SearchPlan, SearchQuery,
+    SearchReport, SearchSort, StaticSearchIndexEntry, StaticSearchIndexReport, SEARCH_OPERATORS,
 };
 pub use selection::{
     execute_selection_plan, execute_site_selection, selection_report_as_query_report,

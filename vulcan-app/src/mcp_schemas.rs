@@ -1228,13 +1228,42 @@ pub fn note_outline_output_schema() -> Value {
     )
 }
 
+/// One search hit, as `vulcan search --output json`, the MCP `search` tool,
+/// and the daemon's `/{id}/search` report it.
+pub fn search_hit_output_schema() -> Value {
+    output_object(
+        vec![
+            ("document_path", schema_string("Vault-relative path of the document hit.")),
+            (
+                "document_type",
+                schema_string_enum(
+                    "The kind of document, by its name as `type:` decides: `canvas` for `.canvas` files, `excalidraw` for `.excalidraw` files and `.excalidraw.md` notes, `note` otherwise. The concise MCP form leaves out `note`.",
+                    &["note", "canvas", "excalidraw"],
+                ),
+            ),
+            ("chunk_id", schema_string("Indexed chunk the hit is in.")),
+            (
+                "heading_path",
+                schema_array(
+                    serde_json::json!({ "type": "string" }),
+                    "Headings above the chunk (a canvas's file name and group, a drawing's file name and frame).",
+                ),
+            ),
+            ("snippet", schema_string("Matching text with the match marked.")),
+            ("section_id", schema_string("Semantic section id, for scoped reads.")),
+            ("matched_line", schema_integer("Line of the first match.")),
+        ],
+        &["document_path"],
+    )
+}
+
 pub fn search_output_schema() -> Value {
     output_object(
         vec![
             ("query", schema_string("Effective query string.")),
             (
                 "hits",
-                schema_array(generic_report_output_schema(), "Structured search hits."),
+                schema_array(search_hit_output_schema(), "Structured search hits."),
             ),
         ],
         &["query", "hits"],

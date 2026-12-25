@@ -26,6 +26,10 @@ parentheses.
 | `task:write`, `task-todo:write`, `task-done:ship` | a task line, an open task, a completed task |
 | `match-case:API`, `ignore-case:api` | case-sensitive or case-insensitive matching |
 
+Each hit carries `document_type`: `canvas` for a `.canvas` file, `excalidraw` for a `.excalidraw`
+file or `.excalidraw.md` note, `note` otherwise, decided by name as `type:` decides. MCP `search`'s
+concise rows name it only for canvases and drawings.
+
 ## Combining filters
 
 Filters are parts of the expression like words. They negate (`-path:archive`, `-tag:draft`,

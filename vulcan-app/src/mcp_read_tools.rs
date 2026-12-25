@@ -515,7 +515,7 @@ pub fn search_scoped(
             if full {
                 hit.clone()
             } else {
-                crate::mcp_paging::concise_row(
+                let mut row = crate::mcp_paging::concise_row(
                     hit,
                     &[
                         ("document_path", "document_path"),
@@ -524,7 +524,12 @@ pub fn search_scoped(
                         ("matched_line", "matched_line"),
                         ("snippet", "snippet"),
                     ],
-                )
+                );
+                // Notes are the usual case; only canvases and drawings say so.
+                if hit["document_type"] != "note" {
+                    row["document_type"] = hit["document_type"].clone();
+                }
+                row
             }
         })
         .collect::<Vec<_>>();
@@ -837,6 +842,46 @@ mod tests {
     use std::fs;
     use vulcan_core::paths::initialize_vulcan_dir;
     use vulcan_core::{resolve_permission_profile, scan_vault, ScanMode, TasksQueryGroup};
+
+    #[test]
+    fn concise_search_hits_name_canvases_and_drawings_only() {
+        let temporary = tempfile::tempdir().unwrap();
+        let paths = VaultPaths::new(temporary.path());
+        initialize_vulcan_dir(&paths).unwrap();
+        fs::write(temporary.path().join("Home.md"), "# Home\n\nA wombat.\n").unwrap();
+        fs::write(
+            temporary.path().join("Board.canvas"),
+            r#"{"nodes":[{"id":"t","type":"text","text":"A wombat board","x":0,"y":0,"width":9,"height":9}]}"#,
+        )
+        .unwrap();
+        scan_vault(&paths, ScanMode::Full).unwrap();
+        let guard = ProfilePermissionGuard::new(
+            &paths,
+            resolve_permission_profile(&paths, Some("readonly")).unwrap(),
+        );
+        let run = |detail: &str| {
+            let args = serde_json::from_value::<McpSearchArgs>(
+                json!({"query": "wombat", "detail": detail}),
+            )
+            .unwrap();
+            let report = search(&paths, &guard, args).unwrap();
+            report["hits"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|hit| {
+                    (
+                        hit["document_path"].as_str().unwrap().to_string(),
+                        hit.get("document_type").cloned(),
+                    )
+                })
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let concise = run("concise");
+        assert_eq!(concise["Board.canvas"], Some(json!("canvas")));
+        assert_eq!(concise["Home.md"], None);
+        assert_eq!(run("full")["Home.md"], Some(json!("note")));
+    }
 
     #[test]
     fn note_read_workflows_preserve_modes_and_deny_hidden_sources() {

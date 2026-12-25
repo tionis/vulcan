@@ -28789,7 +28789,7 @@ fn search_json_output_matches_snapshot() {
             "--output",
             "json",
             "--fields",
-            "document_path,heading_path,query,tag,path_prefix,snippet",
+            "document_path,document_type,heading_path,query,tag,path_prefix,snippet",
             "search",
             "dashboard",
         ])
