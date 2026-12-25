@@ -9,6 +9,7 @@
 #[cfg(feature = "web")]
 mod dav;
 pub mod delta;
+pub mod doctor;
 pub mod fanout;
 pub mod feed;
 pub mod free;

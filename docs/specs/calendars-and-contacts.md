@@ -549,6 +549,13 @@ sources = { read = "all", write = ["personal", "shopping"], operations = { perso
   push, because a refresh run by the CLI (refresh on read) changes the replica outside the daemon
   and only a comparison of generations sees it; the endpoint is one metadata read per source.
   Hidden sources are absent from the response, as missing ones are.
+- `vulcan doctor` (implemented 2026-12-25, `vulcan-app/src/pim/doctor.rs`, section `sources`, also
+  in `GET /{id}/doctor`): `source-refresh-failed` for a recorded `last_error`; `stale-source` when
+  the last successful refresh is older than 4 × max(`max_age_seconds`, `poll_max_seconds`), so a
+  CalDAV source with defaults after an hour and a webcal one after four; `duplicate-source-uid`
+  for a UID stored in several items of one source (after the replica's own disambiguation of
+  reused feed UIDs) and for each pair of same-kind sources sharing UIDs, with up to three
+  examples. Only enabled sources the profile reads and that have a replica on this device count.
 - Document the hook in `docs/reference/js-api/plugins.md`.
 
 ### Reminders

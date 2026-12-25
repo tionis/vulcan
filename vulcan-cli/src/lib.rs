@@ -4688,6 +4688,7 @@ fn doctor_summary_has_issues(summary: &vulcan_core::DoctorSummary) -> bool {
         || summary.audience > 0
         || summary.bindings > 0
         || summary.navigation > 0
+        || summary.sources > 0
 }
 
 fn cli_search_mode(mode: SearchMode) -> vulcan_core::search::SearchMode {
@@ -5601,6 +5602,13 @@ fn dispatch(cli: &Cli) -> Result<(), CliError> {
                     .with_navigation_issues(
                         vulcan_app::navigation::navigation_doctor_issues(&paths)
                             .map_err(CliError::operation)?,
+                    )
+                    .with_source_issues(
+                        vulcan_app::pim::doctor::vault_source_doctor_issues(
+                            &paths,
+                            &selected_permission_guard(cli, &paths)?,
+                        )
+                        .map_err(CliError::operation)?,
                     );
                 let report = apply_doctor_filter_args(report, filter)?;
                 print_doctor_report(cli.output, &paths, &report)?;
@@ -9199,6 +9207,21 @@ fn print_bulk_mutation_report(
     }
 }
 
+/// The doctor summary lines shown only when their section has issues.
+fn print_optional_summary_counts(summary: &vulcan_core::DoctorSummary) {
+    for (label, count) in [
+        ("config", summary.config),
+        ("audience issues", summary.audience),
+        ("binding issues", summary.bindings),
+        ("generated navigation", summary.navigation),
+        ("calendar and contact sources", summary.sources),
+    ] {
+        if count > 0 {
+            println!("- {label}: {count}");
+        }
+    }
+}
+
 fn print_doctor_report(
     output: OutputFormat,
     paths: &VaultPaths,
@@ -9244,18 +9267,7 @@ fn print_doctor_report(
                 report.summary.sync_conflict_copies
             );
             println!("- plugin settings: {}", report.summary.plugin_settings);
-            if report.summary.config > 0 {
-                println!("- config: {}", report.summary.config);
-            }
-            if report.summary.audience > 0 {
-                println!("- audience issues: {}", report.summary.audience);
-            }
-            if report.summary.bindings > 0 {
-                println!("- binding issues: {}", report.summary.bindings);
-            }
-            if report.summary.navigation > 0 {
-                println!("- generated navigation: {}", report.summary.navigation);
-            }
+            print_optional_summary_counts(&report.summary);
 
             print_task_identity(&report.task_identity);
             print_silverbullet_links(&report.silverbullet_links);
@@ -9288,6 +9300,7 @@ fn print_doctor_report(
             print_diagnostic_section("Plugin settings", &report.plugin_settings);
             print_diagnostic_section("Integration bindings", &report.bindings);
             print_diagnostic_section("Generated navigation", &report.navigation);
+            print_diagnostic_section("Calendar and contact sources", &report.sources);
             print_diagnostic_section("Config", &report.config);
             if !report.audience.is_empty() {
                 println!();
@@ -11616,6 +11629,7 @@ fn zero_summary() -> vulcan_core::DoctorSummary {
         audience: 0,
         bindings: 0,
         navigation: 0,
+        sources: 0,
     }
 }
 

@@ -1009,8 +1009,11 @@ async fn doctor(
                 "the vault's diagnostics name every note they flag, so they need a permission profile that reads every note",
             ));
         }
+        let sources = vulcan_app::pim::doctor::vault_source_doctor_issues(&vault.paths, guard)
+            .map_err(|error| RestError::from_message(error.to_string()))?;
         let report = vulcan_app::browse::doctor_vault(&vault.paths)
             .map_err(|error| RestError::from_message(error.to_string()))?
+            .with_source_issues(sources)
             .filtered(&filter);
         Ok(match group_by {
             Some(group_by) => report.with_link_groups(group_by),

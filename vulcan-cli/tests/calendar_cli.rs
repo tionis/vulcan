@@ -1026,3 +1026,91 @@ fn task_lists_show_in_tasks_and_the_agenda() {
         ))
         .stdout(predicate::str::contains("due 2026-12-09"));
 }
+
+#[test]
+fn doctor_reports_failing_sources_and_uids_read_twice() {
+    use vulcan_app::pim::replica::{meta, replica_path, Replica, Resource};
+    let vault = TempDir::new().expect("temp dir");
+    std::fs::create_dir_all(vault.path().join(".vulcan")).expect("vulcan dir");
+    let route = |name: &str, connector: &str| {
+        format!("[integrations.routes.{name}]\nconnector = \"{connector}\"\nprofile = \"{name}\"\ndirection = \"pull\"\nauthority = \"remote\"\n")
+    };
+    std::fs::write(
+        vault.path().join(".vulcan/config.toml"),
+        route("team", "webcal") + &route("mirror", "caldav"),
+    )
+    .expect("config");
+    let paths = vulcan_core::VaultPaths::new(vault.path());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_secs()
+        .to_string();
+    for (name, href, error) in [
+        ("team", "feed", Some("HTTP 403")),
+        ("mirror", "/cal/talk.ics", None),
+    ] {
+        Replica::open(&replica_path(&paths, name))
+            .expect("replica")
+            .replace_all(
+                &[Resource {
+                    href: href.into(),
+                    etag: None,
+                    body: FEED.as_bytes().to_vec(),
+                }],
+                &[
+                    (meta::REFRESHED, Some(now.as_str())),
+                    (meta::LAST_ERROR, error),
+                ],
+            )
+            .expect("store");
+    }
+    let root = vault.path().to_str().expect("utf-8 path");
+
+    let report = json(
+        &vulcan()
+            .args(["--root", root, "--output", "json", "doctor"])
+            .assert()
+            .success(),
+    );
+    let codes: Vec<&str> = report["sources"]
+        .as_array()
+        .expect("sources section")
+        .iter()
+        .map(|issue| issue["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(codes, ["source-refresh-failed", "duplicate-source-uid"]);
+    assert_eq!(report["summary"]["sources"], 2);
+    let shared = report["sources"][1]["message"].as_str().unwrap();
+    assert!(
+        shared.starts_with("sources `mirror` and `team` both hold"),
+        "{shared}"
+    );
+    vulcan()
+        .args(["--root", root, "doctor"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Calendar and contact sources"))
+        .stdout(predicate::str::contains("HTTP 403"));
+    vulcan()
+        .args(["--root", root, "doctor", "--fail-on-issues"])
+        .assert()
+        .failure();
+
+    // A profile that reads no sources sees none of this.
+    let hidden = json(
+        &vulcan()
+            .args([
+                "--root",
+                root,
+                "--output",
+                "json",
+                "--permissions",
+                "readonly",
+                "doctor",
+            ])
+            .assert()
+            .success(),
+    );
+    assert!(hidden.get("sources").is_none(), "{hidden}");
+}

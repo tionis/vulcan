@@ -127,6 +127,13 @@ pub struct DoctorReport {
     /// navigation planner's vault snapshot.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub navigation: Vec<DoctorDiagnosticIssue>,
+    /// Calendar and contact sources whose replica on this device is stale or
+    /// failing, and UIDs held twice within or across sources (codes
+    /// `stale-source`, `source-refresh-failed`, `duplicate-source-uid`).
+    /// Filled by the application layer, which owns the replicas, for the
+    /// sources the profile may read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<DoctorDiagnosticIssue>,
     /// Information, never an issue: task notes known only by their
     /// filename stem, and slugs more than one task note shares
     /// (`docs/specs/hub-attention.md` §6.1). Doctor never writes the slug.
@@ -212,6 +219,8 @@ pub struct DoctorSummary {
     pub bindings: usize,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub navigation: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub sources: usize,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -583,6 +592,14 @@ impl DoctorReport {
     pub fn with_navigation_issues(mut self, issues: Vec<DoctorDiagnosticIssue>) -> Self {
         self.summary.navigation = issues.len();
         self.navigation = issues;
+        self
+    }
+
+    /// Attach calendar and contact source issues found in the replicas.
+    #[must_use]
+    pub fn with_source_issues(mut self, issues: Vec<DoctorDiagnosticIssue>) -> Self {
+        self.summary.sources = issues.len();
+        self.sources = issues;
         self
     }
 
@@ -987,6 +1004,7 @@ impl DoctorReport {
                 audience: 0,
                 bindings: 0,
                 navigation: 0,
+                sources: 0,
             },
             unresolved_links,
             ambiguous_links,
@@ -1009,6 +1027,7 @@ impl DoctorReport {
             task_identity: DoctorTaskIdentity::default(),
             navigation: Vec::new(),
             silverbullet_links: Vec::new(),
+            sources: Vec::new(),
             link_groups: None,
         }
     }
@@ -1829,6 +1848,7 @@ mod tests {
                 audience: 0,
                 bindings: 0,
                 navigation: 0,
+                sources: 0,
             }
         );
     }
@@ -1866,6 +1886,7 @@ mod tests {
                     audience: 0,
                     bindings: 0,
                     navigation: 0,
+                    sources: 0,
                 },
                 "fixture {fixture} should be doctor-clean"
             );
