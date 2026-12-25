@@ -3,7 +3,8 @@
 //! `vulcan-core` plans each refactor; the plan is applied through
 //! [`crate::note_writes`], so any rewritten collection record is validated
 //! and journaled with the rest of the batch instead of being overwritten
-//! directly.
+//! directly. Other refactors publish on the rewrite journal: all or nothing
+//! at any size, rolled back after a crash.
 
 use crate::note_writes::{apply_planned_note_write, PlannedNoteWrite};
 use crate::AppError;
@@ -27,7 +28,8 @@ pub fn apply_refactor_plan(
         paths,
         &PlannedNoteWrite::new(&plan.changes, permission_profile)
             .dry_run(dry_run)
-            .verbosity(Verbosity::Quiet),
+            .verbosity(Verbosity::Quiet)
+            .rewrite_journal(),
     )?;
     let mut report = plan.report;
     report.dry_run = dry_run;
@@ -247,5 +249,126 @@ mod tests {
         assert_eq!(report.files.len(), 1);
         assert!(read(&paths, "a.md").contains("due: 2026-11-20"));
         assert!(set_note_property(&paths, "a", "due", Some("later"), false, None).is_err());
+    }
+
+    /// A vault without an mdbase collection: `count` notes tagged `#old`,
+    /// each with a `stage` property and a mention of `Target`.
+    fn plain_vault(count: usize) -> (tempfile::TempDir, VaultPaths) {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let paths = VaultPaths::new(root);
+        initialize_vulcan_dir(&paths).unwrap();
+        fs::write(root.join("Target.md"), "# Target\n").unwrap();
+        for index in 0..count {
+            fs::write(
+                root.join(format!("n{index:02}.md")),
+                format!("---\nstage: draft\n---\nNote {index} #old about Target.\n"),
+            )
+            .unwrap();
+        }
+        scan_vault(&paths, ScanMode::Full).unwrap();
+        (directory, paths)
+    }
+
+    fn notes(paths: &VaultPaths) -> Vec<(String, String)> {
+        let mut notes = fs::read_dir(paths.vault_root())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| {
+                std::path::Path::new(name)
+                    .extension()
+                    .is_some_and(|extension| extension == "md")
+            })
+            .map(|name| {
+                let contents = read(paths, &name);
+                (name, contents)
+            })
+            .collect::<Vec<_>>();
+        notes.sort();
+        notes
+    }
+
+    #[test]
+    fn a_refactor_larger_than_an_ordinary_batch_applies_in_full() {
+        let (_dir, paths) = plain_vault(40);
+        let report = merge_tags(&paths, "old", "new", false, None).unwrap();
+        assert_eq!(report.files.len(), 40);
+        assert!(notes(&paths)
+            .iter()
+            .filter(|(name, _)| name != "Target.md")
+            .all(|(_, contents)| contents.contains("#new") && !contents.contains("#old")));
+    }
+
+    type Refactor = fn(&VaultPaths) -> Result<RefactorReport, AppError>;
+
+    fn refactor_kinds() -> [(&'static str, Refactor); 5] {
+        [
+            ("rename_property", |paths| {
+                rename_property(paths, "stage", "phase", false, None)
+            }),
+            ("merge_tags", |paths| {
+                merge_tags(paths, "old", "new", false, None)
+            }),
+            ("bulk_replace", |paths| {
+                bulk_replace(paths, &[], "about", "on", false, None)
+            }),
+            ("bulk_replace_on_paths", |paths| {
+                bulk_replace_on_paths(
+                    paths,
+                    &["n00.md".to_string(), "n01.md".to_string()],
+                    "about",
+                    "on",
+                    false,
+                    None,
+                )
+            }),
+            ("link_mentions", |paths| {
+                link_mentions(paths, None, false, None)
+            }),
+        ]
+    }
+
+    #[test]
+    fn every_refactor_kind_rolls_back_a_crash_at_the_next_scan_or_refactor() {
+        for (kind, refactor) in refactor_kinds() {
+            for repair_by_scan in [true, false] {
+                let (_dir, paths) = plain_vault(3);
+                let before = notes(&paths);
+                vulcan_core::rewrite_journal::interrupt_after_steps_for_tests(Some(1));
+
+                refactor(&paths).expect_err("killed after the first file");
+                assert_ne!(notes(&paths), before, "{kind}: one note was rewritten");
+
+                if repair_by_scan {
+                    scan_vault(&paths, ScanMode::Incremental).unwrap();
+                    assert_eq!(notes(&paths), before, "{kind}");
+                } else {
+                    // The next refactor rolls the crash back before planning.
+                    let report =
+                        set_note_property(&paths, "Target", "seen", Some("yes"), false, None)
+                            .unwrap();
+                    assert_eq!(report.files.len(), 1);
+                    let after = notes(&paths);
+                    for ((name, contents), (_, expected)) in after.iter().zip(&before) {
+                        if name != "Target.md" {
+                            assert_eq!(contents, expected, "{kind}: {name}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_refactor_refuses_a_note_edited_after_planning() {
+        let (_dir, paths) = plain_vault(3);
+        let plan = vulcan_core::refactor::plan_merge_tags(&paths, "old", "new").unwrap();
+        fs::write(paths.vault_root().join("n02.md"), "edited #old\n").unwrap();
+
+        let error = apply_refactor_plan(&paths, plan, false, None).expect_err("stale note");
+
+        assert_eq!(error.code(), Some("rewrite_stale"), "{error}");
+        assert!(read(&paths, "n00.md").contains("#old"));
+        assert!(read(&paths, "n01.md").contains("#old"));
     }
 }

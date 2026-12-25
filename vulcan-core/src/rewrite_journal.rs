@@ -219,6 +219,14 @@ pub(crate) fn journal_exists(paths: &VaultPaths) -> std::io::Result<bool> {
     journal_path(paths)?.try_exists()
 }
 
+/// Whether an interrupted change might need recovery, checked without the vault lock. `false`
+/// means no journal existed when checked, so a caller can skip taking the lock to recover;
+/// errors count as possibly pending.
+#[must_use]
+pub fn rewrite_journal_may_be_pending(paths: &VaultPaths) -> bool {
+    journal_exists(paths).unwrap_or(true)
+}
+
 pub(crate) fn remove_journal(paths: &VaultPaths) -> std::io::Result<()> {
     match fs::remove_file(journal_path(paths)?) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
@@ -381,7 +389,7 @@ pub fn recover_interrupted_rewrites(
 
 /// Repairs the vault before a mutation plans against it: rolls back an interrupted change, or
 /// finishes the rename-aware scan of an applied one. Callers must hold the vault write lock.
-pub(crate) fn recover_before_mutation(paths: &VaultPaths) -> Result<(), RewriteJournalError> {
+pub fn recover_before_mutation(paths: &VaultPaths) -> Result<(), RewriteJournalError> {
     if let RewriteRecovery::Applied { .. } = recover_interrupted_rewrites(paths)? {
         // The scan applies the journal's rename hints itself and then clears it.
         crate::scan::scan_vault_unlocked_with_renames(paths, &HashMap::new())

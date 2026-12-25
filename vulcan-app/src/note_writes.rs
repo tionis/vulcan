@@ -6,7 +6,8 @@
 //! validated, journaled mdbase transaction, ordinary companion notes
 //! included, so a bulk edit can neither break a record's schema nor skip its
 //! lifecycle and recovery. Otherwise the changes are published as one
-//! crash-safe ordinary write batch.
+//! crash-safe ordinary write batch, or, for refactors that only rewrite
+//! existing notes, on the rewrite journal, which has no batch size limit.
 
 use crate::mdbase::{
     apply_managed_mdbase_note_writes, load_mdbase_routing_collection,
@@ -17,6 +18,7 @@ use crate::AppError;
 use std::collections::BTreeMap;
 use vulcan_core::mdbase::is_mdbase_record_path;
 use vulcan_core::ordinary_write::OrdinaryWriteChange;
+use vulcan_core::rewrite_journal::JournaledRewrite;
 use vulcan_core::{
     resolve_permission_profile, scan_vault, ProfilePermissionGuard, ScanMode, VaultPaths, Verbosity,
 };
@@ -42,6 +44,9 @@ pub struct PlannedNoteWrite<'a> {
     pub dry_run: bool,
     pub permission_profile: Option<&'a str>,
     pub verbosity: Verbosity,
+    /// Publish in-place rewrites on the rewrite journal instead of an
+    /// ordinary write batch.
+    pub rewrite_journal: bool,
 }
 
 impl<'a> PlannedNoteWrite<'a> {
@@ -53,6 +58,7 @@ impl<'a> PlannedNoteWrite<'a> {
             dry_run: false,
             permission_profile,
             verbosity: Verbosity::Quiet,
+            rewrite_journal: false,
         }
     }
 
@@ -71,6 +77,19 @@ impl<'a> PlannedNoteWrite<'a> {
     #[must_use]
     pub fn verbosity(mut self, verbosity: Verbosity) -> Self {
         self.verbosity = verbosity;
+        self
+    }
+
+    /// Publish a batch that only rewrites existing notes on the rewrite
+    /// journal ([`vulcan_core::rewrite_journal`]) rather than an ordinary
+    /// write batch, which holds at most 32 changes, so a vault-wide refactor
+    /// stays all or nothing at any size: a failed write restores the notes
+    /// already written and a crash is rolled back by the next scan, move, or
+    /// refactor. Batches with creates, deletes, or renames, and batches that
+    /// touch an mdbase record, keep their usual route.
+    #[must_use]
+    pub fn rewrite_journal(mut self) -> Self {
+        self.rewrite_journal = true;
         self
     }
 }
@@ -119,6 +138,13 @@ fn apply_planned_note_write_with(
     if write.dry_run {
         return Ok(NoteWriteRoute::Ordinary);
     }
+    if let Some(rewrites) = journaled_rewrites(write, renames) {
+        apply_on_rewrite_journal(paths, write, &rewrites)?;
+        if scan {
+            scan_vault(paths, ScanMode::Incremental).map_err(AppError::operation)?;
+        }
+        return Ok(NoteWriteRoute::Ordinary);
+    }
     vulcan_core::ordinary_write::apply_ordinary_write_batch_with_renames_and_preflight(
         paths,
         write.changes,
@@ -131,6 +157,62 @@ fn apply_planned_note_write_with(
         scan_vault(paths, ScanMode::Incremental).map_err(AppError::operation)?;
     }
     Ok(NoteWriteRoute::Ordinary)
+}
+
+/// The batch as rewrites of existing notes, when it asked for the rewrite
+/// journal and holds nothing else.
+fn journaled_rewrites(
+    write: &PlannedNoteWrite<'_>,
+    renames: &BTreeMap<String, String>,
+) -> Option<Vec<JournaledRewrite>> {
+    if !write.rewrite_journal || !renames.is_empty() {
+        return None;
+    }
+    write
+        .changes
+        .iter()
+        .map(|change| {
+            Some(JournaledRewrite {
+                path: change.path.clone(),
+                original_contents: change.before.clone()?,
+                updated_contents: change.after.clone()?,
+            })
+        })
+        .collect()
+}
+
+/// Publish `rewrites` as one journaled change under the vault write lock,
+/// after repairing an interrupted one. A note edited since planning fails
+/// the whole batch without writing anything.
+fn apply_on_rewrite_journal(
+    paths: &VaultPaths,
+    write: &PlannedNoteWrite<'_>,
+    rewrites: &[JournaledRewrite],
+) -> Result<(), AppError> {
+    let _lock = vulcan_core::write_lock::acquire_write_lock(paths).map_err(AppError::operation)?;
+    vulcan_core::ordinary_write::ensure_no_pending_ordinary_write_batch(paths)
+        .map_err(|error| AppError::operation_with_code(error.code, error.message))?;
+    vulcan_core::rewrite_journal::recover_before_mutation(paths).map_err(rewrite_journal_error)?;
+    recheck_ordinary_routes(paths, write)
+        .map_err(|message| AppError::operation_with_code("ordinary_write_preflight", message))?;
+    vulcan_core::rewrite_journal::apply_journaled_rewrites(paths, rewrites)
+        .map_err(rewrite_journal_error)
+}
+
+/// A rewrite journal error, with a code for a stale note and a rollback.
+pub(crate) fn rewrite_journal_error(
+    error: vulcan_core::rewrite_journal::RewriteJournalError,
+) -> AppError {
+    use vulcan_core::rewrite_journal::RewriteJournalError;
+    match error {
+        RewriteJournalError::ConcurrentModification(_) => {
+            AppError::operation_with_code("rewrite_stale", error)
+        }
+        RewriteJournalError::RolledBack { .. } => {
+            AppError::operation_with_code("rewrite_rolled_back", error)
+        }
+        RewriteJournalError::Interrupted | RewriteJournalError::Io(_) => AppError::operation(error),
+    }
 }
 
 /// Send the batch to mdbase when a path is a record; false when none is.

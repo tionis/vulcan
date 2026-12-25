@@ -5,10 +5,12 @@ use crate::mdbase::{
     MdbaseManagedNoteWriteBatchRequest, MdbaseManagedNoteWriteChange, MdbaseManagedWriteMode,
     MdbaseWriteOperation,
 };
+use crate::note_writes::rewrite_journal_error;
 use crate::AppError;
-use std::path::Path;
 use vulcan_core::mdbase::is_mdbase_record_path;
-use vulcan_core::paths::secure_write;
+use vulcan_core::rewrite_journal::{
+    apply_journaled_rewrites, recover_before_mutation, JournaledRewrite,
+};
 use vulcan_core::write_lock::acquire_write_lock;
 use vulcan_core::Verbosity;
 use vulcan_core::{
@@ -120,6 +122,11 @@ pub fn apply_bulk_property_mutation(
             .map_err(AppError::operation)?;
     }
 
+    if !dry_run && vulcan_core::rewrite_journal::rewrite_journal_may_be_pending(paths) {
+        // Plan against a repaired vault, not one a crashed change left half-rewritten.
+        let _lock = acquire_write_lock(paths).map_err(AppError::operation)?;
+        recover_before_mutation(paths).map_err(rewrite_journal_error)?;
+    }
     let collection = load_mdbase_routing_collection(paths, &guard)?;
     let planned = plan_property_mutations_on_paths(paths, note_paths, key, value)
         .map_err(AppError::operation)?;
@@ -173,11 +180,20 @@ pub fn apply_bulk_property_mutation(
                 .map(|index| planned[*index].path.as_str())
                 .collect::<Vec<_>>(),
         )?;
-        for index in ordinary_indexes {
-            let plan = &planned[index];
-            secure_write(paths.vault_root(), Path::new(&plan.path), &plan.after)
-                .map_err(AppError::operation)?;
-        }
+        vulcan_core::ordinary_write::ensure_no_pending_ordinary_write_batch(paths)
+            .map_err(|error| AppError::operation_with_code(error.code, error.message))?;
+        recover_before_mutation(paths).map_err(rewrite_journal_error)?;
+        // One journaled change: a note edited since planning refuses them all,
+        // and a failed write or a crash rolls back the notes already written.
+        let rewrites = ordinary_indexes
+            .into_iter()
+            .map(|index| JournaledRewrite {
+                path: planned[index].path.clone(),
+                original_contents: planned[index].before.clone(),
+                updated_contents: planned[index].after.clone(),
+            })
+            .collect::<Vec<_>>();
+        apply_journaled_rewrites(paths, &rewrites).map_err(rewrite_journal_error)?;
         vulcan_core::scan::scan_vault_unlocked(paths, ScanMode::Incremental)
             .map_err(AppError::operation)?;
     }
@@ -540,5 +556,57 @@ mod update_where_tests {
             select_notes_matching(&paths, &filters, None).unwrap(),
             Vec::<String>::new()
         );
+    }
+
+    #[test]
+    fn a_crashed_bulk_property_mutation_rolls_back_at_the_next_scan_or_mutation() {
+        for repair_by_scan in [true, false] {
+            let temporary = tempfile::tempdir().unwrap();
+            let paths = VaultPaths::new(temporary.path());
+            initialize_vulcan_dir(&paths).unwrap();
+            let notes = ["A.md", "B.md", "C.md"].map(String::from);
+            for name in &notes {
+                std::fs::write(temporary.path().join(name), "---\nstatus: draft\n---\n").unwrap();
+            }
+            scan_vault(&paths, ScanMode::Full).unwrap();
+            vulcan_core::rewrite_journal::interrupt_after_steps_for_tests(Some(1));
+
+            apply_bulk_property_mutation(
+                &paths,
+                &notes,
+                "status",
+                Some("done"),
+                false,
+                None,
+                Verbosity::Quiet,
+            )
+            .expect_err("killed after the first note");
+            let read = |name: &str| std::fs::read_to_string(temporary.path().join(name)).unwrap();
+            assert!(read("A.md").contains("done"));
+            assert!(read("B.md").contains("draft"));
+
+            if repair_by_scan {
+                scan_vault(&paths, ScanMode::Incremental).unwrap();
+                for name in &notes {
+                    assert!(read(name).contains("draft"), "{name}");
+                }
+            } else {
+                // The next mutation repairs the vault, then plans all three notes.
+                let report = apply_bulk_property_mutation(
+                    &paths,
+                    &notes,
+                    "status",
+                    Some("done"),
+                    false,
+                    None,
+                    Verbosity::Quiet,
+                )
+                .unwrap();
+                assert_eq!(report.files.len(), 3);
+                for name in &notes {
+                    assert!(read(name).contains("status: done"), "{name}");
+                }
+            }
+        }
     }
 }
