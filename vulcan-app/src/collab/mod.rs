@@ -12,9 +12,10 @@
 //! authority. [`log`] keeps each epoch's update log and the epoch index, and
 //! [`recovery`] brings documents back from their logs after a crash or
 //! parking and keeps what cannot reach the file as recovery records.
-//! [`vault`] connects the host to a real vault. The
-//! daemon (`vulcan-daemon::collab_ws`) only moves frames between sockets and
-//! one actor thread per document.
+//! [`vault`] connects the host to a real vault, and [`service`] runs one
+//! actor thread per open document for a listener. The daemon
+//! (`vulcan-daemon::collab_ws`) only moves frames between sockets and the
+//! service.
 
 pub mod awareness;
 pub mod diff;
@@ -25,6 +26,7 @@ mod lib0;
 pub mod log;
 pub mod protocol;
 pub mod recovery;
+pub mod service;
 pub mod validate;
 pub mod vault;
 
