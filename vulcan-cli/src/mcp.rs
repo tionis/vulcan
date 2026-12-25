@@ -354,11 +354,14 @@ fn run_named_mcp_remote_with_endpoints(
         // sync blocked on an unreachable remote can hold that lock for minutes,
         // and waiting for it here would miss the listener's readiness deadline
         // and take the whole daemon down with it.
+        // A scan also rolls back an interrupted journaled change, such as a
+        // TaskNotes conversion or archive move.
         if vault.paths.vulcan_dir().exists()
-            && vulcan_core::ordinary_write::ordinary_write_batch_may_be_pending(&vault.paths)
-            && vulcan_core::ordinary_write::recover_ordinary_write_batch(&vault.paths)
-                .map_err(CliError::operation)?
-                .is_some()
+            && ((vulcan_core::ordinary_write::ordinary_write_batch_may_be_pending(&vault.paths)
+                && vulcan_core::ordinary_write::recover_ordinary_write_batch(&vault.paths)
+                    .map_err(CliError::operation)?
+                    .is_some())
+                || vulcan_core::rewrite_journal::rewrite_journal_may_be_pending(&vault.paths))
         {
             vulcan_core::scan_vault(&vault.paths, vulcan_core::ScanMode::Incremental)
                 .map_err(CliError::operation)?;

@@ -663,6 +663,8 @@ pub fn process_due_tasknote_auto_archives_with_guard(
     preflight_task_mutation_guard(paths, guard)?;
     if guard.is_none() {
         recover_pending_ordinary_task_write(paths)?;
+    } else {
+        recover_interrupted_task_change(paths)?;
     }
     let config = load_vault_config(paths).config;
     // Nothing can be archived automatically unless a completed status opts
@@ -4724,6 +4726,8 @@ fn apply_task_convert_line(
 ) -> Result<TaskConvertReport, AppError> {
     if !dry_run && guard.is_none() {
         recover_pending_ordinary_task_write(paths)?;
+    } else if !dry_run {
+        recover_interrupted_task_change(paths)?;
     }
     let config = load_vault_config(paths).config;
     let (source_path, source) = read_existing_note_source(paths, file, guard)?;
@@ -4825,7 +4829,10 @@ fn write_ordinary_task_conversion_with_guard(
     guard: Option<&ProfilePermissionGuard>,
 ) -> Result<(), AppError> {
     vulcan_core::initialize_vulcan_dir(paths).map_err(AppError::operation)?;
-    vulcan_core::ordinary_write::apply_ordinary_write_batch_with_preflight(
+    // One journaled change: a source edited or a target created since
+    // planning refuses it unwritten, and a crash between the two files is
+    // rolled back by the next scan, task mutation, or refactor.
+    crate::note_writes::apply_on_rewrite_journal(
         paths,
         &[
             OrdinaryWriteChange {
@@ -4839,6 +4846,8 @@ fn write_ordinary_task_conversion_with_guard(
                 after: Some(source_after.to_string()),
             },
         ],
+        &BTreeMap::new(),
+        false,
         || {
             let profile = task_mutation_profile(paths, guard).map_err(|error| error.to_string())?;
             for path in [source_path, task_path] {
@@ -4860,8 +4869,6 @@ fn write_ordinary_task_conversion_with_guard(
             Ok(())
         },
     )
-    .map(|_| ())
-    .map_err(|error| AppError::operation_with_code(error.code, error.message))
 }
 
 fn read_existing_note_source(
@@ -5806,6 +5813,9 @@ where
         // borrowed by a scoped mutation from an earlier writer's journal.
         vulcan_core::ordinary_write::ensure_no_pending_ordinary_write_batch(paths)
             .map_err(|error| AppError::operation_with_code(error.code, error.message))?;
+        if !dry_run {
+            recover_interrupted_task_change(paths)?;
+        }
     } else if !dry_run {
         recover_pending_ordinary_task_write(paths)?;
     }
@@ -5865,6 +5875,7 @@ where
             paths,
             &crate::note_writes::PlannedNoteWrite::new(plan, task_mutation_profile(paths, guard)?)
                 .renames(&renames)
+                .rewrite_journal()
                 .dry_run(dry_run),
         )?;
         true
@@ -6011,10 +6022,28 @@ fn plan_tasknote_move(
     Ok(changes)
 }
 
+/// Finishes an interrupted ordinary write batch, such as an older Vulcan's
+/// conversion or archive, then rolls back an interrupted journaled change.
 fn recover_pending_ordinary_task_write(paths: &VaultPaths) -> Result<(), AppError> {
     if paths.vulcan_dir().exists() {
         recover_ordinary_write_batch(paths)
             .map_err(|error| AppError::operation_with_code(error.code, error.message))?;
+    }
+    recover_interrupted_task_change(paths)
+}
+
+/// Rolls back a conversion, archive move, or refactor interrupted by a crash
+/// before a task mutation plans against the half-published vault. Rollback
+/// only restores bytes the interrupted change wrote, so a guarded caller may
+/// run it too.
+fn recover_interrupted_task_change(paths: &VaultPaths) -> Result<(), AppError> {
+    if paths.vulcan_dir().exists()
+        && vulcan_core::rewrite_journal::rewrite_journal_may_be_pending(paths)
+    {
+        let _lock =
+            vulcan_core::write_lock::acquire_write_lock(paths).map_err(AppError::operation)?;
+        vulcan_core::rewrite_journal::recover_before_mutation(paths)
+            .map_err(crate::note_writes::rewrite_journal_error)?;
     }
     Ok(())
 }

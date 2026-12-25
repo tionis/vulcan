@@ -17699,6 +17699,51 @@ fn tasks_reschedule_json_output_replaces_inline_due_marker() {
     assert_eq!(list_json["tasks"][0]["due"], "2026-04-11");
 }
 
+#[cfg(unix)]
+#[test]
+fn tasks_archive_reports_a_rolled_back_journaled_move() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path().join("vault");
+    copy_fixture_vault("tasknotes", &vault_root);
+    run_scan(&vault_root);
+    // The archive folder takes no new files, so the move fails and rolls back.
+    let archive = vault_root.join("TaskNotes/Archive");
+    fs::create_dir_all(&archive).expect("archive folder");
+    fs::set_permissions(&archive, fs::Permissions::from_mode(0o555)).expect("lock");
+    if fs::write(archive.join("probe"), "").is_ok() {
+        // Running as root, which ignores the permission.
+        return;
+    }
+
+    let failed = Command::cargo_bin("vulcan")
+        .expect("binary should build")
+        .args([
+            "--root",
+            vault_root
+                .to_str()
+                .expect("vault path should be valid utf-8"),
+            "--output",
+            "json",
+            "tasks",
+            "archive",
+            "Prep Outline",
+            "--no-commit",
+        ])
+        .assert()
+        .failure();
+    fs::set_permissions(&archive, fs::Permissions::from_mode(0o755)).expect("unlock");
+    let output = failed.get_output();
+    let stderr = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(stderr.contains("rewrite_rolled_back"), "{stderr}");
+    assert!(vault_root.join("TaskNotes/Tasks/Prep Outline.md").exists());
+    assert!(!archive.join("Prep Outline.md").exists());
+}
+
 #[test]
 fn tasks_archive_json_output_moves_completed_task_into_archive_folder() {
     let temp_dir = TempDir::new().expect("temp dir should be created");

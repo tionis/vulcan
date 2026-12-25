@@ -1,24 +1,27 @@
 use super::{
-    apply_note_frontmatter_mutation, apply_task_add, apply_task_archive, apply_task_complete,
-    apply_task_complete_with_guard, apply_task_convert, apply_task_create,
-    apply_task_create_with_guard, apply_task_pomodoro_start, apply_task_pomodoro_stop,
-    apply_task_reminder_add_with_guard, apply_task_reminder_remove_with_guard,
-    apply_task_reschedule, apply_task_reschedule_with_guard, apply_task_set,
-    apply_task_track_start, apply_task_track_stop, build_task_due_report,
+    apply_loaded_tasknote_mutation_with_guard, apply_note_frontmatter_mutation, apply_task_add,
+    apply_task_archive, apply_task_complete, apply_task_complete_with_guard, apply_task_convert,
+    apply_task_create, apply_task_create_with_guard, apply_task_pomodoro_start,
+    apply_task_pomodoro_stop, apply_task_reminder_add_with_guard,
+    apply_task_reminder_remove_with_guard, apply_task_reschedule, apply_task_reschedule_with_guard,
+    apply_task_set, apply_task_track_start, apply_task_track_stop, build_task_due_report,
     build_task_pomodoro_status_report, build_task_reminders_report, build_task_show_report,
     build_task_track_log_report, build_task_track_status_report, build_task_track_summary_report,
     build_tasks_blocked_report, build_tasks_eval_report, build_tasks_graph_report,
     build_tasks_list_report, build_tasks_next_report, build_tasks_view_list_report,
-    build_tasks_view_report, current_task_date_string, process_due_tasknote_auto_archives,
+    build_tasks_view_report, current_task_date_string, load_tasknote_note,
+    prepare_tasknote_archive_plan, process_due_tasknote_auto_archives,
     write_ordinary_task_conversion, TaskAddRequest, TaskArchiveRequest, TaskCompleteRequest,
-    TaskConvertRequest, TaskCreateRequest, TaskEvalRequest, TaskFieldAssignment, TaskListRequest,
-    TaskPomodoroStartRequest, TaskPomodoroStopRequest, TaskReminderAddRequest,
-    TaskReminderRemoveRequest, TaskRescheduleRequest, TaskSetRequest, TaskTrackStartRequest,
-    TaskTrackStopRequest, TaskTrackSummaryPeriod,
+    TaskConvertReport, TaskConvertRequest, TaskCreateRequest, TaskEvalRequest, TaskFieldAssignment,
+    TaskListRequest, TaskMutationReport, TaskPomodoroStartRequest, TaskPomodoroStopRequest,
+    TaskReminderAddRequest, TaskReminderRemoveRequest, TaskRescheduleRequest, TaskSetRequest,
+    TaskTrackStartRequest, TaskTrackStopRequest, TaskTrackSummaryPeriod,
 };
 use crate::templates::render_note_from_parts;
 use serde::Serialize;
+use std::collections::BTreeMap;
 use std::fs;
+use std::path::Path;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -2785,13 +2788,13 @@ fn ordinary_task_line_conversion_refuses_stale_source_and_late_target_collision(
         "new task\n",
     )
     .expect_err("stale source must fail");
-    assert_eq!(error.code(), Some("ordinary_write_stale"));
-    assert!(error.to_string().contains("Inbox.md changed before apply"));
+    assert_eq!(error.code(), Some("rewrite_stale"));
+    assert!(error.to_string().contains("Inbox.md changed"), "{error}");
     assert!(!temp_dir.path().join("Tasks/New.md").exists());
 
     fs::create_dir_all(temp_dir.path().join("Tasks")).expect("task folder");
     fs::write(temp_dir.path().join("Tasks/New.md"), "other task\n").expect("concurrent task");
-    assert!(write_ordinary_task_conversion(
+    let error = write_ordinary_task_conversion(
         &paths,
         "Inbox.md",
         "newer source\n",
@@ -2799,7 +2802,12 @@ fn ordinary_task_line_conversion_refuses_stale_source_and_late_target_collision(
         "Tasks/New.md",
         "new task\n",
     )
-    .is_err());
+    .expect_err("late target collision must fail");
+    assert_eq!(error.code(), Some("rewrite_stale"));
+    assert!(
+        error.to_string().contains("Tasks/New.md changed"),
+        "{error}"
+    );
     assert_eq!(
         fs::read_to_string(temp_dir.path().join("Inbox.md")).expect("source"),
         "newer source\n"
@@ -2916,6 +2924,264 @@ fn archive_rewrites_the_tasks_relative_links_and_links_into_it() {
         "[done](Done.md)\n"
     );
     assert!(!temp_dir.path().join("Tasks/A/B/Done.md").exists());
+}
+
+/// A vault with a completed task that links out relatively and is linked
+/// from `Index.md`, scanned.
+fn archivable_task_vault() -> (tempfile::TempDir, VaultPaths, String) {
+    let temp_dir = tempdir().expect("temp dir");
+    let paths = VaultPaths::new(temp_dir.path());
+    initialize_vulcan_dir(&paths).expect("init");
+    let config = load_vault_config(&paths).config;
+    seed_tasknote(
+        &paths,
+        &config,
+        "Tasks/A/B/Done.md",
+        "Done",
+        &first_completed_status_for_test(&config),
+        &[],
+        "See [spec](../../../Projects/spec.md).\n",
+    )
+    .expect("seed completed task");
+    fs::create_dir_all(temp_dir.path().join("Projects")).expect("projects");
+    fs::write(temp_dir.path().join("Projects/spec.md"), "# Spec\n").expect("spec");
+    fs::write(
+        temp_dir.path().join("Index.md"),
+        "[done](Tasks/A/B/Done.md)\n",
+    )
+    .expect("index");
+    vulcan_core::scan_vault(&paths, vulcan_core::ScanMode::Full).expect("scan");
+    let destination = format!("{}/Done.md", config.tasknotes.archive_folder);
+    (temp_dir, paths, destination)
+}
+
+fn archive_done_task(paths: &VaultPaths) -> Result<TaskMutationReport, crate::AppError> {
+    apply_task_archive(
+        paths,
+        &TaskArchiveRequest {
+            task: "Tasks/A/B/Done".to_string(),
+            dry_run: false,
+        },
+    )
+}
+
+fn document_id_at(paths: &VaultPaths, path: &str) -> Option<String> {
+    let connection = rusqlite::Connection::open(paths.cache_db()).expect("cache");
+    connection
+        .query_row("SELECT id FROM documents WHERE path = ?1", [path], |row| {
+            row.get(0)
+        })
+        .ok()
+}
+
+/// Every vault file outside `.vulcan`, by vault-relative path.
+fn vault_files(paths: &VaultPaths) -> BTreeMap<String, String> {
+    fn walk(root: &Path, directory: &Path, files: &mut BTreeMap<String, String>) {
+        for entry in fs::read_dir(directory).expect("read dir") {
+            let path = entry.expect("entry").path();
+            let relative = path
+                .strip_prefix(root)
+                .expect("inside the vault")
+                .to_string_lossy()
+                .replace('\\', "/");
+            if relative.starts_with(".vulcan") {
+                continue;
+            }
+            if path.is_dir() {
+                walk(root, &path, files);
+            } else {
+                files.insert(relative, fs::read_to_string(&path).expect("read"));
+            }
+        }
+    }
+    let mut files = BTreeMap::new();
+    walk(paths.vault_root(), paths.vault_root(), &mut files);
+    files
+}
+
+#[test]
+fn archive_keeps_the_tasks_identity_and_leaves_no_journal() {
+    let (_temp_dir, paths, destination) = archivable_task_vault();
+    let id = document_id_at(&paths, "Tasks/A/B/Done.md").expect("indexed task");
+
+    archive_done_task(&paths).expect("archive");
+
+    assert_eq!(document_id_at(&paths, &destination), Some(id));
+    assert_eq!(document_id_at(&paths, "Tasks/A/B/Done.md"), None);
+    assert!(!paths
+        .operational_state_dir()
+        .expect("operational state")
+        .join("move-journal.json")
+        .exists());
+}
+
+#[test]
+fn archive_refuses_a_task_edited_since_it_was_loaded() {
+    let (temp_dir, paths, destination) = archivable_task_vault();
+    let loaded = load_tasknote_note(&paths, "Tasks/A/B/Done").expect("load");
+    fs::write(temp_dir.path().join("Tasks/A/B/Done.md"), "edited\n").expect("edit");
+
+    apply_loaded_tasknote_mutation_with_guard(
+        &paths,
+        &loaded,
+        "archive",
+        false,
+        None,
+        prepare_tasknote_archive_plan,
+    )
+    .expect_err("stale task");
+
+    assert!(!temp_dir.path().join(&destination).exists());
+    assert_eq!(
+        fs::read_to_string(temp_dir.path().join("Tasks/A/B/Done.md")).unwrap(),
+        "edited\n"
+    );
+    assert_eq!(
+        fs::read_to_string(temp_dir.path().join("Index.md")).unwrap(),
+        "[done](Tasks/A/B/Done.md)\n"
+    );
+}
+
+#[test]
+fn an_archive_crash_at_every_kill_point_is_rolled_back_by_the_next_scan() {
+    let mut kill_after = 1;
+    loop {
+        let (_temp_dir, paths, destination) = archivable_task_vault();
+        let before = vault_files(&paths);
+        vulcan_core::rewrite_journal::interrupt_after_steps_for_tests(Some(kill_after));
+        let result = archive_done_task(&paths);
+        vulcan_core::rewrite_journal::interrupt_after_steps_for_tests(None);
+        let Err(error) = result else {
+            // The kill point lies past the last step: the archive completed.
+            assert!(kill_after > 2, "the archive has several steps");
+            assert!(paths.vault_root().join(&destination).exists());
+            break;
+        };
+        assert!(error.to_string().contains("interrupted"), "{error}");
+        assert_ne!(vault_files(&paths), before, "kill point {kill_after}");
+
+        vulcan_core::scan_vault(&paths, vulcan_core::ScanMode::Incremental)
+            .expect("recovering scan");
+
+        assert_eq!(vault_files(&paths), before, "kill point {kill_after}");
+        assert!(document_id_at(&paths, "Tasks/A/B/Done.md").is_some());
+        kill_after += 1;
+    }
+}
+
+#[test]
+fn an_archive_crash_is_rolled_back_before_the_next_archive() {
+    let (_temp_dir, paths, destination) = archivable_task_vault();
+    vulcan_core::rewrite_journal::interrupt_after_steps_for_tests(Some(1));
+    archive_done_task(&paths).expect_err("killed");
+    vulcan_core::rewrite_journal::interrupt_after_steps_for_tests(None);
+
+    // The retried archive first rolls the interrupted one back, then applies.
+    archive_done_task(&paths).expect("archive after the crash");
+
+    assert!(paths.vault_root().join(&destination).exists());
+    assert!(!paths.vault_root().join("Tasks/A/B/Done.md").exists());
+    assert_eq!(
+        fs::read_to_string(paths.vault_root().join("Index.md")).unwrap(),
+        "[done](Done.md)\n"
+    );
+}
+
+fn inbox_vault() -> (tempfile::TempDir, VaultPaths) {
+    let temp_dir = tempdir().expect("temp dir");
+    let paths = VaultPaths::new(temp_dir.path());
+    initialize_vulcan_dir(&paths).expect("init");
+    fs::write(
+        temp_dir.path().join("Inbox.md"),
+        "# Inbox\n\n- [ ] Review launch plan\n",
+    )
+    .expect("seed inbox");
+    vulcan_core::scan_vault(&paths, vulcan_core::ScanMode::Full).expect("scan");
+    (temp_dir, paths)
+}
+
+fn convert_inbox_line(paths: &VaultPaths) -> Result<TaskConvertReport, crate::AppError> {
+    apply_task_convert(
+        paths,
+        &TaskConvertRequest {
+            file: "Inbox".to_string(),
+            line: Some(3),
+            dry_run: false,
+        },
+    )
+}
+
+#[test]
+fn a_line_conversion_crash_at_every_kill_point_is_rolled_back_by_the_next_scan() {
+    for kill_after in 1..=2 {
+        let (_temp_dir, paths) = inbox_vault();
+        let before = vault_files(&paths);
+        vulcan_core::rewrite_journal::interrupt_after_steps_for_tests(Some(kill_after));
+        let result = convert_inbox_line(&paths);
+        vulcan_core::rewrite_journal::interrupt_after_steps_for_tests(None);
+        let error = result.expect_err("killed");
+        assert!(error.to_string().contains("interrupted"), "{error}");
+        assert_ne!(vault_files(&paths), before, "kill point {kill_after}");
+
+        vulcan_core::scan_vault(&paths, vulcan_core::ScanMode::Incremental)
+            .expect("recovering scan");
+
+        assert_eq!(vault_files(&paths), before, "kill point {kill_after}");
+    }
+}
+
+#[test]
+fn a_line_conversion_crash_is_rolled_back_before_the_next_conversion() {
+    let (_temp_dir, paths) = inbox_vault();
+    vulcan_core::rewrite_journal::interrupt_after_steps_for_tests(Some(1));
+    convert_inbox_line(&paths).expect_err("killed");
+    vulcan_core::rewrite_journal::interrupt_after_steps_for_tests(None);
+
+    let report = convert_inbox_line(&paths).expect("conversion after the crash");
+
+    assert!(paths.vault_root().join(&report.target_path).exists());
+    let inbox = fs::read_to_string(paths.vault_root().join("Inbox.md")).unwrap();
+    assert!(
+        inbox.contains(&format!(
+            "[[{}]]",
+            report.target_path.trim_end_matches(".md")
+        )),
+        "{inbox}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_line_conversion_write_rolls_back() {
+    use std::os::unix::fs::PermissionsExt;
+    let (temp_dir, paths) = inbox_vault();
+    let locked = temp_dir.path().join("Locked");
+    fs::create_dir(&locked).expect("locked folder");
+    fs::write(locked.join("Inbox.md"), "- [ ] Task\n").expect("source");
+    // The source's folder takes no new files, so publishing its rewrite fails
+    // after the task was created.
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).expect("lock");
+    if fs::write(locked.join("probe"), "").is_ok() {
+        // Running as root, which ignores the permission.
+        return;
+    }
+    let error = write_ordinary_task_conversion(
+        &paths,
+        "Locked/Inbox.md",
+        "- [ ] Task\n",
+        "- [[Task]]\n",
+        "Task.md",
+        "task\n",
+    )
+    .expect_err("blocked");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).expect("unlock");
+
+    assert_eq!(error.code(), Some("rewrite_rolled_back"), "{error}");
+    assert!(!temp_dir.path().join("Task.md").exists());
+    assert_eq!(
+        fs::read_to_string(locked.join("Inbox.md")).unwrap(),
+        "- [ ] Task\n"
+    );
 }
 
 #[test]

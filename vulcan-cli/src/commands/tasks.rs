@@ -764,7 +764,7 @@ fn run_tasks_convert_command(
         },
         Some(guard),
     )
-    .map_err(CliError::operation)?;
+    .map_err(CliError::from)?;
     if !report.dry_run && !report.changed_paths.is_empty() {
         refresh_after_write(paths, &report.changed_paths)?;
     }
@@ -1011,7 +1011,7 @@ pub(crate) fn process_due_tasknote_auto_archives(
     exclude_task: Option<&str>,
 ) -> Result<Vec<String>, CliError> {
     let changed_paths = app_process_due_tasknote_auto_archives(paths, exclude_task, Some(guard))
-        .map_err(CliError::operation)?;
+        .map_err(CliError::from)?;
     if !changed_paths.is_empty() {
         refresh_after_write(paths, &changed_paths)?;
     }
@@ -1032,7 +1032,7 @@ fn run_tasks_archive_command(
         },
         Some(guard),
     )
-    .map_err(CliError::operation)?;
+    .map_err(CliError::from)?;
     if !report.dry_run && !report.changed_paths.is_empty() {
         refresh_after_write(paths, &report.changed_paths)?;
     }
