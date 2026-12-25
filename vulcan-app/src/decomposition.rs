@@ -7,7 +7,7 @@ use std::path::Path;
 use vulcan_core::move_rewrite::rewrite_link_destination;
 use vulcan_core::ordinary_write::OrdinaryWriteChange;
 use vulcan_core::parser::{parse_document, LinkKind, RawLink};
-use vulcan_core::paths::{secure_create, secure_read_to_string, secure_write};
+use vulcan_core::paths::secure_read_to_string;
 use vulcan_core::{
     load_vault_config, plan_document_decomposition, resolve_note_reference,
     DecompositionDiagnostic, DecompositionOptions, DecompositionPlan, LinkChange, ScanMode,
@@ -109,6 +109,10 @@ pub fn split_note(
             vulcan_core::write_lock::acquire_write_lock(paths).map_err(AppError::operation)?;
         vulcan_core::ordinary_write::ensure_no_pending_ordinary_write_batch(paths)
             .map_err(|error| AppError::operation_with_code(error.code, error.message))?;
+        if !request.dry_run {
+            vulcan_core::rewrite_journal::recover_before_mutation(paths)
+                .map_err(crate::note_writes::rewrite_journal_error)?;
+        }
         split_note_unlocked(paths, request)?
     };
     // The mdbase transaction takes the write lock itself; it checks every
@@ -318,14 +322,7 @@ fn split_note_unlocked(
         request.permission_profile.as_deref(),
     )?;
     if !request.dry_run && !managed {
-        apply_plan_and_refresh_with_rollback(
-            paths,
-            &source_path,
-            &source,
-            request.keep_source,
-            &plan,
-            &external_rewrites,
-        )?;
+        apply_changes_and_refresh(paths, &changes)?;
     }
 
     let notes = plan
@@ -803,77 +800,30 @@ fn link_resolution_for_materialized_source(
     }
 }
 
-fn apply_plan_and_refresh_with_rollback(
+/// Publish the split as one journaled change: the fragments, the rewritten
+/// backlinks, and the trimmed or removed source land all or none, a note
+/// edited since planning refuses the split unwritten, and a crash part-way is
+/// rolled back by the next scan, move, or refactor.
+fn apply_changes_and_refresh(
     paths: &VaultPaths,
-    source_path: &str,
-    source: &str,
-    keep_source: bool,
-    plan: &DecompositionPlan,
-    external_rewrites: &[ExternalRewritePlan],
+    changes: &[OrdinaryWriteChange],
 ) -> Result<(), AppError> {
-    let mut created_paths = Vec::<String>::new();
-    let mut originals = external_rewrites
-        .iter()
-        .map(|rewrite| (rewrite.path.clone(), rewrite.original.clone()))
-        .collect::<BTreeMap<_, _>>();
-    originals.insert(source_path.to_string(), source.to_string());
-
-    let apply_result = (|| -> Result<(), std::io::Error> {
-        for note in &plan.notes {
-            if note.path == source_path {
-                continue;
-            }
-            secure_create(paths.vault_root(), Path::new(&note.path), &note.content)?;
-            created_paths.push(note.path.clone());
-        }
-        for rewrite in external_rewrites {
-            if rewrite.updated != rewrite.original {
-                secure_write(
-                    paths.vault_root(),
-                    Path::new(&rewrite.path),
-                    &rewrite.updated,
-                )?;
-            }
-        }
-        if let Some(root_note) = plan.notes.iter().find(|note| note.path == source_path) {
-            secure_write(
-                paths.vault_root(),
-                Path::new(source_path),
-                &root_note.content,
-            )?;
-        } else if !keep_source {
-            fs::remove_file(paths.vault_root().join(source_path))?;
-        }
-        Ok(())
-    })();
-
-    if let Err(error) = apply_result {
-        rollback_files(paths, &created_paths, &originals);
-        return Err(AppError::operation(format!(
-            "failed to apply split-note plan; restored original files: {error}"
-        )));
-    }
+    let mut session = vulcan_core::rewrite_journal::RewriteSession::begin(paths);
+    session
+        .change(changes)
+        .map_err(crate::note_writes::rewrite_journal_error)?;
     if let Err(error) = vulcan_core::scan::scan_vault_unlocked(paths, ScanMode::Incremental) {
-        rollback_files(paths, &created_paths, &originals);
+        session
+            .abort()
+            .map_err(crate::note_writes::rewrite_journal_error)?;
         let _ = vulcan_core::scan::scan_vault_unlocked(paths, ScanMode::Incremental);
         return Err(AppError::operation(format!(
             "failed to refresh the cache after split-note; restored original files: {error}"
         )));
     }
-    Ok(())
-}
-
-fn rollback_files(
-    paths: &VaultPaths,
-    created_paths: &[String],
-    originals: &BTreeMap<String, String>,
-) {
-    for path in created_paths.iter().rev() {
-        let _ = fs::remove_file(paths.vault_root().join(path));
-    }
-    for (path, content) in originals {
-        let _ = secure_write(paths.vault_root(), Path::new(path), content);
-    }
+    session
+        .commit()
+        .map_err(crate::note_writes::rewrite_journal_error)
 }
 
 fn stale_link_error(path: &str, byte_offset: usize) -> AppError {
@@ -1220,7 +1170,6 @@ mod tests {
         let (_temp, paths) = setup_vault();
         let source = "# Rules\n";
         fs::write(paths.vault_root().join("Rulebook.md"), source).expect("source");
-        fs::write(paths.vault_root().join("blocked"), "not a directory").expect("blocker");
         let note = |path: &str| vulcan_core::DecompositionNotePlan {
             path: path.to_string(),
             title: path.to_string(),
@@ -1234,22 +1183,115 @@ mod tests {
             source_path: "Rulebook.md".to_string(),
             destination_root: "Generated".to_string(),
             root_path: "Generated/Root.md".to_string(),
-            notes: vec![note("Generated/Root.md"), note("blocked/Second.md")],
+            // The first note is a file where the second needs a directory, so the
+            // second write fails after the first one landed.
+            notes: vec![
+                note("Generated/Root.md"),
+                note("Generated/Root.md/Second.md"),
+            ],
             diagnostics: Vec::new(),
             heading_targets: Vec::new(),
             anchor_targets: Vec::new(),
             block_targets: Vec::new(),
         };
 
-        let error =
-            apply_plan_and_refresh_with_rollback(&paths, "Rulebook.md", source, false, &plan, &[])
-                .expect_err("apply should fail");
+        let changes = split_changes("Rulebook.md", source, false, &plan, &[]);
+        let error = apply_changes_and_refresh(&paths, &changes).expect_err("apply should fail");
 
-        assert!(error.to_string().contains("restored original files"));
+        assert_eq!(error.code(), Some("rewrite_rolled_back"), "{error}");
         assert!(!paths.vault_root().join("Generated/Root.md").exists());
         assert_eq!(
             fs::read_to_string(paths.vault_root().join("Rulebook.md")).expect("source restored"),
             source
         );
+    }
+
+    fn rulebook_vault() -> (tempfile::TempDir, VaultPaths) {
+        let (temp, paths) = setup_vault();
+        fs::write(
+            paths.vault_root().join("Rulebook.md"),
+            "# Rules\n\n## Combat\nSee [[#Damage]].\n\n### Damage\nHarm.\n\n## Magic\nSpells.\n",
+        )
+        .expect("source");
+        fs::write(
+            paths.vault_root().join("Index.md"),
+            "See [[Rulebook#Combat]] and [[Rulebook#Magic]].\n",
+        )
+        .expect("index");
+        scan_vault(&paths, ScanMode::Full).expect("scan");
+        (temp, paths)
+    }
+
+    /// Every vault file outside `.vulcan`, by vault-relative path.
+    fn vault_files(paths: &VaultPaths) -> BTreeMap<String, String> {
+        fn walk(root: &Path, directory: &Path, files: &mut BTreeMap<String, String>) {
+            for entry in fs::read_dir(directory).expect("read dir") {
+                let path = entry.expect("entry").path();
+                let relative = path
+                    .strip_prefix(root)
+                    .expect("inside the vault")
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if relative.starts_with(".vulcan") {
+                    continue;
+                }
+                if path.is_dir() {
+                    walk(root, &path, files);
+                } else {
+                    files.insert(relative, fs::read_to_string(&path).expect("read"));
+                }
+            }
+        }
+        let mut files = BTreeMap::new();
+        walk(paths.vault_root(), paths.vault_root(), &mut files);
+        files
+    }
+
+    #[test]
+    fn a_crash_at_every_kill_point_is_rolled_back_by_the_next_scan() {
+        let mut kill_after = 1;
+        loop {
+            let (_temp, paths) = rulebook_vault();
+            let before = vault_files(&paths);
+            vulcan_core::rewrite_journal::interrupt_after_steps_for_tests(Some(kill_after));
+            let result = split_note(&paths, &request());
+            vulcan_core::rewrite_journal::interrupt_after_steps_for_tests(None);
+            let Err(error) = result else {
+                // The kill point lies past the last step: the split completed.
+                assert!(kill_after > 3, "the split has several steps");
+                assert!(!paths.vault_root().join("Rulebook.md").exists());
+                break;
+            };
+            assert!(error.to_string().contains("interrupted"), "{error}");
+            assert_ne!(vault_files(&paths), before, "kill point {kill_after}");
+
+            scan_vault(&paths, ScanMode::Incremental).expect("recovering scan");
+
+            assert_eq!(vault_files(&paths), before, "kill point {kill_after}");
+            resolve_note_reference(&paths, "Rulebook").expect("source indexed again");
+            assert!(
+                resolve_note_reference(&paths, "Rulebook/Combat/Combat").is_err(),
+                "kill point {kill_after}"
+            );
+            kill_after += 1;
+        }
+    }
+
+    #[test]
+    fn a_crash_is_rolled_back_before_the_next_split() {
+        let (_temp, paths) = rulebook_vault();
+        let before = vault_files(&paths);
+        vulcan_core::rewrite_journal::interrupt_after_steps_for_tests(Some(2));
+        split_note(&paths, &request()).expect_err("killed");
+        vulcan_core::rewrite_journal::interrupt_after_steps_for_tests(None);
+
+        // The retried split first rolls the interrupted one back, then applies.
+        let report = split_note(&paths, &request()).expect("split after the crash");
+
+        assert!(!paths.vault_root().join("Rulebook.md").exists());
+        assert!(report.changed_paths.contains(&"Index.md".to_string()));
+        let index = fs::read_to_string(paths.vault_root().join("Index.md")).expect("index");
+        assert_ne!(Some(&index), before.get("Index.md"));
+        assert!(index.contains("[[Combat]]"), "{index}");
     }
 }

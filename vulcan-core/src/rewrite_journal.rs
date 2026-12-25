@@ -1,7 +1,8 @@
 //! Rollback journal for multi-file vault rewrites: moves, refactors, and bulk rewrites.
 //!
 //! Before its first mutation an operation records every step it is about to take (a file
-//! move, or a file rewrite from known original to known updated contents) in a durable
+//! move, a file rewrite from known original to known updated contents, or the creation or
+//! deletion of a file with known contents) in a durable
 //! journal under the operational state directory. A failure part-way through restores the
 //! files already changed; a crash leaves the journal behind, and the next scan, move, or
 //! refactor rolls it back before doing anything else. Rollback restores a file only while it
@@ -10,6 +11,7 @@
 //! The journal is device-local workflow state, never cache data, and it is read back from
 //! disk as untrusted input: every path must be a normalized vault-relative path.
 
+use crate::ordinary_write::OrdinaryWriteChange;
 use crate::paths::{
     normalize_relative_input_path, secure_create_atomic, secure_read, secure_replace,
     RelativePathOptions,
@@ -53,6 +55,13 @@ enum JournalStep {
         original_contents: String,
         updated_contents: String,
     },
+    /// A new file; `path` did not exist before.
+    Create { path: String, contents: String },
+    /// A removed file that held `original_contents`.
+    Delete {
+        path: String,
+        original_contents: String,
+    },
 }
 
 /// While `applied` is false the journal is rolled back on recovery. A journal whose steps all
@@ -76,7 +85,9 @@ impl RewriteJournal {
                     destination_path,
                     ..
                 } => Some((destination_path.clone(), source_path.clone())),
-                JournalStep::Rewrite { .. } => None,
+                JournalStep::Rewrite { .. }
+                | JournalStep::Create { .. }
+                | JournalStep::Delete { .. } => None,
             })
             .collect()
     }
@@ -247,7 +258,9 @@ fn validate_journal(journal: &RewriteJournal) -> std::io::Result<()> {
                 destination_path,
                 ..
             } => &[source_path, destination_path],
-            JournalStep::Rewrite { path, .. } => &[path],
+            JournalStep::Rewrite { path, .. }
+            | JournalStep::Create { path, .. }
+            | JournalStep::Delete { path, .. } => &[path],
         };
         for path in paths {
             let normalized = normalize_relative_input_path(
@@ -294,6 +307,20 @@ fn roll_back(paths: &VaultPaths, journal: &RewriteJournal) -> std::io::Result<()
                 let current = read_existing(root, path).ok().flatten();
                 if current.as_deref() == Some(updated_contents.as_bytes()) {
                     secure_replace(root, Path::new(path), original_contents)?;
+                }
+            }
+            JournalStep::Create { path, contents } => {
+                if read_existing(root, path).ok().flatten().as_deref() == Some(contents.as_bytes())
+                {
+                    fs::remove_file(root.join(path))?;
+                }
+            }
+            JournalStep::Delete {
+                path,
+                original_contents,
+            } => {
+                if read_existing(root, path)?.is_none() {
+                    secure_create_atomic(root, Path::new(path), original_contents)?;
                 }
             }
             JournalStep::Move {
@@ -469,6 +496,48 @@ impl<'a> RewriteSession<'a> {
         )
     }
 
+    /// Creates, rewrites, and deletes files, in order: a change with no `before` creates its
+    /// file, one with no `after` deletes it. Refuses, before writing, any file that no longer
+    /// holds its `before` contents, or that exists when it is to be created.
+    pub fn change(&mut self, changes: &[OrdinaryWriteChange]) -> Result<(), RewriteJournalError> {
+        let changes = changes
+            .iter()
+            .filter(|change| change.before != change.after)
+            .collect::<Vec<_>>();
+        for change in &changes {
+            let current = read_existing(self.paths.vault_root(), &change.path)?;
+            if current.as_deref() != change.before.as_deref().map(str::as_bytes) {
+                return Err(RewriteJournalError::ConcurrentModification(
+                    change.path.clone(),
+                ));
+            }
+        }
+        self.run(
+            changes
+                .into_iter()
+                .map(|change| {
+                    let path = change.path.clone();
+                    match (&change.before, &change.after) {
+                        (Some(original), Some(updated)) => JournalStep::Rewrite {
+                            path,
+                            original_contents: original.clone(),
+                            updated_contents: updated.clone(),
+                        },
+                        (None, Some(contents)) => JournalStep::Create {
+                            path,
+                            contents: contents.clone(),
+                        },
+                        (Some(original), None) => JournalStep::Delete {
+                            path,
+                            original_contents: original.clone(),
+                        },
+                        (None, None) => unreachable!("unchanged changes are filtered out"),
+                    }
+                })
+                .collect(),
+        )
+    }
+
     /// Moves `source_path` to `destination_path` (which must not exist) and then applies
     /// `rewrites`, which address the moved file by its destination. The caller checks that
     /// every rewritten file, the source included, still holds the contents it planned from.
@@ -582,6 +651,10 @@ fn apply_step(paths: &VaultPaths, step: &JournalStep) -> std::io::Result<()> {
             updated_contents,
             ..
         } => secure_replace(root, Path::new(path), updated_contents),
+        JournalStep::Create { path, contents } => {
+            secure_create_atomic(root, Path::new(path), contents)
+        }
+        JournalStep::Delete { path, .. } => fs::remove_file(root.join(path)),
         JournalStep::Move {
             source_path,
             destination_path,
@@ -794,5 +867,92 @@ mod tests {
         let error = recover_interrupted_rewrites(&paths).expect_err("unsafe");
         assert!(error.to_string().contains("unsafe vault path"), "{error}");
         assert_eq!(fs::read_to_string(&outside).expect("outside"), "keep me\n");
+    }
+
+    fn file_changes() -> Vec<OrdinaryWriteChange> {
+        let change = |path: &str, before: Option<&str>, after: Option<&str>| OrdinaryWriteChange {
+            path: path.to_string(),
+            before: before.map(str::to_string),
+            after: after.map(str::to_string),
+        };
+        vec![
+            change("New/D.md", None, Some("d\n")),
+            change("A.md", Some("a\n"), Some("A\n")),
+            change("B.md", Some("b\n"), None),
+        ]
+    }
+
+    #[test]
+    fn creations_and_deletions_apply_and_roll_back_at_every_kill_point() {
+        let (_temp_dir, paths) = vault();
+        let mut session = RewriteSession::begin(&paths);
+        session.change(&file_changes()).expect("apply");
+        session.commit().expect("commit");
+        assert_eq!(read(&paths, "New/D.md"), "d\n");
+        assert_eq!(read(&paths, "A.md"), "A\n");
+        assert!(!paths.vault_root().join("B.md").exists());
+
+        for kill_after in 1..=3 {
+            let (_temp_dir, paths) = vault();
+            interrupt_after_steps_for_tests(Some(kill_after));
+            let mut session = RewriteSession::begin(&paths);
+            let error = session.change(&file_changes()).expect_err("killed");
+            assert!(matches!(error, RewriteJournalError::Interrupted));
+            drop(session);
+            assert!(journal_exists(&paths).expect("exists"));
+
+            assert_eq!(
+                recover_interrupted_rewrites(&paths).expect("recover"),
+                RewriteRecovery::RolledBack
+            );
+            assert!(
+                !paths.vault_root().join("New/D.md").exists(),
+                "kill point {kill_after}"
+            );
+            assert_eq!(read(&paths, "A.md"), "a\n", "kill point {kill_after}");
+            assert_eq!(read(&paths, "B.md"), "b\n", "kill point {kill_after}");
+        }
+    }
+
+    #[test]
+    fn changes_refuse_stale_files_before_writing() {
+        let (_temp_dir, paths) = vault();
+        fs::create_dir_all(paths.vault_root().join("New")).expect("dir");
+        fs::write(paths.vault_root().join("New/D.md"), "someone else\n").expect("write");
+        let error = RewriteSession::begin(&paths)
+            .change(&file_changes())
+            .expect_err("exists");
+        assert!(
+            matches!(error, RewriteJournalError::ConcurrentModification(ref path) if path == "New/D.md")
+        );
+        assert_eq!(read(&paths, "A.md"), "a\n");
+
+        let (_temp_dir, paths) = vault();
+        fs::write(paths.vault_root().join("B.md"), "edited\n").expect("write");
+        let error = RewriteSession::begin(&paths)
+            .change(&file_changes())
+            .expect_err("stale");
+        assert!(
+            matches!(error, RewriteJournalError::ConcurrentModification(ref path) if path == "B.md")
+        );
+        assert!(!paths.vault_root().join("New/D.md").exists());
+        assert!(!journal_exists(&paths).expect("exists"));
+    }
+
+    #[test]
+    fn rollback_keeps_files_edited_or_recreated_after_a_crash() {
+        let (_temp_dir, paths) = vault();
+        interrupt_after_steps_for_tests(Some(3));
+        let mut session = RewriteSession::begin(&paths);
+        session.change(&file_changes()).expect_err("killed");
+        drop(session);
+        fs::write(paths.vault_root().join("New/D.md"), "user\n").expect("edit");
+        fs::write(paths.vault_root().join("B.md"), "recreated\n").expect("recreate");
+
+        recover_interrupted_rewrites(&paths).expect("recover");
+
+        assert_eq!(read(&paths, "New/D.md"), "user\n");
+        assert_eq!(read(&paths, "B.md"), "recreated\n");
+        assert_eq!(read(&paths, "A.md"), "a\n");
     }
 }
