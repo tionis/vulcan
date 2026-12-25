@@ -351,7 +351,11 @@ fn inboxes_need_their_owner_device_and_source_write_permission() {
     );
     let server = Fake::new(Some(ServerWrite::Applied));
     let error = run(&paths, "elsewhere", &server, false).unwrap_err();
-    assert!(error.to_string().contains("owner_device"), "{error}");
+    // The wording depends on whether this machine has a device identity.
+    assert!(
+        error.to_string().contains("is owned by another-device"),
+        "{error}"
+    );
     // Planning works anywhere.
     assert_eq!(
         run(&paths, "elsewhere", &server, true).unwrap().items.len(),

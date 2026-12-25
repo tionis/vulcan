@@ -788,6 +788,7 @@ fn restrict_to_owner(path: &Path) -> Result<(), AppError> {
 }
 
 #[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)] // One fallible contract across platforms.
 fn restrict_to_owner(_path: &Path) -> Result<(), AppError> {
     Ok(())
 }
