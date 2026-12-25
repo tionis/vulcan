@@ -1360,3 +1360,48 @@ fn filtered_exports_carry_canvases_as_their_reader_sees_them() {
     assert!(sketch["elements"][0].get("link").is_none());
     assert_eq!(sketch["elements"][1]["link"], "[[Open]]");
 }
+
+#[test]
+fn reparsed_export_links_in_silverbullet_spaces_follow_silverbullet_rules() {
+    let dir = tempdir().expect("temp dir");
+    let root = dir.path();
+    for (path, text) in [
+        (
+            ".vulcan/config.toml",
+            "[silverbullet]\nspaces = [\"Space\"]\n",
+        ),
+        ("Space/Notes.md", "root\n"),
+        ("Space/docs/Notes.md", "near\n"),
+        ("Space/Anchors.md", "Pete $top\n"),
+        ("Space/docs/Page.md", "[[Notes]] [[$top]] $x$ [[Notes]]\n"),
+    ] {
+        let target = root.join(path);
+        fs::create_dir_all(target.parent().expect("parent")).expect("dir");
+        fs::write(target, text).expect("file");
+    }
+    let paths = VaultPaths::new(root);
+    scan_vault(&paths, ScanMode::Full).expect("scan");
+    let report = execute_export_query(&paths, Some("from notes"), None, None).expect("query");
+    let prepared = super::prepare_outline_export_data(
+        &paths,
+        &report,
+        None,
+        None,
+        crate::outline_markdown::OutlineMarkdownOptions::default(),
+    )
+    .expect("prepare");
+    let resolved = prepared
+        .links
+        .iter()
+        .filter(|link| link.source_document_path == "Space/docs/Page.md")
+        .map(|link| (link.raw_text.as_str(), link.resolved_target_path.as_deref()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        resolved,
+        [
+            ("[[Notes]]", Some("Space/Notes.md")),
+            ("[[$top]]", Some("Space/Anchors.md")),
+            ("[[Notes]]", Some("Space/Notes.md")),
+        ]
+    );
+}

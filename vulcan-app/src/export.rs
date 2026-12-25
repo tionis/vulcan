@@ -20,7 +20,7 @@ use std::path::{Component, Path, PathBuf};
 use toml::Value as TomlValue;
 use vulcan_core::config::{
     ExportEpubTocStyleConfig, ExportGraphFormatConfig, ExportProfileConfig, ExportProfileFormat,
-    LinkResolutionMode, VaultConfig,
+    VaultConfig,
 };
 use vulcan_core::content_transforms::apply_content_transforms;
 use vulcan_core::content_transforms::{
@@ -34,7 +34,7 @@ use vulcan_core::properties::{load_note_index, load_note_index_with_filter};
 use vulcan_core::resolver::{ResolverDocument, ResolverIndex, ResolverLink};
 use vulcan_core::{
     ensure_vulcan_dir, execute_query_report_with_filter, execute_selection_plan, load_vault_config,
-    parse_document, selection_report_as_query_report, validate_selection_plan,
+    parse_document, parse_document_at, selection_report_as_query_report, validate_selection_plan,
     validate_vulcan_overrides_toml, ConfigDiagnostic, ConfigDiagnosticKind, GraphExportReport,
     NoteRecord, ParsedDocument, QueryAst, QueryReport, SelectionPlan, VaultPaths,
 };
@@ -469,9 +469,18 @@ fn render_export_origin_context(origin: OriginContext) -> String {
     .to_string()
 }
 
+/// How exported links resolve: the ordinary index, SilverBullet resolution
+/// for notes in `[silverbullet]` space folders, and every document by id.
+struct ExportResolution {
+    index: ResolverIndex,
+    space: Option<vulcan_core::silverbullet::SpaceLinks>,
+    documents_by_id: HashMap<String, ExportResolvedDocument>,
+}
+
 fn load_export_resolution_documents(
     paths: &VaultPaths,
-) -> Result<(ResolverIndex, HashMap<String, ExportResolvedDocument>), AppError> {
+    config: &VaultConfig,
+) -> Result<ExportResolution, AppError> {
     let connection = vulcan_core::open_cache_connection(paths).map_err(AppError::operation)?;
 
     let mut alias_statement = connection
@@ -518,7 +527,14 @@ fn load_export_resolution_documents(
         documents_by_id.insert(id, ExportResolvedDocument { path, extension });
     }
 
-    Ok((ResolverIndex::build(&resolver_documents), documents_by_id))
+    let space =
+        vulcan_core::silverbullet::space_links_from_cache(&connection, config, &resolver_documents)
+            .map_err(AppError::operation)?;
+    Ok(ExportResolution {
+        index: ResolverIndex::build(&resolver_documents),
+        space,
+        documents_by_id,
+    })
 }
 
 pub fn load_export_links(
@@ -598,26 +614,38 @@ fn load_export_links_for_document_ids(
 fn derive_export_links_from_notes(
     paths: &VaultPaths,
     notes: &[ParsedExportedNoteDocument],
-    resolution_mode: LinkResolutionMode,
+    config: &VaultConfig,
 ) -> Result<Vec<ExportLinkRecord>, AppError> {
-    let (resolver_index, documents_by_id) = load_export_resolution_documents(paths)?;
+    let resolution = load_export_resolution_documents(paths, config)?;
     let mut links = Vec::new();
 
     for note in notes {
         for link in &note.parsed.links {
-            let resolution = resolver_index.resolve(
-                &ResolverLink {
-                    source_document_id: note.note.document_id.clone(),
-                    source_path: note.note.document_path.clone(),
-                    target_path_candidate: link.target_path_candidate.clone(),
-                    link_kind: link.link_kind,
-                },
-                resolution_mode,
-            );
-            let resolved = resolution
+            let source_path = &note.note.document_path;
+            // Links in SilverBullet space folders follow SilverBullet's rules.
+            let result = resolution
+                .space
+                .as_ref()
+                .and_then(|space| {
+                    space
+                        .resolve_raw(source_path, link)
+                        .map(|found| space.link_resolution(&found))
+                })
+                .unwrap_or_else(|| {
+                    resolution.index.resolve(
+                        &ResolverLink {
+                            source_document_id: note.note.document_id.clone(),
+                            source_path: source_path.clone(),
+                            target_path_candidate: link.target_path_candidate.clone(),
+                            link_kind: link.link_kind,
+                        },
+                        config.link_resolution,
+                    )
+                });
+            let resolved = result
                 .resolved_target_id
                 .as_deref()
-                .and_then(|id| documents_by_id.get(id));
+                .and_then(|id| resolution.documents_by_id.get(id));
             let byte_offset = i64::try_from(link.byte_offset).map_err(|_| {
                 AppError::operation(format!(
                     "link byte offset overflow in {}",
@@ -1069,7 +1097,7 @@ fn prepare_rewritten_export_data(
         .into_iter()
         .map(|entry| {
             let content = rewrite(&entry);
-            let parsed = parse_document(&content, &config);
+            let parsed = parse_document_at(&content, &config, &entry.note.document_path);
             ParsedExportedNoteDocument {
                 note: entry.note,
                 content,
@@ -1078,7 +1106,7 @@ fn prepare_rewritten_export_data(
         })
         .collect::<Vec<_>>();
     let transformed_links = filter_export_links(
-        derive_export_links_from_notes(paths, &parsed_notes, config.link_resolution)?,
+        derive_export_links_from_notes(paths, &parsed_notes, &config)?,
         read_filter,
     );
     let transformed_targets = note_targets_by_source(&transformed_links);
