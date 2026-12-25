@@ -16,6 +16,8 @@
 //!   onto space paths;
 //! - [`links`]: resolving the links of notes in those folders, and how the
 //!   answer differs from Obsidian resolution;
+//! - [`constructs`]: the directives, baked sections, mentions, attributes,
+//!   task states, admonitions, and fenced blocks a page holds, read inertly;
 //! - [`cache`]: building [`SpaceLinks`] over the cache's documents and
 //!   anchors, for the surfaces that resolve links outside the scan.
 //!
@@ -27,6 +29,7 @@
 
 pub mod anchors;
 pub mod cache;
+pub mod constructs;
 pub mod links;
 pub mod refs;
 pub mod resolve;
@@ -37,6 +40,7 @@ pub use anchors::{
     AnchorHost, HeaderTarget, PageTargets,
 };
 pub use cache::{load_space_anchors, replace_anchors, space_links, space_links_from_cache};
+pub use constructs::{page_constructs, PageConstructs};
 pub use links::{
     compare_with_obsidian, is_wiki_syntax, DisagreementKind, LinkDisagreement, SpaceDocument,
     SpaceLinkInput, SpaceLinkResolution, SpaceLinks, SpaceTarget,

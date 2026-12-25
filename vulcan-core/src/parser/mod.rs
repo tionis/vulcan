@@ -138,7 +138,12 @@ fn parse_document_internal(
     if dialect == MarkdownDialect::SilverBullet {
         options.remove(pulldown_cmark::Options::ENABLE_MATH);
     }
-    let comment_regions = scan_comment_regions(source, options);
+    // SilverBullet has no `%%` comments: the text stays.
+    let comment_regions = if dialect == MarkdownDialect::SilverBullet {
+        Vec::new()
+    } else {
+        scan_comment_regions(source, options)
+    };
     let parser = Parser::new_ext(source, options).into_offset_iter();
     let mut parsed = process_events(
         source,
@@ -148,7 +153,36 @@ fn parse_document_internal(
         include_metadata_blocks,
     );
     parsed.comment_regions = comment_regions;
+    if dialect == MarkdownDialect::SilverBullet {
+        apply_silverbullet_constructs(source, &mut parsed);
+    }
     parsed
+}
+
+/// SilverBullet reads `${…}` as Lua, so the links and tags pulldown finds
+/// inside one (`${query[[…]]}`) are not links or tags; constructs it would
+/// not read as written become diagnostics.
+fn apply_silverbullet_constructs(source: &str, parsed: &mut ParsedDocument) {
+    if !source.contains("${") && !source.contains("<!--#lua") && !source.contains("```") {
+        return;
+    }
+    let constructs = crate::silverbullet::page_constructs(source);
+    parsed
+        .links
+        .retain(|link| !constructs.in_directive(link.byte_offset));
+    parsed
+        .tags
+        .retain(|tag| !constructs.in_directive(tag.byte_offset));
+    parsed.diagnostics.extend(
+        constructs
+            .problems
+            .into_iter()
+            .map(|problem| ParseDiagnostic {
+                kind: ParseDiagnosticKind::UnsupportedSyntax,
+                message: problem.message,
+                byte_range: Some(problem.range),
+            }),
+    );
 }
 
 fn shift_parsed_document_offsets(parsed: &mut ParsedDocument, base_offset: usize) {
@@ -255,6 +289,40 @@ mod tests {
             parse_document_at(source, &config, "Page.md"),
             parse_document(source, &config)
         );
+    }
+
+    #[test]
+    fn reads_silverbullet_constructs_in_the_silverbullet_dialect() {
+        let config = VaultConfig::default();
+        let source = "# Plan #urgent\n\n| a | b |\n|---|---|\n| #row | x |\n\n\
+             %% kept %% [[Real]] ${query[[from index.tag \"page\"]]} ${\"#nottag\"}\n\n\
+             ${open\n";
+        let parsed = parse_document_in_dialect(source, &config, MarkdownDialect::SilverBullet);
+        let targets = parsed
+            .links
+            .iter()
+            .map(|link| link.raw_text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(targets, ["[[Real]]"]);
+        assert!(parsed.comment_regions.is_empty());
+        let tags = parsed
+            .tags
+            .iter()
+            .map(|tag| tag.tag_text.as_str())
+            .collect::<Vec<_>>();
+        // Hashtags in headers and table rows count; none inside `${…}`.
+        assert!(
+            tags.contains(&"urgent") || tags.contains(&"#urgent"),
+            "{tags:?}"
+        );
+        assert!(tags.contains(&"row") || tags.contains(&"#row"), "{tags:?}");
+        assert!(!tags.iter().any(|tag| tag.contains("nottag")), "{tags:?}");
+        assert!(parsed.diagnostics.iter().any(|diagnostic| diagnostic.kind
+            == ParseDiagnosticKind::UnsupportedSyntax
+            && diagnostic.message.contains("Unclosed")));
+        // The Obsidian dialect keeps `%%` comments and indexes the query link.
+        let obsidian = parse_document(source, &config);
+        assert!(!obsidian.comment_regions.is_empty());
     }
 
     #[test]

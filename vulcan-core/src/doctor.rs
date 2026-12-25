@@ -1614,10 +1614,10 @@ fn load_silverbullet_targets<'a>(
     for row in rows {
         let (id, kind, name) = row?;
         let entry = targets.entry(id).or_default();
-        if kind == "header" {
-            entry.headers.push(name);
-        } else {
-            entry.anchors.push(name);
+        match kind.as_str() {
+            "header" => entry.headers.push(name),
+            "anchor" => entry.anchors.push(name),
+            _ => {}
         }
     }
     Ok(targets)

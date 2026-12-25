@@ -2430,6 +2430,49 @@ fn insert_silverbullet_targets(
             number(header.line),
         ])?;
     }
+    // Derived metadata of the page's other constructs: baked sections
+    // (stale-able generated regions, named by their expression), page
+    // variables, and mentions (the signature ones marked by `host`).
+    let constructs = crate::silverbullet::page_constructs(source);
+    let line = |offset: usize| {
+        number(crate::silverbullet::constructs::construct_line(
+            source, offset,
+        ))
+    };
+    for section in &constructs.baked_sections {
+        statement.execute(params![
+            document_id,
+            "baked",
+            section.expression,
+            Option::<&str>::None,
+            number(section.range.start),
+            line(section.range.start),
+        ])?;
+    }
+    for directive in &constructs.directives {
+        if let crate::silverbullet::constructs::DirectiveKind::Assignment { name, local } =
+            &directive.kind
+        {
+            statement.execute(params![
+                document_id,
+                "variable",
+                name,
+                local.then_some("local"),
+                number(directive.range.start),
+                line(directive.range.start),
+            ])?;
+        }
+    }
+    for mention in &constructs.mentions {
+        statement.execute(params![
+            document_id,
+            "mention",
+            mention.name,
+            mention.signature.then_some("signature"),
+            number(mention.byte_offset),
+            line(mention.byte_offset),
+        ])?;
+    }
     Ok(())
 }
 
@@ -4836,6 +4879,10 @@ fn document_index_version(kind: DocumentKind, path: &str, config: &crate::VaultC
     }
 }
 
+/// Bumped when what the scan reads from notes in space folders changes
+/// (2: constructs, directive-free links, `%%` as text).
+const SILVERBULLET_INDEX_VERSION: u32 = 2;
+
 /// Whether `[silverbullet]` declares any space folder.
 fn silverbullet_configured(config: &crate::VaultConfig) -> bool {
     !config.silverbullet.spaces.is_empty() || config.silverbullet.routes
@@ -4853,6 +4900,7 @@ fn silverbullet_note_version(path: &str, config: &crate::VaultConfig) -> Option<
     let scope = scopes.scope_of(path)?;
     let mut hasher = blake3::Hasher::new();
     hasher.update(&PARSER_VERSION.to_le_bytes());
+    hasher.update(&SILVERBULLET_INDEX_VERSION.to_le_bytes());
     hasher.update(scope.folder.as_bytes());
     hasher.update(&[0]);
     hasher.update(scope.space_folder.as_bytes());
@@ -9096,6 +9144,75 @@ docs/
         assert!(
             !links.iter().any(|(_, raw, _)| raw == "[[$top]]"),
             "{links:?}"
+        );
+    }
+
+    #[test]
+    fn silverbullet_scans_index_constructs_and_skip_directive_links() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let root = temp_dir.path();
+        fs::create_dir_all(root.join(".vulcan")).expect("dir");
+        fs::create_dir_all(root.join("Space")).expect("dir");
+        fs::write(
+            root.join(".vulcan/config.toml"),
+            "[silverbullet]\nspaces = [\"Space\"]\n",
+        )
+        .expect("config");
+        let page = "${total = 3} ${query[[from index.tag \"x\"]]} [[Real]]\n\n\
+             <!--#lua query[[from index.tag \"task\"]] -->\n* [[Baked]]\n<!--/lua-->\n\n\
+             Ask @pete -- @ada\n";
+        fs::write(root.join("Space/Page.md"), page).expect("page");
+        fs::write(root.join("Outside.md"), page).expect("outside");
+        let paths = VaultPaths::new(root);
+        scan_vault(&paths, ScanMode::Full).expect("scan");
+        let database = CacheDatabase::open(&paths).expect("database should open");
+        let connection = database.connection();
+        let rows = |sql: &str| {
+            let mut statement = connection.prepare(sql).expect("statement");
+            statement
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                    ))
+                })
+                .expect("query")
+                .map(|row| row.expect("row"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            rows(
+                "SELECT t.kind, t.name, t.host FROM silverbullet_targets t
+                 WHERE t.kind IN ('baked', 'variable', 'mention') ORDER BY t.byte_offset"
+            ),
+            [
+                ("variable".to_string(), "total".to_string(), None),
+                (
+                    "baked".to_string(),
+                    "query[[from index.tag \"task\"]]".to_string(),
+                    None
+                ),
+                ("mention".to_string(), "pete".to_string(), None),
+                (
+                    "mention".to_string(),
+                    "ada".to_string(),
+                    Some("signature".to_string())
+                ),
+            ]
+        );
+        // The space page keeps no link from inside `${…}`; the baked body
+        // is indexed as ordinary Markdown.
+        assert_eq!(
+            rows(
+                "SELECT s.path, l.raw_text, NULL FROM links l
+                 JOIN documents s ON s.id = l.source_document_id
+                 WHERE s.path = 'Space/Page.md' ORDER BY l.byte_offset"
+            )
+            .into_iter()
+            .map(|(_, raw, _)| raw)
+            .collect::<Vec<_>>(),
+            ["[[Real]]", "[[Baked]]"]
         );
     }
 
