@@ -3191,6 +3191,43 @@ impl IntegrationConnectorConfig {
         matches!(self, Self::Webcal | Self::Caldav | Self::Carddav)
     }
 
+    /// The form two remote IDs of this connector are compared in, to tell
+    /// whether they name the same remote object. It is never stored or sent:
+    /// bindings keep the ID exactly as authored.
+    ///
+    /// - Outline documents and rpg-engine pages are UUIDs, so ASCII case is
+    ///   ignored.
+    /// - SilverBullet and Git wiki IDs are paths in a file tree, which
+    ///   filesystems may hand back in either Unicode normalization form, so
+    ///   they compare in NFC; case stays significant.
+    /// - HedgeDoc note IDs and aliases, and iCalendar and vCard UIDs, are
+    ///   opaque and case-sensitive (RFC 5545 §3.8.4.7), so they compare
+    ///   exactly.
+    #[must_use]
+    pub fn remote_id_key(self, remote_id: &str) -> std::borrow::Cow<'_, str> {
+        use std::borrow::Cow;
+        use unicode_normalization::{is_nfc, UnicodeNormalization};
+        match self {
+            Self::Outline | Self::RpgEngine => {
+                if remote_id.bytes().any(|byte| byte.is_ascii_uppercase()) {
+                    Cow::Owned(remote_id.to_ascii_lowercase())
+                } else {
+                    Cow::Borrowed(remote_id)
+                }
+            }
+            Self::SilverBullet | Self::GitWiki => {
+                if is_nfc(remote_id) {
+                    Cow::Borrowed(remote_id)
+                } else {
+                    Cow::Owned(remote_id.nfc().collect())
+                }
+            }
+            Self::HedgeDoc | Self::Webcal | Self::Caldav | Self::Carddav => {
+                Cow::Borrowed(remote_id)
+            }
+        }
+    }
+
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {

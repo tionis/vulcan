@@ -7150,3 +7150,16 @@ root = "private"
         assert_eq!(loaded.config.sites.default_site(), "handbook");
     }
 }
+
+#[test]
+fn remote_id_keys_follow_each_connectors_identity_rules() {
+    use IntegrationConnectorConfig as C;
+    assert_eq!(C::Outline.remote_id_key("AbC-1"), "abc-1");
+    assert_eq!(C::RpgEngine.remote_id_key("0193F7A2"), "0193f7a2");
+    assert_eq!(C::SilverBullet.remote_id_key("Cafe\u{301}"), "Caf\u{e9}");
+    assert_eq!(C::GitWiki.remote_id_key("Notes/A.md"), "Notes/A.md");
+    assert_eq!(C::HedgeDoc.remote_id_key("aBc"), "aBc");
+    assert_eq!(C::Caldav.remote_id_key("UID@Example"), "UID@Example");
+    // Only ASCII case folds, so non-ASCII text in an ID is never mangled.
+    assert_eq!(C::Outline.remote_id_key("\u{c4}"), "\u{c4}");
+}

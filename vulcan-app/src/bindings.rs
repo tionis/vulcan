@@ -181,6 +181,9 @@ pub fn add_binding(
         return Err(AppError::operation(message));
     }
     if binding.relation.is_exclusive() {
+        // Validation above guarantees the route exists.
+        let connector = config.integrations.routes[&binding.route].connector;
+        let key = connector.remote_id_key(&binding.remote_id);
         let claimed = load_vault_bindings(paths, None)
             .map_err(AppError::operation)?
             .into_iter()
@@ -189,7 +192,7 @@ pub fn add_binding(
                     && other.bindings.iter().any(|existing| {
                         existing.relation.is_exclusive()
                             && existing.route == binding.route
-                            && existing.remote_id == binding.remote_id
+                            && connector.remote_id_key(&existing.remote_id) == key
                     })
             });
         if let Some(other) = claimed {
@@ -340,5 +343,44 @@ mod tests {
         remove_binding(&paths, "Standup.md", "team", "standup", None, false, None).unwrap();
         let text = fs::read_to_string(dir.path().join("Standup.md")).unwrap();
         assert_eq!(text, "---\ntitle: Standup\n---\nNotes.\n");
+    }
+
+    #[test]
+    fn an_exclusive_claim_is_found_under_the_connectors_id_comparison() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = VaultPaths::new(dir.path());
+        vulcan_core::initialize_vulcan_dir(&paths).unwrap();
+        fs::write(
+            paths.config_file(),
+            "[integrations.routes.wiki]\nconnector = \"outline\"\nprofile = \"wiki\"\n",
+        )
+        .unwrap();
+        fs::write(dir.path().join("A.md"), "A.\n").unwrap();
+        fs::write(dir.path().join("B.md"), "B.\n").unwrap();
+        scan_vault(&paths, ScanMode::Full).unwrap();
+        let config = vulcan_core::load_vault_config(&paths).config;
+        let binding = |remote_id: &str| ExternalBinding {
+            route: "wiki".into(),
+            remote_id: remote_id.into(),
+            remote_type: None,
+            relation: BindingRelation::Publication,
+            recurrence_id: None,
+        };
+        let uuid = "0193f7a2-5b6c-7d8e-9f00-aabbccddeeff";
+        add_binding(&paths, &config, "A.md", &binding(uuid), false, None).unwrap();
+        scan_vault(&paths, ScanMode::Incremental).unwrap();
+        let error = add_binding(
+            &paths,
+            &config,
+            "B.md",
+            &binding(&uuid.to_uppercase()),
+            false,
+            None,
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("already belongs to A.md"),
+            "{error}"
+        );
     }
 }

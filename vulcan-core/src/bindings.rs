@@ -285,6 +285,7 @@ pub fn validate_vault_bindings(
     let mut diagnostics = Vec::new();
     let mut claims: BTreeMap<(String, String), Vec<&str>> = BTreeMap::new();
     for note in notes {
+        let mut targets = Vec::new();
         for (index, binding) in note.bindings.iter().enumerate() {
             let mut error = |message: String| {
                 diagnostics.push(BindingDiagnostic {
@@ -308,11 +309,32 @@ pub fn validate_vault_bindings(
                 ));
                 continue;
             }
+            // Parsing already dropped exact duplicates; the connector's own
+            // comparison can still find two spellings of one object.
+            let key = route.connector.remote_id_key(&binding.remote_id);
+            let target = (key.clone().into_owned(), binding.recurrence_id.clone());
+            if targets.contains(&target) {
+                diagnostics.push(BindingDiagnostic {
+                    severity: BindingSeverity::Warning,
+                    path: note.path.clone(),
+                    index: Some(index),
+                    message: format!(
+                        "`{}` names the same `{}` object as an earlier binding on route `{}`",
+                        binding.remote_id,
+                        route.connector.as_str(),
+                        binding.route
+                    ),
+                });
+                continue;
+            }
+            targets.push(target);
             if binding.relation.is_exclusive() {
-                claims
-                    .entry((binding.route.clone(), binding.remote_id.clone()))
-                    .or_default()
-                    .push(&note.path);
+                let paths = claims
+                    .entry((binding.route.clone(), key.into_owned()))
+                    .or_default();
+                if !paths.contains(&note.path.as_str()) {
+                    paths.push(&note.path);
+                }
             }
         }
     }
@@ -567,6 +589,90 @@ mod tests {
             bound.iter().map(|(path, _)| *path).collect::<Vec<_>>(),
             ["A.md", "B.md", "C.md"]
         );
+    }
+
+    #[test]
+    fn vault_validation_compares_remote_ids_the_connector_way() {
+        let mut config = VaultConfig::default();
+        for (name, connector) in [
+            ("wiki", IntegrationConnectorConfig::Outline),
+            ("space", IntegrationConnectorConfig::SilverBullet),
+            ("pad", IntegrationConnectorConfig::HedgeDoc),
+        ] {
+            config.integrations.routes.insert(
+                name.into(),
+                IntegrationRouteConfig {
+                    connector,
+                    profile: name.into(),
+                    ..IntegrationRouteConfig::default()
+                },
+            );
+        }
+        let uuid = "0193f7a2-5b6c-7d8e-9f00-aabbccddeeff";
+        let notes = [
+            // Outline UUIDs ignore ASCII case, across notes and within one.
+            note(
+                "A.md",
+                &json!([{"route": "wiki", "remote_id": uuid, "relation": "publication"}]),
+            ),
+            note(
+                "B.md",
+                &json!([{"route": "wiki", "remote_id": uuid.to_uppercase(), "relation": "mirror"}]),
+            ),
+            note(
+                "C.md",
+                &json!([
+                    {"route": "wiki", "remote_id": "AB-1", "relation": "reference"},
+                    {"route": "wiki", "remote_id": "ab-1", "relation": "reference"},
+                ]),
+            ),
+            // SilverBullet paths compare in NFC but keep case.
+            note(
+                "D.md",
+                &json!([{"route": "space", "remote_id": "Caf\u{e9}.md", "relation": "import"}]),
+            ),
+            note(
+                "E.md",
+                &json!([{"route": "space", "remote_id": "Cafe\u{301}.md", "relation": "import"}]),
+            ),
+            note(
+                "F.md",
+                &json!([{"route": "space", "remote_id": "caf\u{e9}.md", "relation": "import"}]),
+            ),
+            // HedgeDoc ids are case-sensitive.
+            note(
+                "G.md",
+                &json!([{"route": "pad", "remote_id": "aBc", "relation": "mirror"}]),
+            ),
+            note(
+                "H.md",
+                &json!([{"route": "pad", "remote_id": "abc", "relation": "mirror"}]),
+            ),
+        ];
+        let diagnostics = validate_vault_bindings(&config, &notes);
+        let summary: Vec<(&str, Option<usize>, BindingSeverity)> = diagnostics
+            .iter()
+            .map(|diagnostic| {
+                (
+                    diagnostic.path.as_str(),
+                    diagnostic.index,
+                    diagnostic.severity,
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("C.md", Some(1), BindingSeverity::Warning),
+                ("D.md", None, BindingSeverity::Error),
+                ("E.md", None, BindingSeverity::Error),
+                ("A.md", None, BindingSeverity::Error),
+                ("B.md", None, BindingSeverity::Error),
+            ]
+        );
+        assert!(diagnostics[0].message.contains("same `outline` object"));
+        // Bindings keep the ID as authored.
+        assert_eq!(notes[1].bindings[0].remote_id, uuid.to_uppercase());
     }
 
     #[test]
