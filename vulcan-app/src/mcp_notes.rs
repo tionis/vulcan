@@ -471,7 +471,7 @@ pub fn note_move(
     guard: &ProfilePermissionGuard,
     profile_name: &str,
     args: &McpNoteMoveArgs,
-) -> Result<vulcan_core::MoveSummary, McpMethodError> {
+) -> Result<NoteMoveReport, McpMethodError> {
     let resolved = vulcan_core::resolve_note_reference(paths, &args.note)
         .map_err(|error| McpMethodError::tool(error.to_string()))?;
     guard
@@ -494,10 +494,29 @@ pub fn note_move(
         Some(profile_name),
     )
     .map_err(|error| McpMethodError::tool(error.to_string()))?;
+    let (navigation, navigation_warning) =
+        match move_navigation(paths, &summary, args.dry_run, profile_name) {
+            Ok(mut impact) => {
+                impact
+                    .affected
+                    .retain(|path| guard.check_read_path(path).is_ok());
+                impact
+                    .reconciled
+                    .retain(|path| guard.check_read_path(path).is_ok());
+                (impact, None)
+            }
+            Err(error) => (
+                crate::navigation::NavigationMoveImpact::default(),
+                Some(format!(
+                    "could not check generated navigation after the move: {error}"
+                )),
+            ),
+        };
     if !args.dry_run {
         let changed: Vec<String> = std::iter::once(summary.source_path.clone())
             .chain(std::iter::once(summary.destination_path.clone()))
             .chain(summary.rewritten_files.iter().map(|file| file.path.clone()))
+            .chain(navigation.reconciled.iter().cloned())
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect();
@@ -511,7 +530,43 @@ pub fn note_move(
             )
             .map_err(|error| McpMethodError::tool(error.clone()))?;
     }
-    Ok(summary)
+    Ok(NoteMoveReport {
+        summary,
+        navigation,
+        navigation_warning,
+    })
+}
+
+/// What `note_move` did: the move and its link rewrites, plus the generated
+/// navigation it leaves stale or reconciled, as `note rename` reports it.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct NoteMoveReport {
+    #[serde(flatten)]
+    pub summary: vulcan_core::MoveSummary,
+    #[serde(skip_serializing_if = "crate::navigation::NavigationMoveImpact::is_empty")]
+    pub navigation: crate::navigation::NavigationMoveImpact,
+    /// Why the navigation check failed; the move itself stands.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub navigation_warning: Option<String>,
+}
+
+/// The generated navigation a move changes, reconciled in the same
+/// operation when `[navigation] on_change = "reconcile"` (applied moves only).
+fn move_navigation(
+    paths: &VaultPaths,
+    summary: &vulcan_core::MoveSummary,
+    dry_run: bool,
+    profile_name: &str,
+) -> Result<crate::navigation::NavigationMoveImpact, crate::AppError> {
+    let moves = [(
+        summary.source_path.clone(),
+        summary.destination_path.clone(),
+    )];
+    let impact = crate::navigation::navigation_move_impact(paths, &moves, !dry_run)?;
+    if dry_run {
+        return Ok(impact);
+    }
+    crate::navigation::follow_up_navigation_moves(paths, impact, Some(profile_name))
 }
 
 #[cfg(test)]
@@ -707,5 +762,67 @@ mod tests {
                 .deleted
         );
         assert!(!temporary.path().join("Home.md").exists());
+    }
+
+    #[test]
+    fn move_reports_and_reconciles_the_navigation_it_changes() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        let paths = VaultPaths::new(root);
+        initialize_vulcan_dir(&paths).unwrap();
+        let current = "%% Begin Waypoint %%\n- [[x]]\n\n%% End Waypoint %%\n";
+        for (path, contents) in [
+            ("A/A.md", current),
+            ("A/x.md", "x"),
+            ("B/y.md", "y"),
+            ("C/z.md", "z"),
+        ] {
+            fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+            fs::write(root.join(path), contents).unwrap();
+        }
+        scan_vault(&paths, ScanMode::Full).unwrap();
+        let guard = ProfilePermissionGuard::new(
+            &paths,
+            resolve_permission_profile(&paths, Some("unrestricted")).unwrap(),
+        );
+        let args = |dry_run: bool| {
+            serde_json::from_value::<McpNoteMoveArgs>(json!({
+                "note": "B/y.md", "destination": "A/y.md", "dry_run": dry_run, "no_commit": true,
+            }))
+            .unwrap()
+        };
+
+        let preview = note_move(&paths, &guard, "unrestricted", &args(true)).unwrap();
+        let value = serde_json::to_value(&preview).unwrap();
+        assert_eq!(value["destination_path"], "A/y.md", "{value}");
+        assert_eq!(
+            value["navigation"]["affected"],
+            json!(["A/A.md"]),
+            "{value}"
+        );
+        assert!(value["navigation"].get("reconciled").is_none(), "{value}");
+
+        fs::write(
+            root.join(".vulcan/config.toml"),
+            "[navigation]\non_change = \"reconcile\"\n",
+        )
+        .unwrap();
+        let moved = note_move(&paths, &guard, "unrestricted", &args(false)).unwrap();
+        assert_eq!(moved.navigation.reconciled, ["A/A.md"]);
+        assert!(moved.navigation_warning.is_none());
+        assert_eq!(
+            fs::read_to_string(root.join("A/A.md")).unwrap(),
+            "%% Begin Waypoint %%\n- [[x]]\n- [[y]]\n\n%% End Waypoint %%\n"
+        );
+
+        // A move that changes no navigation reports none.
+        let unrelated = serde_json::from_value::<McpNoteMoveArgs>(json!({
+            "note": "C/z.md", "destination": "C/w.md", "dry_run": true, "no_commit": true,
+        }))
+        .unwrap();
+        let value =
+            serde_json::to_value(note_move(&paths, &guard, "unrestricted", &unrelated).unwrap())
+                .unwrap();
+        assert!(value.get("navigation").is_none(), "{value}");
     }
 }

@@ -34,7 +34,7 @@ Use this skill for coordinated vault-wide rewrites where link safety matters.
 - Let the folder-note refactor update shared configuration after all moves succeed; do not move the files separately and patch config by hand.
 - Inspect follow-up diagnostics or graph fallout after large rewrites.
 - Folder notes with `%% Waypoint %%` or `%% Landmark %%` hold generated tables of contents. Run `vulcan navigation plan` to see which are stale, then `vulcan navigation reconcile --dry-run` and `vulcan navigation reconcile`; never edit the lines between `%% Begin Waypoint %%` and `%% End Waypoint %%` by hand, since reconciliation replaces them.
-- After `move`, `note move`, or `refactor folder-notes`, read the stderr notice listing generated navigation the move made stale, and reconcile it unless `[navigation] on_change = "reconcile"` already did.
+- After `move`, `note move`, or `refactor folder-notes`, read the stderr notice listing generated navigation the move made stale, and reconcile it unless `[navigation] on_change = "reconcile"` already did. MCP `note_move` reports the same in its result: `navigation.affected` lists the stale notes and `navigation.reconciled` the ones it already updated (commit those with the move).
 
 ## Guardrails
 

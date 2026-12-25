@@ -216,7 +216,7 @@ skill command tools is listed with the first 64 by name and a diagnostic.
 | `note_patch` | write | – | Find/replace scoped by selector; `expected_hash` |
 | `note_set` | destructive | destr | Replace the whole note; `expected_hash` |
 | `note_delete` | destructive | destr | `expected_hash` |
-| `note_move` | refactor | – | Rewrites links |
+| `note_move` | refactor | – | Rewrites links; reports (or reconciles) the generated navigation it makes stale |
 | `file_get` | read | ro, idem | Non-Markdown and raw reads, byte paging |
 | `file_put` | write (destructive with `overwrite`) | destr | Text or base64 |
 | `search` | read | ro, idem | Full-text and semantic; paging; `detail` |

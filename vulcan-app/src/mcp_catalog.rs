@@ -625,7 +625,7 @@ pub const MCP_TOOL_CATALOG: &[McpToolCatalogEntry] = &[
         id: McpToolId::NoteMove,
         name: "note_move",
         title: "Move Or Rename Note",
-        description: "Move or rename one note and rewrite every link and embed that points at it.",
+        description: "Move or rename one note and rewrite every link and embed that points at it; reports the generated navigation (Waypoint tables of contents) the move makes stale, or reconciles it with `[navigation] on_change = \"reconcile\"`.",
         visibility: McpVisibilityRequirement::Refactor,
         destructive: false,
         annotations: mcp_annotations(false, false, false, false),

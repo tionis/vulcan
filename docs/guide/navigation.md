@@ -70,9 +70,10 @@ or rename made outside Vulcan.
 
 ## Moves and the daemon
 
-`vulcan move`, `vulcan note rename`, and `vulcan refactor folder-notes` work out which generated
-regions a move changes, dry runs included. With the default `on_change = "report"` they list them on
-stderr and leave reconciliation to you; with `on_change = "reconcile"` they update those regions in
+`vulcan move`, `vulcan note rename`, `vulcan refactor folder-notes`, and the MCP `note_move` tool
+work out which generated regions a move changes, dry runs included. With the default
+`on_change = "report"` they list them (on stderr, or in `note_move`'s `navigation.affected`) and
+leave reconciliation to you; with `on_change = "reconcile"` they update those regions in
 the same operation and commit them with the move. With `on_change = "reconcile"` the daemon also
 reconciles after it indexes file changes, as Waypoint does inside Obsidian; it skips invalid notes,
 which `doctor` keeps reporting. Moves made by other tools are found by `doctor` and
