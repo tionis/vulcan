@@ -119,8 +119,9 @@ companion views, the doctor check, tests) done 2026-12-25; what stays open in 15
 
 ### R6. SilverBullet Markdown and link semantics, SB.2 (L, split in two)
 
-**Part 1 done 2026-12-25:** the scoped mode, resolver, and anchors; see SB.2 in `docs/ROADMAP.md`,
-which lists what part 2 still needs.
+**Done 2026-12-25:** part 1 (the scoped mode, resolver, and anchors) and part 2 (SilverBullet rules on
+every link surface, the remaining constructs, inert runtime content, `vulcan doctor --compat
+silverbullet`, and the `silverbullet` fixture vault); see SB.2 in `docs/ROADMAP.md`.
 
 The next step of the promoted SilverBullet order: a scoped SilverBullet compatibility mode in
 `vulcan-core`, exact 3.0 link resolution with disagreement reports against Obsidian resolution,
