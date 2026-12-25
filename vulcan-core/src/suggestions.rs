@@ -1,11 +1,12 @@
 use crate::graph::{resolve_note_reference, GraphQueryError};
 use crate::parser::parse_document;
-use crate::paths::{
-    normalize_relative_input_path, secure_read_to_string, secure_write, RelativePathOptions,
-};
+use crate::paths::{normalize_relative_input_path, secure_read_to_string, RelativePathOptions};
 use crate::refactor::{RefactorChange, RefactorFileReport, RefactorReport, RefactorWritePlan};
+use crate::rewrite_journal::{
+    apply_journaled_rewrites, recover_before_mutation, JournaledRewrite, RewriteJournalError,
+};
 use crate::scan::{scan_vault_unlocked, ScanError, ScanMode};
-use crate::write_lock::acquire_write_lock;
+use crate::write_lock::{acquire_write_lock, WriteLockGuard};
 use crate::{
     load_vault_config, query_notes, CacheError, LinkResolutionMode, LinkStylePreference, NoteQuery,
     PermissionGuard, VaultPaths,
@@ -31,6 +32,8 @@ pub enum SuggestionError {
     InvalidRewrite(String),
     PermissionDenied,
     Io(std::io::Error),
+    /// The rewrite journal refused a stale file or rolled back a failed write.
+    Journal(RewriteJournalError),
     Scan(ScanError),
     Sqlite(rusqlite::Error),
 }
@@ -47,6 +50,7 @@ impl Display for SuggestionError {
             Self::PermissionDenied => formatter
                 .write_str("permission denied: suggestion is not readable under this profile"),
             Self::Io(error) => write!(formatter, "{error}"),
+            Self::Journal(error) => write!(formatter, "{error}"),
             Self::Scan(error) => write!(formatter, "{error}"),
             Self::Sqlite(error) => write!(formatter, "{error}"),
         }
@@ -59,6 +63,7 @@ impl Error for SuggestionError {
             Self::Cache(error) => Some(error),
             Self::Graph(error) => Some(error),
             Self::Io(error) => Some(error),
+            Self::Journal(error) => Some(error),
             Self::Scan(error) => Some(error),
             Self::Sqlite(error) => Some(error),
             Self::CacheMissing | Self::InvalidRewrite(_) | Self::PermissionDenied => None,
@@ -81,6 +86,12 @@ impl From<GraphQueryError> for SuggestionError {
 impl From<std::io::Error> for SuggestionError {
     fn from(error: std::io::Error) -> Self {
         Self::Io(error)
+    }
+}
+
+impl From<RewriteJournalError> for SuggestionError {
+    fn from(error: RewriteJournalError) -> Self {
+        Self::Journal(error)
     }
 }
 
@@ -212,6 +223,7 @@ struct TextEdit {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FilePlan {
     path: String,
+    original_contents: String,
     updated_contents: String,
     changes: Vec<RefactorChange>,
 }
@@ -804,12 +816,22 @@ fn load_link_suggestions(
     Ok(LinkSuggestionsReport { suggestions })
 }
 
+/// Takes the vault write lock for a rewrite and, when `recover` is set, repairs a move or
+/// refactor interrupted by a crash before planning against the vault.
+fn begin_rewrite(paths: &VaultPaths, recover: bool) -> Result<WriteLockGuard, SuggestionError> {
+    let lock = acquire_write_lock(paths)?;
+    if recover {
+        recover_before_mutation(paths)?;
+    }
+    Ok(lock)
+}
+
 pub fn link_mentions(
     paths: &VaultPaths,
     note_identifier: Option<&str>,
     dry_run: bool,
 ) -> Result<RefactorReport, SuggestionError> {
-    let _lock = acquire_write_lock(paths)?;
+    let _lock = begin_rewrite(paths, !dry_run)?;
     let plans = prepare_link_mentions(paths, note_identifier)?;
     finalize_refactor(paths, dry_run, "link_mentions", plans)
 }
@@ -819,7 +841,7 @@ pub fn plan_link_mentions(
     paths: &VaultPaths,
     note_identifier: Option<&str>,
 ) -> Result<RefactorWritePlan, SuggestionError> {
-    let _lock = acquire_write_lock(paths)?;
+    let _lock = begin_rewrite(paths, true)?;
     let plans = prepare_link_mentions(paths, note_identifier)?;
     write_plan(paths, "link_mentions", plans)
 }
@@ -925,7 +947,7 @@ pub fn bulk_replace(
         ));
     }
 
-    let _lock = acquire_write_lock(paths)?;
+    let _lock = begin_rewrite(paths, !dry_run)?;
     let plans = prepare_bulk_replace(paths, filters, find, replace)?;
     finalize_refactor(paths, dry_run, "bulk_replace", plans)
 }
@@ -942,7 +964,7 @@ pub fn plan_bulk_replace(
             "`rewrite --find` must not be empty".to_string(),
         ));
     }
-    let _lock = acquire_write_lock(paths)?;
+    let _lock = begin_rewrite(paths, true)?;
     let plans = prepare_bulk_replace(paths, filters, find, replace)?;
     write_plan(paths, "bulk_replace", plans)
 }
@@ -983,7 +1005,7 @@ pub fn bulk_replace_on_paths(
         ));
     }
 
-    let _lock = acquire_write_lock(paths)?;
+    let _lock = begin_rewrite(paths, !dry_run)?;
     let plans = bulk_replace_plans(paths, note_paths, find, replace)?;
     finalize_refactor(paths, dry_run, "bulk_replace", plans)
 }
@@ -1000,7 +1022,7 @@ pub fn plan_bulk_replace_on_paths(
             "`rewrite --find` must not be empty".to_string(),
         ));
     }
-    let _lock = acquire_write_lock(paths)?;
+    let _lock = begin_rewrite(paths, true)?;
     let plans = bulk_replace_plans(paths, note_paths, find, replace)?;
     write_plan(paths, "bulk_replace", plans)
 }
@@ -1011,15 +1033,14 @@ fn write_plan(
     action: &str,
     plans: Vec<FilePlan>,
 ) -> Result<RefactorWritePlan, SuggestionError> {
-    let mut changes = Vec::with_capacity(plans.len());
-    for plan in &plans {
-        let before = fs::read_to_string(paths.vault_root().join(&plan.path))?;
-        changes.push(crate::ordinary_write::OrdinaryWriteChange {
+    let changes = plans
+        .iter()
+        .map(|plan| crate::ordinary_write::OrdinaryWriteChange {
             path: plan.path.clone(),
-            before: Some(before),
+            before: Some(plan.original_contents.clone()),
             after: Some(plan.updated_contents.clone()),
-        });
-    }
+        })
+        .collect();
     let report = finalize_refactor(paths, true, action, plans)?;
     Ok(RefactorWritePlan { report, changes })
 }
@@ -1759,6 +1780,7 @@ fn build_file_plan(
     }
     Some(FilePlan {
         path: path.to_string(),
+        original_contents: source.to_string(),
         updated_contents,
         changes,
     })
@@ -1780,18 +1802,21 @@ fn finalize_refactor(
     action: &str,
     plans: Vec<FilePlan>,
 ) -> Result<RefactorReport, SuggestionError> {
-    if !dry_run {
-        for plan in &plans {
-            let normalized = normalize_bulk_note_path(&plan.path)?;
-            secure_write(
-                paths.vault_root(),
-                Path::new(&normalized),
-                &plan.updated_contents,
-            )?;
-        }
-        if !plans.is_empty() {
-            scan_vault_unlocked(paths, ScanMode::Incremental)?;
-        }
+    if !dry_run && !plans.is_empty() {
+        // One journaled change: a stale file refuses the whole rewrite, a failed write rolls
+        // back the files already written, and a crash is rolled back by the next scan.
+        let rewrites = plans
+            .iter()
+            .map(|plan| {
+                Ok(JournaledRewrite {
+                    path: normalize_bulk_note_path(&plan.path)?,
+                    original_contents: plan.original_contents.clone(),
+                    updated_contents: plan.updated_contents.clone(),
+                })
+            })
+            .collect::<Result<Vec<_>, SuggestionError>>()?;
+        apply_journaled_rewrites(paths, &rewrites)?;
+        scan_vault_unlocked(paths, ScanMode::Incremental)?;
     }
 
     Ok(RefactorReport {
@@ -2503,6 +2528,67 @@ mod tests {
         assert!(fs::read_to_string(vault_root.join("Done.md"))
             .expect("done note should read")
             .contains("launch"));
+    }
+
+    #[test]
+    fn bulk_rewrites_roll_back_a_crash_between_files() {
+        type Rewrite = fn(&VaultPaths) -> Result<RefactorReport, SuggestionError>;
+        let kinds: [(&str, Rewrite); 3] = [
+            ("bulk_replace", |paths| {
+                bulk_replace(paths, &[], "alpha", "omega", false)
+            }),
+            ("bulk_replace_on_paths", |paths| {
+                bulk_replace_on_paths(
+                    paths,
+                    &["A.md".to_string(), "B.md".to_string()],
+                    "alpha",
+                    "omega",
+                    false,
+                )
+            }),
+            ("link_mentions", |paths| link_mentions(paths, None, false)),
+        ];
+        for (kind, rewrite) in kinds {
+            let temp_dir = TempDir::new().expect("temp dir should be created");
+            let vault_root = temp_dir.path().join("vault");
+            fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan");
+            let notes = [
+                ("A.md", "alpha mentions Target\n"),
+                ("B.md", "alpha mentions Target too\n"),
+                ("Target.md", "# Target\n"),
+            ];
+            for (path, contents) in notes {
+                write_note(&vault_root, path, contents);
+            }
+            let paths = VaultPaths::new(&vault_root);
+            scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+            crate::rewrite_journal::interrupt_after_steps_for_tests(Some(1));
+
+            let error = rewrite(&paths).expect_err("killed after the first file");
+
+            assert!(
+                matches!(
+                    error,
+                    SuggestionError::Journal(RewriteJournalError::Interrupted)
+                ),
+                "{kind}: {error}"
+            );
+            assert_ne!(
+                fs::read_to_string(vault_root.join("A.md")).expect("a"),
+                notes[0].1,
+                "{kind}: the first file was rewritten before the crash"
+            );
+
+            scan_vault(&paths, ScanMode::Incremental).expect("scan should succeed");
+
+            for (path, contents) in notes {
+                assert_eq!(
+                    fs::read_to_string(vault_root.join(path)).expect("note"),
+                    contents,
+                    "{kind}: {path}"
+                );
+            }
+        }
     }
 
     fn copy_fixture_vault(name: &str, destination: &Path) {

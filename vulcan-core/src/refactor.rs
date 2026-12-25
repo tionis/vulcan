@@ -1,11 +1,12 @@
 use crate::graph::{resolve_note_reference, GraphQueryError};
 use crate::ordinary_write::{ensure_no_pending_ordinary_write_batch, OrdinaryWriteError};
 use crate::parser::{parse_document, RawBlockRef, RawHeading, RawLink};
-use crate::paths::{
-    normalize_relative_input_path, secure_read_to_string, secure_write, RelativePathOptions,
+use crate::paths::{normalize_relative_input_path, secure_read_to_string, RelativePathOptions};
+use crate::rewrite_journal::{
+    apply_journaled_rewrites, recover_before_mutation, JournaledRewrite, RewriteJournalError,
 };
 use crate::scan::{discover_relative_paths, scan_vault_unlocked, ScanError, ScanMode};
-use crate::write_lock::acquire_write_lock;
+use crate::write_lock::{acquire_write_lock, WriteLockGuard};
 use crate::{load_vault_config, VaultPaths};
 use rusqlite::{params, Connection};
 use serde::Serialize;
@@ -33,6 +34,8 @@ pub enum RefactorError {
         path: String,
     },
     Io(std::io::Error),
+    /// The rewrite journal refused a stale file or rolled back a failed write.
+    Journal(RewriteJournalError),
     OrdinaryWrite(OrdinaryWriteError),
     MissingLinkSpan {
         path: String,
@@ -68,6 +71,7 @@ impl Display for RefactorError {
                 )
             }
             Self::Io(error) => write!(formatter, "{error}"),
+            Self::Journal(error) => write!(formatter, "{error}"),
             Self::OrdinaryWrite(error) => write!(formatter, "{error}"),
             Self::MissingLinkSpan { path, byte_offset } => write!(
                 formatter,
@@ -88,6 +92,7 @@ impl Error for RefactorError {
         match self {
             Self::Graph(error) => Some(error),
             Self::Io(error) => Some(error),
+            Self::Journal(error) => Some(error),
             Self::OrdinaryWrite(error) => Some(error),
             Self::Scan(error) => Some(error),
             Self::Sqlite(error) => Some(error),
@@ -110,6 +115,12 @@ impl From<GraphQueryError> for RefactorError {
 impl From<std::io::Error> for RefactorError {
     fn from(error: std::io::Error) -> Self {
         Self::Io(error)
+    }
+}
+
+impl From<RewriteJournalError> for RefactorError {
+    fn from(error: RewriteJournalError) -> Self {
+        Self::Journal(error)
     }
 }
 
@@ -166,6 +177,7 @@ struct TextEdit {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FilePlan {
     path: String,
+    original_contents: String,
     updated_contents: String,
     changes: Vec<RefactorChange>,
 }
@@ -185,14 +197,25 @@ struct CachedSubpathLink {
     byte_offset: usize,
 }
 
+/// Takes the vault write lock for a refactor, refuses a pending ordinary write batch, and,
+/// when `recover` is set, repairs a move or refactor interrupted by a crash before planning
+/// against the vault.
+fn begin_refactor(paths: &VaultPaths, recover: bool) -> Result<WriteLockGuard, RefactorError> {
+    let lock = acquire_write_lock(paths)?;
+    ensure_no_pending_ordinary_write_batch(paths)?;
+    if recover {
+        recover_before_mutation(paths)?;
+    }
+    Ok(lock)
+}
+
 pub fn rename_property(
     paths: &VaultPaths,
     old_key: &str,
     new_key: &str,
     dry_run: bool,
 ) -> Result<RefactorReport, RefactorError> {
-    let _lock = acquire_write_lock(paths)?;
-    ensure_no_pending_ordinary_write_batch(paths)?;
+    let _lock = begin_refactor(paths, !dry_run)?;
     let plans = prepare_rename_property(paths, old_key, new_key)?;
     finalize_refactor(paths, dry_run, "rename_property", plans)
 }
@@ -203,8 +226,7 @@ pub fn plan_rename_property(
     old_key: &str,
     new_key: &str,
 ) -> Result<RefactorWritePlan, RefactorError> {
-    let _lock = acquire_write_lock(paths)?;
-    ensure_no_pending_ordinary_write_batch(paths)?;
+    let _lock = begin_refactor(paths, true)?;
     let plans = prepare_rename_property(paths, old_key, new_key)?;
     write_plan(paths, "rename_property", plans)
 }
@@ -264,8 +286,7 @@ pub fn merge_tags(
     destination_tag: &str,
     dry_run: bool,
 ) -> Result<RefactorReport, RefactorError> {
-    let _lock = acquire_write_lock(paths)?;
-    ensure_no_pending_ordinary_write_batch(paths)?;
+    let _lock = begin_refactor(paths, !dry_run)?;
     let plans = prepare_merge_tags(paths, source_tag, destination_tag)?;
     finalize_refactor(paths, dry_run, "merge_tags", plans)
 }
@@ -276,8 +297,7 @@ pub fn plan_merge_tags(
     source_tag: &str,
     destination_tag: &str,
 ) -> Result<RefactorWritePlan, RefactorError> {
-    let _lock = acquire_write_lock(paths)?;
-    ensure_no_pending_ordinary_write_batch(paths)?;
+    let _lock = begin_refactor(paths, true)?;
     let plans = prepare_merge_tags(paths, source_tag, destination_tag)?;
     write_plan(paths, "merge_tags", plans)
 }
@@ -352,8 +372,7 @@ pub fn rename_alias(
     new_alias: &str,
     dry_run: bool,
 ) -> Result<RefactorReport, RefactorError> {
-    let _lock = acquire_write_lock(paths)?;
-    ensure_no_pending_ordinary_write_batch(paths)?;
+    let _lock = begin_refactor(paths, !dry_run)?;
     let plans = prepare_rename_alias(paths, note_identifier, old_alias, new_alias)?;
     finalize_refactor(paths, dry_run, "rename_alias", plans)
 }
@@ -365,8 +384,7 @@ pub fn plan_rename_alias(
     old_alias: &str,
     new_alias: &str,
 ) -> Result<RefactorWritePlan, RefactorError> {
-    let _lock = acquire_write_lock(paths)?;
-    ensure_no_pending_ordinary_write_batch(paths)?;
+    let _lock = begin_refactor(paths, true)?;
     let plans = prepare_rename_alias(paths, note_identifier, old_alias, new_alias)?;
     write_plan(paths, "rename_alias", plans)
 }
@@ -422,8 +440,7 @@ pub fn set_note_property(
     value: Option<&str>,
     dry_run: bool,
 ) -> Result<RefactorReport, RefactorError> {
-    let _lock = acquire_write_lock(paths)?;
-    ensure_no_pending_ordinary_write_batch(paths)?;
+    let _lock = begin_refactor(paths, !dry_run)?;
     let plans = prepare_set_note_property(paths, note_identifier, key, value)?;
     finalize_refactor(paths, dry_run, "set_note_property", plans)
 }
@@ -435,8 +452,7 @@ pub fn plan_set_note_property(
     key: &str,
     value: Option<&str>,
 ) -> Result<RefactorWritePlan, RefactorError> {
-    let _lock = acquire_write_lock(paths)?;
-    ensure_no_pending_ordinary_write_batch(paths)?;
+    let _lock = begin_refactor(paths, true)?;
     let plans = prepare_set_note_property(paths, note_identifier, key, value)?;
     write_plan(paths, "set_note_property", plans)
 }
@@ -492,8 +508,7 @@ pub fn plan_update_note_properties(
     note_identifier: &str,
     update: &PropertiesUpdate<'_>,
 ) -> Result<RefactorWritePlan, RefactorError> {
-    let _lock = acquire_write_lock(paths)?;
-    ensure_no_pending_ordinary_write_batch(paths)?;
+    let _lock = begin_refactor(paths, true)?;
     let note = resolve_note_reference(paths, note_identifier)?;
     let path = note.path;
     let source = fs::read_to_string(paths.vault_root().join(&path))?;
@@ -567,8 +582,7 @@ pub fn bulk_set_property(
     value: Option<&str>,
     dry_run: bool,
 ) -> Result<BulkMutationReport, RefactorError> {
-    let _lock = acquire_write_lock(paths)?;
-    ensure_no_pending_ordinary_write_batch(paths)?;
+    let _lock = begin_refactor(paths, !dry_run)?;
 
     let matching_paths = query_matching_paths(paths, filters)?;
     let desired_value = parse_property_value(value)?;
@@ -609,13 +623,13 @@ pub fn bulk_set_property_on_paths(
     value: Option<&str>,
     dry_run: bool,
 ) -> Result<BulkMutationReport, RefactorError> {
-    let _lock = acquire_write_lock(paths)?;
-    ensure_no_pending_ordinary_write_batch(paths)?;
+    let _lock = begin_refactor(paths, !dry_run)?;
     let planned = plan_property_mutations_on_paths(paths, note_paths, key, value)?;
     let plans = planned
         .into_iter()
         .map(|plan| FilePlan {
             path: plan.path,
+            original_contents: plan.before,
             updated_contents: plan.after,
             changes: plan.changes,
         })
@@ -755,8 +769,7 @@ pub fn rename_heading(
     new_heading: &str,
     dry_run: bool,
 ) -> Result<RefactorReport, RefactorError> {
-    let _lock = acquire_write_lock(paths)?;
-    ensure_no_pending_ordinary_write_batch(paths)?;
+    let _lock = begin_refactor(paths, !dry_run)?;
     let plans = prepare_rename_heading(paths, note_identifier, old_heading, new_heading)?;
     finalize_refactor(paths, dry_run, "rename_heading", plans)
 }
@@ -779,8 +792,7 @@ pub fn plan_rename_heading(
     old_heading: &str,
     new_heading: &str,
 ) -> Result<RefactorWritePlan, RefactorError> {
-    let _lock = acquire_write_lock(paths)?;
-    ensure_no_pending_ordinary_write_batch(paths)?;
+    let _lock = begin_refactor(paths, true)?;
     let plans = prepare_rename_heading(paths, note_identifier, old_heading, new_heading)?;
     write_plan(paths, "rename_heading", plans)
 }
@@ -792,8 +804,7 @@ pub fn plan_rename_block_ref(
     old_block_ref: &str,
     new_block_ref: &str,
 ) -> Result<RefactorWritePlan, RefactorError> {
-    let _lock = acquire_write_lock(paths)?;
-    ensure_no_pending_ordinary_write_batch(paths)?;
+    let _lock = begin_refactor(paths, true)?;
     let plans = prepare_rename_block_ref(paths, note_identifier, old_block_ref, new_block_ref)?;
     write_plan(paths, "rename_block_ref", plans)
 }
@@ -803,15 +814,14 @@ fn write_plan(
     action: &str,
     plans: Vec<FilePlan>,
 ) -> Result<RefactorWritePlan, RefactorError> {
-    let mut changes = Vec::with_capacity(plans.len());
-    for plan in &plans {
-        let before = fs::read_to_string(paths.vault_root().join(&plan.path))?;
-        changes.push(crate::ordinary_write::OrdinaryWriteChange {
+    let changes = plans
+        .iter()
+        .map(|plan| crate::ordinary_write::OrdinaryWriteChange {
             path: plan.path.clone(),
-            before: Some(before),
+            before: Some(plan.original_contents.clone()),
             after: Some(plan.updated_contents.clone()),
-        });
-    }
+        })
+        .collect();
     let report = finalize_refactor(paths, true, action, plans)?;
     Ok(RefactorWritePlan { report, changes })
 }
@@ -862,8 +872,7 @@ pub fn rename_block_ref(
     new_block_ref: &str,
     dry_run: bool,
 ) -> Result<RefactorReport, RefactorError> {
-    let _lock = acquire_write_lock(paths)?;
-    ensure_no_pending_ordinary_write_batch(paths)?;
+    let _lock = begin_refactor(paths, !dry_run)?;
     let plans = prepare_rename_block_ref(paths, note_identifier, old_block_ref, new_block_ref)?;
     finalize_refactor(paths, dry_run, "rename_block_ref", plans)
 }
@@ -913,18 +922,21 @@ fn finalize_refactor(
     action: &str,
     plans: Vec<FilePlan>,
 ) -> Result<RefactorReport, RefactorError> {
-    if !dry_run {
-        for plan in &plans {
-            let normalized = normalize_bulk_note_path(&plan.path)?;
-            secure_write(
-                paths.vault_root(),
-                Path::new(&normalized),
-                &plan.updated_contents,
-            )?;
-        }
-        if !plans.is_empty() {
-            scan_vault_unlocked(paths, ScanMode::Incremental)?;
-        }
+    if !dry_run && !plans.is_empty() {
+        // One journaled change: a stale file refuses the whole refactor, a failed write rolls
+        // back the files already written, and a crash is rolled back by the next scan.
+        let rewrites = plans
+            .iter()
+            .map(|plan| {
+                Ok(JournaledRewrite {
+                    path: normalize_bulk_note_path(&plan.path)?,
+                    original_contents: plan.original_contents.clone(),
+                    updated_contents: plan.updated_contents.clone(),
+                })
+            })
+            .collect::<Result<Vec<_>, RefactorError>>()?;
+        apply_journaled_rewrites(paths, &rewrites)?;
+        scan_vault_unlocked(paths, ScanMode::Incremental)?;
     }
 
     Ok(RefactorReport {
@@ -1655,6 +1667,7 @@ fn build_file_plan(
 
     Some(FilePlan {
         path: path.to_string(),
+        original_contents: source.to_string(),
         updated_contents,
         changes,
     })
@@ -2265,6 +2278,188 @@ mod tests {
         .expect("notes query should succeed");
         assert_eq!(notes.notes.len(), 1);
         assert_eq!(notes.notes[0].document_path, "Home.md");
+    }
+
+    fn refactors_vault() -> (TempDir, VaultPaths) {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let vault_root = temp_dir.path().join("vault");
+        copy_fixture_vault("refactors", &vault_root);
+        fs::write(
+            vault_root.join("Projects/Beta.md"),
+            "---\nstatus: paused\ntags: project\n---\n\n# Beta\n",
+        )
+        .expect("beta");
+        let paths = VaultPaths::new(&vault_root);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+        (temp_dir, paths)
+    }
+
+    /// Every Markdown file in the vault, by path.
+    fn markdown_snapshot(paths: &VaultPaths) -> BTreeMap<String, String> {
+        markdown_note_paths(paths)
+            .expect("notes")
+            .into_iter()
+            .map(|path| {
+                let contents = fs::read_to_string(paths.vault_root().join(&path)).expect("read");
+                (path, contents)
+            })
+            .collect()
+    }
+
+    type Refactor = fn(&VaultPaths) -> Result<(), RefactorError>;
+
+    /// Each refactor kind, run against [`refactors_vault`]; every one rewrites at least two files.
+    fn refactor_kinds() -> Vec<(&'static str, Refactor)> {
+        vec![
+            ("rename_property", |paths| {
+                rename_property(paths, "status", "phase", false).map(drop)
+            }),
+            ("merge_tags", |paths| {
+                merge_tags(paths, "project", "initiative", false).map(drop)
+            }),
+            ("rename_heading", |paths| {
+                rename_heading(paths, "Projects/Alpha.md", "Status", "Progress", false).map(drop)
+            }),
+            ("rename_block_ref", |paths| {
+                rename_block_ref(
+                    paths,
+                    "Projects/Alpha.md",
+                    "alpha-status",
+                    "alpha-progress",
+                    false,
+                )
+                .map(drop)
+            }),
+            ("bulk_set_property", |paths| {
+                bulk_set_property(
+                    paths,
+                    &["status != null".to_string()],
+                    "owner",
+                    Some("me"),
+                    false,
+                )
+                .map(drop)
+            }),
+            ("bulk_set_property_on_paths", |paths| {
+                bulk_set_property_on_paths(
+                    paths,
+                    &["Home.md".to_string(), "Projects/Alpha.md".to_string()],
+                    "owner",
+                    Some("me"),
+                    false,
+                )
+                .map(drop)
+            }),
+        ]
+    }
+
+    #[test]
+    fn every_refactor_kind_rolls_back_a_crash_between_files_at_the_next_scan() {
+        for (kind, refactor) in refactor_kinds() {
+            let (_temp_dir, paths) = refactors_vault();
+            let before = markdown_snapshot(&paths);
+            crate::rewrite_journal::interrupt_after_steps_for_tests(Some(1));
+
+            let error = refactor(&paths).expect_err("killed after the first file");
+
+            assert!(
+                matches!(
+                    error,
+                    RefactorError::Journal(RewriteJournalError::Interrupted)
+                ),
+                "{kind}: {error}"
+            );
+            let changed = markdown_snapshot(&paths)
+                .iter()
+                .filter(|(path, contents)| before.get(*path) != Some(contents))
+                .count();
+            assert_eq!(changed, 1, "{kind}: one file rewritten before the crash");
+
+            scan_vault(&paths, ScanMode::Incremental).expect("scan should succeed");
+
+            assert_eq!(markdown_snapshot(&paths), before, "{kind}");
+            assert!(
+                !crate::rewrite_journal::journal_exists(&paths).expect("journal"),
+                "{kind}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_refactor_kind_rolls_back_a_crash_at_the_next_refactor() {
+        for (kind, refactor) in refactor_kinds() {
+            let (_temp_dir, paths) = refactors_vault();
+            let before = markdown_snapshot(&paths);
+            crate::rewrite_journal::interrupt_after_steps_for_tests(Some(1));
+            refactor(&paths).expect_err("killed after the first file");
+
+            // The next refactor repairs the vault before planning, then applies in full.
+            rename_alias(&paths, "Home.md", "Start", "Landing", false)
+                .expect("next refactor should succeed");
+
+            let after = markdown_snapshot(&paths);
+            for (path, contents) in &before {
+                if path == "Home.md" {
+                    assert_eq!(
+                        after[path],
+                        contents.replace("  - Start\n", "  - Landing\n"),
+                        "{kind}"
+                    );
+                } else {
+                    assert_eq!(&after[path], contents, "{kind}: {path}");
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_refactor_that_fails_part_way_restores_the_files_it_wrote() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_temp_dir, paths) = refactors_vault();
+        let before = markdown_snapshot(&paths);
+        // Home.md is rewritten first; Projects/ then refuses the replacement of Beta.md.
+        let projects = paths.vault_root().join("Projects");
+        fs::set_permissions(&projects, fs::Permissions::from_mode(0o555)).expect("read-only");
+        if fs::write(projects.join("probe"), "").is_ok() {
+            // Running with privileges that ignore directory permissions.
+            return;
+        }
+
+        let error = rename_property(&paths, "status", "phase", false).expect_err("unwritable");
+
+        fs::set_permissions(&projects, fs::Permissions::from_mode(0o755)).expect("writable");
+        assert!(
+            matches!(
+                error,
+                RefactorError::Journal(RewriteJournalError::RolledBack { .. })
+            ),
+            "{error}"
+        );
+        assert_eq!(markdown_snapshot(&paths), before);
+        assert!(!crate::rewrite_journal::journal_exists(&paths).expect("journal"));
+    }
+
+    #[test]
+    fn a_refactor_refuses_a_file_edited_after_planning() {
+        let (_temp_dir, paths) = refactors_vault();
+        let plans = prepare_merge_tags(&paths, "project", "initiative").expect("plan");
+        assert_eq!(plans.len(), 3);
+        fs::write(paths.vault_root().join("Projects/Beta.md"), "user edit\n").expect("edit");
+
+        let error = finalize_refactor(&paths, false, "merge_tags", plans).expect_err("stale file");
+
+        assert!(
+            matches!(
+                error,
+                RefactorError::Journal(RewriteJournalError::ConcurrentModification(ref path))
+                    if path == "Projects/Beta.md"
+            ),
+            "{error}"
+        );
+        assert!(fs::read_to_string(paths.vault_root().join("Home.md"))
+            .expect("home")
+            .contains("#project"));
     }
 
     #[test]

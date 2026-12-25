@@ -2,8 +2,10 @@ use crate::graph::resolve_note_reference;
 use crate::ordinary_write::{ensure_no_pending_ordinary_write_batch, OrdinaryWriteError};
 use crate::parser::{parse_document, RawLink};
 use crate::paths::{
-    normalize_relative_input_path, secure_create, secure_read, secure_write, RelativePathError,
-    RelativePathOptions,
+    normalize_relative_input_path, secure_read, RelativePathError, RelativePathOptions,
+};
+use crate::rewrite_journal::{
+    recover_before_mutation, JournaledRewrite, RewriteJournalError, RewriteSession,
 };
 use crate::scan::scan_vault_unlocked_with_renames;
 use crate::write_lock::acquire_write_lock;
@@ -12,7 +14,7 @@ use crate::{
     VaultPaths,
 };
 use rusqlite::{params, Connection};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::error::Error;
 use std::fmt::{Display, Formatter};
@@ -107,6 +109,23 @@ impl From<OrdinaryWriteError> for MoveError {
     }
 }
 
+impl From<RewriteJournalError> for MoveError {
+    fn from(error: RewriteJournalError) -> Self {
+        match error {
+            RewriteJournalError::ConcurrentModification(path) => Self::ConcurrentModification(path),
+            RewriteJournalError::RolledBack { cause } => Self::RolledBack {
+                cause: Box::new(Self::Io(cause)),
+            },
+            RewriteJournalError::Interrupted => Self::Io(std::io::Error::other(error_text())),
+            RewriteJournalError::Io(error) => Self::Io(error),
+        }
+    }
+}
+
+fn error_text() -> String {
+    RewriteJournalError::Interrupted.to_string()
+}
+
 impl From<rusqlite::Error> for MoveError {
     fn from(error: rusqlite::Error) -> Self {
         Self::Sqlite(error)
@@ -191,9 +210,7 @@ pub fn move_note_unlocked(
 ) -> Result<MoveSummary, MoveError> {
     ensure_no_pending_ordinary_write_batch(paths)?;
     if !dry_run {
-        if let MoveRecovery::Applied { .. } = recover_interrupted_move(paths)? {
-            scan_vault_unlocked_with_renames(paths, &HashMap::new())?;
-        }
+        recover_before_mutation(paths)?;
     }
     let (mut summary, rewrite_plans) = prepare_note_move(paths, source_identifier, destination)?;
     summary.dry_run = dry_run;
@@ -371,78 +388,24 @@ pub fn plan_ordinary_note_move(
     Ok(OrdinaryNoteMovePlan { summary, changes })
 }
 
-const MOVE_JOURNAL_FILE_NAME: &str = "move-journal.json";
-const MOVE_JOURNAL_VERSION: u32 = 1;
-
-/// Crash-recovery record for one in-flight move, written before the first vault mutation.
-///
-/// While `applied` is false the move is rolled back on recovery. Once every file change has
-/// landed, the journal is rewritten with `applied = true` and kept until the rename-aware scan
-/// commits, so a crash in between still preserves the moved document's identity.
-#[derive(Debug, Serialize, Deserialize)]
-struct MoveJournal {
-    version: u32,
-    source_path: String,
-    destination_path: String,
-    /// BLAKE3 hex digest of the source bytes, used to recognise the moved file on rollback.
-    #[serde(default)]
-    source_hash: Option<String>,
-    #[serde(default)]
-    applied: bool,
-    files: Vec<MoveJournalFile>,
-}
-
-/// Outcome of [`recover_interrupted_move`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MoveRecovery {
-    /// No journal was present.
-    None,
-    /// An interrupted move was rolled back.
-    RolledBack,
-    /// A move finished its file changes; the next scan must apply this rename hint and then
-    /// clear the journal.
-    Applied {
-        source_path: String,
-        destination_path: String,
-    },
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct MoveJournalFile {
-    /// Where the rewritten contents are written (the destination for the moved note).
-    path: String,
-    original_contents: String,
-    updated_contents: String,
-}
-
-fn move_journal_path(paths: &VaultPaths) -> std::io::Result<PathBuf> {
-    Ok(paths.operational_state_dir()?.join(MOVE_JOURNAL_FILE_NAME))
-}
-
-fn write_move_journal(paths: &VaultPaths, journal: &MoveJournal) -> std::io::Result<()> {
-    let bytes = serde_json::to_vec(journal).map_err(std::io::Error::other)?;
-    crate::durable::replace(
-        &move_journal_path(paths)?,
-        &bytes,
-        crate::durable::Durability::Full,
-    )
-}
-
-/// Whether an interrupted move awaits recovery by the next scan.
-pub(crate) fn move_journal_exists(paths: &VaultPaths) -> std::io::Result<bool> {
-    move_journal_path(paths)?.try_exists()
-}
-
-pub(crate) fn remove_move_journal(paths: &VaultPaths) -> std::io::Result<()> {
-    match fs::remove_file(move_journal_path(paths)?) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
-    }
-}
-
 /// Applies a planned move: verify preconditions, journal, then mutate. Any failure after the
-/// first mutation restores the files already changed before returning.
+/// first mutation restores the files already changed before returning. The journal stays,
+/// marked applied, until the caller's rename-aware scan clears it.
 fn apply_move(
+    paths: &VaultPaths,
+    source_path: &str,
+    destination_path: &str,
+    plans: &[FileRewritePlan],
+) -> Result<(), MoveError> {
+    let mut session = RewriteSession::begin(paths);
+    apply_move_in(&mut session, paths, source_path, destination_path, plans)?;
+    session.commit_pending_rename_scan()?;
+    Ok(())
+}
+
+/// Records and applies one move as part of `session`.
+fn apply_move_in(
+    session: &mut RewriteSession<'_>,
     paths: &VaultPaths,
     source_path: &str,
     destination_path: &str,
@@ -462,163 +425,16 @@ fn apply_move(
             ));
         }
     }
-    let source_contents = secure_read(paths.vault_root(), Path::new(source_path))?;
-    let mut journal = MoveJournal {
-        version: MOVE_JOURNAL_VERSION,
-        source_path: source_path.to_string(),
-        destination_path: destination_path.to_string(),
-        source_hash: Some(blake3::hash(&source_contents).to_hex().to_string()),
-        applied: false,
-        files: changed_plans
-            .iter()
-            .map(|plan| MoveJournalFile {
-                path: plan.output_path.clone(),
-                original_contents: plan.original_contents.clone(),
-                updated_contents: plan.updated_contents.clone(),
-            })
-            .collect(),
-    };
-    write_move_journal(paths, &journal)?;
-
-    let applied = (|| -> Result<(), MoveError> {
-        secure_create(
-            paths.vault_root(),
-            Path::new(destination_path),
-            source_contents,
-        )?;
-        fs::remove_file(paths.vault_root().join(source_path))?;
-        for plan in &changed_plans {
-            secure_write(
-                paths.vault_root(),
-                Path::new(&plan.output_path),
-                &plan.updated_contents,
-            )?;
-        }
-        Ok(())
-    })();
-    if let Err(cause) = applied {
-        roll_back_move(paths, &journal)?;
-        remove_move_journal(paths)?;
-        return Err(MoveError::RolledBack {
-            cause: Box::new(cause),
-        });
-    }
-    journal.applied = true;
-    write_move_journal(paths, &journal)?;
+    let rewrites = changed_plans
+        .iter()
+        .map(|plan| JournaledRewrite {
+            path: plan.output_path.clone(),
+            original_contents: plan.original_contents.clone(),
+            updated_contents: plan.updated_contents.clone(),
+        })
+        .collect::<Vec<_>>();
+    session.move_file(source_path, destination_path, &rewrites)?;
     Ok(())
-}
-
-/// Rejects journal paths that are absolute, escape the vault, or are not already in normalized
-/// vault-relative form. The journal is read back from disk, so it is untrusted input.
-fn validate_move_journal(journal: &MoveJournal) -> std::io::Result<()> {
-    let paths = [&journal.source_path, &journal.destination_path]
-        .into_iter()
-        .chain(journal.files.iter().map(|file| &file.path));
-    for path in paths {
-        let normalized = normalize_relative_input_path(
-            path,
-            RelativePathOptions {
-                expected_extension: None,
-                append_extension_if_missing: false,
-            },
-        )
-        .ok();
-        if normalized.as_deref() != Some(path.as_str()) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("move journal contains an unsafe vault path: {path:?}"),
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// Restores a move recorded in the journal. A file is restored only while it still holds
-/// either its original or Vulcan's planned contents, so edits made after an interruption win.
-/// Every access goes through the vault-contained secure path helpers.
-fn roll_back_move(paths: &VaultPaths, journal: &MoveJournal) -> Result<(), MoveError> {
-    validate_move_journal(journal)?;
-    let root = paths.vault_root();
-    let read_existing = |relative: &str| -> std::io::Result<Option<Vec<u8>>> {
-        match secure_read(root, Path::new(relative)) {
-            Ok(contents) => Ok(Some(contents)),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error),
-        }
-    };
-    for file in &journal.files {
-        // A file that cannot be read cannot be proven to hold Vulcan's bytes; leave it alone.
-        let current = read_existing(&file.path).ok().flatten();
-        if current.as_deref() == Some(file.updated_contents.as_bytes()) {
-            secure_write(root, Path::new(&file.path), &file.original_contents)?;
-        }
-    }
-    let is_original_source = |bytes: &[u8]| {
-        journal
-            .source_hash
-            .as_deref()
-            .is_some_and(|hash| blake3::hash(bytes).to_hex().as_str() == hash)
-    };
-    let source = read_existing(&journal.source_path)?;
-    let destination = read_existing(&journal.destination_path)?;
-    match (source, destination) {
-        // Move the file back only while it still holds exactly the original source bytes; a
-        // destination edited after the interruption stays where it is.
-        (None, Some(contents)) if is_original_source(&contents) => {
-            secure_create(root, Path::new(&journal.source_path), contents)?;
-            fs::remove_file(root.join(&journal.destination_path))?;
-        }
-        // The source was never removed, so the destination is a complete or partial copy made
-        // by this move (it did not exist when the move started).
-        (Some(source), Some(destination)) if source.starts_with(&destination) => {
-            fs::remove_file(root.join(&journal.destination_path))?;
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-/// Recovers a move interrupted by a crash, if its journal is still present.
-///
-/// A move that had not finished its file changes is rolled back. A move whose file changes all
-/// landed is reported as [`MoveRecovery::Applied`] and its journal is kept until the caller's
-/// scan applies the rename hint. Callers must hold the vault write lock.
-pub fn recover_interrupted_move(paths: &VaultPaths) -> Result<MoveRecovery, MoveError> {
-    let path = move_journal_path(paths)?;
-    let contents = match fs::read(&path) {
-        Ok(contents) => contents,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(MoveRecovery::None)
-        }
-        Err(error) => return Err(error.into()),
-    };
-    let journal: MoveJournal = serde_json::from_slice(&contents).map_err(|error| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("invalid move journal {}: {error}", path.display()),
-        )
-    })?;
-    if journal.version != MOVE_JOURNAL_VERSION {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!(
-                "unsupported move journal version {} in {}",
-                journal.version,
-                path.display()
-            ),
-        )
-        .into());
-    }
-    if journal.applied {
-        validate_move_journal(&journal)?;
-        return Ok(MoveRecovery::Applied {
-            source_path: journal.source_path,
-            destination_path: journal.destination_path,
-        });
-    }
-    roll_back_move(paths, &journal)?;
-    remove_move_journal(paths)?;
-    Ok(MoveRecovery::RolledBack)
 }
 
 fn open_existing_cache(paths: &VaultPaths) -> Result<Connection, MoveError> {
@@ -1447,6 +1263,7 @@ fn apply_edits(source: &str, edits: &[TextEdit]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rewrite_journal::{recover_interrupted_rewrites, RewriteRecovery};
     use crate::{doctor_vault, scan_vault, ScanMode};
     use serde::Serialize;
     use std::path::Path;
@@ -2317,7 +2134,7 @@ mod tests {
             fs::read_to_string(root.join("B.md")).expect("b"),
             "[[Old]]\n"
         );
-        assert!(!move_journal_path(&paths).expect("journal path").exists());
+        assert!(!journal_file(&paths).exists());
     }
 
     #[test]
@@ -2328,33 +2145,16 @@ mod tests {
         fs::rename(root.join("Old.md"), root.join("New.md")).expect("move");
         fs::write(root.join("B.md"), "[[New]]\n").expect("b rewritten");
         fs::write(root.join("C.md"), "user edit\n").expect("c edited");
-        write_move_journal(
-            &paths,
-            &MoveJournal {
-                version: MOVE_JOURNAL_VERSION,
-                source_path: "Old.md".to_string(),
-                destination_path: "New.md".to_string(),
-                source_hash: Some(blake3::hash(b"# Old\n").to_hex().to_string()),
-                applied: false,
-                files: vec![
-                    MoveJournalFile {
-                        path: "B.md".to_string(),
-                        original_contents: "[[Old]]\n".to_string(),
-                        updated_contents: "[[New]]\n".to_string(),
-                    },
-                    MoveJournalFile {
-                        path: "C.md".to_string(),
-                        original_contents: "[[Old]] too\n".to_string(),
-                        updated_contents: "[[New]] too\n".to_string(),
-                    },
-                ],
-            },
-        )
-        .expect("journal");
+        let mut journal = journal_for_old_to_new(false);
+        journal["files"] = serde_json::json!([
+            {"path": "B.md", "original_contents": "[[Old]]\n", "updated_contents": "[[New]]\n"},
+            {"path": "C.md", "original_contents": "[[Old]] too\n", "updated_contents": "[[New]] too\n"},
+        ]);
+        write_v1_journal(&paths, &journal);
 
         assert_eq!(
-            recover_interrupted_move(&paths).expect("recovery"),
-            MoveRecovery::RolledBack
+            recover_interrupted_rewrites(&paths).expect("recovery"),
+            RewriteRecovery::RolledBack
         );
 
         assert!(root.join("Old.md").exists());
@@ -2368,20 +2168,34 @@ mod tests {
             "user edit\n"
         );
         assert_eq!(
-            recover_interrupted_move(&paths).expect("second recovery"),
-            MoveRecovery::None
+            recover_interrupted_rewrites(&paths).expect("second recovery"),
+            RewriteRecovery::None
         );
     }
 
-    fn journal_for_old_to_new(applied: bool) -> MoveJournal {
-        MoveJournal {
-            version: MOVE_JOURNAL_VERSION,
-            source_path: "Old.md".to_string(),
-            destination_path: "New.md".to_string(),
-            source_hash: Some(blake3::hash(b"# Old\n").to_hex().to_string()),
-            applied,
-            files: Vec::new(),
-        }
+    /// A version 1 (moves-only) journal for `Old.md` to `New.md`, as older Vulcan wrote it.
+    fn journal_for_old_to_new(applied: bool) -> serde_json::Value {
+        serde_json::json!({
+            "version": 1,
+            "source_path": "Old.md",
+            "destination_path": "New.md",
+            "source_hash": blake3::hash(b"# Old\n").to_hex().to_string(),
+            "applied": applied,
+            "files": [],
+        })
+    }
+
+    fn journal_file(paths: &VaultPaths) -> PathBuf {
+        paths
+            .operational_state_dir()
+            .expect("state dir")
+            .join("move-journal.json")
+    }
+
+    fn write_v1_journal(paths: &VaultPaths, journal: &serde_json::Value) {
+        let path = journal_file(paths);
+        fs::create_dir_all(path.parent().expect("parent")).expect("state dir");
+        fs::write(path, serde_json::to_vec(journal).expect("json")).expect("journal");
     }
 
     #[test]
@@ -2390,9 +2204,9 @@ mod tests {
         let root = paths.vault_root().to_path_buf();
         fs::rename(root.join("Old.md"), root.join("New.md")).expect("move");
         fs::write(root.join("New.md"), "# Old\n\nedited later\n").expect("user edit");
-        write_move_journal(&paths, &journal_for_old_to_new(false)).expect("journal");
+        write_v1_journal(&paths, &journal_for_old_to_new(false));
 
-        recover_interrupted_move(&paths).expect("recovery");
+        recover_interrupted_rewrites(&paths).expect("recovery");
 
         assert!(!root.join("Old.md").exists());
         assert_eq!(
@@ -2406,9 +2220,9 @@ mod tests {
         let (_temp_dir, paths) = move_test_vault();
         let root = paths.vault_root().to_path_buf();
         fs::write(root.join("New.md"), "# O").expect("partial copy");
-        write_move_journal(&paths, &journal_for_old_to_new(false)).expect("journal");
+        write_v1_journal(&paths, &journal_for_old_to_new(false));
 
-        recover_interrupted_move(&paths).expect("recovery");
+        recover_interrupted_rewrites(&paths).expect("recovery");
 
         assert!(!root.join("New.md").exists());
         assert_eq!(
@@ -2445,13 +2259,13 @@ mod tests {
         )
         .expect("rewrite");
         let mut journal = journal_for_old_to_new(true);
-        journal.destination_path = "Archive/New.md".to_string();
-        write_move_journal(&paths, &journal).expect("journal");
+        journal["destination_path"] = "Archive/New.md".into();
+        write_v1_journal(&paths, &journal);
 
         scan_vault(&paths, ScanMode::Incremental).expect("scan should succeed");
 
         assert_eq!(id_at("Archive/New.md"), Some(before));
-        assert!(!move_journal_path(&paths).expect("journal path").exists());
+        assert!(!journal_file(&paths).exists());
     }
 
     #[test]
@@ -2465,20 +2279,12 @@ mod tests {
             (outside.to_str().expect("utf-8 path"), "New.md"),
             ("Old.md", "./New.md"),
         ] {
-            write_move_journal(
-                &paths,
-                &MoveJournal {
-                    version: MOVE_JOURNAL_VERSION,
-                    source_path: source.to_string(),
-                    destination_path: destination.to_string(),
-                    source_hash: None,
-                    applied: false,
-                    files: Vec::new(),
-                },
-            )
-            .expect("journal");
+            let mut journal = journal_for_old_to_new(false);
+            journal["source_path"] = source.into();
+            journal["destination_path"] = destination.into();
+            write_v1_journal(&paths, &journal);
 
-            let error = recover_interrupted_move(&paths).expect_err("unsafe journal");
+            let error = recover_interrupted_rewrites(&paths).expect_err("unsafe journal");
 
             assert!(error.to_string().contains("unsafe vault path"), "{error}");
             assert_eq!(fs::read_to_string(&outside).expect("outside"), "keep me\n");

@@ -565,18 +565,17 @@ fn scan_inventory<F>(
 where
     F: FnMut(ScanProgress),
 {
-    // Repair the vault before indexing it: a move interrupted by a crash would otherwise be
-    // indexed as half-rewritten links. A move whose file changes all landed contributes its
-    // rename hint instead, and its journal is cleared once this scan succeeds.
-    let recovery = crate::move_rewrite::recover_interrupted_move(paths)
+    // Repair the vault before indexing it: a move or refactor interrupted by a crash would
+    // otherwise be indexed half-rewritten. A move whose file changes all landed contributes
+    // its rename hints instead, and its journal is cleared once this scan succeeds.
+    let recovery = crate::rewrite_journal::recover_interrupted_rewrites(paths)
         .map_err(|error| ScanError::Io(std::io::Error::other(error.to_string())))?;
     let mut rename_hints = rename_hints.clone();
     let completes_applied_move = match recovery {
-        crate::move_rewrite::MoveRecovery::Applied {
-            source_path,
-            destination_path,
-        } => {
-            rename_hints.entry(destination_path).or_insert(source_path);
+        crate::rewrite_journal::RewriteRecovery::Applied { renames } => {
+            for (destination_path, source_path) in renames {
+                rename_hints.entry(destination_path).or_insert(source_path);
+            }
             true
         }
         _ => false,
@@ -861,7 +860,7 @@ where
         }
     };
     if completes_applied_move {
-        crate::move_rewrite::remove_move_journal(paths)?;
+        crate::rewrite_journal::remove_journal(paths)?;
     }
     Ok(summary)
 }
@@ -889,8 +888,8 @@ pub fn prove_note_store_fresh(paths: &VaultPaths) -> Result<NoteStoreFreshness, 
     if !paths.cache_db().exists() {
         return stale("no cache");
     }
-    if crate::move_rewrite::move_journal_exists(paths)? {
-        return stale("an interrupted move awaits recovery");
+    if crate::rewrite_journal::journal_exists(paths)? {
+        return stale("an interrupted move or refactor awaits recovery");
     }
     if crate::ordinary_write::ensure_no_pending_ordinary_write_batch(paths).is_err() {
         return stale("an ordinary write batch awaits recovery");

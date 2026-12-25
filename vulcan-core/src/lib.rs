@@ -127,6 +127,7 @@ pub mod render;
 pub mod render_inputs;
 pub mod resolver;
 mod resource_limits;
+pub mod rewrite_journal;
 pub mod saved_queries;
 pub mod scan;
 pub mod scan_journal;
