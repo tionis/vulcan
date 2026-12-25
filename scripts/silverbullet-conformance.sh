@@ -6,7 +6,8 @@
 #   SILVERBULLET=/path/to/silverbullet scripts/silverbullet-conformance.sh
 #
 # The test sets up a fresh data folder, starts the server on a free loopback
-# port, and drives pull, push, and mirror routes through the `vulcan` binary.
+# port, and drives pull, push, and mirror routes (with a reviewed conflict)
+# through the `vulcan` binary.
 # It needs `curl` and `unzip`. Bump the version and checksum together when a
 # new 3.x release is reviewed (vulcan-app/src/silverbullet SUPPORTED_SERIES).
 set -euo pipefail

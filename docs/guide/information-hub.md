@@ -359,6 +359,8 @@ File conventions:
 
 ### SilverBullet
 
+Vulcan supports the SilverBullet 3.0 series for pull, push, and mirror routes: each is tested against the mock space and, in CI, against a pinned 3.0.1 server (`scripts/silverbullet-conformance.sh`). Servers outside the series are refused. SilverBullet's runtime is not supported: Space Lua, queries, and `${…}` expressions travel as text and are never run by Vulcan.
+
 A SilverBullet route pulls one folder of a SilverBullet 3.0 space into one vault folder. The space is reached through its HTTP file API (`/.fs`) with an account API token; a dedicated SilverBullet account for Vulcan keeps upstream history clear about who changed what. The profile holds the connection, the route holds the topology:
 
 ```toml

@@ -179,6 +179,47 @@ fn run(vault: &Path, token: &str, route: &str) -> String {
     text
 }
 
+/// A route run's JSON report, and whether the run succeeded.
+fn run_json(vault: &Path, token: &str, route: &str) -> (bool, serde_json::Value) {
+    vulcan_json(vault, token, &["integration", "run", route])
+}
+
+/// A `vulcan --output json` command's document, and whether it succeeded.
+fn vulcan_json(vault: &Path, token: &str, args: &[&str]) -> (bool, serde_json::Value) {
+    let output = Command::cargo_bin("vulcan")
+        .unwrap()
+        .env("VULCAN_CONFORMANCE_SB_TOKEN", token)
+        .args(["--root", vault.to_str().unwrap(), "--output", "json"])
+        .args(args)
+        .output()
+        .unwrap();
+    let report = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
+        panic!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    });
+    (output.status.success(), report)
+}
+
+/// Writes one space file through the raw API, as a SilverBullet client
+/// would.
+fn space_put(base: &str, token: &str, path: &str, text: &str) {
+    let (code, _) = curl(&[
+        "-X",
+        "PUT",
+        "-H",
+        &format!("Authorization: Bearer {token}"),
+        "-H",
+        "X-Sync-Mode: true",
+        "--data-binary",
+        text,
+        &format!("{base}/notes/.fs/{path}"),
+    ]);
+    assert_eq!(code, 200, "PUT {path}");
+}
+
 /// One space file through the raw API: `(status, body)`.
 fn space_get(base: &str, token: &str, path: &str) -> (u16, String) {
     curl(&[
@@ -310,6 +351,50 @@ missing_archive = "Archive/Garden"
         "> **note** From the vault\nONE\ntwo\nTHREE\n"
     );
 
+    // Overlapping edits are marked for review, held back from the space,
+    // and pushed once resolved and continued.
+    space_put(
+        &server.base,
+        &token,
+        "Garden/Local.md",
+        "> **note** From the vault\nONE\ntwo\nspace\n",
+    );
+    fs::write(
+        vault.join("Garden/Local.md"),
+        "> [!note] From the vault\nONE\ntwo\nvault\n",
+    )
+    .unwrap();
+    let (ok, report) = vulcan_json(
+        &vault,
+        &token,
+        &["integration", "run", "garden", "--conflict-markers"],
+    );
+    assert!(ok, "{report}");
+    assert_eq!(report["folder_pull"]["conflict_markers"], 1, "{report}");
+    assert!(fs::read_to_string(vault.join("Garden/Local.md"))
+        .unwrap()
+        .contains(">>>>>>> SILVERBULLET Garden/Local.md"));
+    assert_eq!(
+        space_get(&server.base, &token, "Garden/Local.md").1,
+        "> **note** From the vault\nONE\ntwo\nspace\n"
+    );
+    fs::write(
+        vault.join("Garden/Local.md"),
+        "> [!note] From the vault\nONE\ntwo\nboth\n",
+    )
+    .unwrap();
+    let (ok, report) = vulcan_json(
+        &vault,
+        &token,
+        &["integration", "conflicts", "garden", "continue"],
+    );
+    assert!(ok, "{report}");
+    run(&vault, &token, "garden");
+    assert_eq!(
+        space_get(&server.base, &token, "Garden/Local.md").1,
+        "> **note** From the vault\nONE\ntwo\nboth\n"
+    );
+
     // Deleting in the space archives the vault copy.
     let (code, _) = curl(&[
         "-X",
@@ -330,5 +415,124 @@ missing_archive = "Archive/Garden"
     assert!(
         settled.contains("0 created, 0 updated, 0 merged"),
         "{settled}"
+    );
+
+    // A push route publishes notes: callouts become admonitions, links
+    // between published notes are pinned to space paths, attachments are
+    // uploaded, and pages it does not manage are left alone.
+    space_put(
+        &server.base,
+        &token,
+        "Published/Theirs.md",
+        "someone else's\n",
+    );
+    let published = temp.path().join("published");
+    fs::create_dir_all(published.join("Publish")).unwrap();
+    fs::write(
+        published.join("Publish/Harbor.md"),
+        "# Harbor\n\n> [!tip] Tides\n> Mind them.\n\nSee [[Tavern]].\n\n![[map.png]]\n",
+    )
+    .unwrap();
+    fs::write(published.join("Publish/Tavern.md"), "# Tavern\n").unwrap();
+    fs::write(
+        published.join("Publish/map.png"),
+        [137_u8, 80, 78, 71, 0, 1],
+    )
+    .unwrap();
+    fs::create_dir_all(published.join(".vulcan")).unwrap();
+    fs::write(
+        published.join(".vulcan/config.toml"),
+        format!(
+            r#"
+[integrations.silverbullet.profiles.live]
+space_url = "{space_url}"
+token_env = "VULCAN_CONFORMANCE_SB_TOKEN"
+remote_root = "Published"
+max_retries = 0
+
+[integrations.routes.public]
+connector = "silverbullet"
+profile = "live"
+direction = "push"
+authority = "local"
+local_root = "Publish"
+"#
+        ),
+    )
+    .unwrap();
+    let (ok, report) = run_json(&published, &token, "public");
+    assert!(ok, "{report}");
+    assert_eq!(report["folder_push"]["created"], 3, "{report}");
+    let (code, harbor) = space_get(&server.base, &token, "Published/Harbor.md");
+    assert_eq!(code, 200);
+    assert!(
+        harbor.contains("> **tip** Tides\n> Mind them.\n"),
+        "{harbor}"
+    );
+    assert!(harbor.contains("[[Published/Tavern|Tavern]]"), "{harbor}");
+    assert_eq!(
+        fs::read(space.join("Published/map.png")).unwrap(),
+        [137_u8, 80, 78, 71, 0, 1]
+    );
+    let (ok, report) = run_json(&published, &token, "public");
+    assert!(ok, "{report}");
+    assert_eq!(report["folder_push"]["unchanged"], 3, "{report}");
+
+    // A page edited in SilverBullet since the last push is a conflict and
+    // keeps its edit; the other changes still go out.
+    space_put(
+        &server.base,
+        &token,
+        "Published/Tavern.md",
+        "# Tavern\n\nEdited in the space.\n",
+    );
+    fs::write(
+        published.join("Publish/Tavern.md"),
+        "# Tavern\n\nEdited in the vault.\n",
+    )
+    .unwrap();
+    fs::write(
+        published.join("Publish/Harbor.md"),
+        "# Harbor\n\nSee [[Tavern]].\n\n![[map.png]]\n",
+    )
+    .unwrap();
+    let (ok, report) = run_json(&published, &token, "public");
+    assert!(!ok, "a push conflict fails the run: {report}");
+    assert_eq!(report["folder_push"]["conflicts"], 1, "{report}");
+    assert_eq!(report["folder_push"]["updated"], 1, "{report}");
+    assert_eq!(
+        space_get(&server.base, &token, "Published/Tavern.md").1,
+        "# Tavern\n\nEdited in the space.\n"
+    );
+    assert_eq!(
+        space_get(&server.base, &token, "Published/Harbor.md").1,
+        "# Harbor\n\nSee [[Published/Tavern|Tavern]].\n\n![[map.png]]\n"
+    );
+
+    // A note removed from the vault archives its page in the space.
+    fs::remove_file(published.join("Publish/Harbor.md")).unwrap();
+    fs::write(
+        published.join("Publish/Tavern.md"),
+        "# Tavern\n\nEdited in the space.\n",
+    )
+    .unwrap();
+    let (ok, report) = run_json(&published, &token, "public");
+    assert!(ok, "{report}");
+    // Its attachment, now embedded nowhere, goes with it; the Tavern note
+    // made to match the space's edit agrees with it again.
+    assert_eq!(report["folder_push"]["archived"], 2, "{report}");
+    assert_eq!(report["folder_push"]["conflicts"], 0, "{report}");
+    assert!(space.join("Published/_archive/map.png").exists());
+    assert_eq!(
+        space_get(&server.base, &token, "Published/Harbor.md").0,
+        404
+    );
+    assert_eq!(
+        space_get(&server.base, &token, "Published/_archive/Harbor.md").1,
+        "# Harbor\n\nSee [[Published/Tavern|Tavern]].\n\n![[map.png]]\n"
+    );
+    assert_eq!(
+        space_get(&server.base, &token, "Published/Theirs.md").1,
+        "someone else's\n"
     );
 }
