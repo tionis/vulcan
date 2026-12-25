@@ -13,7 +13,12 @@ use super::{
 use crate::parser::comment_scanner::scan_comment_regions_to_end;
 use crate::parser::{fragment_parser_options, parser_options};
 
-pub(super) fn build_tree(source: &str, full_document: bool) -> DocumentTree {
+pub(super) fn build_tree(
+    source: &str,
+    full_document: bool,
+    dialect: crate::parser::MarkdownDialect,
+) -> DocumentTree {
+    let silverbullet = dialect == crate::parser::MarkdownDialect::SilverBullet;
     if source.len() > crate::resource_limits::MAX_DOCUMENT_INPUT_BYTES {
         return DocumentTree {
             diagnostics: vec![format!(
@@ -23,8 +28,14 @@ pub(super) fn build_tree(source: &str, full_document: bool) -> DocumentTree {
             ..DocumentTree::default()
         };
     }
-    let options = tree_options(full_document);
-    let comments = scan_comment_regions_to_end(source, options);
+    let mut options = tree_options(full_document);
+    // SilverBullet has no TeX math and no `%%` comments.
+    let comments = if silverbullet {
+        options.remove(Options::ENABLE_MATH);
+        Vec::new()
+    } else {
+        scan_comment_regions_to_end(source, options)
+    };
     let stripped = Stripped::new(source, &comments);
     let mut tree = DocumentTree {
         comments,
@@ -60,6 +71,18 @@ pub(super) fn build_tree(source: &str, full_document: bool) -> DocumentTree {
         map(&mut footnote.range);
         for block in &mut footnote.blocks {
             map_block(block, &map);
+        }
+    }
+    if silverbullet && source.contains("${") {
+        // SilverBullet reads `${…}` as Lua: no links or tags inside.
+        let constructs = crate::silverbullet::page_constructs(source);
+        let inside = |offset: usize| constructs.in_directive(offset);
+        for block in blocks.iter_mut().chain(
+            footnotes
+                .iter_mut()
+                .flat_map(|footnote| footnote.blocks.iter_mut()),
+        ) {
+            demote_block(block, source, &inside);
         }
     }
     tree.frontmatter = frontmatter.map(|range| stripped.original(&range));
@@ -168,6 +191,70 @@ fn map_block(block: &mut Block, map: &dyn Fn(&mut Range<usize>)) {
         | BlockKind::Rule
         | BlockKind::Embed(_)
         | BlockKind::Rendered(_) => {}
+    }
+}
+
+/// Turns links, embeds, and tags starting where `inside` holds into the
+/// text they were written as.
+fn demote_block(block: &mut Block, source: &str, inside: &dyn Fn(usize) -> bool) {
+    match &mut block.kind {
+        BlockKind::Paragraph(inlines) | BlockKind::Plain(inlines) => {
+            demote_inlines(inlines, source, inside);
+        }
+        BlockKind::Heading { content, .. } => demote_inlines(content, source, inside),
+        BlockKind::Quote(blocks) => {
+            for block in blocks {
+                demote_block(block, source, inside);
+            }
+        }
+        BlockKind::Callout(callout) => {
+            demote_inlines(&mut callout.title, source, inside);
+            for block in &mut callout.body {
+                demote_block(block, source, inside);
+            }
+        }
+        BlockKind::List { items, .. } => {
+            for item in items {
+                for block in &mut item.blocks {
+                    demote_block(block, source, inside);
+                }
+            }
+        }
+        BlockKind::Table { head, rows, .. } => {
+            for cell in head.iter_mut().chain(rows.iter_mut().flatten()) {
+                demote_inlines(&mut cell.content, source, inside);
+            }
+        }
+        BlockKind::Code { .. }
+        | BlockKind::Html(_)
+        | BlockKind::Rule
+        | BlockKind::Embed(_)
+        | BlockKind::Rendered(_) => {}
+    }
+}
+
+fn demote_inlines(inlines: &mut [Inline], source: &str, inside: &dyn Fn(usize) -> bool) {
+    for inline in inlines {
+        let demote = matches!(
+            inline.kind,
+            InlineKind::Link(_) | InlineKind::Embed(_) | InlineKind::Image(_) | InlineKind::Tag(_)
+        ) && inside(inline.range.start);
+        if demote {
+            let text = source
+                .get(inline.range.clone())
+                .unwrap_or_default()
+                .to_string();
+            inline.kind = InlineKind::Text(text);
+            continue;
+        }
+        match &mut inline.kind {
+            InlineKind::Emphasis(children)
+            | InlineKind::Strong(children)
+            | InlineKind::Strikethrough(children)
+            | InlineKind::Highlight(children) => demote_inlines(children, source, inside),
+            InlineKind::Link(link) => demote_inlines(&mut link.content, source, inside),
+            _ => {}
+        }
     }
 }
 

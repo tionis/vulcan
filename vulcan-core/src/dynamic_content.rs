@@ -707,6 +707,13 @@ impl LinkUniverse {
 }
 
 impl LinkUniverse {
+    /// Whether links written in `source_path` follow SilverBullet's rules.
+    pub(crate) fn follows_silverbullet(&self, source_path: &str) -> bool {
+        self.space
+            .as_ref()
+            .is_some_and(|space| space.covers(source_path))
+    }
+
     /// SilverBullet's answer for a link of a note in a space folder: a
     /// Markdown link is followed as written, any other as a wiki link.
     fn space_resolution(

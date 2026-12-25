@@ -11,10 +11,7 @@ use crate::dynamic_content::{LinkDestination, LinkUniverse, StoreNotes};
 use crate::emit::{emit, EmitContext, EmitOptions, LinkTarget, SafeHtml};
 use crate::note_lookup::NoteLookup;
 use crate::parse_document;
-use crate::parser::tree::{
-    parse_fragment_tree, parse_tree, Embed as TreeEmbed, Image as TreeImage, Link as TreeLink,
-    LinkSyntax,
-};
+use crate::parser::tree::{Embed as TreeEmbed, Image as TreeImage, Link as TreeLink, LinkSyntax};
 use crate::parser::{
     fragment_parser_options, parser_options, LinkKind, ParseDiagnosticKind, ParsedDocument,
 };
@@ -290,8 +287,12 @@ impl VaultHtmlRenderer {
             js_universe: &self.js_universe,
             note_store: None,
         };
-        let parsed = parse_document(source, &self.config);
-        let tree = parse_tree(source);
+        let parsed = crate::parser::parse_document_at(source, &self.config, source_path);
+        let tree = crate::parser::tree::parse_tree_in_dialect(
+            source,
+            true,
+            crate::parser::dialect_at(&self.config, source_path),
+        );
         let mut state = HtmlRenderState::default();
         let mut diagnostics = Vec::new();
         let mut context = TreeRenderContext {
@@ -464,7 +465,10 @@ fn render_tree_html(
     env: &HtmlRenderEnvironment<'_>,
     state: &mut HtmlRenderState,
 ) -> HtmlRenderResult {
-    let parsed = parse_document(source, env.config);
+    let dialect = source_path.map_or(crate::parser::MarkdownDialect::Obsidian, |path| {
+        crate::parser::dialect_at(env.config, path)
+    });
+    let parsed = crate::parser::parse_document_in_dialect(source, env.config, dialect);
     let mut diagnostics = parsed
         .diagnostics
         .iter()
@@ -482,11 +486,7 @@ fn render_tree_html(
         state,
         &mut diagnostics,
     );
-    let mut tree = if full_document {
-        parse_tree(source)
-    } else {
-        parse_fragment_tree(source)
-    };
+    let mut tree = crate::parser::tree::parse_tree_in_dialect(source, full_document, dialect);
     diagnostics.extend(tree.diagnostics.iter().map(|message| HtmlRenderDiagnostic {
         kind: "unsupported_syntax".to_string(),
         message: message.clone(),
@@ -2147,6 +2147,18 @@ fn rewrite_link_destination(
         .or_else(|| resolve_asset_href("", path, fragment, &links.targets.asset_hrefs));
         return href.map_or(LinkRewrite::Keep, LinkRewrite::Href);
     }
+    // In a SilverBullet space, SilverBullet's answer is final: it follows no
+    // relative wiki links and has no folder notes.
+    if matches!(resolved, Some(LinkDestination::NotFound))
+        && (links.links)()
+            .is_some_and(|universe| universe.follows_silverbullet(source_document_path))
+    {
+        return if names_note(path_part, is_wikilink) {
+            LinkRewrite::Unresolved
+        } else {
+            LinkRewrite::Keep
+        };
+    }
     // Folder notes and assets the resolver does not name. These tables hold
     // only what the reader may see, keyed by path, so a hidden target is not
     // found here by another name.
@@ -2681,6 +2693,20 @@ mod tests {
         let result = render_note_html(&paths, "Space/docs/Page.md", "![[Notes]]\n");
         assert!(result.html.contains("root body"), "{}", result.html);
         assert!(!result.html.contains("near body"), "{}", result.html);
+
+        // `%%` and `$…$` are text, and `${…}` holds no link.
+        let result = render_note_html(
+            &paths,
+            "Space/docs/Page.md",
+            "%% kept %% $5 and $10 ${query[[Notes]]}\n",
+        );
+        assert!(result.html.contains("%% kept %%"), "{}", result.html);
+        assert!(result.html.contains("$5 and $10"), "{}", result.html);
+        assert!(result.html.contains("${query[[Notes]]}"), "{}", result.html);
+        assert!(!result.html.contains("href"), "{}", result.html);
+        // Outside the space, `%%` is still a comment.
+        let result = render_note_html(&paths, "Page.md", "%% hidden %% shown\n");
+        assert!(!result.html.contains("hidden"), "{}", result.html);
     }
 
     fn build_render_vault() -> (TempDir, VaultPaths) {
@@ -2770,6 +2796,15 @@ mod tests {
             let root = temp_dir.path().join("vault");
             copy_dir(&fixtures.join(&name), &root);
             fs::create_dir_all(root.join(".vulcan")).expect(".vulcan dir should exist");
+            // The SilverBullet fixture is a space, which `.vulcan/` (not in
+            // Git) declares; renders must agree with the index there too.
+            if name == "silverbullet" {
+                fs::write(
+                    root.join(".vulcan/config.toml"),
+                    "[silverbullet]\nspaces = [\"Space\"]\n",
+                )
+                .expect("config should write");
+            }
             let paths = VaultPaths::new(&root);
             scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
             let mut files = Vec::new();

@@ -350,12 +350,24 @@ fn visit_inline_list<'t>(inlines: &'t [Inline], visit: &mut dyn FnMut(&'t Inline
 /// Parse `source`, a whole note with its frontmatter, into a tree.
 #[must_use]
 pub fn parse_tree(source: &str) -> DocumentTree {
-    build::build_tree(source, true)
+    build::build_tree(source, true, crate::parser::MarkdownDialect::Obsidian)
+}
+
+/// [`parse_tree`] (or, without `full_document`, [`parse_fragment_tree`])
+/// for a note written in `dialect`: a SilverBullet page keeps `%%` and
+/// `$…$` as text and holds no links inside `${…}`.
+#[must_use]
+pub fn parse_tree_in_dialect(
+    source: &str,
+    full_document: bool,
+    dialect: crate::parser::MarkdownDialect,
+) -> DocumentTree {
+    build::build_tree(source, full_document, dialect)
 }
 
 /// Parse `source`, Markdown without frontmatter (a hub post, a query
 /// result's text), into a tree.
 #[must_use]
 pub fn parse_fragment_tree(source: &str) -> DocumentTree {
-    build::build_tree(source, false)
+    build::build_tree(source, false, crate::parser::MarkdownDialect::Obsidian)
 }
