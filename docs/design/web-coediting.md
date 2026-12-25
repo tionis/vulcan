@@ -1,6 +1,7 @@
 # Web co-editing design (R2: roadmap 14.1, 16.5)
 
-Status: design, 2026-12-25, revised after two independent adversarial reviews (§15). No code yet.
+Status: design, 2026-12-25, revised after two independent adversarial reviews (§15). Step 1 (the
+server core, no transport) is implemented; §18 records how it settled what this design left open.
 This is the design step of package R2 in [`docs/roadmap-ready.md`](../roadmap-ready.md); it refines
 [`docs/specs/web-app.md`](../specs/web-app.md) §6 against the code as it stands. Where it settles
 something §6 left open, the spec is updated when the matching step lands, not before. The
@@ -750,3 +751,82 @@ For Eric (each with the design's current answer, which stands unless he decides 
 ## 17. Implementation steps
 
 Listed with their tests and roadmap boxes under R2 in [`docs/roadmap-ready.md`](../roadmap-ready.md).
+
+## 18. Implementation notes
+
+### Step 1: server core, no transport (2026-12-25)
+
+`vulcan-app/src/collab/`: `doc.rs` (`CollabDoc`, normalization, epoch and client ids, the
+`LiveDocument` impl), `diff.rs` (line-aware diffs and merges, below), `validate.rs` (the pre-parser,
+identity and size checks), `protocol.rs` (frames, Vulcan messages, the epoch gate), `awareness.rs`,
+`host.rs` (`CollabHost`), `vault.rs` (`VaultNoteFile` over `apply_note_set_expecting`,
+`ProfileAuthority` over permission profiles) and `lib0.rs` (the encoding primitives). `LiveText` is
+generic over its document (default `dyn LiveDocument`), so the host keeps a concrete `CollabDoc`
+inside it, and gains `with_base`, the constructor without `start`'s empty-side rule (A11).
+`integrations::sessions::claim_app` and `holder` are the app claim and the holder lookup `hello
+{reason: "held"}` needs; the locked recheck in `notes` refuses with `stale_content`. The design's
+defaults (§10, §16 Q5) live in one place, `CollabSettings`; wiring them to `[web]` keys waits for
+the daemon (step 3), which reads them. The other open questions (Q1–Q4) follow the documented
+answers, each at one decision point: Q1 in `CollabHost::start_flush` (the most recent contributor
+who may still write), Q3 nowhere (reads stay on the file), Q2 and Q4 in later steps.
+
+What the implementation settled or changed:
+
+- **Diffs are line-aware, not `hedgesync_core::diff` (§3, §6.3).** The property test found text
+  lost with the character diff: it strips the common prefix and suffix by characters, so inserting
+  the line `<b>` before `<a>` reads as "insert `b>\n<` after `<`", and an editor deleting `<a>` at
+  the same time takes the new line's `<` with it (in the three-way merge and, for edits in flight,
+  in Yjs). `collab::diff` finds changes between whole lines (by diffing one token per distinct
+  line), inserts and deletes new and removed lines whole, and refines by characters only a replaced
+  line paired with a similar one (half of the longer line common as prefix plus suffix). The merge
+  transforms two such diffs. Keeping both versions of a line both sides changed was tried and
+  rejected: it duplicates the line's unchanged part (I2). The remaining edge is the usual
+  co-editor one: text inserted into a line someone else deleted survives on its own.
+- **Validation is stricter than §8.3 lists.** Besides the shapes there, the pre-parser refuses
+  skips, zero-length items, zero-length deletions and empty delete-set entries (`yrs` keeps an
+  empty range for an unknown client pending; the mutation test found it), a client listed twice,
+  and bytes after the delete set. Origins and deletions must name items the document or the update
+  holds, and the update's items must not depend on each other in a cycle, so nothing ever goes
+  pending (B4). Client ids wider than 53 bits are refused before `yrs` sees them: its `ClientID`
+  asserts on them in debug builds, which is also why frames, state vectors and awareness are read
+  with Vulcan's own lib0 reader. `validate::apply_untrusted` is the entry point the fuzz target
+  (`fuzz/fuzz_targets/collab_update.rs`, in the hardening workflow) and a mutation test share.
+- **Client ids belong to a principal for the epoch.** The first person or grant to use an id
+  owns it; another connection of someone else cannot bind it even after the owner disconnected,
+  which closes the window in which a writer could author items under an offline client's id.
+  Awareness binds ids too (a read connection publishes presence with its id). In step 1 the
+  ownership is in memory; the log keeps it from step 2 on. A consequence of §8.3 worth knowing for
+  step 2: an update that carries another client's items is refused, so a browser holding items of
+  another browser that a crashed server lost will be closed rather than relay them.
+- **The provider holds local updates until it answered the server's sync step 1**, not just until
+  `hello` (§5.3, §11). Before that, a new edit can reach the server ahead of the offline edits its
+  step 2 carries, and the no-gap rule refuses it. The property test's simulated provider does so;
+  step 4's provider must too.
+- **The flush is two-phase.** `CollabHost` hands out a `FlushJob` (`Output::Flush`) for the driver
+  to run on any thread and takes its outcome in `on_flush_done`; detection stays paused in between,
+  and the base moves to `W` before it resumes (A1). The job also runs the best-effort steps
+  (refresh, attribution for every contributor, the commit policy); their failure is reported in
+  `status` and never undoes the write (A2). The commit-bearing flush at last leave writes nothing
+  when an intermediate flush already wrote the text, and commits as that flush's writer.
+- **Content-dependent rechecks run on every change**, not only frontmatter edits (§8.1): tag rules
+  read inline tags too. Only connections whose profile names a tag are rechecked, and
+  `ProfileAuthority` keeps the tags of the last text it parsed.
+- **Sizes are upper bounds.** The text cap counts the update's new string bytes without
+  subtracting deletions (a replace near the cap can be refused), and the encoded size is the
+  seeded state plus every applied update. At the encoded cap the update is refused with `limit`;
+  the forced rollover of §6.4 comes with parking in step 2.
+- **Details:** a lone `\r` is normalized to `\n` as well (CodeMirror counts it as a line break);
+  the file style is taken at seeding and kept. `ack` carries the state-vector clock (the next
+  clock) per bound id. `hello` on a stale connection says `flushed: false` until the epoch index
+  exists (step 2). A file that disappears blocks the document as `orphaned` (editors become
+  readers, flushing stops, the text is kept); rename detection, "Recreate here" and recovery
+  records follow in steps 2–3. A file that stops being UTF-8 blocks it as `not_coeditable`.
+
+Tests: unit tests per module (offsets with astral and CJK text, normalization, every forbidden
+shape and identity breach, size caps, the epoch gate, presence rewriting, the vault file and the
+profile authority with live tags), `CollabHost` with a fake clock and file in `collab/tests.rs`
+(the flush triggers, A1, A2, A3, stale backoff, refusals, authority loss, B9, outside writes in each
+position, limits, orphans, keep-alive), the exclusion tests in `integrations::sessions` and
+`hedgedoc`, and the property test (three simulated providers typing and deleting, disconnecting
+and resuming, outside writes adding and removing lines, flushes racing them; 60 seeds by default,
+`VULCAN_COLLAB_SEEDS` for more; 3,000 seeds of 400 steps passed).

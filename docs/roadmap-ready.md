@@ -46,6 +46,12 @@ two adversarial reviews and all 32 findings resolved there (§15); five open que
 Vulcan provider over `y-protocols` and pins `yrs` 0.28.2, Yjs 13.6.33, y-codemirror.next 0.3.6 and
 CodeMirror 6 (§3). Steps, each mergeable on its own with its tests:
 
+**Progress (2026-12-25):** step 1 is implemented in `vulcan-app::collab` (no boxes ticked; it
+closes none). Two findings changed the design in detail, recorded in its §18: server diffs and
+merges are line-aware instead of `hedgesync_core::diff` (the property test found the character diff
+losing text under a concurrent delete), and the provider must hold local updates until it answered
+the server's sync step 1. Next: step 2, the update log and crash recovery.
+
 1. **Server core, no transport (M).** `vulcan-app::collab`: `CollabDoc` (UTF-16 offsets,
    normalization, epoch, per-run client ids, `LiveDocument`), the v1 update pre-parser with the
    identity and size checks, the protocol and epoch gate, awareness rewriting, and `CollabHost`
