@@ -360,3 +360,230 @@ authority = "remote"
     assert_eq!(team, status("team"));
     assert_eq!(team["connector"], "webcal");
 }
+
+/// One note bound to two systems: HedgeDoc holds its body live through a
+/// frontmatter binding, and an Outline publication route publishes it.
+/// Edits from HedgeDoc and from the vault reach both; frontmatter stays
+/// local; the cache can go between runs.
+#[test]
+fn one_note_bound_to_hedgedoc_and_published_to_outline() {
+    let server = hedgesync_testserver::TestServer::start();
+    server.add_note("plan", "# Plan\n\nfrom HedgeDoc\n");
+    let url = server.url().trim_end_matches('/').to_string();
+    let outline: SharedOutline = Arc::new(Mutex::new(OutlineWorkspace::default()));
+    let outline_url = spawn_outline(Arc::clone(&outline));
+    let vault = Vault::new();
+    let note = |body: &str| format!("---\nhedgedoc: {url}/plan\n---\n{body}");
+    vault.write("Pads/Plan.md", &note(""));
+    vault.config(&format!(
+        r#"
+[integrations.hedgedoc.profiles.pad]
+server_url = '{url}'
+cookie_store = false
+
+[integrations.routes.pad]
+connector = "hedgedoc"
+profile = "pad"
+direction = "mirror"
+authority = "review"
+local_root = "Pads"
+
+[publish.outline.profiles.wiki]
+base_url = "{outline_url}"
+collection_id = "collection"
+query = 'from notes where file.path starts_with "Pads/"'
+token_env = "{OUTLINE_TOKEN_ENV}"
+max_retries = 0
+
+[integrations.routes.wiki]
+profile = "wiki"
+direction = "push"
+authority = "local"
+depends_on = ["pad"]
+"#
+    ));
+    assert_eq!(vault.json(&["integration", "validate"])["valid"], true);
+    let outline_text = || outline.lock().unwrap().texts("collection")["Plan"].clone();
+
+    let ran = vault.json_lines(&["integration", "run", "--all"]);
+    assert_eq!(ran[0]["hedgedoc"]["actions"][0]["kind"], "pull", "{ran:?}");
+    assert_eq!(
+        vault.read("Pads/Plan.md").unwrap(),
+        note("# Plan\n\nfrom HedgeDoc\n")
+    );
+    assert!(
+        outline_text().contains("from HedgeDoc"),
+        "{}",
+        outline_text()
+    );
+    assert!(
+        !outline_text().contains("hedgedoc:"),
+        "frontmatter stays local: {}",
+        outline_text()
+    );
+
+    // A vault edit goes to HedgeDoc and Outline in one batch, after the
+    // cache is deleted.
+    vault.write("Pads/Plan.md", &note("# Plan\n\nfrom the vault\n"));
+    vault.drop_cache();
+    let ran = vault.json_lines(&["integration", "run", "--all"]);
+    assert_eq!(ran[0]["hedgedoc"]["actions"][0]["kind"], "push", "{ran:?}");
+    assert_eq!(server.text("plan").unwrap(), "# Plan\n\nfrom the vault\n");
+    assert!(outline_text().contains("from the vault"));
+
+    // A HedgeDoc edit comes back and goes on to Outline.
+    server.edit("plan", "# Plan\n\nedited in HedgeDoc\n");
+    let ran = vault.json_lines(&["integration", "run", "--all"]);
+    assert_eq!(ran[0]["hedgedoc"]["actions"][0]["kind"], "pull", "{ran:?}");
+    assert!(outline_text().contains("edited in HedgeDoc"));
+
+    // Settled: nothing moves, with or without the cache.
+    for drop_cache in [false, true] {
+        if drop_cache {
+            vault.drop_cache();
+        }
+        let updates = outline.lock().unwrap().count("documents.update");
+        let ran = vault.json_lines(&["integration", "run", "--all"]);
+        assert_eq!(
+            ran[0]["hedgedoc"]["actions"][0]["kind"], "unchanged",
+            "{ran:?}"
+        );
+        assert_eq!(changes(&ran[1]), (0, 0), "{:?}", ran[1]);
+        assert_eq!(outline.lock().unwrap().count("documents.update"), updates);
+    }
+    assert_eq!(
+        vault.json(&["integration", "status", "pad"])["binding_count"],
+        1
+    );
+    assert_eq!(server.note_count(), 1, "nothing was created twice");
+}
+
+fn git(directory: &std::path::Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .current_dir(directory)
+        .args([
+            "-c",
+            "user.name=Tester",
+            "-c",
+            "user.email=tester@example.invalid",
+            "-c",
+            "core.autocrlf=false",
+        ])
+        .args(args)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).to_string()
+}
+
+/// A scoped local subtree mirrored with one folder of a Git wiki: notes
+/// beside the subtree and wiki files beside the remote root are never
+/// touched, moves travel, and with the cache deleted before every run the
+/// route recovers its mappings from its durable state and commits nothing
+/// new once settled.
+#[test]
+fn gitwiki_routes_mirror_only_their_subtree_and_survive_cache_loss() {
+    let vault = Vault::new();
+    let temp = vault.root.parent().unwrap().to_path_buf();
+    let bare = temp.join("wiki.git");
+    fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "--quiet", "--bare", "-b", "main"]);
+    git(
+        &temp,
+        &["clone", "--quiet", bare.to_str().unwrap(), "editor"],
+    );
+    let editor = temp.join("editor");
+    git(&editor, &["checkout", "--quiet", "-B", "main"]);
+    fs::create_dir_all(editor.join("docs/team")).unwrap();
+    fs::write(editor.join("README.md"), "# Not the wiki's pages\n").unwrap();
+    fs::write(editor.join("docs/Other.md"), "# Beside the subtree\n").unwrap();
+    fs::write(editor.join("docs/team/Remote.md"), "# Remote\n").unwrap();
+    git(&editor, &["add", "--all"]);
+    git(&editor, &["commit", "--quiet", "-m", "seed"]);
+    git(&editor, &["push", "--quiet", "origin", "main"]);
+    let published = |path: &str| {
+        git(&editor, &["pull", "--quiet", "--rebase", "origin", "main"]);
+        fs::read_to_string(editor.join(path)).ok()
+    };
+    let commits = || {
+        git(&editor, &["fetch", "--quiet", "origin"]);
+        git(&editor, &["rev-list", "--count", "origin/main"])
+            .trim()
+            .parse::<u32>()
+            .unwrap()
+    };
+
+    vault.write("Wiki/Private.md", "# Private\n");
+    vault.write("Wiki/Team/Local.md", "# Local\n");
+    vault.config(&format!(
+        r#"
+[integrations.gitwiki.profiles.team]
+repository = '{}'
+remote_root = "docs/team"
+commit_message = "Sync from the vault"
+
+[integrations.routes.team]
+connector = "gitwiki"
+profile = "team"
+direction = "mirror"
+authority = "review"
+local_root = "Wiki/Team"
+missing_policy = "archive"
+missing_archive = "Archive/Team"
+"#,
+        bare.display()
+    ));
+    assert_eq!(vault.json(&["integration", "validate"])["valid"], true);
+
+    let first = vault.json(&["integration", "run", "team"]);
+    assert_eq!(changes(&first), (1, 1), "{first}");
+    assert_eq!(vault.read("Wiki/Team/Remote.md").unwrap(), "# Remote\n");
+    assert_eq!(published("docs/team/Local.md").unwrap(), "# Local\n");
+    assert!(vault.read("Wiki/Team/Other.md").is_none());
+    assert!(vault.read("Other.md").is_none() && vault.read("README.md").is_none());
+    assert!(published("docs/team/Private.md").is_none());
+    assert!(published("docs/Private.md").is_none());
+    assert_eq!(published("README.md").unwrap(), "# Not the wiki's pages\n");
+
+    // Settled, with the cache gone before each run: nothing changes and
+    // nothing is committed.
+    let settled = commits();
+    for _ in 0..2 {
+        vault.drop_cache();
+        let again = vault.json(&["integration", "run", "team"]);
+        assert_eq!(changes(&again), (0, 0), "{again}");
+    }
+    assert_eq!(commits(), settled);
+    assert_eq!(
+        vault.json(&["integration", "status", "team"])["binding_count"],
+        2
+    );
+
+    // A remote edit and a local edit, after the cache is gone again.
+    fs::write(editor.join("docs/team/Remote.md"), "# Remote\n\nedited\n").unwrap();
+    git(&editor, &["commit", "--quiet", "-am", "edit"]);
+    git(&editor, &["push", "--quiet", "origin", "main"]);
+    vault.write("Wiki/Team/Local.md", "# Local\n\nedited\n");
+    vault.drop_cache();
+    let edited = vault.json(&["integration", "run", "team"]);
+    assert_eq!(changes(&edited), (1, 1), "{edited}");
+    assert_eq!(
+        vault.read("Wiki/Team/Remote.md").unwrap(),
+        "# Remote\n\nedited\n"
+    );
+    assert_eq!(
+        published("docs/team/Local.md").unwrap(),
+        "# Local\n\nedited\n"
+    );
+    assert_eq!(
+        published("docs/Other.md").unwrap(),
+        "# Beside the subtree\n"
+    );
+    assert_eq!(vault.read("Wiki/Private.md").unwrap(), "# Private\n");
+}
