@@ -268,7 +268,9 @@ impl VaultHtmlRenderer {
         let links = || {
             self.links
                 .get_or_init(|| {
-                    notes().and_then(|notes| LinkUniverse::load(&self.paths, notes, self.guarded))
+                    notes().and_then(|notes| {
+                        LinkUniverse::load(&self.paths, &self.config, notes, self.guarded)
+                    })
                 })
                 .as_ref()
         };
@@ -352,8 +354,11 @@ impl VaultHtmlRenderer {
             }
         };
         let links = || {
-            let load =
-                || notes().and_then(|notes| LinkUniverse::load(&self.paths, notes, self.guarded));
+            let load = || {
+                notes().and_then(|notes| {
+                    LinkUniverse::load(&self.paths, &self.config, notes, self.guarded)
+                })
+            };
             if from_store {
                 store_links.get_or_init(load).as_ref()
             } else {
@@ -2653,6 +2658,30 @@ mod tests {
     use crate::{scan_vault, ScanMode, VaultPaths};
     use std::fs;
     use tempfile::TempDir;
+
+    #[test]
+    fn renders_links_and_embeds_in_silverbullet_spaces_by_silverbullet_rules() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let root = temp_dir.path();
+        for (path, text) in [
+            (
+                ".vulcan/config.toml",
+                "[silverbullet]\nspaces = [\"Space\"]\n",
+            ),
+            ("Space/Notes.md", "root body\n"),
+            ("Space/docs/Notes.md", "near body\n"),
+        ] {
+            let target = root.join(path);
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            fs::write(target, text).unwrap();
+        }
+        let paths = VaultPaths::new(root);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+        // The exact path from the space root wins over the nearer note.
+        let result = render_note_html(&paths, "Space/docs/Page.md", "![[Notes]]\n");
+        assert!(result.html.contains("root body"), "{}", result.html);
+        assert!(!result.html.contains("near body"), "{}", result.html);
+    }
 
     fn build_render_vault() -> (TempDir, VaultPaths) {
         let temp_dir = TempDir::new().expect("temp dir should be created");

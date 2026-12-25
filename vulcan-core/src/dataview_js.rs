@@ -299,6 +299,7 @@ mod runtime {
         deterministic_static: bool,
         read_only: bool,
         link_resolution: crate::config::LinkResolutionMode,
+        spaces: SpaceContext,
         runtime_timeout: Option<Duration>,
         transaction: Mutex<Option<JsTransactionState>>,
         tool_registry: Option<Arc<dyn DataviewJsToolRegistry>>,
@@ -459,6 +460,43 @@ mod runtime {
         live_page_sets: usize,
         /// Link resolution over this universe, built on first use.
         resolver: Option<crate::resolver::ResolverIndex>,
+        /// SilverBullet resolution for pages in space folders, built on
+        /// first use (`Some(None)` without space folders).
+        space: std::cell::OnceCell<Option<crate::silverbullet::SpaceLinks>>,
+    }
+
+    /// What SilverBullet resolution in a runtime needs: the space folders
+    /// and the cache holding their anchors.
+    pub(super) struct SpaceContext {
+        pub(super) scopes: crate::silverbullet::SpaceScopes,
+        pub(super) paths: VaultPaths,
+    }
+
+    impl SpaceContext {
+        fn build(
+            &self,
+            notes: &HashMap<String, NoteRecord>,
+        ) -> Option<crate::silverbullet::SpaceLinks> {
+            if self.scopes.is_empty() {
+                return None;
+            }
+            let documents = notes
+                .values()
+                .map(|note| crate::resolver::ResolverDocument {
+                    id: note.document_path.clone(),
+                    path: note.document_path.clone(),
+                    filename: note.file_name.clone(),
+                    aliases: Vec::new(),
+                })
+                .collect::<Vec<_>>();
+            let anchors = crate::CacheDatabase::open(&self.paths)
+                .ok()
+                .and_then(|database| {
+                    crate::silverbullet::load_space_anchors(database.connection()).ok()
+                })
+                .unwrap_or_default();
+            crate::silverbullet::space_links(self.scopes.clone(), &documents, &anchors)
+        }
     }
 
     /// What a runtime call reads from the page universe.
@@ -486,6 +524,7 @@ mod runtime {
                 page_sets: Vec::new(),
                 live_page_sets: 0,
                 resolver: None,
+                space: std::cell::OnceCell::new(),
             }
         }
 
@@ -494,13 +533,32 @@ mod runtime {
         }
 
         /// The path of the note a link `target` written in `origin` names,
-        /// as Obsidian resolves it; an ambiguous target takes its first match.
+        /// as Obsidian resolves it, or SilverBullet for an origin in a space
+        /// folder; an ambiguous target takes its first match.
         fn resolve_link_path(
             &mut self,
             target: &str,
             origin: Option<&str>,
             mode: crate::config::LinkResolutionMode,
+            spaces: &SpaceContext,
         ) -> Option<String> {
+            if let Some(origin) = origin.filter(|origin| spaces.scopes.scope_of(origin).is_some()) {
+                let notes = &self.notes;
+                let space = self.space.get_or_init(|| spaces.build(notes));
+                if let Some(space) = space {
+                    let raw_text = format!("[[{target}]]");
+                    if let Some(resolution) = space.resolve(&crate::silverbullet::SpaceLinkInput {
+                        source_path: origin,
+                        link_kind: crate::parser::LinkKind::Wikilink,
+                        raw_text: &raw_text,
+                        target: Some(target),
+                        heading: None,
+                        block: None,
+                    }) {
+                        return resolution.resolved_vault_path().map(ToString::to_string);
+                    }
+                }
+            }
             let notes = &self.notes;
             let resolver = self.resolver.get_or_insert_with(|| {
                 let documents = notes
@@ -7662,6 +7720,10 @@ globalThis._error = undefined;
                 deterministic_static: options.deterministic_static,
                 read_only: options.read_only,
                 link_resolution: loaded_config.link_resolution,
+                spaces: SpaceContext {
+                    scopes: crate::silverbullet::SpaceScopes::from_config(&loaded_config),
+                    paths: paths.clone(),
+                },
                 runtime_timeout: timeout,
                 transaction: Mutex::new(None),
                 tool_registry: options.tool_registry,
@@ -8556,6 +8618,7 @@ globalThis._error = undefined;
                             &target,
                             origin.as_deref(),
                             resolve_state.link_resolution,
+                            &resolve_state.spaces,
                         ))
                     },
                 ),
@@ -11998,6 +12061,43 @@ globalThis._error = undefined;
         use crate::{scan_vault, ScanMode};
 
         use super::*;
+
+        #[test]
+        fn link_objects_in_silverbullet_spaces_resolve_by_silverbullet_rules() {
+            let dir = tempdir().unwrap();
+            let root = dir.path();
+            for (path, text) in [
+                (
+                    ".vulcan/config.toml",
+                    "[silverbullet]\nspaces = [\"Space\"]\n",
+                ),
+                ("Space/Notes.md", "root\n"),
+                ("Space/docs/Notes.md", "near\n"),
+                ("Space/Anchors.md", "Pete $top\n"),
+                (
+                    "Space/docs/Page.md",
+                    "---\nup: \"[[Notes]]\"\nmark: \"[[$top]]\"\n---\npage\n",
+                ),
+            ] {
+                let target = root.join(path);
+                fs::create_dir_all(target.parent().unwrap()).unwrap();
+                fs::write(target, text).unwrap();
+            }
+            let paths = VaultPaths::new(root);
+            scan_vault(&paths, ScanMode::Full).unwrap();
+            let result = evaluate_dataview_js(
+                &paths,
+                "const page = dv.current(); dv.paragraph([page.up.path, page.mark.path].join(','))",
+                Some("Space/docs/Page.md"),
+            )
+            .unwrap();
+            assert_eq!(
+                result.outputs,
+                vec![DataviewJsOutput::Paragraph {
+                    text: "Space/Notes.md,Space/Anchors.md".to_string()
+                }]
+            );
+        }
 
         struct RecordingMutationCommitter {
             calls: Mutex<Vec<Vec<DataviewJsMutationChange>>>,

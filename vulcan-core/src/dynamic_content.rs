@@ -592,6 +592,8 @@ pub(crate) struct LinkUniverse {
     paths_by_id: HashMap<String, String>,
     /// The paths the render may show; `None` when it shows every note.
     visible: Option<HashSet<String>>,
+    /// SilverBullet resolution for notes in `[silverbullet]` space folders.
+    space: Option<crate::silverbullet::SpaceLinks>,
 }
 
 impl std::fmt::Debug for LinkUniverse {
@@ -618,13 +620,33 @@ impl LinkUniverse {
     /// The universe for a render over `notes`, which a guard narrowed when
     /// `guarded`; `None` without a cache. A lookup that indexes identities
     /// reads them from the cache rather than loading every note.
-    pub(crate) fn load(paths: &VaultPaths, notes: &dyn NoteLookup, guarded: bool) -> Option<Self> {
+    pub(crate) fn load(
+        paths: &VaultPaths,
+        config: &VaultConfig,
+        notes: &dyn NoteLookup,
+        guarded: bool,
+    ) -> Option<Self> {
         let documents = if guarded || notes.indexes_identities() {
             crate::scan::load_indexed_resolver_documents(paths)?
         } else {
             build_resolver_documents(notes)
         };
+        let space = if crate::silverbullet::SpaceScopes::configured(config) {
+            let database = crate::CacheDatabase::open(paths).ok();
+            database.and_then(|database| {
+                crate::silverbullet::space_links_from_cache(
+                    database.connection(),
+                    config,
+                    &documents,
+                )
+                .ok()
+                .flatten()
+            })
+        } else {
+            None
+        };
         Some(Self {
+            space,
             index: ResolverIndex::build(&documents),
             paths_by_id: documents
                 .iter()
@@ -646,15 +668,19 @@ impl LinkUniverse {
         let path = match target {
             None => Some(source_path.to_string()),
             Some(target) => {
-                let result = self.index.resolve(
-                    &ResolverLink {
-                        source_document_id: String::new(),
-                        source_path: source_path.to_string(),
-                        target_path_candidate: Some(target.to_string()),
-                        link_kind,
-                    },
-                    mode,
-                );
+                let result = self
+                    .space_resolution(source_path, target, link_kind)
+                    .unwrap_or_else(|| {
+                        self.index.resolve(
+                            &ResolverLink {
+                                source_document_id: String::new(),
+                                source_path: source_path.to_string(),
+                                target_path_candidate: Some(target.to_string()),
+                                link_kind,
+                            },
+                            mode,
+                        )
+                    });
                 if matches!(
                     result.problem,
                     Some(crate::resolver::LinkResolutionProblem::OutsideVault)
@@ -677,6 +703,33 @@ impl LinkUniverse {
             }
             _ => LinkDestination::NotFound,
         }
+    }
+}
+
+impl LinkUniverse {
+    /// SilverBullet's answer for a link of a note in a space folder: a
+    /// Markdown link is followed as written, any other as a wiki link.
+    fn space_resolution(
+        &self,
+        source_path: &str,
+        target: &str,
+        link_kind: LinkKind,
+    ) -> Option<crate::resolver::LinkResolutionResult> {
+        let space = self.space.as_ref()?;
+        let raw_text = if link_kind == LinkKind::Markdown {
+            format!("[]({target})")
+        } else {
+            format!("[[{target}]]")
+        };
+        let resolution = space.resolve(&crate::silverbullet::SpaceLinkInput {
+            source_path,
+            link_kind,
+            raw_text: &raw_text,
+            target: Some(target),
+            heading: None,
+            block: None,
+        })?;
+        Some(space.link_resolution(&resolution))
     }
 }
 
@@ -1561,7 +1614,8 @@ impl EvaluatedMarkdownRenderer {
         diagnostics: &mut Vec<RenderDiagnostic>,
     ) -> String {
         let links = self.links.get_or_init(|| {
-            LinkUniverse::load(&self.paths, notes, self.guarded).map(std::sync::Arc::new)
+            LinkUniverse::load(&self.paths, &self.config, notes, self.guarded)
+                .map(std::sync::Arc::new)
         });
         let embed = match resolve_note_embed_content(
             &NoteEmbedContext {
