@@ -1059,7 +1059,7 @@ pub fn diagnostic_candidate_documents(paths: &VaultPaths) -> Result<Vec<String>,
         .map_err(DoctorError::from)
 }
 
-fn open_existing_cache(paths: &VaultPaths) -> Result<Option<Connection>, DoctorError> {
+pub(crate) fn open_existing_cache(paths: &VaultPaths) -> Result<Option<Connection>, DoctorError> {
     if !paths.cache_db().exists() {
         return Ok(None);
     }

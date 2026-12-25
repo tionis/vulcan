@@ -18,6 +18,7 @@
 //!   answer differs from Obsidian resolution;
 //! - [`constructs`]: the directives, baked sections, mentions, attributes,
 //!   task states, admonitions, and fenced blocks a page holds, read inertly;
+//! - [`compat`]: the `vulcan doctor --compat silverbullet` report;
 //! - [`cache`]: building [`SpaceLinks`] over the cache's documents and
 //!   anchors, for the surfaces that resolve links outside the scan.
 //!
@@ -29,6 +30,7 @@
 
 pub mod anchors;
 pub mod cache;
+pub mod compat;
 pub mod constructs;
 pub mod links;
 pub mod refs;

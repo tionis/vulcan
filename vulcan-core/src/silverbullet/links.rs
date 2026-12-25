@@ -447,11 +447,14 @@ impl SpaceLinks {
         if reference.path.is_empty() || resolution.resolved_vault_path() == Some(target_path) {
             return unchanged;
         }
+        // The detail is kept as written (`@L3C1` stays, though SilverBullet
+        // would write `@L3`), so a move there and back restores the text.
+        let written_detail = written_detail(&resolution.reference_text);
         if is_wiki_syntax(&link.raw_text) {
             let short = !reference.path.contains('/');
             let mut rewritten = parse_ref(&self.wiki_target(source_path, target_path, short)?)?;
             rewritten.meta = reference.meta;
-            rewritten.detail.clone_from(&reference.detail);
+            rewritten.detail = None;
             let prefix = if link.raw_text.starts_with('!') {
                 "![["
             } else {
@@ -463,17 +466,13 @@ impl SpaceLinks {
                 .strip_suffix("]]")
                 .unwrap_or_default();
             let alias = inner.find('|').map_or("", |at| &inner[at..]);
-            return Some(format!("{prefix}{}{alias}]]", rewritten.encode_link_text()));
+            return Some(format!(
+                "{prefix}{}{written_detail}{alias}]]",
+                rewritten.encode_link_text()
+            ));
         }
         let mut destination = self.markdown_target(source_path, target_path)?;
-        if let Some(detail) = &reference.detail {
-            let suffix = super::refs::encode_ref(&SilverBulletRef {
-                path: String::new(),
-                meta: false,
-                detail: Some(detail.clone()),
-            });
-            destination.push_str(&encode_destination(&suffix));
-        }
+        destination.push_str(&encode_destination(written_detail));
         let raw = &link.raw_text;
         let open = raw.rfind("](")? + 2;
         let rest = raw.get(open..raw.len().checked_sub(1)?)?;
@@ -534,6 +533,13 @@ impl ScopeIndex {
         };
         self.found(&ranked[0], &candidates)
     }
+}
+
+/// The detail of a reference as written: from the first `@`, `#`, or `$`
+/// after its path (and caret), or empty.
+fn written_detail(reference_text: &str) -> &str {
+    let path = reference_text.strip_prefix('^').unwrap_or(reference_text);
+    path.find(['@', '#', '$']).map_or("", |at| &path[at..])
 }
 
 /// A Markdown link destination with the characters that would end or

@@ -22520,6 +22520,72 @@ fn doctor_checks_silverbullet_space_folders_by_silverbullet_rules() {
 }
 
 #[test]
+fn doctor_compat_silverbullet_reports_the_fixture_vault() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path().join("vault");
+    copy_fixture_vault("silverbullet", &vault_root);
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        "[silverbullet]\nspaces = [\"Space\"]\n",
+    )
+    .expect("config");
+    run_scan(&vault_root);
+    let run = |extra: &[&str]| {
+        let mut args = vec![
+            "--root",
+            vault_root.to_str().expect("utf-8 path"),
+            "--output",
+            "json",
+            "doctor",
+            "--compat",
+            "silverbullet",
+        ];
+        args.extend_from_slice(extra);
+        Command::cargo_bin("vulcan")
+            .expect("binary should build")
+            .args(args)
+            .assert()
+    };
+    let json = parse_stdout_json(&run(&[]).success());
+    assert_eq!(json["space_folders"], serde_json::json!(["Space"]));
+    assert_eq!(json["summary"]["unsupported_syntax"], 3);
+    assert_eq!(json["summary"]["generated_regions"], 1);
+    assert_eq!(json["summary"]["inactive_blocks"], 2);
+    assert_eq!(
+        json["control_files"],
+        serde_json::json!(["Space/Library/Config.md"])
+    );
+    assert_eq!(
+        json["share_metadata"][0]["keys"],
+        serde_json::json!(["share.uri"])
+    );
+    assert_eq!(json["runtime_output"][0]["variable"], "owner");
+    assert!(json["links"]
+        .as_array()
+        .is_some_and(|links| !links.is_empty()));
+    // Unsupported syntax and inactive blocks gate `--fail-on-issues`.
+    run(&["--fail-on-issues"]).code(2);
+
+    let assert = Command::cargo_bin("vulcan")
+        .expect("binary should build")
+        .args([
+            "--root",
+            vault_root.to_str().expect("utf-8 path"),
+            "doctor",
+            "--compat",
+            "silverbullet",
+        ])
+        .assert()
+        .success();
+    let human = String::from_utf8_lossy(&assert.get_output().stdout).into_owned();
+    assert!(
+        human.contains("SilverBullet compatibility for Space"),
+        "{human}"
+    );
+    assert!(human.contains("Space/Scripts.md"), "{human}");
+}
+
+#[test]
 fn doctor_groups_and_filters_link_issues() {
     let temp_dir = TempDir::new().expect("temp dir should be created");
     let vault_root = temp_dir.path().join("vault");

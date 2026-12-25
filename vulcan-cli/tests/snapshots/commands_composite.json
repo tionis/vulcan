@@ -22633,7 +22633,7 @@
       },
       {
         "about": "Inspect the vault for broken or suspicious state",
-        "after_help": "Checks performed:\n  - Unresolved, ambiguous, and vault-escaping links (wikilinks, Markdown links, embeds)\n  - Links to missing headings or block ids, and malformed subpaths\n  - Notes missing from the cache that exist on disk\n  - Cache entries for notes no longer on disk\n  - Frontmatter parse errors and malformed YAML\n\nNotes:\n  `--fix` applies only deterministic repairs (cache pruning, rescan of missing notes).\n  Ambiguous issues such as broken links are reported but never auto-repaired;\n  link issues list suggested repairs to apply with `note patch` or `refactor`.\n  `--group-by folder|file|target` groups link issues the way Obsidian's Broken Links\n  plugin does (JSON: `link_groups`). `--path` narrows every section to a note or\n  folder; `--code` and `--target` keep only link issues. Link codes: unresolved-link,\n  outside-vault-link, ambiguous-link, missing-heading, missing-block,\n  malformed-subpath, missing-anchor, position-out-of-range, broken-embed,\n  broken-canvas-ref. In `[silverbullet]` space folders links follow SilverBullet's\n  rules, and `silverbullet_links` lists, as information, the links SilverBullet and\n  Obsidian resolve differently. Filters apply before\n  `--fail-on-issues`.\n  Use `--fail-on-issues` in CI pipelines to gate on vault health.\n\nExamples:\n  vulcan doctor\n  vulcan doctor --fix\n  vulcan doctor --dry-run --fix\n  vulcan doctor --fail-on-issues\n  vulcan doctor --group-by folder\n  vulcan doctor --code missing-heading --code missing-block --path Projects\n  vulcan doctor --target \"Old Note\" --group-by file\n  vulcan --output json doctor",
+        "after_help": "Checks performed:\n  - Unresolved, ambiguous, and vault-escaping links (wikilinks, Markdown links, embeds)\n  - Links to missing headings or block ids, and malformed subpaths\n  - Notes missing from the cache that exist on disk\n  - Cache entries for notes no longer on disk\n  - Frontmatter parse errors and malformed YAML\n\nNotes:\n  `--fix` applies only deterministic repairs (cache pruning, rescan of missing notes).\n  Ambiguous issues such as broken links are reported but never auto-repaired;\n  link issues list suggested repairs to apply with `note patch` or `refactor`.\n  `--group-by folder|file|target` groups link issues the way Obsidian's Broken Links\n  plugin does (JSON: `link_groups`). `--path` narrows every section to a note or\n  folder; `--code` and `--target` keep only link issues. Link codes: unresolved-link,\n  outside-vault-link, ambiguous-link, missing-heading, missing-block,\n  malformed-subpath, missing-anchor, position-out-of-range, broken-embed,\n  broken-canvas-ref. In `[silverbullet]` space folders links follow SilverBullet's\n  rules, and `silverbullet_links` lists, as information, the links SilverBullet and\n  Obsidian resolve differently. Filters apply before\n  `--fail-on-issues`.\n  `--compat silverbullet` reports instead what the space folders hold that SilverBullet\n  and Vulcan read differently: links, unsupported syntax, baked sections (generated\n  regions), `${…}` output, `space-lua`/`space-style` blocks outside Library/, files under\n  Library/, and `share.*` frontmatter; only unsupported syntax and inactive blocks count\n  for `--fail-on-issues`.\n  Use `--fail-on-issues` in CI pipelines to gate on vault health.\n\nExamples:\n  vulcan doctor\n  vulcan doctor --fix\n  vulcan doctor --dry-run --fix\n  vulcan doctor --fail-on-issues\n  vulcan doctor --group-by folder\n  vulcan doctor --code missing-heading --code missing-block --path Projects\n  vulcan doctor --compat silverbullet\n  vulcan doctor --target \"Old Note\" --group-by file\n  vulcan --output json doctor",
         "name": "doctor",
         "options": [
           {
@@ -22676,6 +22676,19 @@
             "short": null,
             "value_names": [
               "FAIL_ON_ISSUES"
+            ]
+          },
+          {
+            "help": "Report compatibility with another system instead: `silverbullet` lists what the vault's SilverBullet space folders hold that the two read differently",
+            "id": "compat",
+            "long": "compat",
+            "possible_values": [
+              "silverbullet"
+            ],
+            "required": false,
+            "short": null,
+            "value_names": [
+              "COMPAT"
             ]
           },
           {

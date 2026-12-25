@@ -5570,9 +5570,24 @@ fn dispatch(cli: &Cli) -> Result<(), CliError> {
             fix,
             dry_run,
             fail_on_issues,
+            compat,
             ref filter,
         } => {
-            if fix {
+            if let Some(cli::DoctorCompat::Silverbullet) = compat {
+                let report = vulcan_core::silverbullet::compat::silverbullet_compat_report(
+                    &paths,
+                    selected_read_permission_filter(cli, &paths)?.as_ref(),
+                )
+                .map_err(CliError::operation)?;
+                print_silverbullet_compat_report(cli.output, &report)?;
+                if fail_on_issues
+                    && report.summary.unsupported_syntax + report.summary.inactive_blocks > 0
+                {
+                    return Err(CliError::issues(
+                        "doctor found SilverBullet compatibility issues",
+                    ));
+                }
+            } else if fix {
                 let report = doctor_fix(&paths, dry_run).map_err(CliError::operation)?;
                 print_doctor_fix_report(cli.output, &paths, &report)?;
                 if fail_on_issues {
@@ -11054,6 +11069,97 @@ fn print_link_section(title: &str, issues: &[DoctorLinkIssue]) {
 /// Task-note identity, information only: never counted as an issue.
 /// Links SilverBullet and Obsidian resolve differently: information, never
 /// an issue.
+fn print_silverbullet_compat_report(
+    output: OutputFormat,
+    report: &vulcan_core::silverbullet::compat::SilverBulletCompatReport,
+) -> Result<(), CliError> {
+    if !matches!(output, OutputFormat::Human | OutputFormat::Markdown) {
+        return print_json(report);
+    }
+    if report.space_folders.is_empty() {
+        println!("No SilverBullet space folders: `[silverbullet]` declares none.");
+        return Ok(());
+    }
+    println!(
+        "SilverBullet compatibility for {}",
+        report.space_folders.join(", ")
+    );
+    let summary = &report.summary;
+    for (label, count) in [
+        ("links read differently", summary.links),
+        ("unsupported syntax", summary.unsupported_syntax),
+        (
+            "baked sections (generated regions)",
+            summary.generated_regions,
+        ),
+        ("`${…}` runtime output", summary.runtime_output),
+        (
+            "inactive space-lua/space-style blocks",
+            summary.inactive_blocks,
+        ),
+        ("files under Library/", summary.control_files),
+        ("pages with share.* metadata", summary.share_metadata),
+    ] {
+        println!("- {label}: {count}");
+    }
+    let section = |title: &str, lines: Vec<String>| {
+        if !lines.is_empty() {
+            println!("\n{title}:");
+            for line in lines {
+                println!("- {line}");
+            }
+        }
+    };
+    if !report.links.is_empty() {
+        println!("\nLinks read differently:");
+        print_silverbullet_links(&report.links);
+    }
+    let sites = |sites: &[vulcan_core::silverbullet::compat::CompatSite]| {
+        sites
+            .iter()
+            .map(|site| format!("{}:{}: {}", site.document_path, site.line, site.message))
+            .collect::<Vec<_>>()
+    };
+    section("Unsupported syntax", sites(&report.unsupported_syntax));
+    section(
+        "Baked sections",
+        report
+            .generated_regions
+            .iter()
+            .map(|region| {
+                format!(
+                    "{}:{}: {}",
+                    region.document_path, region.line, region.expression
+                )
+            })
+            .collect(),
+    );
+    section(
+        "Runtime output",
+        report
+            .runtime_output
+            .iter()
+            .map(|output| {
+                format!(
+                    "{}:{}: {}",
+                    output.document_path, output.line, output.source
+                )
+            })
+            .collect(),
+    );
+    section("Inactive blocks", sites(&report.inactive_blocks));
+    section("Files under Library/", report.control_files.clone());
+    section(
+        "share.* metadata",
+        report
+            .share_metadata
+            .iter()
+            .map(|share| format!("{}: {}", share.document_path, share.keys.join(", ")))
+            .collect(),
+    );
+    Ok(())
+}
+
 fn print_silverbullet_links(links: &[vulcan_core::doctor::DoctorSilverBulletLink]) {
     for link in links {
         match link.line {

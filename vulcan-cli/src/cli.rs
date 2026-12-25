@@ -1169,6 +1169,11 @@ Notes:
   rules, and `silverbullet_links` lists, as information, the links SilverBullet and
   Obsidian resolve differently. Filters apply before
   `--fail-on-issues`.
+  `--compat silverbullet` reports instead what the space folders hold that SilverBullet
+  and Vulcan read differently: links, unsupported syntax, baked sections (generated
+  regions), `${…}` output, `space-lua`/`space-style` blocks outside Library/, files under
+  Library/, and `share.*` frontmatter; only unsupported syntax and inactive blocks count
+  for `--fail-on-issues`.
   Use `--fail-on-issues` in CI pipelines to gate on vault health.
 
 Examples:
@@ -1178,6 +1183,7 @@ Examples:
   vulcan doctor --fail-on-issues
   vulcan doctor --group-by folder
   vulcan doctor --code missing-heading --code missing-block --path Projects
+  vulcan doctor --compat silverbullet
   vulcan doctor --target \"Old Note\" --group-by file
   vulcan --output json doctor";
 
@@ -9951,6 +9957,12 @@ pub struct DoctorFilterArgs {
     pub target: Option<String>,
 }
 
+/// The systems `vulcan doctor --compat` reports compatibility with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum DoctorCompat {
+    Silverbullet,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum DoctorGroupBy {
     Folder,
@@ -10721,6 +10733,13 @@ pub enum Command {
             help = "Return exit code 2 when the final doctor summary still reports issues"
         )]
         fail_on_issues: bool,
+        #[arg(
+            long,
+            value_enum,
+            conflicts_with = "fix",
+            help = "Report compatibility with another system instead: `silverbullet` lists what the vault's SilverBullet space folders hold that the two read differently"
+        )]
+        compat: Option<DoctorCompat>,
         #[command(flatten)]
         filter: DoctorFilterArgs,
     },
