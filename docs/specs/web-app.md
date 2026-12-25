@@ -411,6 +411,12 @@ into the app, and sign-in, sign-out and the JSON API stay under `<endpoint>/hub/
   enhancements, folder pages, skip link, scroll restoration, phone switch and drawer focus, and
   404 page, run axe (WCAG 2.1 A and AA; also with the drawer open, on the 404 page and with a
   callout expanded) and take screenshots at 390, 900 and 1400 px in light and dark, and fail on any console error
-  (a CSP violation included). Planned: sign-in through a web session minted over the daemon's
-  local control socket (wiki-shell.md §10 item 8), editing a file on disk and seeing the page
-  change, posting from an agent token. Runs in CI without retries; not part of `cargo test`.
+  (a CSP violation included). A second project, `signin` (`e2e/signin.spec.ts`), runs against a
+  named remote over its own copy of the vault (`e2e/serve-signin.mjs`, with the device's
+  configuration in XDG directories under `e2e/.run-signin/`) behind a Node HTTPS proxy with a
+  self-signed certificate made per run by `openssl`: a person signs in through a local IndieAuth
+  test issuer (`e2e/issuer.mjs`, plain HTTP on loopback, which Vulcan accepts for an IndieAuth identity on
+  loopback and the endpoints it names, never for an HTTPS identity's endpoints;
+  it checks PKCE, client and redirect) and lands back on the page they left, then sees a note
+  edited on disk and a hub post an agent sends with a service token arrive in the open page
+  without a reload. Runs in CI without retries; not part of `cargo test`.

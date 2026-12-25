@@ -6942,7 +6942,7 @@ Use this subphase only when an entire SilverBullet space should behave as a file
 - [x] Note view: rendered note, properties, outline, backlinks and links, local graph, hover previews, history; refetched live when it or its neighbours change
 - [x] Search, global graph, tag and property browsers (search with paging, a filterable canvas graph with its own small force layout, tag cloud and tag notes, property keys and values with their notes)
 - [x] Hub views at parity with the old page (inbox, questions, threads, compose and reply with send-after, scheduled posts, subscriptions; operators: requests, connections, webhooks), fed by the live stream
-- [ ] Playwright end-to-end suite in CI (sign-in through a test issuer, live note change, agent post arriving)
+- [x] Playwright end-to-end suite in CI (sign-in through a test issuer, live note change, agent post arriving) (2026-12-25: `web/e2e/signin.spec.ts` in the existing web e2e job, against a named remote behind an HTTPS proxy with a local IndieAuth issuer; IndieAuth URLs may be plain HTTP on loopback)
 - [x] Remove `hub_web.html` once the app reaches parity
 
 ### 13.0a Wiki shell and hub attention redesign

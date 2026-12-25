@@ -495,8 +495,9 @@ adversarially before commit.
    `full`. Breakpoints 800 and 1200 px.
 7. Phone switch: Wiki · Hub, until hub slice S2 adds Needs me.
 8. Playwright joins `web/` devDependencies with a fixture vault under `web/e2e/fixtures/`; the
-   test harness signs in with a web session minted by an operator command over the daemon's local
-   control socket (`vulcan daemon web-session mint`, never over HTTP); screenshots at 390/900/1400 px in light and dark, axe checks, a CI job; the
+   tests read the app as the loopback listener's connection, and sign in for real through a local
+   IndieAuth test issuer against a named remote behind HTTPS (no minted sessions, so no
+   `vulcan daemon web-session mint`; [web-app.md](web-app.md) §10); screenshots at 390/900/1400 px in light and dark, axe checks, a CI job; the
    string table starts with the first component.
 
 ## 11. Settled questions
