@@ -17,13 +17,13 @@ use super::state::{
     store_base, Mapping, PendingConflict, RouteState, STATE_VERSION,
 };
 use super::transform::transform_inbound;
-use super::{SpaceApi, SpaceDiagnostic, SpaceError, SpaceFileMeta, SpaceKind};
+use super::{is_safe_space_path, SpaceApi, SpaceDiagnostic, SpaceError, SpaceFileMeta, SpaceKind};
 use crate::AppError;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use unicode_normalization::UnicodeNormalization;
-use vulcan_core::paths::secure_write;
+use vulcan_core::paths::secure_write_atomic;
 use vulcan_core::VaultPaths;
 
 /// Who wins when the space and the vault both changed a file.
@@ -296,6 +296,16 @@ fn selected_listing(
     listing: Vec<SpaceFileMeta>,
     request: &SpacePullRequest<'_>,
 ) -> Result<Vec<SpaceFileMeta>, AppError> {
+    // The HTTP client refuses such listings already; any other remote must
+    // not get a path out of the route's folder either.
+    if let Some(unsafe_path) = listing.iter().find(|file| !is_safe_space_path(&file.name)) {
+        return Err(SpaceError::Protocol(format!(
+            "{} listed an unsafe path `{}`",
+            kind.label(),
+            unsafe_path.name.escape_debug()
+        ))
+        .into());
+    }
     let mut selected = listing
         .into_iter()
         .filter(|file| {
@@ -719,7 +729,7 @@ fn move_file(paths: &VaultPaths, from: &str, to: &str) -> Result<(), AppError> {
     } else {
         let bytes = read_local(paths, from)?
             .ok_or_else(|| AppError::operation(format!("`{from}` disappeared")))?;
-        secure_write(paths.vault_root(), Path::new(to), &bytes)
+        secure_write_atomic(paths.vault_root(), Path::new(to), &bytes)
             .map_err(|error| AppError::operation(format!("failed to write `{to}`: {error}")))?;
         std::fs::remove_file(paths.vault_root().join(from)).map_err(AppError::operation)
     }
@@ -818,11 +828,10 @@ pub fn pull_space(
                 expected_local,
             } => {
                 if expected_local.as_deref() != Some(local_hash(&bytes).as_str()) {
-                    secure_write(paths.vault_root(), Path::new(&local_path), &bytes).map_err(
-                        |error| {
+                    secure_write_atomic(paths.vault_root(), Path::new(&local_path), &bytes)
+                        .map_err(|error| {
                             AppError::operation(format!("failed to write `{local_path}`: {error}"))
-                        },
-                    )?;
+                        })?;
                     written = true;
                 }
                 let base = base_text
@@ -850,7 +859,7 @@ pub fn pull_space(
                 base_text,
                 ..
             } => {
-                secure_write(paths.vault_root(), Path::new(&local_path), &bytes).map_err(
+                secure_write_atomic(paths.vault_root(), Path::new(&local_path), &bytes).map_err(
                     |error| AppError::operation(format!("failed to write `{local_path}`: {error}")),
                 )?;
                 written = true;
@@ -1418,5 +1427,113 @@ mod tests {
             local(&paths, "Imported/Garden/A.md").unwrap(),
             "local\na\nremote\nlater\n"
         );
+    }
+
+    /// A space that records what a pull asks of it, and whether a writer
+    /// held the vault lock at the time.
+    struct RecordingSpace<'a> {
+        inner: &'a MemorySpace,
+        paths: &'a VaultPaths,
+        calls: std::cell::RefCell<Vec<String>>,
+    }
+
+    impl RecordingSpace<'_> {
+        fn record(&self, call: &str) {
+            let locked = vulcan_core::write_lock::try_acquire_read_lock(self.paths)
+                .unwrap()
+                .is_none();
+            self.calls
+                .borrow_mut()
+                .push(format!("{call}{}", if locked { " (locked)" } else { "" }));
+        }
+    }
+
+    impl SpaceApi for RecordingSpace<'_> {
+        fn server_version(&self) -> Result<String, SpaceError> {
+            self.record("version");
+            self.inner.server_version()
+        }
+
+        fn list(&self) -> Result<Vec<SpaceFileMeta>, SpaceError> {
+            self.record("list");
+            self.inner.list()
+        }
+
+        fn read(&self, path: &str) -> Result<crate::silverbullet::SpaceFile, SpaceError> {
+            self.record(&format!("read {path}"));
+            self.inner.read(path)
+        }
+
+        fn write(
+            &self,
+            path: &str,
+            bytes: &[u8],
+            condition: &crate::silverbullet::WriteCondition,
+        ) -> Result<String, SpaceError> {
+            self.record(&format!("write {path}"));
+            self.inner.write(path, bytes, condition)
+        }
+
+        fn delete(&self, path: &str, revision: &str) -> Result<(), SpaceError> {
+            self.record(&format!("delete {path}"));
+            self.inner.delete(path, revision)
+        }
+    }
+
+    /// SB.8's event order: the server is authenticated and its listing
+    /// validated before the vault lock is taken; bodies are fetched and
+    /// checked while planning, unlocked; the second listing, the writes, the
+    /// state, and the rescan happen under the lock; the pulled note is
+    /// indexed when the pull returns, before a route run records the
+    /// completion its daemon events report. Pulled pages are never run.
+    #[test]
+    fn pulls_authenticate_and_validate_before_locking_and_index_before_returning() {
+        let (_dir, paths) = vault();
+        let space = MemorySpace::default();
+        let page = "# A\n\n```dataviewjs\nawait dv.io.write('Escaped.md', 'ran')\n```\n\n```space-lua\nspace.writePage('Escaped', 'ran')\n```\n\n${space.writePage('Escaped', 'ran')}\n";
+        space.put("Garden/A.md", page);
+        let excluded = Vec::new();
+        let recording = RecordingSpace {
+            inner: &space,
+            paths: &paths,
+            calls: std::cell::RefCell::default(),
+        };
+        let report = pull_space(&paths, &recording, &request(&excluded), &|_| Ok(())).unwrap();
+        assert_eq!(report.created, 1);
+        assert_eq!(
+            recording.calls.borrow().as_slice(),
+            ["version", "list", "read Garden/A.md", "list (locked)"]
+        );
+        // Released, indexed, and kept as written.
+        assert!(vulcan_core::write_lock::try_acquire_read_lock(&paths)
+            .unwrap()
+            .is_some());
+        assert!(
+            vulcan_core::resolve_note_reference(&paths, "Imported/Garden/A").is_ok(),
+            "the pulled note is indexed before the pull returns"
+        );
+        assert_eq!(local(&paths, "Imported/Garden/A.md").unwrap(), page);
+        assert!(!paths.vault_root().join("Escaped.md").exists());
+        assert!(!paths
+            .vault_root()
+            .join("Imported/Garden/Escaped.md")
+            .exists());
+        assert!(report
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.kind == "space-lua"));
+
+        // A listing with a path out of the folder stops before the lock.
+        let hostile = MemorySpace::default();
+        hostile.put("Garden/../.obsidian/app.json", "{}");
+        let recording = RecordingSpace {
+            inner: &hostile,
+            paths: &paths,
+            calls: std::cell::RefCell::default(),
+        };
+        let error = pull_space(&paths, &recording, &request(&excluded), &|_| Ok(())).unwrap_err();
+        assert_eq!(error.code(), Some("remote_protocol"));
+        assert_eq!(recording.calls.borrow().as_slice(), ["version", "list"]);
+        assert!(!paths.vault_root().join(".obsidian").exists());
     }
 }

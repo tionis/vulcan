@@ -14,7 +14,7 @@ use super::SpaceKind;
 use crate::AppError;
 use serde::Serialize;
 use std::path::Path;
-use vulcan_core::paths::secure_write;
+use vulcan_core::paths::secure_write_atomic;
 use vulcan_core::VaultPaths;
 
 /// What `integration conflicts` does.
@@ -265,7 +265,7 @@ fn restore_local_sides(
 ) -> Result<(), AppError> {
     for entry in inspected {
         if let Some(local) = &entry.local_side {
-            secure_write(
+            secure_write_atomic(
                 paths.vault_root(),
                 Path::new(&entry.file.local_path),
                 local.as_bytes(),
