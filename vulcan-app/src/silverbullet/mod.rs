@@ -11,6 +11,7 @@
 #[cfg(feature = "web")]
 mod client;
 mod conflicts;
+mod inbound;
 mod memory;
 mod pull;
 mod push;
@@ -247,8 +248,9 @@ impl From<SpaceError> for crate::AppError {
 pub struct SpaceDiagnostic {
     /// The space path (pull) or vault path (push) concerned.
     pub path: String,
-    /// `admonition`, `callout`, `callout-kept`, `space-lua`, `space-style`,
-    /// `expression`, `baked-section`, `non-utf8-page`, `path-collision`,
+    /// `admonition`, `callout`, `callout-kept`, `anchor`, `anchor-kept`,
+    /// `link`, `link-kept`, `space-lua`, `space-style`, `expression`,
+    /// `baked-section`, `non-utf8-page`, `path-collision`,
     /// `outside-local-root`, or `attachment-outside-local-root`.
     pub kind: String,
     pub message: String,

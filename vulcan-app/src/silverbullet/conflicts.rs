@@ -317,6 +317,7 @@ mod tests {
                 missing: SpaceMissingPolicy::Retain,
                 apply_remote_moves: true,
                 conflict_markers,
+                link_transforms: false,
                 max_files: 100,
                 max_content_bytes: 1_000_000,
                 dry_run: false,

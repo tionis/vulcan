@@ -4696,7 +4696,8 @@ fn resolve_changed_links(
 /// Every indexed document as the link resolver sees it, whatever a reader
 /// may read; `None` without a cache. Renderers resolve links over this
 /// universe, as the index does, and then decide whether to show the target.
-pub(crate) fn load_indexed_resolver_documents(paths: &VaultPaths) -> Option<Vec<ResolverDocument>> {
+#[must_use]
+pub fn load_indexed_resolver_documents(paths: &VaultPaths) -> Option<Vec<ResolverDocument>> {
     if !paths.cache_db().exists() {
         return None;
     }

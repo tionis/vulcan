@@ -1920,6 +1920,7 @@ fn run_folder_pull(
         missing,
         apply_remote_moves: route.apply_remote_moves,
         conflict_markers: request.conflict_markers,
+        link_transforms: !route.direction.pushes(),
         max_files: route.max_documents.unwrap_or(10_000),
         max_content_bytes: route.max_content_bytes.unwrap_or(268_435_456) as u64,
         dry_run: true,

@@ -3,7 +3,10 @@
 //! One `/.fs` listing plans the run. Bodies are fetched only for files that
 //! are new or whose `lastModified` or `size` changed, and each body is
 //! checked against its revision. Pages pass through the inbound transforms
-//! (SilverBullet admonitions become callouts) and are merged with local
+//! (SilverBullet admonitions become callouts and, for pull routes into
+//! folders outside every `[silverbullet]` scope, `$anchor`s become block
+//! ids and links Obsidian reads differently are rewritten; see
+//! [`super::inbound`]) and are merged with local
 //! edits by diff3 against the base the route last wrote. A live run takes a
 //! second listing under the vault write lock and refuses to write if the
 //! space changed meanwhile, then rechecks every local file it will replace.
@@ -12,6 +15,7 @@
 //! (`integrations/silverbullet/<route>.json`, with content-addressed bases
 //! beside it): remote identity is the space URL plus the page path.
 
+use super::inbound::{InboundLinks, PulledFile};
 use super::state::{
     is_page, load_base, load_state, local_hash, read_local, refuse_pending_conflicts, save_state,
     store_base, Mapping, PendingConflict, RouteState, STATE_VERSION,
@@ -47,6 +51,7 @@ pub enum SpaceMissingPolicy {
 
 /// One pull of one route.
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)] // one flag per independent route option
 pub struct SpacePullRequest<'a> {
     /// The route, which names the state.
     pub route: &'a str,
@@ -65,6 +70,11 @@ pub struct SpacePullRequest<'a> {
     /// Under review authority, write diff3 markers for overlapping edits
     /// instead of stopping, leaving them for `integration conflicts`.
     pub conflict_markers: bool,
+    /// Convert `$anchor`s to block ids and rewrite links Obsidian resolves
+    /// differently (SilverBullet pull routes whose `local_root` lies
+    /// outside every `[silverbullet]` scope; mirror routes keep both as
+    /// written so pages round-trip).
+    pub link_transforms: bool,
     pub max_files: usize,
     /// The most body bytes one run fetches.
     pub max_content_bytes: u64,
@@ -421,8 +431,8 @@ fn plan_pull(
 
     let mut changes = Vec::new();
     let mut fetched_bytes = 0_u64;
+    let mut fetched = Vec::new();
     for file in &listing {
-        let local_path = local_paths[&file.name].clone();
         let mapping = state.files.get(&file.name);
         if mapping.is_some_and(|mapping| {
             mapping.last_modified == file.last_modified && mapping.size == file.size
@@ -445,10 +455,26 @@ fn plan_pull(
             });
             continue;
         }
+        fetched.push((file, remote));
+    }
+    let links = if request.link_transforms && kind.transforms() {
+        inbound_links(paths, request, &listing, &local_paths, &fetched)?
+    } else {
+        None
+    };
+    for (file, remote) in fetched {
+        let local_path = local_paths[&file.name].clone();
+        let mapping = state.files.get(&file.name);
         let page_text = if is_page(&file.name) {
             if let Ok(text) = std::str::from_utf8(&remote.bytes) {
                 Some(if kind.transforms() {
-                    transform_inbound(&file.name, text, &mut report.diagnostics)
+                    let text = transform_inbound(&file.name, text, &mut report.diagnostics);
+                    match &links {
+                        Some(links) => {
+                            links.transform(&file.name, &local_path, &text, &mut report.diagnostics)
+                        }
+                        None => text,
+                    }
                 } else {
                     text.to_string()
                 })
@@ -689,6 +715,57 @@ fn plan_pull(
         listing,
         state,
     })
+}
+
+/// The link model of a pull, from the folder as the space lists it: the
+/// pages fetched in this run as the space holds them, the others as the
+/// vault holds them now.
+fn inbound_links(
+    paths: &VaultPaths,
+    request: &SpacePullRequest<'_>,
+    listing: &[SpaceFileMeta],
+    local_paths: &BTreeMap<String, String>,
+    fetched: &[(&SpaceFileMeta, super::SpaceFile)],
+) -> Result<Option<InboundLinks>, AppError> {
+    let fetched = fetched
+        .iter()
+        .map(|(file, remote)| (file.name.as_str(), remote.bytes.as_slice()))
+        .collect::<BTreeMap<_, _>>();
+    let mut local_texts = BTreeMap::new();
+    for file in listing {
+        let local_path = &local_paths[&file.name];
+        if is_page(&file.name) && !fetched.contains_key(file.name.as_str()) {
+            if let Some(bytes) = read_local(paths, local_path)? {
+                if let Ok(text) = String::from_utf8(bytes) {
+                    local_texts.insert(file.name.as_str(), text);
+                }
+            }
+        }
+    }
+    let files = listing
+        .iter()
+        .map(|file| {
+            let known = if !is_page(&file.name) {
+                PulledFile::Other
+            } else if let Some(bytes) = fetched.get(file.name.as_str()) {
+                std::str::from_utf8(bytes).map_or(PulledFile::Other, PulledFile::Fetched)
+            } else {
+                local_texts
+                    .get(file.name.as_str())
+                    .map_or(PulledFile::Other, |text| PulledFile::Local(text))
+            };
+            (local_paths[&file.name].clone(), known)
+        })
+        .collect::<Vec<_>>();
+    let config = vulcan_core::load_vault_config(paths).config;
+    let indexed = vulcan_core::scan::load_indexed_resolver_documents(paths).unwrap_or_default();
+    Ok(InboundLinks::build(
+        config,
+        request.local_root,
+        request.remote_root,
+        &files,
+        indexed,
+    ))
 }
 
 fn desired_bytes(page_text: Option<&str>, remote: &[u8]) -> Vec<u8> {
@@ -956,6 +1033,7 @@ mod tests {
             missing: SpaceMissingPolicy::Retain,
             apply_remote_moves: true,
             conflict_markers: false,
+            link_transforms: false,
             max_files: 100,
             max_content_bytes: 1_000_000,
             dry_run: false,
@@ -972,6 +1050,98 @@ mod tests {
 
     fn local(paths: &VaultPaths, path: &str) -> Option<String> {
         std::fs::read_to_string(paths.vault_root().join(path)).ok()
+    }
+
+    #[test]
+    fn pulls_convert_anchors_and_rewrite_links_obsidian_reads_differently() {
+        let (_dir, paths) = vault();
+        let space = MemorySpace::default();
+        let index = "See [[Garden/Plan$goal]], [[$goal]], and [[Plan@3]].\n";
+        let plan_page = "# Plan\nThe goal $goal\n";
+        space.put("Garden/Index.md", index);
+        space.put("Garden/Plan.md", plan_page);
+        let excluded = Vec::new();
+        let linked = SpacePullRequest {
+            link_transforms: true,
+            ..request(&excluded)
+        };
+
+        // The plan reports every conversion and what stays, and writes nothing.
+        let plan = pull(
+            &paths,
+            &space,
+            &SpacePullRequest {
+                dry_run: true,
+                ..linked.clone()
+            },
+        );
+        let kinds = plan
+            .diagnostics
+            .iter()
+            .map(|diagnostic| (diagnostic.path.as_str(), diagnostic.kind.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            kinds,
+            [
+                ("Garden/Index.md", "link"),
+                ("Garden/Index.md", "link-kept"),
+                ("Garden/Plan.md", "anchor"),
+            ]
+        );
+        assert!(local(&paths, "Imported/Garden/Index.md").is_none());
+
+        pull(&paths, &space, &linked);
+        assert_eq!(
+            local(&paths, "Imported/Garden/Index.md").unwrap(),
+            "See [[Garden/Plan#^goal|Garden/Plan#goal]], [[Plan#^goal|goal]], and [[Plan@3]].\n"
+        );
+        assert_eq!(
+            local(&paths, "Imported/Garden/Plan.md").unwrap(),
+            "# Plan\nThe goal ^goal\n"
+        );
+        assert_eq!(pull(&paths, &space, &linked).changes(), 0);
+
+        // A page fetched alone still links to anchors of pages already
+        // pulled, which hold block ids now.
+        space.put("Garden/Index.md", format!("{index}Again [[$goal]].\n"));
+        let report = pull(&paths, &space, &linked);
+        assert_eq!(report.updated, 1);
+        assert!(local(&paths, "Imported/Garden/Index.md")
+            .unwrap()
+            .ends_with("Again [[Plan#^goal|goal]].\n"));
+    }
+
+    #[test]
+    fn pulls_into_space_folders_and_mirrors_keep_links_and_anchors_as_written() {
+        let index = "See [[Garden/Plan$goal]] and [[$goal]].\n";
+        let plan_page = "The goal $goal\n";
+        let excluded = Vec::new();
+        for scoped in [false, true] {
+            let (_dir, paths) = vault();
+            if scoped {
+                std::fs::write(
+                    paths.vulcan_dir().join("config.toml"),
+                    "[silverbullet]\nspaces = [\"Imported\"]\n",
+                )
+                .unwrap();
+            }
+            let space = MemorySpace::default();
+            space.put("Garden/Index.md", index);
+            space.put("Garden/Plan.md", plan_page);
+            let report = pull(
+                &paths,
+                &space,
+                &SpacePullRequest {
+                    // Mirror routes ask for no link transforms.
+                    link_transforms: scoped,
+                    ..request(&excluded)
+                },
+            );
+            assert_eq!(report.created, 2);
+            assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+            assert_eq!(local(&paths, "Imported/Garden/Index.md").unwrap(), index);
+            assert_eq!(local(&paths, "Imported/Garden/Plan.md").unwrap(), plan_page);
+        }
     }
 
     #[test]

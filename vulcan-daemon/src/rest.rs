@@ -3682,6 +3682,7 @@ authority = "remote"
     /// The conflicts a SilverBullet pull marked for review: reported as
     /// `vulcan integration conflicts` reports them, continued or aborted
     /// under the vault's mutation permit, refused while markers remain.
+    #[allow(clippy::too_many_lines)]
     #[tokio::test(flavor = "multi_thread")]
     async fn route_conflicts_are_reported_and_resolved_over_rest() {
         use vulcan_app::silverbullet::{
@@ -3725,6 +3726,7 @@ local_root = "Garden"
                     missing: SpaceMissingPolicy::Retain,
                     apply_remote_moves: false,
                     conflict_markers,
+                    link_transforms: false,
                     max_files: 10,
                     max_content_bytes: 10_000,
                     dry_run: false,
