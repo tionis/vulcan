@@ -257,6 +257,7 @@ pub use view::{wb_closure, wb_view_answer, WbView, WbViewOp, UNRESOLVED};
 
 /// Codes downgraded to warnings on drafts (`canon: idea`).
 mod explain_input;
+mod player_base;
 mod refresh;
 mod relation_rules;
 mod rows;
@@ -301,6 +302,19 @@ pub fn check(input: &WbCheckInput<'_>) -> Vec<WbDiagnostic> {
     diagnostics.sort_by(|a, b| {
         (&a.path, &a.at, &a.code, &a.message).cmp(&(&b.path, &b.at, &b.code, &b.message))
     });
+    diagnostics.dedup();
+    diagnostics
+}
+
+/// `history.playerBase` over the collection's `.base` files (spec 8.1, the
+/// history layer: Vulcan only, outside the conformance set): a player base
+/// whose formulas or filters read notes players cannot see. Sorted by path,
+/// then position.
+#[must_use]
+pub fn player_base_lint(input: &WbCheckInput<'_>) -> Vec<WbDiagnostic> {
+    let world = World::new(input);
+    let mut diagnostics = player_base::lint(input, &world);
+    diagnostics.sort_by(|a, b| (&a.path, &a.at, &a.message).cmp(&(&b.path, &b.at, &b.message)));
     diagnostics.dedup();
     diagnostics
 }

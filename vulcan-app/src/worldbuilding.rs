@@ -6,7 +6,8 @@ use serde::Serialize;
 use std::collections::BTreeSet;
 use vulcan_core::permissions::{PermissionFilter, PermissionGuard};
 use vulcan_core::worldbuilding::check::{
-    check, explain, WbCheckInput, WbDiagnostic, WbExplainRequest, WbExplanation, WbPack, WbSeverity,
+    check, explain, player_base_lint, WbCheckInput, WbDiagnostic, WbExplainRequest, WbExplanation,
+    WbPack, WbSeverity,
 };
 use vulcan_core::VaultPaths;
 
@@ -139,7 +140,11 @@ pub fn build_wb_check_report(
     let (collection, types, records, files) =
         crate::mdbase::load_worldbuilding_inputs(paths, filter)?;
     if let Some(path) = path {
-        if records.get(path).is_none() {
+        let base = std::path::Path::new(path)
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("base"))
+            && files.iter().any(|file| file == path);
+        if records.get(path).is_none() && !base {
             return Err(AppError::operation(format!(
                 "not a collection record: {path}"
             )));
@@ -162,16 +167,23 @@ pub fn build_wb_check_report(
         .filter(|record| path.is_none_or(|path| record.path == path))
         .filter(|record| membership.admits(record))
         .count();
-    let diagnostics: Vec<WbDiagnostic> = check(&WbCheckInput {
+    let input = WbCheckInput {
         types: &types,
         records: &records,
         pack: &pack,
         root: &collection.root,
         files: &files,
-    })
-    .into_iter()
-    .filter(|diagnostic| path.is_none_or(|path| diagnostic.path == path))
-    .collect();
+    };
+    let mut diagnostics: Vec<WbDiagnostic> = check(&input)
+        .into_iter()
+        .filter(|diagnostic| path.is_none_or(|path| diagnostic.path == path))
+        .collect();
+    // The history layer's static lint (spec 8.1): bases, not notes.
+    diagnostics.extend(
+        player_base_lint(&input)
+            .into_iter()
+            .filter(|diagnostic| path.is_none_or(|path| diagnostic.path == path)),
+    );
     let errors = diagnostics
         .iter()
         .filter(|diagnostic| diagnostic.severity == WbSeverity::Error)

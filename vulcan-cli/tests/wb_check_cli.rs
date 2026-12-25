@@ -458,3 +458,65 @@ fn refresh_writes_missing_and_stale_sort_numbers() {
     let report: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
     assert_eq!(report["changes"], Value::Array(Vec::new()), "{report}");
 }
+
+#[test]
+fn player_bases_that_read_gm_notes_are_linted() {
+    let vault = vault();
+    fs::write(
+        vault.path().join("pilot/Verborgen.md"),
+        "---\ntype: npc\nschema: 1\ncanon: table\nuniverse: Chronicles\ntags:\n  - audience/gm\nworld: \"[[Yggdrasil]]\"\nstatus: active\n---\n",
+    )
+    .unwrap();
+    let bases = [
+        (
+            "Spieler.base",
+            "filters:\n  and:\n    - file.hasTag(\"audience/players\")\nformulas:\n  secret: 'link(\"Verborgen\").asFile().properties.status'\n  count: 'file.backlinks.length'\n  own: 'file.name'\nviews:\n  - type: table\n    name: Alle\n",
+        ),
+        (
+            "Gesperrt.base",
+            "audience_mode_lock: players\nfilters:\n  and:\n    - file.inFolder(\"pilot\")\nviews:\n  - type: table\n    name: Alle\n",
+        ),
+        (
+            "Ansichten.base",
+            "formulas:\n  shown: 'file.inlinks.length'\n  hidden: 'file.inlinks.length'\nviews:\n  - type: table\n    name: Spieler\n    filters:\n      and:\n        - file.hasTag(\"audience/players\")\n        - '\"[[Verborgen]]\" != file.name'\n    order:\n      - formula.shown\n  - type: table\n    name: SL\n    order:\n      - formula.hidden\n",
+        ),
+        (
+            "Oder.base",
+            "filters:\n  or:\n    - file.hasTag(\"audience/players\")\n    - file.hasTag(\"audience/gm\")\nformulas:\n  count: 'file.backlinks.length'\nviews:\n  - type: table\n    name: Alle\n",
+        ),
+    ];
+    for (name, source) in bases {
+        fs::write(vault.path().join(name), source).unwrap();
+    }
+    let (code, report) = check(vault.path(), &[]);
+    assert_eq!(code, Some(0), "{report}");
+    let found: Vec<(String, String)> = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|diagnostic| diagnostic["code"] == "history.playerBase")
+        .map(|diagnostic| {
+            (
+                diagnostic["path"].as_str().unwrap().to_string(),
+                diagnostic["at"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    let expected = [
+        ("Ansichten.base", "formulas.shown"),
+        ("Ansichten.base", "views[0].filters"),
+        ("Gesperrt.base", "filters"),
+        ("Spieler.base", "formulas.count"),
+        ("Spieler.base", "formulas.secret"),
+    ];
+    assert_eq!(
+        found,
+        expected
+            .iter()
+            .map(|(path, at)| ((*path).to_string(), (*at).to_string()))
+            .collect::<Vec<_>>(),
+        "{report}"
+    );
+    let (_, one) = check(vault.path(), &["Spieler.base"]);
+    assert_eq!(one["warnings"], 2, "{one}");
+}
