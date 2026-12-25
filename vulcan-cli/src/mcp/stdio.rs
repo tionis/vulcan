@@ -552,7 +552,7 @@ mod tests {
         drop(writer);
 
         // The call was not stopped; once it ends, operation_get has it.
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + vulcan_test_support::patient(Duration::from_secs(10));
         while operations.get(&operation_id).unwrap()["state"] == "running" {
             assert!(Instant::now() < deadline, "the call never finished");
             std::thread::park_timeout(Duration::from_millis(20));

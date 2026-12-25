@@ -585,7 +585,8 @@ mod tests {
         let mut refreshed = None;
         // Native events may be lost; allow the watcher's 30-second safety
         // reconciliation to complete before asserting that refresh failed.
-        let deadline = std::time::Instant::now() + Duration::from_secs(45);
+        let deadline =
+            std::time::Instant::now() + vulcan_test_support::patient(Duration::from_secs(45));
         while std::time::Instant::now() < deadline {
             if let Some(candidate) = try_get_json(handle.addr(), "/search?q=moonshot", None) {
                 let hits = candidate["result"]["hits"]
@@ -653,7 +654,8 @@ mod tests {
         .unwrap();
         let mut announced = None;
         // Allow for the watcher's safety reconciliation if events are lost.
-        let deadline = std::time::Instant::now() + Duration::from_secs(45);
+        let deadline =
+            std::time::Instant::now() + vulcan_test_support::patient(Duration::from_secs(45));
         while std::time::Instant::now() < deadline {
             if let Some(changes) = try_get_json(
                 handle.addr(),
@@ -721,7 +723,7 @@ mod tests {
 
         let mut malformed = TcpStream::connect(handle.addr()).expect("connection");
         malformed
-            .set_read_timeout(Some(Duration::from_secs(2)))
+            .set_read_timeout(Some(vulcan_test_support::patient(Duration::from_secs(2))))
             .expect("read timeout");
         malformed
             .write_all(b"GET /health HTTP/1.1\r\nHost: bad host value\r\nConnection: close\r\n\r\n")

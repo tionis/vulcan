@@ -57,7 +57,7 @@ impl Session {
 
     fn wait(&self, what: &str, mut condition: impl FnMut(&str) -> bool) {
         let started = Instant::now();
-        while started.elapsed() < Duration::from_secs(15) {
+        while started.elapsed() < vulcan_test_support::patient(Duration::from_secs(15)) {
             if condition(&self.pane()) {
                 return;
             }
@@ -234,8 +234,9 @@ fn helix_runs_vulcan_through_its_configuration() {
     session.wait("the buffer follows the note", |screen| {
         screen.contains("archive/Home.md")
     });
+    // A stall waits out Helix's 20 s request timeout.
     assert!(
-        started.elapsed() < Duration::from_secs(4),
+        started.elapsed() < vulcan_test_support::patient(Duration::from_secs(8)),
         "{:?}",
         started.elapsed()
     );

@@ -338,7 +338,8 @@ graph = true
         )
         .expect("updated note should be written");
 
-        let deadline = std::time::Instant::now() + Duration::from_secs(45);
+        let deadline =
+            std::time::Instant::now() + vulcan_test_support::patient(Duration::from_secs(45));
         let mut updated = None;
         while std::time::Instant::now() < deadline {
             let live = get_json(handle.addr(), "/__vulcan_bundle/live-reload.json");

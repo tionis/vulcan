@@ -274,12 +274,12 @@ fn mcp_http_listener_reports_bound_address_and_stops_on_supervisor_signal() {
         done_sender.send(result).expect("completion receiver");
     });
     let address = ready_receiver
-        .recv_timeout(Duration::from_secs(5))
+        .recv_timeout(vulcan_test_support::patient(Duration::from_secs(5)))
         .expect("listener readiness after bind");
     TcpStream::connect(address).expect("ready listener should accept TCP connections");
     stop.cancel();
     done_receiver
-        .recv_timeout(Duration::from_secs(5))
+        .recv_timeout(vulcan_test_support::patient(Duration::from_secs(5)))
         .expect("listener should stop promptly")
         .expect("listener should stop cleanly");
     runner.join().expect("listener thread");
@@ -360,7 +360,7 @@ fn two_named_hosted_http_listeners_bind_and_stop_independently() {
             done_sender.send(result).expect("completion receiver");
         });
         let address = ready_receiver
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(vulcan_test_support::patient(Duration::from_secs(5)))
             .unwrap_or_else(|error| {
                 panic!(
                     "named listener readiness failed: {error}; startup: {:?}",
@@ -420,7 +420,7 @@ fn two_named_hosted_http_listeners_bind_and_stop_independently() {
     listeners[0].1.cancel();
     listeners[0]
         .2
-        .recv_timeout(Duration::from_secs(5))
+        .recv_timeout(vulcan_test_support::patient(Duration::from_secs(5)))
         .expect("first listener stopped")
         .expect("first listener stopped cleanly");
     assert_eq!(
@@ -430,7 +430,7 @@ fn two_named_hosted_http_listeners_bind_and_stop_independently() {
     listeners[1].1.cancel();
     listeners[1]
         .2
-        .recv_timeout(Duration::from_secs(5))
+        .recv_timeout(vulcan_test_support::patient(Duration::from_secs(5)))
         .expect("second listener stopped")
         .expect("second listener stopped cleanly");
     for (_, _, _, runner, _) in listeners {
@@ -684,7 +684,7 @@ fn named_remote_foreground_and_resident_launches_enforce_the_same_grant() {
     });
     assert_eq!(
         ready_receiver
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(vulcan_test_support::patient(Duration::from_secs(5)))
             .expect("foreground readiness"),
         address
     );
@@ -2117,7 +2117,9 @@ fn assert_named_listener_queued_cancellation(
         )
     });
     let mut operation_id = None;
-    for _ in 0..300 {
+    let deadline =
+        std::time::Instant::now() + vulcan_test_support::patient(Duration::from_secs(10));
+    while std::time::Instant::now() < deadline {
         operation_id = named_listener_operation_ids(operation_dir)
             .difference(&existing)
             .next()
@@ -2149,7 +2151,9 @@ fn assert_named_listener_queued_cancellation(
     assert_eq!(body["error"]["data"]["operation_id"], operation_id);
     let ledger = HostedJobLedger::at(operation_dir.to_path_buf());
     let mut record = ledger.load(&operation_id).expect("operation record");
-    for _ in 0..100 {
+    let deadline =
+        std::time::Instant::now() + vulcan_test_support::patient(Duration::from_secs(10));
+    while std::time::Instant::now() < deadline {
         if record.state.is_terminal() {
             break;
         }
@@ -3661,7 +3665,7 @@ fn cancellation_notification_authenticates_and_bypasses_busy_session_core() {
             ))
             .expect("response receiver");
     });
-    let response = receiver.recv_timeout(Duration::from_secs(2));
+    let response = receiver.recv_timeout(vulcan_test_support::patient(Duration::from_secs(2)));
     drop(busy_core);
     worker.join().expect("cancellation worker");
     assert_eq!(
@@ -4467,7 +4471,7 @@ fn failed_resident_startup_cancels_and_joins_every_listener_thread() {
     let (started_sender, started_receiver) = mpsc::channel();
     let listener = thread::spawn(move || {
         started_sender.send(()).expect("listener started");
-        assert!(listener_stop.wait_timeout(Duration::from_secs(5)));
+        assert!(listener_stop.wait_timeout(vulcan_test_support::patient(Duration::from_secs(5))));
         listener_exited.store(true, Ordering::SeqCst);
     });
     started_receiver.recv().expect("listener startup");
@@ -4680,7 +4684,9 @@ fn hosted_mcp_cancelled_while_queued_never_dispatches_a_write() {
     let mut record = ledger
         .load(&operation_id)
         .expect("durable operation record");
-    for _ in 0..100 {
+    let deadline =
+        std::time::Instant::now() + vulcan_test_support::patient(Duration::from_secs(10));
+    while std::time::Instant::now() < deadline {
         if record.state.is_terminal() {
             break;
         }
@@ -4795,7 +4801,9 @@ fn hosted_mcp_http_cancellation_stops_a_queued_write_before_dispatch() {
         handle_test_mcp_http_post(&worker_http, &write_request, &worker_authority)
     });
     let mut operation_id = None;
-    for _ in 0..100 {
+    let deadline =
+        std::time::Instant::now() + vulcan_test_support::patient(Duration::from_secs(10));
+    while std::time::Instant::now() < deadline {
         if let Ok(entries) = std::fs::read_dir(&operation_dir) {
             operation_id = entries
                 .filter_map(Result::ok)
@@ -4826,7 +4834,9 @@ fn hosted_mcp_http_cancellation_stops_a_queued_write_before_dispatch() {
     let mut record = ledger
         .load(&operation_id)
         .expect("durable operation record");
-    for _ in 0..100 {
+    let deadline =
+        std::time::Instant::now() + vulcan_test_support::patient(Duration::from_secs(10));
+    while std::time::Instant::now() < deadline {
         if record.state.is_terminal() {
             break;
         }

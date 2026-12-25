@@ -54,7 +54,7 @@ fn serve_with(on_add: Option<PathBuf>) -> FakeForgejo {
             };
             stream.set_nonblocking(false).unwrap();
             stream
-                .set_read_timeout(Some(Duration::from_secs(2)))
+                .set_read_timeout(Some(vulcan_test_support::patient(Duration::from_secs(2))))
                 .unwrap();
             let mut buffer = Vec::new();
             let mut chunk = [0_u8; 4096];

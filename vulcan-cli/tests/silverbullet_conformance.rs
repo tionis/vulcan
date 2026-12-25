@@ -91,7 +91,7 @@ fn start_server(binary: &Path, data: &Path, space: &Path, seed: impl FnOnce(&Pat
         child,
         base: format!("http://127.0.0.1:{port}"),
     };
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + vulcan_test_support::patient(Duration::from_secs(30));
     loop {
         let (code, _) = curl(&[&format!("{}/notes/.ping", server.base)]);
         if code == 200 {

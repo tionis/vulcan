@@ -46584,6 +46584,28 @@ fn mcp_http_hub_api_redirects_the_page_and_serves_bearer_callers() {
     assert_eq!(bytes, "<script>alert(1)</script>");
 }
 
+/// Returns once `vulcan hub channel` (polling every `interval`) has taken
+/// the hub's end, so later posts arrive as events instead of history. The
+/// first ping's answer shows `notifications/initialized` was handled; one
+/// interval later a poll is due, and it runs right after the next message is
+/// handled, so the answer to the message after that comes after it. No
+/// guess at how long a loaded runner needs.
+fn wait_for_channel_tail(
+    stdin: &mut impl Write,
+    next: &dyn Fn(&str) -> Value,
+    interval: std::time::Duration,
+) {
+    let mut ping = |id: u64| {
+        writeln!(stdin, r#"{{"jsonrpc":"2.0","id":{id},"method":"ping"}}"#).unwrap();
+        let answer = next("ping answer");
+        assert_eq!(answer["id"], id, "{answer}");
+    };
+    ping(901);
+    thread::sleep(interval);
+    ping(902);
+    ping(903);
+}
+
 #[test]
 fn hub_channel_pushes_posts_to_claude_code_and_posts_replies() {
     let temporary = TempDir::new().expect("temp dir should be created");
@@ -46646,8 +46668,7 @@ fn hub_channel_pushes_posts_to_claude_code_and_posts_replies() {
         r#"{{"jsonrpc":"2.0","method":"notifications/initialized"}}"#
     )
     .unwrap();
-    // Let the first round find the hub's end.
-    thread::sleep(std::time::Duration::from_millis(1500));
+    wait_for_channel_tail(&mut stdin, &next, std::time::Duration::from_secs(1));
 
     let posted = Command::cargo_bin("vulcan")
         .unwrap()
@@ -46821,7 +46842,7 @@ fn hub_channel_follows_a_remote_hub_with_a_bearer_token() {
         r#"{{"jsonrpc":"2.0","method":"notifications/initialized"}}"#
     )
     .unwrap();
-    thread::sleep(std::time::Duration::from_millis(1500));
+    wait_for_channel_tail(&mut stdin, &next, std::time::Duration::from_secs(1));
 
     // Replying makes the token's connection part of the thread ...
     writeln!(
