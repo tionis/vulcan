@@ -1234,4 +1234,189 @@ mod tests {
             Some("route_state_invalid")
         );
     }
+
+    /// A space that runs `hook` when a pull takes its second listing, the
+    /// one under the vault write lock just before writing, and whose reads
+    /// fail while `failing_reads` counts down from a nonzero value.
+    struct HookedSpace<'a> {
+        inner: &'a MemorySpace,
+        lists: std::cell::Cell<usize>,
+        hook: Box<dyn Fn() + 'a>,
+        reads_before_failure: std::cell::Cell<Option<usize>>,
+    }
+
+    impl<'a> HookedSpace<'a> {
+        fn new(inner: &'a MemorySpace, hook: impl Fn() + 'a) -> Self {
+            Self {
+                inner,
+                lists: std::cell::Cell::new(0),
+                hook: Box::new(hook),
+                reads_before_failure: std::cell::Cell::new(None),
+            }
+        }
+    }
+
+    impl SpaceApi for HookedSpace<'_> {
+        fn server_version(&self) -> Result<String, SpaceError> {
+            self.inner.server_version()
+        }
+
+        fn list(&self) -> Result<Vec<SpaceFileMeta>, SpaceError> {
+            self.lists.set(self.lists.get() + 1);
+            if self.lists.get() == 2 {
+                (self.hook)();
+            }
+            self.inner.list()
+        }
+
+        fn read(&self, path: &str) -> Result<crate::silverbullet::SpaceFile, SpaceError> {
+            match self.reads_before_failure.get() {
+                Some(0) => return Err(SpaceError::Transport("connection reset".into())),
+                Some(left) => self.reads_before_failure.set(Some(left - 1)),
+                None => {}
+            }
+            self.inner.read(path)
+        }
+
+        fn write(
+            &self,
+            path: &str,
+            bytes: &[u8],
+            condition: &crate::silverbullet::WriteCondition,
+        ) -> Result<String, SpaceError> {
+            self.inner.write(path, bytes, condition)
+        }
+
+        fn delete(&self, path: &str, revision: &str) -> Result<(), SpaceError> {
+            self.inner.delete(path, revision)
+        }
+    }
+
+    fn state_bytes(paths: &VaultPaths) -> Option<Vec<u8>> {
+        std::fs::read(
+            crate::device_state::path(paths, &state_relative(SpaceKind::SilverBullet, "garden"))
+                .unwrap(),
+        )
+        .ok()
+    }
+
+    #[test]
+    fn a_space_that_changes_during_the_run_stops_it_before_any_write() {
+        let (_dir, paths) = vault();
+        let space = MemorySpace::default();
+        space.put("Garden/A.md", "a\n");
+        let excluded = Vec::new();
+        pull(&paths, &space, &request(&excluded));
+        let agreed = state_bytes(&paths);
+        space.put("Garden/A.md", "a\nremote\n");
+        space.put("Garden/B.md", "b\n");
+
+        // A page created, edited, or deleted between planning and writing.
+        let drifts: [fn(&MemorySpace); 3] = [
+            |space| space.put("Garden/C.md", "c\n"),
+            |space| space.put("Garden/B.md", "b\nmore\n"),
+            |space| space.remove("Garden/B.md"),
+        ];
+        for drift in drifts {
+            let changing = MemorySpace::default();
+            for path in space.paths() {
+                changing.put(&path, space.get(&path).unwrap());
+            }
+            let hooked = HookedSpace::new(&changing, || drift(&changing));
+            let error = pull_space(&paths, &hooked, &request(&excluded), &|_| Ok(())).unwrap_err();
+            assert_eq!(error.code(), Some("listing_changed"));
+            assert_eq!(local(&paths, "Imported/Garden/A.md").unwrap(), "a\n");
+            assert!(local(&paths, "Imported/Garden/B.md").is_none());
+            assert_eq!(state_bytes(&paths), agreed, "state is untouched");
+        }
+
+        // A local file edited between planning and writing stops it too.
+        let hooked = HookedSpace::new(&space, || {
+            std::fs::write(
+                paths.vault_root().join("Imported/Garden/A.md"),
+                "a\nlocal\n",
+            )
+            .unwrap();
+        });
+        let error = pull_space(&paths, &hooked, &request(&excluded), &|_| Ok(())).unwrap_err();
+        assert_eq!(error.code(), Some("local_changed"));
+        assert!(local(&paths, "Imported/Garden/B.md").is_none());
+        assert_eq!(state_bytes(&paths), agreed);
+
+        // The rerun plans again and merges the local edit.
+        let report = pull(&paths, &space, &request(&excluded));
+        assert_eq!((report.created, report.merged, report.conflicts), (1, 0, 1));
+        std::fs::write(paths.vault_root().join("Imported/Garden/A.md"), "a\n").unwrap();
+        let report = pull(&paths, &space, &request(&excluded));
+        assert_eq!((report.created, report.updated), (1, 1));
+        assert_eq!(
+            local(&paths, "Imported/Garden/A.md").unwrap(),
+            "a\nremote\n"
+        );
+    }
+
+    #[test]
+    fn interrupted_pulls_resume_without_conflicts_or_duplicates() {
+        let (_dir, paths) = vault();
+        let space = MemorySpace::default();
+        space.put("Garden/A.md", "a\n");
+        space.put("Garden/B.md", "b\n");
+        let excluded = Vec::new();
+        pull(&paths, &space, &request(&excluded));
+        let agreed = state_bytes(&paths).unwrap();
+
+        // A connection that drops while bodies are fetched leaves the vault
+        // and the state as they were.
+        space.put("Garden/A.md", "a\nremote\n");
+        space.put("Garden/B.md", "b\nremote\n");
+        space.put("Garden/C.md", "c\n");
+        let flaky = HookedSpace::new(&space, || {});
+        flaky.reads_before_failure.set(Some(1));
+        let error = pull_space(&paths, &flaky, &request(&excluded), &|_| Ok(())).unwrap_err();
+        assert_eq!(error.code(), Some("remote_transport"));
+        assert_eq!(local(&paths, "Imported/Garden/A.md").unwrap(), "a\n");
+        assert!(local(&paths, "Imported/Garden/C.md").is_none());
+        assert_eq!(state_bytes(&paths).unwrap(), agreed);
+
+        // A run stopped after writing its files but before saving its state
+        // (state is saved last) finds them written on the rerun and adopts
+        // them: no conflicts, nothing written twice.
+        let applied = pull(&paths, &space, &request(&excluded));
+        assert_eq!((applied.updated, applied.created), (2, 1));
+        let written =
+            ["A", "B", "C"].map(|name| local(&paths, &format!("Imported/Garden/{name}.md")));
+        std::fs::write(
+            crate::device_state::path(&paths, &state_relative(SpaceKind::SilverBullet, "garden"))
+                .unwrap(),
+            &agreed,
+        )
+        .unwrap();
+        let resumed = pull(&paths, &space, &request(&excluded));
+        assert_eq!(
+            (resumed.adopted, resumed.conflicts, resumed.changes()),
+            (3, 0, 0)
+        );
+        assert_eq!(
+            ["A", "B", "C"].map(|name| local(&paths, &format!("Imported/Garden/{name}.md"))),
+            written
+        );
+        let again = pull(&paths, &space, &request(&excluded));
+        assert_eq!((again.unchanged, again.changes()), (3, 0));
+        assert!(again.actions.is_empty());
+
+        // Local edits made after the interruption still merge against the
+        // base the resumed run recorded.
+        std::fs::write(
+            paths.vault_root().join("Imported/Garden/A.md"),
+            "local\na\nremote\n",
+        )
+        .unwrap();
+        space.put("Garden/A.md", "a\nremote\nlater\n");
+        let merged = pull(&paths, &space, &request(&excluded));
+        assert_eq!(merged.merged, 1);
+        assert_eq!(
+            local(&paths, "Imported/Garden/A.md").unwrap(),
+            "local\na\nremote\nlater\n"
+        );
+    }
 }
