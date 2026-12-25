@@ -78,13 +78,32 @@ Vulcan is still pre-alpha: keep independent backups and review mutations with `-
   `recipients` names who gets them. The Telegram bot sends them on the device that owns the route
   through the task reminders' ledger, so each is sent once, and edits it to "Moved to …" or "No
   longer in the calendar" when the event moves or goes away.
+- **Calendar source health.** Doctor (and `GET /{id}/doctor`) gains a `sources` section:
+  `source-refresh-failed`, `stale-source` (no refresh for four times the source's refresh
+  interval) and `duplicate-source-uid` (an item UID stored twice, typically one collection read
+  twice), each naming its fix. `GET /{id}/calendar/generations` reports each readable source's
+  generation without reading items, and the companion plugin's agenda and person views poll it to
+  stay live.
 - **SilverBullet links.** A `[silverbullet]` section names vault folders read as SilverBullet 3.0
   spaces (`spaces = [...]`, and with `routes = true` every SilverBullet route's local folder).
   Notes there parse in SilverBullet's dialect and their links resolve as SilverBullet resolves
   them (exact path, then case-insensitive path suffix; `$anchor`, `@offset` and
   `@L<line>C<col>` references, caret links), ported from SilverBullet 3.0.1. Doctor checks them by
-  SilverBullet's rules, with new `missing-anchor` and `position-out-of-range` codes. Off by
+  SilverBullet's rules, with new `missing-anchor` and `position-out-of-range` codes. The same
+  rules apply everywhere else: note checks, the editor (resolve, complete, rename), moves (which
+  rewrite links in SilverBullet syntax), renders and DataviewJS `Link` values and `dv.evaluate`,
+  exports, DQL and inline expressions, `tasks list --filter` expressions, and Bases rows from
+  custom sources. SilverBullet's other constructs (`${…}` directives, page variables, baked
+  sections, @mentions, attributes, custom task states, admonitions, space-lua and space-style)
+  are recognized but never run, and `vulcan doctor --compat silverbullet` reports them. Off by
   default.
+- **SilverBullet pulls translate links.** A SilverBullet pull route whose `local_root` lies
+  outside every `[silverbullet]` space translates pages on the way in: a `$name` anchor ending a
+  paragraph or list item becomes `^name`, links to it (`[[Page$name]]`, `[[$name]]`) become
+  `#^name` block links, and wiki links and embeds that Obsidian would resolve elsewhere (or not
+  at all) are rewritten to the file SilverBullet reaches. Anything else stays as written and the
+  plan reports it (`anchor-kept`, `link-kept`). Space folders and mirror routes are not
+  translated.
 - **Conflict markers for routes.** `integration run --conflict-markers` makes a review pull or
   mirror route write diff3 markers for overlapping edits instead of stopping, and keeps the remote
   version pending. While a conflict is pending, pulls and pushes refuse with `conflicts_unresolved`
@@ -102,10 +121,18 @@ Vulcan is still pre-alpha: keep independent backups and review mutations with `-
   completion for mail clients. Scripts reach both through `vault.calendar` and `vault.contacts`
   (and `dv.calendar()` and `dv.contacts()` in DataviewJS), reading the replicas in the strict
   tier behind `sources.read`.
+- **CalDAV task inbox.** `task_inbox = { folder, after = "complete"|"delete" }` on a CalDAV
+  source route turns the task list into an inbox: on the route's owner device, after each
+  refresh (or on `vulcan calendar inbox [--dry-run] [--no-commit] [--offline]`), each new open
+  server task becomes one TaskNote bound to it, and the server task is completed or deleted only
+  once the note is committed. Retries and crashes never create a second note; recurring server
+  tasks are skipped with a diagnostic.
 - **Faster renders over large vaults.** Inline expressions, Meta Bind fields, Numerals, note
   embeds and HTML renders look notes up lazily instead of loading every note; DQL `TASK` and
   Tasks blocks build each note's task rows once; and the editor keeps evaluated previews in a
-  render cache until the buffer or what it read changes.
+  render cache until the buffer or what it read changes. The web wiki caches rendered pages for
+  its `note` and `preview` routes (a repeated view of a large vault takes milliseconds instead of
+  seconds), and the first scan into an empty cache takes about half as long.
 - **Editor.** In mdbase records, frontmatter values complete from the type schemas' allowed
   values, and `initializationOptions.semanticTokenLegend = "standard"` maps Vulcan's semantic
   tokens to standard LSP types for clients like yegappan/lsp. Workspace diagnostics include
@@ -149,7 +176,8 @@ Vulcan is still pre-alpha: keep independent backups and review mutations with `-
   stale and missing `sort_derived` values, `wb check --since` checks agent writes and frozen
   codes in the history (profiles mark agents with `agent = true`), the history.playerBase lint
   flags player bases that read GM notes, and the REST `bases/eval` route answers with the
-  worldbuilding model.
+  worldbuilding model. Managed mdbase writes keep `sort_derived` current in the notes they write,
+  unless the profile cannot read every record (then `vulcan wb refresh` catches up).
 
 ### Upgrade notes
 
@@ -170,11 +198,22 @@ Vulcan is still pre-alpha: keep independent backups and review mutations with `-
   updating; exit codes are unchanged.
 - **Git tags stay local.** Vulcan's Git commands override a user's `push.followTags`, so sync no
   longer carries local tags (snapshots included) to the primary and mirrors.
+- **The first scan locks out readers.** A scan into an empty cache now writes through a rollback
+  journal instead of the WAL, so other readers wait and fail with "database busy" after the
+  5-second busy timeout, where they used to see an empty cache. Incremental scans are unchanged.
+- **Ambiguous links stay unresolved everywhere.** DQL, Bases, Meta Bind link objects and
+  DataviewJS used to pick one candidate for an ambiguous link; they now leave it unresolved, as
+  the index and doctor do. Qualify such links with enough of their folder path to pick one note.
 - **SSH keys.** ssh-key 0.7 replaces 0.6 for device identities and signed schedules. Keys and
   signatures are unchanged.
 
 ### Fixes
 
+- Links resolve by one rule everywhere. A path-qualified link such as `[[Projects/Alpha/Notes]]`
+  whose file name occurs more than once was reported ambiguous by the index and doctor while the
+  HTML renderer resolved it. Now an exact path wins, a link with a folder matches only paths
+  ending in it (case-insensitively), a bare name also matches by file name, aliases come last,
+  the nearest note by folder wins, and an equal tie is ambiguous.
 - The note listing and the web explorer no longer list canvases as plain notes.
 - The web app keeps the shown note, and an opened callout, when the site's note list arrives
   after the note, and no longer fetches the note twice.
