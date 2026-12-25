@@ -2979,6 +2979,63 @@ mod tests {
         assert_eq!(report.diagnostics.len(), 6);
     }
 
+    /// A local subtree has one pull owner whatever the connectors: a second
+    /// SilverBullet route or a Git wiki route pulling into it is refused,
+    /// while an Outline route publishing the pulled subtree is a chain.
+    #[test]
+    fn pull_ownership_spans_connectors() {
+        let pull_owners = |config: &VaultConfig| {
+            validate_routes(config)
+                .diagnostics
+                .into_iter()
+                .filter(|diagnostic| diagnostic.field == "local_root")
+                .map(|diagnostic| diagnostic.route)
+                .collect::<BTreeSet<_>>()
+        };
+        let mut config = silverbullet_config();
+        let mut nested = config.integrations.routes["garden"].clone();
+        nested.local_root = Some(PathBuf::from("Imported/Garden/Roses"));
+        config.integrations.routes.insert("roses".into(), nested);
+        assert_eq!(
+            pull_owners(&config),
+            BTreeSet::from(["garden".to_string(), "roses".to_string()])
+        );
+
+        let mut config = silverbullet_config();
+        config.integrations.gitwiki.profiles.insert(
+            "team".into(),
+            vulcan_core::config::GitWikiProfileConfig {
+                repository: Some("https://forge.example/team/wiki.git".into()),
+                ..Default::default()
+            },
+        );
+        let mut wiki = config.integrations.routes["garden"].clone();
+        wiki.connector = IntegrationConnectorConfig::GitWiki;
+        wiki.profile = "team".into();
+        wiki.local_root = Some(PathBuf::from("Imported"));
+        config.integrations.routes.insert("wiki".into(), wiki);
+        assert_eq!(
+            pull_owners(&config),
+            BTreeSet::from(["garden".to_string(), "wiki".to_string()])
+        );
+
+        let mut config = silverbullet_config();
+        config
+            .publish
+            .outline
+            .profiles
+            .insert("players".into(), profile());
+        let mut publish = route("Imported/Garden");
+        publish.direction = IntegrationRouteDirectionConfig::Push;
+        publish.depends_on = vec!["garden".into()];
+        config.integrations.routes.insert("publish".into(), publish);
+        assert!(
+            pull_owners(&config).is_empty(),
+            "{:?}",
+            validate_routes(&config)
+        );
+    }
+
     #[test]
     fn pull_only_route_does_not_require_a_publish_selector() {
         let mut config = VaultConfig::default();

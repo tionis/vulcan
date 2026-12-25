@@ -694,3 +694,187 @@ local_root = "Imported"
     assert_eq!(once.0, bindings);
     assert_eq!(once.2.len(), 2, "{:?}", once.2);
 }
+
+/// A Git wiki route's lifecycle beyond the happy path: identical files on
+/// both sides are adopted, differing ones stop the run without writing,
+/// a remote rename moves the note, malformed route state fails closed,
+/// and a failed Git wiki run keeps the Outline route depending on it from
+/// publishing.
+#[test]
+fn gitwiki_routes_adopt_refuse_move_and_block_their_dependents() {
+    let vault = Vault::new();
+    let temp = vault.root.parent().unwrap().to_path_buf();
+    let bare = temp.join("wiki.git");
+    fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "--quiet", "--bare", "-b", "main"]);
+    git(
+        &temp,
+        &["clone", "--quiet", bare.to_str().unwrap(), "editor"],
+    );
+    let editor = temp.join("editor");
+    git(&editor, &["checkout", "--quiet", "-B", "main"]);
+    fs::create_dir_all(editor.join("docs")).unwrap();
+    fs::write(editor.join("docs/Same.md"), "# Same\n").unwrap();
+    fs::write(editor.join("docs/Different.md"), "# Remote version\n").unwrap();
+    git(&editor, &["add", "--all"]);
+    git(&editor, &["commit", "--quiet", "-m", "seed"]);
+    git(&editor, &["push", "--quiet", "origin", "main"]);
+    let published = |path: &str| {
+        git(&editor, &["pull", "--quiet", "--rebase", "origin", "main"]);
+        fs::read_to_string(editor.join(path)).ok()
+    };
+    let outline: SharedOutline = Arc::new(Mutex::new(OutlineWorkspace::default()));
+    let outline_url = spawn_outline(Arc::clone(&outline));
+
+    vault.write("Wiki/Same.md", "# Same\n");
+    vault.write("Wiki/Different.md", "# Local version\n");
+    vault.config(&format!(
+        r#"
+[integrations.gitwiki.profiles.team]
+repository = '{}'
+remote_root = "docs"
+
+[integrations.routes.team]
+connector = "gitwiki"
+profile = "team"
+direction = "mirror"
+authority = "review"
+local_root = "Wiki"
+missing_policy = "archive"
+missing_archive = "Archive/Wiki"
+apply_remote_moves = true
+
+[publish.outline.profiles.wiki]
+base_url = "{outline_url}"
+collection_id = "collection"
+query = 'from notes where file.path starts_with "Wiki/"'
+token_env = "{OUTLINE_TOKEN_ENV}"
+max_retries = 0
+
+[integrations.routes.wiki]
+profile = "wiki"
+direction = "push"
+authority = "local"
+depends_on = ["team"]
+"#,
+        bare.display()
+    ));
+    assert_eq!(vault.json(&["integration", "validate"])["valid"], true);
+
+    // An unmanaged file that differs on both sides stops the pull before
+    // anything is written on either side, and the dependent route waits.
+    let stopped = vault.vulcan(&["integration", "run", "--all"]);
+    assert!(!stopped.status.success(), "{stopped:?}");
+    let reports = String::from_utf8_lossy(&stopped.stdout).to_string();
+    let first: Value = serde_json::from_str(reports.lines().next().unwrap()).unwrap();
+    assert_eq!(first["folder_pull"]["conflicts"], 1, "{first}");
+    assert!(
+        String::from_utf8_lossy(&stopped.stderr).contains("skipped because route `team`"),
+        "{stopped:?}"
+    );
+    assert_eq!(
+        vault.read("Wiki/Different.md").unwrap(),
+        "# Local version\n"
+    );
+    assert_eq!(
+        published("docs/Different.md").unwrap(),
+        "# Remote version\n"
+    );
+    assert_eq!(outline.lock().unwrap().count("documents.create"), 0);
+
+    // Once the two agree, both files are adopted, nothing is rewritten,
+    // and the chain publishes.
+    vault.write("Wiki/Different.md", "# Remote version\n");
+    let ran = vault.json_lines(&["integration", "run", "--all"]);
+    assert_eq!(ran[0]["folder_pull"]["adopted"], 2, "{:?}", ran[0]);
+    assert_eq!(changes(&ran[0]), (0, 0), "{:?}", ran[0]);
+    assert_eq!(
+        vault.json(&["integration", "status", "team"])["binding_count"],
+        2
+    );
+    assert!(outline
+        .lock()
+        .unwrap()
+        .texts("collection")
+        .contains_key("Same"));
+
+    // With `apply_remote_moves`, a rename in the wiki moves the note;
+    // nothing is duplicated or archived on either side.
+    git(&editor, &["mv", "docs/Same.md", "docs/Moved.md"]);
+    git(&editor, &["commit", "--quiet", "-m", "rename"]);
+    git(&editor, &["push", "--quiet", "origin", "main"]);
+    let moved = vault.json(&["integration", "run", "team"]);
+    assert_eq!(moved["folder_pull"]["moved"], 1, "{moved}");
+    assert!(vault.read("Wiki/Same.md").is_none());
+    assert_eq!(vault.read("Wiki/Moved.md").unwrap(), "# Same\n");
+    assert!(vault.read("Archive/Wiki/Same.md").is_none());
+    assert!(published("docs/Same.md").is_none());
+    assert!(published("docs/_archive/Same.md").is_none());
+    assert_eq!(published("docs/Moved.md").unwrap(), "# Same\n");
+
+    // Malformed route state fails closed: nothing changes, and the route
+    // depending on it does not publish.
+    let state = vault.root.join(".vulcan/integrations/gitwiki/team.json");
+    assert!(state.is_file());
+    fs::write(&state, "{not json").unwrap();
+    vault.write("Wiki/Moved.md", "# Same\n\nedited\n");
+    let updates = outline.lock().unwrap().count("documents.update");
+    let refused = vault.vulcan(&["integration", "run", "--all"]);
+    assert!(!refused.status.success(), "{refused:?}");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("Route `team`"), "{stderr}");
+    assert!(stderr.contains("skipped because route `team`"), "{stderr}");
+    assert_eq!(published("docs/Moved.md").unwrap(), "# Same\n");
+    assert_eq!(outline.lock().unwrap().count("documents.update"), updates);
+    let single = vault.vulcan(&["integration", "run", "team"]);
+    let error: Value = serde_json::from_slice(&single.stderr)
+        .or_else(|_| serde_json::from_slice(&single.stdout))
+        .unwrap_or(Value::Null);
+    assert_eq!(error["code"], "route_state_invalid", "{single:?}");
+}
+
+/// A bound note moved or renamed in the vault keeps its HedgeDoc binding:
+/// the binding travels in its frontmatter, so nothing is created twice and
+/// later edits still sync.
+#[test]
+fn hedgedoc_bindings_follow_a_note_moved_in_the_vault() {
+    let server = hedgesync_testserver::TestServer::start();
+    server.add_note("plan", "# Plan\n\nfrom HedgeDoc\n");
+    let url = server.url().trim_end_matches('/').to_string();
+    let vault = Vault::new();
+    let note = |body: &str| format!("---\nhedgedoc: {url}/plan\n---\n{body}");
+    vault.write("Pads/Plan.md", &note(""));
+    vault.config(&format!(
+        r#"
+[integrations.hedgedoc.profiles.pad]
+server_url = '{url}'
+cookie_store = false
+
+[integrations.routes.pad]
+connector = "hedgedoc"
+profile = "pad"
+direction = "mirror"
+authority = "review"
+local_root = "Pads"
+"#
+    ));
+    vault.json(&["integration", "run", "pad"]);
+    fs::create_dir_all(vault.root.join("Pads/2026")).unwrap();
+    fs::rename(
+        vault.root.join("Pads/Plan.md"),
+        vault.root.join("Pads/2026/Renamed.md"),
+    )
+    .unwrap();
+
+    let moved = vault.json(&["integration", "run", "pad"]);
+    assert_eq!(
+        moved["hedgedoc"]["actions"][0]["kind"], "unchanged",
+        "{moved}"
+    );
+    assert_eq!(moved["hedgedoc"]["bound"], 1, "{moved}");
+    vault.write("Pads/2026/Renamed.md", &note("# Plan\n\nafter the move\n"));
+    let pushed = vault.json(&["integration", "run", "pad"]);
+    assert_eq!(pushed["hedgedoc"]["actions"][0]["kind"], "push", "{pushed}");
+    assert_eq!(server.text("plan").unwrap(), "# Plan\n\nafter the move\n");
+    assert_eq!(server.note_count(), 1);
+}

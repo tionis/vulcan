@@ -670,6 +670,32 @@ mod tests {
     }
 
     #[test]
+    fn rate_limits_are_retried_after_the_servers_delay_then_reported() {
+        let listing = br#"[{"name":"a.md","created":1,"lastModified":2,"contentType":"text/markdown","size":3,"perm":"rw"}]"#;
+        let limited = || {
+            response(
+                "429 Too Many Requests",
+                &[("Retry-After", "0".into())],
+                b"slow down",
+            )
+        };
+        let (url, requests) = serve(vec![
+            limited(),
+            response("200 OK", &[], listing),
+            limited(),
+            limited(),
+        ]);
+        let client = client(&url);
+        assert_eq!(client.list().unwrap()[0].name, "a.md");
+        assert_eq!(requests.lock().unwrap().len(), 2, "one retry");
+        // Past `max_retries`, the rate limit is the run's error.
+        let error = client.list().unwrap_err();
+        assert!(matches!(error, SpaceError::Transport(_)), "{error:?}");
+        assert!(error.to_string().contains("429"), "{error}");
+        assert_eq!(requests.lock().unwrap().len(), 4);
+    }
+
+    #[test]
     fn the_token_stays_out_of_debug_output() {
         let client = client("http://127.0.0.1:9/notes");
         assert!(!format!("{client:?}").contains("sb-token"));
