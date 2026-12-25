@@ -91,6 +91,7 @@ def Main()
 
   execute $'edit {fnameescape(vault .. "/Home.md")}'
   Check(Wait(() => !vulcan#Server()->empty() && vulcan#Server().ready), 'language server attaches')
+  Check(get(get(vulcan#Server(), 'semanticTokensLegend', {}), 'tokenTypes', [])->get(0, '') == 'function', 'semantic tokens use standard types')
   Check(Wait(() => get(b:, 'vulcan_adopted', false)), 'the plugin adopts the note')
 
   var Props = (type: string) => prop_type_get(type)->empty() ? [] : prop_list(1, {end_lnum: -1, types: [type]})

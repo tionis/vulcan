@@ -260,12 +260,20 @@ fn workspace_diagnostics(
     Ok(serde_json::json!({ "items": items }))
 }
 
-/// Token types follow [`EditorTokenKind::ALL`]; modifiers are bit flags.
-pub(crate) fn semantic_token_legend() -> lsp::SemanticTokensLegend {
+/// Token types follow [`EditorTokenKind::ALL`], named by Vulcan or, for
+/// `standard`, by the standard type standing in for each; modifiers are bit
+/// flags.
+pub(crate) fn semantic_token_legend(standard: bool) -> lsp::SemanticTokensLegend {
     lsp::SemanticTokensLegend {
         token_types: EditorTokenKind::ALL
             .iter()
-            .map(|kind| lsp::SemanticTokenType::new(kind.name()))
+            .map(|kind| {
+                lsp::SemanticTokenType::new(if standard {
+                    kind.standard_name()
+                } else {
+                    kind.name()
+                })
+            })
             .collect(),
         token_modifiers: vec![
             lsp::SemanticTokenModifier::new("unresolved"),

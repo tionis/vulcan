@@ -112,7 +112,8 @@ g:vulcan = {
   binary: 'vulcan',
   root_markers: ['.vulcan/', '.vulcan.toml', '.obsidian/'],
   init_options: {},      # watcher: 'own'|'client'|'off'; dataviewJs: 'off'|'static'|'on';
-                         # liveSessions: false (liveEdits: 'request' is always added)
+                         # liveSessions: false (liveEdits: 'request' is always added,
+                         # semanticTokenLegend: 'standard' unless set)
   render: {enabled: true, max_lines: 30,
            sources: ['inline', 'dataview', 'dataviewjs', 'tasks', 'base', 'notice']},
   keymaps: {notes: '<Leader>vn', search: '<Leader>vs', tags: '<Leader>vt',
@@ -123,6 +124,10 @@ g:vulcan = {
 
 `dataviewjs` blocks render in the strict sandbox, with full evaluation in
 vaults trusted with `vulcan trust`.
+
+Vulcan's semantic tokens (links, embeds, tags, inline-field keys, block ids)
+reach yegappan/lsp under standard token types; turn on its
+`semanticHighlight` option to draw them.
 
 ## Limitations
 

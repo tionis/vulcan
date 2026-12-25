@@ -24,7 +24,9 @@ export const defaults = {
   # Sent as `initializationOptions`: `watcher` ('own', 'client', 'off'),
   # `dataviewJs` ('off', 'static', 'on'; unset follows `vulcan trust`), and
   # `liveSessions` (false: no automatic live sessions). The plugin adds
-  # `liveEdits: 'request'` (see autoload/vulcan/live.vim).
+  # `liveEdits: 'request'` (see autoload/vulcan/live.vim) and
+  # `semanticTokenLegend: 'standard'`, since yegappan/lsp draws only
+  # standard token types.
   init_options: {},
   render: {
     enabled: true,
@@ -91,7 +93,7 @@ export def Register()
     rootSearch: config.root_markers,
     # Only start inside a vault.
     runIfSearch: config.root_markers,
-    initializationOptions: extend({liveEdits: 'request'}, config.init_options),
+    initializationOptions: extend({liveEdits: 'request', semanticTokenLegend: 'standard'}, config.init_options),
     customNotificationHandlers: {
       'vulcan/indexChanged': (_, notification) => IndexChanged(notification.params),
       'vulcan/liveSession': (_, notification) => live.OnStatus(notification.params),

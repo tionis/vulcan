@@ -46,6 +46,21 @@ impl EditorTokenKind {
             Self::BlockId => "blockId",
         }
     }
+
+    /// The standard LSP token type standing in for this kind, for clients
+    /// that draw only standard types. Each kind has its own, so a legend of
+    /// these keeps the order of [`Self::ALL`].
+    #[must_use]
+    pub fn standard_name(self) -> &'static str {
+        match self {
+            Self::WikiLink => "function",
+            Self::MarkdownLink => "method",
+            Self::Embed => "macro",
+            Self::Tag => "enumMember",
+            Self::InlineField => "property",
+            Self::BlockId => "decorator",
+        }
+    }
 }
 
 /// One token, always within a single line.

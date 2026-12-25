@@ -98,6 +98,17 @@ enum WatcherMode {
     Off,
 }
 
+/// The names the semantic-token legend gives Vulcan's token types.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum TokenLegend {
+    /// Vulcan's own types (`wikiLink`, `tag`, ...).
+    #[default]
+    Vulcan,
+    /// A standard LSP type for each, for clients that draw only those.
+    Standard,
+}
+
 /// `initializationOptions` the server understands.
 #[derive(Debug, Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -105,6 +116,8 @@ struct InitializationOptions {
     vault: Option<PathBuf>,
     #[serde(default)]
     watcher: WatcherMode,
+    #[serde(default)]
+    semantic_token_legend: TokenLegend,
     /// The `DataviewJS` policy `vulcan/render` uses unless a request asks
     /// for another. Unset, trusted vaults get `on` and others `static`;
     /// `on` always falls back to `static` for an untrusted vault.
@@ -173,7 +186,11 @@ pub fn run(connection: &Connection, options: &LspOptions) -> Result<(), LspError
     }
 
     let result = lsp::InitializeResult {
-        capabilities: capabilities(encoding_kind, &session),
+        capabilities: capabilities(
+            encoding_kind,
+            &session,
+            initialization.semantic_token_legend,
+        ),
         server_info: Some(lsp::ServerInfo {
             name: "vulcan".to_string(),
             version: Some(env!("CARGO_PKG_VERSION").to_string()),
@@ -234,6 +251,7 @@ fn vault_root(
 fn capabilities(
     encoding: lsp::PositionEncodingKind,
     session: &EditorSession,
+    legend: TokenLegend,
 ) -> lsp::ServerCapabilities {
     let any_file = lsp::FileOperationRegistrationOptions {
         filters: vec![lsp::FileOperationFilter {
@@ -291,7 +309,7 @@ fn capabilities(
         )),
         semantic_tokens_provider: session.config().editor.semantic_tokens.then(|| {
             lsp::SemanticTokensOptions {
-                legend: crate::handlers::semantic_token_legend(),
+                legend: crate::handlers::semantic_token_legend(legend == TokenLegend::Standard),
                 full: Some(lsp::SemanticTokensFullOptions::Bool(true)),
                 ..lsp::SemanticTokensOptions::default()
             }

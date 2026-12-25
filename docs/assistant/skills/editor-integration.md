@@ -65,7 +65,9 @@ and wants vault-aware features, or when editor diagnostics need explaining.
    open or create periodic notes (`vulcan.periodic.open`), insert templates
    (`vulcan.template.insert`, honoring `tp.file.cursor()`), capture to the inbox
    (`vulcan.capture`), and rescan (`vulcan.scan`); `vulcan/render` returns query results for
-   display beside their blocks.
+   display beside their blocks. Semantic tokens mark links, embeds, tags, inline-field keys, and
+   block ids; for a client that draws only standard token types (yegappan/lsp in Vim), send
+   `initializationOptions.semanticTokenLegend = "standard"` (vulcan.vim does this itself).
 4. For a whole-vault view of broken links, run `vulcan doctor`. Editor diagnostics use the same
    codes (`unresolved-link`, `ambiguous-link`, `outside-vault-link`, `missing-heading`,
    `missing-block`, `malformed-subpath`, `malformed-frontmatter`);

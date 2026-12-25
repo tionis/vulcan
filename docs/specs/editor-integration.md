@@ -337,7 +337,12 @@ with template mutations disabled and follows the existing template trust rules.
   `inlineField` (the key only), and `blockId`, with modifiers `unresolved` and `ambiguous` once the
   vault is indexed. External links are left to the syntax highlighter, and a link wrapped across lines becomes one token per line.
   After an index change, clients that support it are asked to refresh. vulcan.nvim links each type
-  to a treesitter group by default and dims unresolved links (`DiagnosticUnnecessary`).
+  to a treesitter group by default and dims unresolved links (`DiagnosticUnnecessary`). With
+  `initializationOptions.semanticTokenLegend = "standard"` the legend names each type by a
+  standard LSP type instead (`wikiLink` as `function`, `markdownLink` as `method`, `embed` as
+  `macro`, `tag` as `enumMember`, `inlineField` as `property`, `blockId` as `decorator`), one per
+  type and in the same order, so token data is unchanged; the modifiers stay `unresolved` and
+  `ambiguous`. Vulcan's names stay the default, so the option is additive to protocol v1.
 - `workspace/diagnostic`: the same checks as for open documents, run on closed notes the index
   reports problems in or whose heading and block links may name a missing subpath (read from disk,
   skipping notes the permission profile hides). Open documents
@@ -418,6 +423,7 @@ Errors use LSP `ResponseError` with `data: { kind, detail }`, reusing the compan
 
 - **`initializationOptions`** (client and transport concerns only): `vault` override,
   `permissions` profile, `dataviewJs` preference, `autoCommit`, `watcher` (`own` | `client` | `off`),
+  `semanticTokenLegend` (`vulcan` | `standard`; see `textDocument/semanticTokens/full`),
   `diagnostics` (`onChange` | `onSave`), `completion.linkStyle`, `showDocument` (treat the
   client as handling `window/showDocument` although it does not advertise it, as Helix does),
   `liveSessions` (start live sessions on bound notes as they open; unset follows the vault's
@@ -610,9 +616,10 @@ Gaps the plugin or server closes:
   on the next redraw; the plugin calls `listener_flush()` before its own requests so the server
   answers against the current text (the headless smoke test flushes in its wait loop, since a
   headless Vim never redraws).
-- **Semantic tokens.** yegappan maps only standard token types to highlight groups, so Vulcan's
-  custom types are not drawn. A follow-up can let a client ask for a legend of standard types
-  through `initializationOptions`; until then links still get pushed diagnostics.
+- **Semantic tokens.** yegappan maps only standard token types to highlight groups and ignores
+  modifiers, so the plugin asks for `semanticTokenLegend: "standard"` (a user's `init_options` can
+  override it); tokens are drawn once yegappan's `semanticHighlight` option is on. Unresolved links
+  are still reported by pushed diagnostics.
 
 Scope, mirroring `vulcan.nvim`: `:Vulcan` subcommands (`notes`, `search`, `tags`, `backlinks`,
 periodic notes, `template`, `task`, `capture`, `move`, `extract`, `scan`, `render`, `doctor`,

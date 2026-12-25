@@ -1456,6 +1456,38 @@ fn semantic_tokens_mark_unresolved_links() {
 }
 
 #[test]
+fn semantic_tokens_can_use_standard_types() {
+    let text = "[[Home]] #tag\n";
+    let dir = vault(&[("Home.md", "# Home\n"), ("Note.md", text)]);
+    let (mut client, result) = Client::start_with(
+        dir.path(),
+        &json!({}),
+        &json!({ "semanticTokenLegend": "standard" }),
+    );
+    let legend = &result["capabilities"]["semanticTokensProvider"]["legend"];
+    assert_eq!(
+        legend["tokenTypes"],
+        json!([
+            "function",
+            "method",
+            "macro",
+            "enumMember",
+            "property",
+            "decorator"
+        ])
+    );
+    assert_eq!(legend["tokenModifiers"], json!(["unresolved", "ambiguous"]));
+    client.open("Note.md", text);
+    let _ = client.diagnostics("Note.md");
+    let tokens = client.request(
+        "textDocument/semanticTokens/full",
+        json!({ "textDocument": { "uri": client.uri("Note.md") } }),
+    );
+    // The same data as with Vulcan's legend: only the names differ.
+    assert_eq!(tokens["data"], json!([0, 0, 8, 0, 0, 0, 9, 4, 3, 0]));
+}
+
+#[test]
 fn workspace_diagnostics_report_closed_notes() {
     let dir = vault(&[
         ("Home.md", "# Home\n"),

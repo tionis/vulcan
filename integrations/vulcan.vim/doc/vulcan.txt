@@ -58,7 +58,12 @@ Options go in `g:vulcan` before the server starts; any key can be left out: >vim
 `init_options` are sent to the server: `watcher` ("own", "client", "off"),
 `dataviewJs` ("off", "static", "on"), and `liveSessions` (false turns
 automatic live sessions off). The plugin always adds `liveEdits: 'request'`
-(|vulcan-live|). Unset, `dataviewjs` blocks run in the
+(|vulcan-live|), and `semanticTokenLegend: 'standard'` unless you set it:
+yegappan/lsp draws only standard semantic-token types, so Vulcan names its
+tokens by standard ones (links as `function` and `method`, embeds as
+`macro`, tags as `enumMember`, inline-field keys as `property`, block ids as
+`decorator`). Turn on yegappan's `semanticHighlight` option to see them.
+Unset, `dataviewjs` blocks run in the
 strict sandbox, with full evaluation for vaults trusted with `vulcan trust`.
 An empty mapping turns that keymap off.
 
