@@ -3877,8 +3877,10 @@ mod tests {
         let held_path = gate.held.clone();
         let holder = std::thread::spawn(move || {
             // The other cycle needs the gate back before it can finish.
+            let deadline =
+                std::time::Instant::now() + vulcan_test_support::patient(Duration::from_secs(10));
             let mut seen_free = false;
-            for _ in 0..100 {
+            while std::time::Instant::now() < deadline {
                 if !held_path.exists() {
                     seen_free = true;
                     break;

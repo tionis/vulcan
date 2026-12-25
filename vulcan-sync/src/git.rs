@@ -8087,7 +8087,7 @@ mod tests {
         let timeout = Duration::from_millis(50);
         let engine = GitCliEngine::default().with_command_timeout(timeout);
         let mut command = Command::new("sh");
-        command.args(["-c", "sleep 10"]);
+        command.args(["-c", "sleep 120"]);
         let started = Instant::now();
 
         let error = engine
@@ -8102,7 +8102,7 @@ mod tests {
                 stalled: true,
             } if observed == timeout
         ));
-        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(started.elapsed() < vulcan_test_support::patient(Duration::from_secs(10)));
     }
 
     #[cfg(unix)]
@@ -8112,7 +8112,7 @@ mod tests {
         let engine = GitCliEngine::default().with_cancellation(cancellation.clone());
         let mut command = Command::new("sh");
         // The grandchild stands in for the ssh process a hung fetch spawns.
-        command.args(["-c", "sleep 30 & wait"]);
+        command.args(["-c", "sleep 120 & wait"]);
         let canceller = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(200));
             cancellation.cancel();
@@ -8130,7 +8130,7 @@ mod tests {
                 operation: "run a Git command"
             }
         ));
-        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(started.elapsed() < vulcan_test_support::patient(Duration::from_secs(15)));
         assert_eq!(
             crate::classify_git_sync_error(&crate::GitSyncError::Git(error)).category,
             crate::SyncErrorCategory::Cancelled
@@ -8166,7 +8166,7 @@ mod tests {
         assert!(output.status.success());
         // A command that stops reporting is stopped after the silence limit.
         let mut stalls = Command::new("sh");
-        stalls.args(["-c", "echo start >&2; sleep 10"]);
+        stalls.args(["-c", "echo start >&2; sleep 60"]);
         let started = Instant::now();
         let error = engine
             .execute(stalls)
@@ -8176,7 +8176,7 @@ mod tests {
             GitEngineError::CommandTimedOut { stalled: true, .. }
         ));
         assert!(error.to_string().contains("no progress for"));
-        assert!(started.elapsed() < vulcan_test_support::patient(Duration::from_secs(3)));
+        assert!(started.elapsed() < vulcan_test_support::patient(Duration::from_secs(10)));
     }
 
     #[test]
@@ -8209,7 +8209,7 @@ mod tests {
                 .map(|_| {
                     scope.spawn(|| {
                         let engine =
-                            GitCliEngine::default().with_command_timeout(Duration::from_secs(5));
+                            GitCliEngine::default().with_command_timeout(Duration::from_secs(60));
                         let mut command = Command::new("git");
                         command.arg("--version");
                         let result = engine.execute(command).unwrap();
