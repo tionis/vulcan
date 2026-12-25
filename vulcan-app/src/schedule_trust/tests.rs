@@ -597,3 +597,230 @@ fn configuration_requires_an_absolute_path_and_plain_principals() {
     let text = toml::to_string(&config).expect("toml");
     assert!(text.contains("policy = \"trusted-commit\""));
 }
+
+/// A vault with an `integration-route` job over an Outline route whose
+/// profile names a link transform and a permission profile with a policy
+/// hook, and a `scan` job whose authority profile has its own hook.
+const ROUTE_CONFIG: &str = r#"[schedules]
+version = 1
+
+[[schedules.jobs]]
+id = "logs"
+target = { builtin = "integration-route" }
+input = { route = "logs" }
+nodes = ["vdev1_node"]
+trigger = { every = "30m" }
+authority = "unrestricted"
+
+[[schedules.jobs]]
+id = "rescan"
+target = { builtin = "scan" }
+nodes = ["vdev1_node"]
+trigger = { every = "1h" }
+authority = "guarded"
+
+[permissions.profiles.guarded]
+read = "all"
+index = "allow"
+policy_hook = ".vulcan/job-guard.js"
+
+[permissions.profiles.route_guard]
+read = "all"
+write = "all"
+policy_hook = ".vulcan/route-guard.js"
+
+[publish.outline.profiles.logs]
+base_url = "https://outline.invalid"
+collection_id = "c1"
+token_env = "SIGNED_TOKEN"
+query = "from notes"
+link_transform = "transforms/links.js"
+permissions = "route_guard"
+
+[integrations.routes.logs]
+profile = "logs"
+direction = "pull"
+authority = "remote"
+local_root = "Logs"
+"#;
+
+/// One change to a bound input, for a table of cases.
+type Change = Box<dyn Fn(&Fixture)>;
+
+fn write_route_vault(fx: &Fixture) {
+    fs::write(fx.vault.join(".vulcan/config.toml"), ROUTE_CONFIG).expect("config");
+    fs::create_dir_all(fx.vault.join("transforms")).expect("transforms");
+    fs::write(fx.vault.join("transforms/links.js"), "// v1\n").expect("transform");
+    fs::write(fx.vault.join(".vulcan/route-guard.js"), "// route v1\n").expect("hook");
+    fs::write(fx.vault.join(".vulcan/job-guard.js"), "// job v1\n").expect("hook");
+}
+
+fn edit_file(fx: &Fixture, relative: &str, edit: impl FnOnce(String) -> String) {
+    let path = fx.vault.join(relative);
+    let text = fs::read_to_string(&path).expect("read");
+    fs::write(&path, edit(text)).expect("write");
+}
+
+#[test]
+fn unsigned_changes_to_any_bound_route_input_block_the_route_job() {
+    let fx = Fixture::new();
+    write_route_vault(&fx);
+    let signed = fx.commit(Some(&fx.admin));
+    fx.enable();
+    let resolution = fx.reconcile();
+    assert_eq!(state(&resolution, "logs"), TrustState::Authorized);
+    assert_eq!(state(&resolution, "rescan"), TrustState::Authorized);
+    assert_eq!(resolution.snapshot_commit.as_deref(), Some(signed.as_str()));
+
+    // A note edit binds nothing.
+    fx.write_note("data");
+    fx.commit(None);
+    assert_eq!(state(&fx.reconcile(), "logs"), TrustState::Authorized);
+
+    let config = |find: &'static str, replace: &'static str| {
+        move |fx: &Fixture| {
+            edit_file(fx, ".vulcan/config.toml", |text| {
+                assert!(text.contains(find), "{find}");
+                text.replace(find, replace)
+            });
+        }
+    };
+    let script = |relative: &'static str| {
+        move |fx: &Fixture| edit_file(fx, relative, |text| format!("{text}// changed\n"))
+    };
+    let cases: Vec<(&str, Change)> = vec![
+        (
+            "the route table",
+            Box::new(config("local_root = \"Logs\"", "local_root = \"Other\"")),
+        ),
+        (
+            "the connection profile",
+            Box::new(config("collection_id = \"c1\"", "collection_id = \"c2\"")),
+        ),
+        (
+            "the route's permission profile",
+            Box::new(config(
+                "read = \"all\"\nwrite = \"all\"",
+                "read = \"all\"\nwrite = \"none\"",
+            )),
+        ),
+        (
+            "the link transform",
+            Box::new(script("transforms/links.js")),
+        ),
+        (
+            "the permission profile's policy hook",
+            Box::new(script(".vulcan/route-guard.js")),
+        ),
+    ];
+    for (what, change) in cases {
+        change(&fx);
+        fx.commit(None);
+        let resolution = fx.reconcile();
+        assert_eq!(
+            state(&resolution, "logs"),
+            TrustState::UnsignedChange,
+            "{what}"
+        );
+        assert_eq!(
+            state(&resolution, "rescan"),
+            TrustState::Authorized,
+            "{what} binds only the route job"
+        );
+        git(&fx.repo, &["reset", "-q", "--hard", &signed]);
+    }
+
+    // The authority profile's policy hook is bound for every target.
+    script(".vulcan/job-guard.js")(&fx);
+    fx.commit(None);
+    let resolution = fx.reconcile();
+    assert_eq!(state(&resolution, "rescan"), TrustState::UnsignedChange);
+    assert_eq!(state(&resolution, "logs"), TrustState::Authorized);
+
+    // Signed, the changes run.
+    fx.commit(Some(&fx.admin));
+    script("transforms/links.js")(&fx);
+    fx.commit(Some(&fx.admin));
+    let resolution = fx.reconcile();
+    assert_eq!(state(&resolution, "logs"), TrustState::Authorized);
+    assert_eq!(state(&resolution, "rescan"), TrustState::Authorized);
+}
+
+#[test]
+fn an_old_route_script_copied_back_unsigned_is_rejected() {
+    let fx = Fixture::new();
+    write_route_vault(&fx);
+    fx.commit(Some(&fx.admin));
+    fx.enable();
+    // The administrator changes the transform; an attacker restores the old.
+    fs::write(fx.vault.join("transforms/links.js"), "// v2\n").expect("v2");
+    fx.commit(Some(&fx.admin));
+    assert_eq!(state(&fx.reconcile(), "logs"), TrustState::Authorized);
+    fs::write(fx.vault.join("transforms/links.js"), "// v1\n").expect("v1");
+    fx.commit(None);
+    assert_eq!(state(&fx.reconcile(), "logs"), TrustState::UnsignedChange);
+}
+
+#[test]
+fn signed_files_serve_only_the_signed_commit() {
+    use vulcan_core::pinned_files::PinnedFiles as _;
+    let fx = Fixture::with_prefix("docs");
+    write_route_vault(&fx);
+    fs::write(fx.repo.join("outside.js"), "// repository root\n").expect("outside");
+    let signed = fx.commit(Some(&fx.admin));
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("transforms/links.js", fx.vault.join("linked.js"))
+            .expect("symlink");
+        fx.commit(None);
+    }
+    // Uncommitted and untracked changes after the signed commit.
+    fs::write(fx.vault.join("transforms/links.js"), "// working tree\n").expect("edit");
+    fs::write(fx.vault.join("untracked.js"), "// untracked\n").expect("untracked");
+    fs::write(fx.vault.join(".vulcan/config.local.toml"), "# local\n").expect("local");
+
+    let read = |files: &SignedFiles, relative: &str| {
+        files
+            .read(&fx.vault.join(relative))
+            .map(|read| read.map(|bytes| String::from_utf8(bytes).expect("utf-8")))
+    };
+    let tip = git(&fx.repo, &["rev-parse", "HEAD"]);
+    let files = SignedFiles::open(&fx.repository(), &fx.vault, &signed, true).expect("open");
+    assert_eq!(
+        read(&files, "transforms/links.js").unwrap().unwrap(),
+        "// v1\n"
+    );
+    assert_eq!(
+        read(&files, "./transforms/links.js").unwrap().unwrap(),
+        "// v1\n"
+    );
+    assert!(read(&files, ".vulcan/config.toml")
+        .unwrap()
+        .unwrap()
+        .contains("SIGNED_TOKEN"));
+    let missing = read(&files, "untracked.js").unwrap().unwrap_err();
+    assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+    assert!(
+        read(&files, ".vulcan/config.local.toml").is_none(),
+        "the device's own file"
+    );
+    assert!(
+        files.read(&fx.repo.join("outside.js")).is_none(),
+        "outside the vault"
+    );
+    assert!(read(&files, "../outside.js").is_none(), "leaving the vault");
+    #[cfg(unix)]
+    {
+        let at_tip = SignedFiles::open(&fx.repository(), &fx.vault, &tip, true).expect("open");
+        let symlink = read(&at_tip, "linked.js").unwrap().unwrap_err();
+        assert_eq!(
+            symlink.kind(),
+            std::io::ErrorKind::NotFound,
+            "never a symlink"
+        );
+    }
+    let without_config =
+        SignedFiles::open(&fx.repository(), &fx.vault, &signed, false).expect("open");
+    assert!(read(&without_config, ".vulcan/config.toml").is_none());
+    assert!(read(&without_config, "transforms/links.js").is_some());
+}

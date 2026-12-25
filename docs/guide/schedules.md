@@ -121,20 +121,30 @@ the vault still cannot change what the server runs.
 - **Signing** is plain Git with SSH signatures: set `gpg.format = ssh` and `user.signingkey` in the
   vault repository, then `git commit -S` (or `git merge -S`). OpenPGP signatures are not accepted.
 - **What a signature covers** is each job separately: its `[[schedules.jobs]]` entry, the permission
-  profile it names, and its target's configuration (all of `[git]` for `batch-commit`). Jobs are
-  read from the signed commit, not the working tree, so uncommitted edits show as pending and do
-  nothing.
+  profile it names, its target's configuration, and the scripts these name. For `batch-commit` the
+  configuration is all of `[git]`. For `integration-route` it is the route's
+  `[integrations.routes.<name>]` table, its connector's profile (`[publish.outline.profiles.<name>]`
+  for Outline, `[integrations.<connector>.profiles.<name>]` for the others), and the permission
+  profiles the route and that profile name in `permissions`. The scripts are the policy hook of each
+  of those permission profiles and an Outline profile's `link_transform`: changing a script's
+  bytes is a definition change like editing the table. Jobs are read from the signed commit, not
+  the working tree, so uncommitted edits show as pending and do nothing.
 - **Unsigned commits** that leave job definitions alone, such as note edits and auto-commits, never
   block anything. An unsigned change to a job blocks just that job until someone signs it, and so
   does an old definition copied back in.
 - **Rollback protection:** each device remembers the last signed commit it accepted and moves it
   forward as new signatures arrive. History that no longer contains it, after a force-push or a
   reset, blocks the vault's jobs until you run `vulcan schedule trust accept`.
-- `integration-route` jobs do not run under trusted-commit yet: a route reads link transforms,
-  profiles, and other working-tree configuration that the signature does not cover.
-- Under trusted-commit, `scan` runs the scan alone (no scan-triggered auto-commit or plugins), and
-  `batch-commit` uses the signed `[git]` table and runs no commit plugins, because neither may run
-  configuration or code nobody signed.
+- **Scripts run from the signed commit.** Policy hooks and link transforms are read from the
+  newest signed commit, never from the disk. A script that commit does not contain (an untracked
+  file, for example) or one outside the vault (an absolute path in the profile) makes the run fail;
+  move the script into the vault and commit it.
+- Under trusted-commit, `scan` runs the scan alone (no scan-triggered auto-commit or plugins),
+  `batch-commit` uses the signed `[git]` table and runs no commit plugins, and `integration-route`
+  reads all of `.vulcan/config.toml` from the newest signed commit (with this device's
+  `config.local.toml` on top), because none of them may run configuration or code nobody signed.
+  The route still works on the vault as it is: notes, `.obsidian/` settings, and committed route
+  bindings are vault data, not part of the signature.
 
 ```bash
 # On the server, once: an allowed-signers file with your signing key.

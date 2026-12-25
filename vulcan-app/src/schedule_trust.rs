@@ -206,6 +206,10 @@ pub struct TrustResolution {
     /// A frontier commit that may become the checkpoint.
     #[serde(skip)]
     pub advance: Option<SignedCommit>,
+    /// The signed commit whose configuration and scripts a trusted run reads
+    /// instead of the working tree (see [`SignedFiles`]).
+    #[serde(skip)]
+    pub snapshot_commit: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -299,6 +303,7 @@ fn resolve_trust_refusing(
         schedules: ScheduleSet::default(),
         signed_config: None,
         advance: None,
+        snapshot_commit: None,
     };
     if let Err(error) = config.validate() {
         return resolution.blocked(TrustState::Misconfigured, error.to_string());
@@ -369,6 +374,10 @@ fn resolve_trust_refusing(
         Err(detail) => return resolution.blocked(TrustState::Unsupported, detail),
     };
     resolution.frontier.clone_from(&frontier);
+    // Every frontier commit signs the same definitions, so any of them holds
+    // the bound bytes; sections outside the definitions come from one signed
+    // commit rather than from unsigned ones after it.
+    resolution.snapshot_commit = frontier.first().map(|signed| signed.commit.clone());
     if frontier.len() == 1 && base.as_deref() != Some(frontier[0].commit.as_str()) {
         resolution.advance = Some(frontier[0].clone());
     }
@@ -562,17 +571,25 @@ fn job_states(
     frontier: &[SignedCommit],
     repository: &TrustRepository,
 ) -> Vec<JobTrust> {
-    let tip_digests = definition_digests(tip_config);
+    let at = |commit: &str| {
+        let commit = commit.to_string();
+        move |relative: &str| git.blob_at(&commit, relative).ok().flatten()
+    };
+    let tip = resolution.tip.as_deref().unwrap_or_default();
+    let tip_digests = definition_digests(tip_config, &at(tip));
     let frontier_digests = frontier
         .iter()
         .map(|signed| {
             git.config_at(&signed.commit)
-                .map_or_default(|config| definition_digests(&config))
+                .map_or_default(|config| definition_digests(&config, &at(&signed.commit)))
         })
         .collect::<Vec<_>>();
+    let read_working = |relative: &str| std::fs::read(repository.vault.join(relative)).ok();
     let working = std::fs::read_to_string(VaultPaths::new(&repository.vault).config_file())
         .ok()
-        .map_or_default(|source| definition_digests(&CommitConfig::parse(Some(source))));
+        .map_or_default(|source| {
+            definition_digests(&CommitConfig::parse(Some(source)), &read_working)
+        });
     let mut jobs = Vec::new();
     for (id, digest) in &tip_digests {
         let pending = working.get(id) != Some(digest);
@@ -658,9 +675,13 @@ impl CommitConfig {
 }
 
 /// Each job's execution-definition digest: its `[[schedules.jobs]]` entry,
-/// the shared definition of the profile its `authority` names, and the
-/// sections its target declares as execution configuration.
-fn definition_digests(config: &CommitConfig) -> BTreeMap<String, String> {
+/// the shared definition of the profile its `authority` names, the sections
+/// its target declares as execution configuration, and the bytes of every
+/// script those name, which `read_file` reads by vault-relative path.
+fn definition_digests(
+    config: &CommitConfig,
+    read_file: &dyn Fn(&str) -> Option<Vec<u8>>,
+) -> BTreeMap<String, String> {
     let mut digests = BTreeMap::new();
     if config.unparseable {
         // Every job of an unparseable file is unauthorized; the loader blocks
@@ -691,30 +712,212 @@ fn definition_digests(config: &CommitConfig) -> BTreeMap<String, String> {
             .get("authority")
             .and_then(toml::Value::as_str)
             .unwrap_or_default();
-        let profile = table
-            .get("permissions")
-            .and_then(|permissions| permissions.get("profiles"))
-            .and_then(|profiles| profiles.get(authority))
-            .cloned();
+        let profile = shared_permission_profile(table, authority);
+        let mut scripts = BTreeSet::new();
+        scripts.extend(policy_hook_path(profile.as_ref()));
         let target = entries[0]
             .get("target")
             .and_then(|target| target.get("builtin"))
             .and_then(toml::Value::as_str)
             .unwrap_or_default();
         let target_config = match target {
-            "batch-commit" => table.get("git").cloned(),
+            "batch-commit" => table.get("git").map(|git| serde_json::json!(git)),
+            "integration-route" => {
+                let route = entries[0]
+                    .get("input")
+                    .and_then(|input| input.get("route"))
+                    .and_then(toml::Value::as_str)
+                    .unwrap_or_default();
+                let (bound, route_scripts) = route_definition(table, route);
+                scripts.extend(route_scripts);
+                Some(bound)
+            }
             _ => None,
         };
-        let definition = serde_json::json!({
+        let mut definition = serde_json::json!({
             "schedules_version": version,
             "jobs": entries,
             "authority_profile": profile,
             "target_config": target_config,
         });
+        if !scripts.is_empty() {
+            // Only jobs that name scripts carry the key, so the digests of
+            // definitions without any stay as they were signed.
+            definition["scripts"] = scripts
+                .into_iter()
+                .map(|path| {
+                    let digest = vault_relative(&path)
+                        .and_then(|relative| read_file(&relative))
+                        .map(|bytes| blake3::hash(&bytes).to_hex().to_string());
+                    (path, serde_json::json!(digest))
+                })
+                .collect::<serde_json::Map<_, _>>()
+                .into();
+        }
         let canonical = serde_json_canonicalizer::to_vec(&definition).unwrap_or_default();
         digests.insert(id, blake3::hash(&canonical).to_hex().to_string());
     }
     digests
+}
+
+/// The shared `[permissions.profiles.<name>]` table.
+fn shared_permission_profile(table: &toml::Value, name: &str) -> Option<toml::Value> {
+    table
+        .get("permissions")
+        .and_then(|permissions| permissions.get("profiles"))
+        .and_then(|profiles| profiles.get(name))
+        .cloned()
+}
+
+fn policy_hook_path(profile: Option<&toml::Value>) -> Option<String> {
+    profile
+        .and_then(|profile| profile.get("policy_hook"))
+        .and_then(toml::Value::as_str)
+        .map(str::to_string)
+}
+
+/// What an `integration-route` job binds besides its entry: the route's
+/// `[integrations.routes.<name>]` table, its connector's connection profile,
+/// and the permission profiles the route and that profile name, plus the
+/// scripts those name (a link transform, policy hooks).
+fn route_definition(table: &toml::Value, route: &str) -> (serde_json::Value, BTreeSet<String>) {
+    let route_table = table
+        .get("integrations")
+        .and_then(|integrations| integrations.get("routes"))
+        .and_then(|routes| routes.get(route))
+        .cloned();
+    let connector = route_table
+        .as_ref()
+        .and_then(|route| route.get("connector"))
+        .and_then(toml::Value::as_str)
+        .unwrap_or("outline");
+    let profile_name = route_table
+        .as_ref()
+        .and_then(|route| route.get("profile"))
+        .and_then(toml::Value::as_str)
+        .unwrap_or_default();
+    let profiles_at: &[&str] = match connector {
+        "outline" => &["publish", "outline", "profiles"],
+        "silverbullet" => &["integrations", "silverbullet", "profiles"],
+        "gitwiki" => &["integrations", "gitwiki", "profiles"],
+        "hedgedoc" => &["integrations", "hedgedoc", "profiles"],
+        "rpgengine" => &["integrations", "rpgengine", "profiles"],
+        _ => &["integrations", "profiles"],
+    };
+    let connection_profile = profiles_at
+        .iter()
+        .try_fold(table, |value, key| value.get(*key))
+        .and_then(|profiles| profiles.get(profile_name))
+        .cloned();
+    let mut scripts = BTreeSet::new();
+    let mut permission_profiles = serde_json::Map::new();
+    for name in [route_table.as_ref(), connection_profile.as_ref()]
+        .into_iter()
+        .flatten()
+        .filter_map(|table| table.get("permissions").and_then(toml::Value::as_str))
+    {
+        let profile = shared_permission_profile(table, name);
+        scripts.extend(policy_hook_path(profile.as_ref()));
+        permission_profiles.insert(name.to_string(), serde_json::json!(profile));
+    }
+    if let Some(transform) = connection_profile
+        .as_ref()
+        .and_then(|profile| profile.get("link_transform"))
+        .and_then(toml::Value::as_str)
+    {
+        scripts.insert(transform.to_string());
+    }
+    let bound = serde_json::json!({
+        "route": route_table,
+        "connector": connector,
+        "connection_profile": connection_profile,
+        "permission_profiles": permission_profiles,
+    });
+    (bound, scripts)
+}
+
+/// `path` as a normalized path inside the vault, or `None` for an absolute
+/// path or one that leaves the vault.
+fn vault_relative(path: &str) -> Option<String> {
+    let mut parts = Vec::new();
+    for component in Path::new(path).components() {
+        match component {
+            std::path::Component::Normal(part) => parts.push(part.to_str()?.to_string()),
+            std::path::Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+/// The files of one signed commit, which a trusted run reads instead of the
+/// working tree (installed with [`vulcan_core::pinned_files::with_pinned_files`]).
+/// It covers every path inside the vault except the device's
+/// `config.local.toml`; the shared `config.toml` only when built with
+/// `include_config`. Paths outside the vault are not covered, so a script
+/// there never runs.
+pub struct SignedFiles {
+    git: Git,
+    commit: String,
+    roots: Vec<PathBuf>,
+    include_config: bool,
+    cache: std::cell::RefCell<BTreeMap<String, Option<Vec<u8>>>>,
+}
+
+impl SignedFiles {
+    /// The files of `commit` in `repository`.
+    pub fn open(
+        repository: &TrustRepository,
+        vault_root: &Path,
+        commit: &str,
+        include_config: bool,
+    ) -> Result<Self, String> {
+        let git = Git::open(repository)?;
+        let mut roots = vec![vault_root.to_path_buf(), repository.vault.clone()];
+        for root in roots.clone() {
+            if let Ok(canonical) = std::fs::canonicalize(root) {
+                roots.push(canonical);
+            }
+        }
+        Ok(Self {
+            git,
+            commit: commit.to_string(),
+            roots,
+            include_config,
+            cache: std::cell::RefCell::default(),
+        })
+    }
+
+    fn relative(&self, path: &Path) -> Option<String> {
+        let relative = self
+            .roots
+            .iter()
+            .find_map(|root| path.strip_prefix(root).ok())?;
+        vault_relative(relative.to_str()?)
+    }
+}
+
+impl vulcan_core::pinned_files::PinnedFiles for SignedFiles {
+    fn read(&self, path: &Path) -> Option<std::io::Result<Vec<u8>>> {
+        let relative = self.relative(path)?;
+        match relative.as_str() {
+            ".vulcan/config.local.toml" => return None,
+            ".vulcan/config.toml" if !self.include_config => return None,
+            _ => {}
+        }
+        let cached = self.cache.borrow().get(&relative).cloned();
+        let bytes = if let Some(bytes) = cached {
+            bytes
+        } else {
+            let bytes = match self.git.blob_at(&self.commit, &relative) {
+                Ok(bytes) => bytes,
+                Err(error) => return Some(Err(std::io::Error::other(error))),
+            };
+            self.cache.borrow_mut().insert(relative, bytes.clone());
+            bytes
+        };
+        Some(bytes.ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound)))
+    }
 }
 
 struct LoadedSigners {
@@ -1126,6 +1329,38 @@ impl Git {
                 String::from_utf8_lossy(&output.stderr).trim()
             )),
         }
+    }
+
+    /// The bytes of the regular file at vault-relative `relative` in
+    /// `commit`, or `None` when it is missing or not a regular file (a
+    /// symlink's blob is its target, never the file it points to).
+    fn blob_at(&self, commit: &str, relative: &str) -> Result<Option<Vec<u8>>, String> {
+        let spec = format!("{}{relative}", self.prefix);
+        let listing = self.output(&["ls-tree", "-z", "--full-tree", commit, "--", &spec])?;
+        if !listing.status.success() {
+            return Err(format!(
+                "git ls-tree failed: {}",
+                String::from_utf8_lossy(&listing.stderr).trim()
+            ));
+        }
+        let entry = String::from_utf8_lossy(&listing.stdout);
+        let Some((meta, path)) = entry.trim_end_matches('\0').split_once('\t') else {
+            return Ok(None);
+        };
+        let mut fields = meta.split(' ');
+        let (Some(mode), Some("blob"), Some(object)) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            return Ok(None);
+        };
+        if path != spec || !matches!(mode, "100644" | "100755") {
+            return Ok(None);
+        }
+        let output = self.output(&["cat-file", "blob", object])?;
+        if !output.status.success() {
+            return Err(format!("cannot read {relative} at {}", short(commit)));
+        }
+        Ok(Some(output.stdout))
     }
 
     /// The shared configuration file at `commit`.

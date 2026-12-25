@@ -133,14 +133,37 @@ pub fn authorize_run(
 /// `vulcan schedule run`. Returns a one-line summary of what it did.
 ///
 /// Under trusted-commit, targets use the signed configuration and never run
-/// working-tree code: `scan` runs the scan alone, without scan-triggered
-/// auto-commit or plugin events, and `batch-commit` uses the signed `[git]`
-/// table without commit plugins.
+/// working-tree code: policy hooks and link transforms are read from the
+/// signed commit, `scan` runs the scan alone, without scan-triggered
+/// auto-commit or plugin events, `batch-commit` uses the signed `[git]`
+/// table without commit plugins, and `integration-route` reads the whole
+/// shared configuration from the signed commit.
 pub fn run_job(job: &ScheduleJob, context: &RunContext<'_>) -> Result<String, String> {
     let (authorization, profile, snapshot) = authorize_run(job, context)?;
     if context.cancellation.is_cancelled() {
         return Err("cancelled before it started".to_string());
     }
+    let (Some(snapshot_ref), Some(trust)) = (snapshot.as_ref(), context.trust.as_ref()) else {
+        return run_target(job, context, &authorization, profile, None);
+    };
+    let files = vulcan_app::schedule_trust::SignedFiles::open(
+        &trust.repository,
+        context.paths.vault_root(),
+        &snapshot_ref.commit,
+        matches!(job.target, ScheduleTarget::IntegrationRoute { .. }),
+    )?;
+    vulcan_core::pinned_files::with_pinned_files(std::rc::Rc::new(files), || {
+        run_target(job, context, &authorization, profile, snapshot.as_ref())
+    })
+}
+
+fn run_target(
+    job: &ScheduleJob,
+    context: &RunContext<'_>,
+    authorization: &ExecutionAuthorization,
+    profile: ResolvedPermissionProfile,
+    snapshot: Option<&TrustedSnapshot>,
+) -> Result<String, String> {
     match &job.target {
         ScheduleTarget::Scan { full } if snapshot.is_some() => {
             let guard = vulcan_core::ProfilePermissionGuard::new(context.paths, profile);
@@ -206,7 +229,6 @@ pub fn run_job(job: &ScheduleJob, context: &RunContext<'_>) -> Result<String, St
                 context.gate,
                 context.cancellation,
                 snapshot
-                    .as_ref()
                     .map(|snapshot| crate::auto_commit_worker::TrustedBatch {
                         git: &snapshot.git,
                         profile: &profile,
@@ -239,12 +261,10 @@ fn run_route_job(
     use std::fmt::Write as _;
     use vulcan_app::integrations::run::{run_outline_route, RouteRunRequest, UnattendedRun};
 
-    if trusted {
-        return Err(
-            "`integration-route` jobs do not run under trusted-commit execution yet: a route reads working-tree configuration the signed snapshot does not cover"
-                .to_string(),
-        );
-    }
+    // Under trusted-commit this runs with the signed commit's files pinned,
+    // so the configuration below, the profiles the run resolves, and its
+    // scripts are the signed ones.
+    debug_assert_eq!(trusted, vulcan_core::pinned_files::is_active());
     let loaded = vulcan_core::load_vault_config(context.paths);
     if let Some(message) = vulcan_app::integrations::config_refusal(&loaded.diagnostics) {
         return Err(message);
@@ -1342,9 +1362,10 @@ mod tests {
         oid
     }
 
-    #[test]
-    fn under_trusted_commit_only_signed_definitions_run() {
-        let fixture = fixture(&job("rescan", "\"device-a\"", ""), None);
+    /// Puts the fixture's vault under Git with one commit signed by a new
+    /// execution key and switches its registration to trusted-commit,
+    /// without a checkpoint yet. Returns the key and the trust configuration.
+    fn trust_vault(fixture: &Fixture) -> (ssh_key::PrivateKey, ExecutionTrustConfig) {
         run_git(&fixture.vault, &["init", "-q", "-b", "main"], None);
         std::fs::write(fixture.vault.join(".gitignore"), ".vulcan/cache.db*\n").unwrap();
         let admin = ssh_key::PrivateKey::random(
@@ -1383,18 +1404,18 @@ mod tests {
                 false,
             )
             .unwrap();
-        let key = vault_key(&registration);
-        let mut scheduler = Scheduler::open(&fixture.state, Some("device-a".to_string())).unwrap();
-        // Without a checkpoint nothing runs.
-        settle(&mut scheduler, &fixture, at(0));
-        settle(&mut scheduler, &fixture, at(65));
-        assert!(history(&fixture, "rescan").is_empty());
+        (admin, config)
+    }
 
+    /// Records the newest signed commit as the vault's checkpoint, as
+    /// `vulcan schedule trust enable` does.
+    fn pin_trust(fixture: &Fixture, config: &ExecutionTrustConfig, ledger: &ScheduleLedger) {
+        let registration = fixture.registry.load().unwrap().vaults.remove(0);
         vulcan_app::schedule_trust::pin_checkpoint(
-            &config,
+            config,
             &trust_repository(&registration),
-            scheduler.ledger(),
-            &key,
+            ledger,
+            &vault_key(&registration),
             &vulcan_app::schedule_trust::CheckpointPin {
                 commit: None,
                 how: "enabled",
@@ -1403,6 +1424,20 @@ mod tests {
             },
         )
         .unwrap();
+    }
+
+    #[test]
+    fn under_trusted_commit_only_signed_definitions_run() {
+        let fixture = fixture(&job("rescan", "\"device-a\"", ""), None);
+        let (admin, config) = trust_vault(&fixture);
+        let key = vault_key(&fixture.registry.load().unwrap().vaults[0]);
+        let mut scheduler = Scheduler::open(&fixture.state, Some("device-a".to_string())).unwrap();
+        // Without a checkpoint nothing runs.
+        settle(&mut scheduler, &fixture, at(0));
+        settle(&mut scheduler, &fixture, at(65));
+        assert!(history(&fixture, "rescan").is_empty());
+
+        pin_trust(&fixture, &config, scheduler.ledger());
         settle(&mut scheduler, &fixture, at(70));
         settle(&mut scheduler, &fixture, at(125));
         let runs = history(&fixture, "rescan");
@@ -1729,6 +1764,194 @@ mod tests {
             message.contains("VULCAN_TEST_UNSET_ROUTE_JOB_TOKEN"),
             "{message}"
         );
+    }
+
+    /// Runs `job_id` once, now, as `vulcan schedule run` does, under the
+    /// registration's trust policy.
+    fn run_now(fixture: &Fixture, job_id: &str) -> Result<String, String> {
+        let registration = fixture.registry.load().unwrap().vaults.remove(0);
+        let key = vault_key(&registration);
+        let paths = VaultPaths::new(&fixture.vault);
+        let job = load_schedules(&paths).job(job_id).unwrap().clone();
+        let cancellation = SyncCancellationToken::default();
+        run_job(
+            &job,
+            &RunContext {
+                registry: &fixture.registry,
+                paths: &paths,
+                ceiling: None,
+                gate: &Ungated,
+                cancellation: &cancellation,
+                trust: TrustTarget::for_registration(&registration, &fixture.state, &key),
+            },
+        )
+    }
+
+    #[cfg(feature = "web")]
+    #[test]
+    fn a_trusted_route_job_runs_from_the_signed_configuration() {
+        let jobs = "[[schedules.jobs]]\nid = \"logs\"\ntarget = { builtin = \"integration-route\" }\ninput = { route = \"logs\" }\nnodes = [\"device-a\"]\ntrigger = { every = \"1m\" }\nauthority = \"unrestricted\"\n\n[permissions.profiles.route_guard]\nread = \"all\"\nwrite = \"all\"\n\n[publish.outline.profiles.logs]\nbase_url = \"https://outline.invalid\"\ncollection_id = \"c1\"\ntoken_env = \"VULCAN_TEST_SIGNED_ROUTE_TOKEN\"\nquery = \"from notes\"\npermissions = \"route_guard\"\n\n[integrations.routes.logs]\nprofile = \"logs\"\ndirection = \"pull\"\nauthority = \"remote\"\nlocal_root = \"Logs\"\n";
+        let fixture = fixture(jobs, None);
+        let (admin, config) = trust_vault(&fixture);
+        pin_trust(
+            &fixture,
+            &config,
+            &ScheduleLedger::open(&fixture.state).unwrap(),
+        );
+        // Signed, the job reaches the route run, which stops at the missing
+        // token before any network access.
+        let message = run_now(&fixture, "logs").unwrap_err();
+        assert!(
+            message.contains("VULCAN_TEST_SIGNED_ROUTE_TOKEN"),
+            "{message}"
+        );
+
+        // An uncommitted edit changes nothing: the run reads the signed
+        // configuration, not the working tree.
+        set_config(&fixture, |text| {
+            text.replace("SIGNED_ROUTE_TOKEN", "WORKTREE_ROUTE_TOKEN")
+        });
+        let message = run_now(&fixture, "logs").unwrap_err();
+        assert!(
+            message.contains("VULCAN_TEST_SIGNED_ROUTE_TOKEN"),
+            "{message}"
+        );
+
+        // Committed without a signature, the change blocks the job; so do
+        // unsigned changes to the route and to its permission profile.
+        let signed_config = std::fs::read_to_string(fixture.vault.join(".vulcan/config.toml"))
+            .unwrap()
+            .replace("WORKTREE_ROUTE_TOKEN", "SIGNED_ROUTE_TOKEN");
+        for (find, replace) in [
+            ("SIGNED_ROUTE_TOKEN", "WORKTREE_ROUTE_TOKEN"),
+            ("local_root = \"Logs\"", "local_root = \"Elsewhere\""),
+            ("write = \"all\"", "write = \"none\""),
+        ] {
+            std::fs::write(
+                fixture.vault.join(".vulcan/config.toml"),
+                signed_config.replace(find, replace),
+            )
+            .unwrap();
+            commit(&fixture.vault, None);
+            let refused = run_now(&fixture, "logs").unwrap_err();
+            assert!(refused.contains("unsigned-change"), "{find}: {refused}");
+        }
+
+        // Signed, the new definition runs.
+        commit(&fixture.vault, Some(&admin));
+        let message = run_now(&fixture, "logs").unwrap_err();
+        assert!(!message.contains("trusted-commit"), "{message}");
+    }
+
+    #[test]
+    fn trusted_runs_execute_only_signed_policy_hooks() {
+        const CHILD: &str = "VULCAN_SCHEDULER_HOOK_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            // Policy hooks run only in a trusted vault; isolate the trust list
+            // in a child process rather than changing this one's environment.
+            let temporary = tempfile::tempdir().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "scheduler::tests::trusted_runs_execute_only_signed_policy_hooks",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env("XDG_CONFIG_HOME", temporary.path().join("xdg"))
+                .env("XDG_STATE_HOME", temporary.path().join("state"))
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let fixture = fixture(
+            &(job("rescan", "\"device-a\"", "")
+                .replace("authority = \"unrestricted\"", "authority = \"guarded\"")
+                + "\n[permissions.profiles.guarded]\nread = \"all\"\nindex = \"allow\"\npolicy_hook = \".vulcan/guard.js\"\n"),
+            None,
+        );
+        let hook = fixture.vault.join(".vulcan/guard.js");
+        let pass = "function policy_hook(input) { return 'pass'; }";
+        let deny = "function policy_hook(input) { return 'deny'; }";
+        std::fs::write(&hook, pass).unwrap();
+        let trust = vulcan_core::paths::trusted_vaults_file().unwrap();
+        std::fs::create_dir_all(trust.parent().unwrap()).unwrap();
+        std::fs::write(
+            &trust,
+            serde_json::json!({"vaults": [fixture.vault.canonicalize().unwrap()]}).to_string(),
+        )
+        .unwrap();
+        let (admin, config) = trust_vault(&fixture);
+        pin_trust(
+            &fixture,
+            &config,
+            &ScheduleLedger::open(&fixture.state).unwrap(),
+        );
+        // The hook's runtime reads the cache, so one exists before the runs.
+        vulcan_core::scan_vault(
+            &VaultPaths::new(&fixture.vault),
+            vulcan_core::ScanMode::Full,
+        )
+        .unwrap();
+        let first = run_now(&fixture, "rescan");
+        assert!(first.is_ok(), "the signed hook passes: {first:?}");
+
+        // A working-tree edit of the hook never runs under trusted-commit,
+        // though repository trust runs it.
+        std::fs::write(&hook, deny).unwrap();
+        assert!(run_now(&fixture, "rescan").is_ok(), "still the signed hook");
+        let paths = VaultPaths::new(&fixture.vault);
+        let job = load_schedules(&paths).job("rescan").unwrap().clone();
+        let cancellation = SyncCancellationToken::default();
+        let untrusted = run_job(
+            &job,
+            &RunContext {
+                registry: &fixture.registry,
+                paths: &paths,
+                ceiling: None,
+                gate: &Ungated,
+                cancellation: &cancellation,
+                trust: None,
+            },
+        )
+        .unwrap_err();
+        assert!(untrusted.contains("policy"), "{untrusted}");
+
+        // Committed unsigned, the hook change blocks the job; signed, it runs
+        // and denies.
+        commit(&fixture.vault, None);
+        assert!(run_now(&fixture, "rescan")
+            .unwrap_err()
+            .contains("unsigned-change"));
+        commit(&fixture.vault, Some(&admin));
+        let denied = run_now(&fixture, "rescan").unwrap_err();
+        assert!(!denied.contains("trusted-commit"), "{denied}");
+
+        // A hook the signed commit lacks, or outside the vault, never runs.
+        std::fs::write(&hook, pass).unwrap();
+        let outside = fixture.state.with_file_name("outside-guard.js");
+        std::fs::write(&outside, pass).unwrap();
+        for (path, expected) in [
+            (".vulcan/untracked.js", "not in the signed snapshot"),
+            (outside.to_str().unwrap(), "outside the signed snapshot"),
+        ] {
+            std::fs::write(fixture.vault.join(".vulcan/untracked.js"), pass).unwrap();
+            set_config(&fixture, |text| {
+                let start = text.find("policy_hook = ").unwrap();
+                let end = start + text[start..].find('\n').unwrap();
+                format!("{}policy_hook = {path:?}{}", &text[..start], &text[end..])
+            });
+            std::fs::remove_file(fixture.vault.join(".vulcan/untracked.js")).unwrap();
+            commit(&fixture.vault, Some(&admin));
+            std::fs::write(fixture.vault.join(".vulcan/untracked.js"), pass).unwrap();
+            let refused = run_now(&fixture, "rescan").unwrap_err();
+            assert!(refused.contains(expected), "{path}: {refused}");
+        }
     }
 
     #[test]

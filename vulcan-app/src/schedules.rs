@@ -588,6 +588,9 @@ pub fn try_lock_job_run(
 pub struct TrustedSnapshot {
     /// The signed `[git]` table, with this device's local overrides.
     pub git: vulcan_core::GitConfig,
+    /// The signed commit whose configuration and scripts the run reads
+    /// through [`crate::schedule_trust::SignedFiles`].
+    pub commit: String,
 }
 
 /// Authorizes `job` under trusted-commit: `resolution` must authorize it, the
@@ -610,6 +613,12 @@ pub fn authorize_trusted_execution(
     AppError,
 > {
     resolution.authorize(&job.id).map_err(AppError::operation)?;
+    let commit = resolution.snapshot_commit.clone().ok_or_else(|| {
+        AppError::operation(format!(
+            "trusted-commit: job `{}` has no signed commit to run from",
+            job.id
+        ))
+    })?;
     let signed = resolution.schedules.job(&job.id).ok_or_else(|| {
         AppError::operation(format!(
             "trusted-commit: job `{}` does not parse at the resolved commit",
@@ -651,7 +660,7 @@ pub fn authorize_trusted_execution(
             profile: job.authority.clone(),
         },
         authority,
-        TrustedSnapshot { git },
+        TrustedSnapshot { git, commit },
     ))
 }
 

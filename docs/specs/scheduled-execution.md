@@ -99,8 +99,8 @@ limits = { max_runtime_seconds = 600, retries = 0 }
   unattended `vulcan integration run <name>` through `vulcan_app::integrations::run`, where
   conflicts stop the route instead of being reviewed). An `integration-route` job lists exactly one
   node, which must be the route's `owner_device` when the route sets one; it holds the vault's
-  mutation permit for the whole run and does not run under trusted-commit, whose snapshot does not
-  cover route configuration. `site-build` follows once its inputs are classified as execution
+  mutation permit for the whole run. Under trusted-commit it binds the route's configuration and
+  scripts and runs from the signed commit (see "Trusted-commit v1"). `site-build` follows once its inputs are classified as execution
   configuration. App jobs (`{ app = ..., job = ... }`) come with
   Phase 19.10 and use the same fields.
 - **`nodes`** selects devices by their key-derived device ID (`vdev1_...`; letters, digits, `-`,
@@ -273,10 +273,17 @@ Each job is authorized separately, so an unsigned change blocks only the jobs it
 - its `[[schedules.jobs]]` entry;
 - the shared definition of the permission profile its `authority` names (device-local overrides
   still apply at run time, and the device ceiling still caps the result);
-- the configuration its target declares as execution configuration: none for `scan`, and the
+- the configuration its target declares as execution configuration: none for `scan`, the
   whole `[git]` table for `batch-commit`, because that table chooses the commit strategy and the
-  message agent, which reaches the network. Later targets declare their own sections when they
-  are added.
+  message agent, which reaches the network, and for `integration-route` (2026-12-25) the route's
+  `[integrations.routes.<name>]` table, its connector's connection profile (such as
+  `[publish.outline.profiles.<profile>]` or `[integrations.silverbullet.profiles.<profile>]`), and
+  the shared definitions of the permission profiles the route's and that profile's `permissions`
+  name. Later targets declare their own sections when they are added;
+- the BLAKE3 hash of every script those definitions name, read from the same commit: the policy
+  hook of each bound permission profile (for every target) and an Outline profile's
+  `link_transform`. A path that is absolute or leaves the vault hashes as absent. The key appears
+  only for jobs that name a script, so other definitions hash as before.
 
 The definition digest is the BLAKE3 hash of that JSON. A job absent from a commit has the digest
 of "absent", so removing or disabling a job is a definition change like any other.
@@ -289,6 +296,19 @@ even if the working tree changed it. The device ceiling is resolved as under rep
 built-ins and local configuration only, so not even a signed edit can widen it. Targets never run working-tree
 code under trusted-commit: `scan` runs the scan alone, without scan-triggered auto-commit or plugin
 events, and `batch-commit` runs without commit plugins. Each run resolves again at dispatch.
+
+A trusted run reads its scripts from a signed commit, never the disk (2026-12-25). It runs with
+the files of the first frontier commit pinned (`vulcan_core::pinned_files`,
+`vulcan_app::schedule_trust::SignedFiles`): policy hooks and link transforms come from that commit's
+Git objects (regular files only, never a symlink), and a script it lacks, or one outside the vault,
+fails the run instead of being read from the disk. An `integration-route` run additionally reads the
+whole shared `.vulcan/config.toml` from that commit, with the device's layers and
+`config.local.toml` on top, so sections outside the definition (such as `[js_runtime]` or
+`[folder_notes]`) come from a signed commit too rather than from unsigned commits after it. Every
+frontier commit agrees on the bound definitions, so any of them holds their bytes. Still read from
+the working tree, as vault data: notes, Obsidian settings under `.obsidian/`, and committed route
+bindings such as `.vulcan/bindings/outline-pull/<route>.json`. Route state and journals stay
+device-local.
 
 ### Resolution
 
