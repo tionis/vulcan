@@ -12,14 +12,18 @@ use crate::mcp_http_codec::{
 };
 use crate::shutdown::ShutdownSignal;
 use axum::body::{Body, Bytes};
+use axum::extract::ws::{WebSocket, WebSocketUpgrade};
+use axum::extract::FromRequestParts;
 use axum::http::{HeaderName, HeaderValue, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::future::Future;
 use std::io::{self, Write};
 use std::net::{SocketAddr, TcpListener};
-use std::sync::Arc;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore};
 use vulcan_app::mcp_dispatch::jsonrpc_error;
@@ -97,7 +101,23 @@ impl McpHttpListener {
     where
         F: Fn(&McpHttpRequest, &mut McpHttpConnection) + Send + Sync + 'static,
     {
-        self.serve_with_errors(stop, handler, |error| {
+        self.serve_draining(stop, handler, None)
+    }
+
+    /// [`Self::serve`] with a drain: once `stop` is cancelled the listener
+    /// stops accepting, then runs `drain` on a blocking thread while
+    /// upgraded sockets are still driven, and only then shuts its runtime
+    /// down. The drain bounds its own time.
+    pub fn serve_draining<F>(
+        &self,
+        stop: Option<&ShutdownSignal>,
+        handler: F,
+        drain: Option<Drain>,
+    ) -> io::Result<()>
+    where
+        F: Fn(&McpHttpRequest, &mut McpHttpConnection) + Send + Sync + 'static,
+    {
+        self.serve_full(stop, handler, drain, |error| {
             let body = jsonrpc_error(Value::Null, -32600, error.message.clone(), None);
             McpHttpResponse {
                 status: error.status,
@@ -120,6 +140,20 @@ impl McpHttpListener {
         F: Fn(&McpHttpRequest, &mut McpHttpConnection) + Send + Sync + 'static,
         E: Fn(&McpHttpReadError) -> McpHttpResponse + Send + Sync + 'static,
     {
+        self.serve_full(stop, handler, None, malformed)
+    }
+
+    fn serve_full<F, E>(
+        &self,
+        stop: Option<&ShutdownSignal>,
+        handler: F,
+        drain: Option<Drain>,
+        malformed: E,
+    ) -> io::Result<()>
+    where
+        F: Fn(&McpHttpRequest, &mut McpHttpConnection) + Send + Sync + 'static,
+        E: Fn(&McpHttpReadError) -> McpHttpResponse + Send + Sync + 'static,
+    {
         let listener = self.listener.try_clone()?;
         // tokio needs a non-blocking socket. A clone on Windows is a new
         // handle (WSADuplicateSocket) that does not carry the original's
@@ -136,13 +170,24 @@ impl McpHttpListener {
             .thread_name("vulcan-http")
             .enable_all()
             .build()?;
-        let result = runtime.block_on(accept_loop(listener, shared, stop));
+        let result = runtime.block_on(accept_loop(listener, shared, stop, drain));
         runtime.shutdown_timeout(MCP_SHUTDOWN_GRACE);
         result
     }
 }
 
 type Handler = dyn Fn(&McpHttpRequest, &mut McpHttpConnection) + Send + Sync;
+/// What a stopping listener runs before it lets go of upgraded sockets.
+pub type Drain = Box<dyn FnOnce() + Send>;
+/// The task an upgraded WebSocket is handed to, on the listener's runtime.
+pub type SocketTask =
+    Box<dyn FnOnce(WebSocket, UpgradeSlot) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
+/// A connection's slot under the connection limit, shared between the
+/// connection's task and an upgrade that takes it over.
+type SharedSlot = Arc<Mutex<Option<OwnedSemaphorePermit>>>;
+
+/// The connection-limit slot an upgraded socket holds until it ends.
+pub struct UpgradeSlot(#[allow(dead_code)] Option<OwnedSemaphorePermit>);
 type Malformed = dyn Fn(&McpHttpReadError) -> McpHttpResponse + Send + Sync;
 
 struct Shared {
@@ -156,6 +201,7 @@ async fn accept_loop(
     listener: TcpListener,
     shared: Arc<Shared>,
     stop: Option<&ShutdownSignal>,
+    drain: Option<Drain>,
 ) -> io::Result<()> {
     let listener = tokio::net::TcpListener::from_std(listener)?;
     let connections = Arc::new(Semaphore::new(MAX_MCP_HTTP_CONNECTIONS));
@@ -168,7 +214,13 @@ async fn accept_loop(
     tokio::pin!(stopped);
     loop {
         let (stream, _) = tokio::select! {
-            () = &mut stopped => return Ok(()),
+            () = &mut stopped => {
+                drop(listener);
+                if let Some(drain) = drain {
+                    let _ = tokio::task::spawn_blocking(drain).await;
+                }
+                return Ok(());
+            }
             accepted = listener.accept() => match accepted {
                 Ok(accepted) => accepted,
                 // A connection that failed before it was accepted (reset,
@@ -183,10 +235,13 @@ async fn accept_loop(
         };
         let shared = Arc::clone(&shared);
         tokio::spawn(async move {
-            let _slot = slot;
+            // An upgrade takes the slot over; otherwise it is released when
+            // the connection ends.
+            let slot: SharedSlot = Arc::new(Mutex::new(Some(slot)));
             let service = hyper::service::service_fn(move |request| {
                 let shared = Arc::clone(&shared);
-                async move { Ok::<_, Infallible>(handle(shared, request).await) }
+                let slot = Arc::clone(&slot);
+                async move { Ok::<_, Infallible>(handle(shared, slot, request).await) }
             });
             let _ = hyper::server::conn::http1::Builder::new()
                 .timer(TokioTimer::new())
@@ -196,6 +251,7 @@ async fn accept_loop(
                 // and still read the response.
                 .half_close(true)
                 .serve_connection(TokioIo::new(stream), service)
+                .with_upgrades()
                 .await;
         });
     }
@@ -214,7 +270,11 @@ fn is_transient_accept_error(error: &io::Error) -> bool {
     })
 }
 
-async fn handle(shared: Arc<Shared>, request: Request<hyper::body::Incoming>) -> Response<Body> {
+async fn handle(
+    shared: Arc<Shared>,
+    slot: SharedSlot,
+    request: Request<hyper::body::Incoming>,
+) -> Response<Body> {
     let Ok(permit) = Arc::clone(&shared.requests).try_acquire_owned() else {
         let mut response = to_response(McpHttpResponse {
             status: 503,
@@ -227,7 +287,15 @@ async fn handle(shared: Arc<Shared>, request: Request<hyper::body::Incoming>) ->
             .insert("connection", HeaderValue::from_static("close"));
         return response;
     };
-    let request = match read_request(request).await {
+    let (mut parts, body) = request.into_parts();
+    let websocket = if is_websocket_upgrade(&parts.headers) {
+        WebSocketUpgrade::from_request_parts(&mut parts, &())
+            .await
+            .ok()
+    } else {
+        None
+    };
+    let request = match read_request(parts, body).await {
         Ok(request) => request,
         Err(error) => {
             let mut response = to_response((shared.malformed)(&error));
@@ -240,6 +308,7 @@ async fn handle(shared: Arc<Shared>, request: Request<hyper::body::Incoming>) ->
     };
     let (head_sender, head_receiver) = oneshot::channel();
     let (body_sender, body_receiver) = mpsc::channel(STREAM_BUFFER);
+    let websocket_offered = websocket.is_some();
     let worker = Arc::clone(&shared);
     tokio::task::spawn_blocking(move || {
         let mut connection = McpHttpConnection {
@@ -248,6 +317,7 @@ async fn handle(shared: Arc<Shared>, request: Request<hyper::body::Incoming>) ->
             streams: Some(Arc::clone(&worker.streams)),
             head: Some(head_sender),
             body: Some(body_sender),
+            upgradable: websocket_offered,
         };
         (worker.handler)(&request, &mut connection);
     });
@@ -270,6 +340,28 @@ async fn handle(shared: Arc<Shared>, request: Request<hyper::body::Incoming>) ->
             apply_headers(&mut response, Some(content_type), &headers);
             response
         }
+        Ok(Head::Upgrade {
+            max_message_bytes,
+            task,
+        }) => {
+            let Some(websocket) = websocket else {
+                return to_response(McpHttpResponse {
+                    status: 400,
+                    content_type: Some("application/json"),
+                    body: br#"{"error":"not a WebSocket upgrade","code":"invalid_request"}"#.to_vec(),
+                    extra_headers: Vec::new(),
+                });
+            };
+            let slot = UpgradeSlot(
+                slot.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take(),
+            );
+            websocket
+                .max_message_size(max_message_bytes)
+                .max_frame_size(max_message_bytes)
+                .on_upgrade(move |socket| task(socket, slot))
+        }
         // The handler returned (or panicked) without answering.
         Err(_) => to_response(McpHttpResponse {
             status: 500,
@@ -280,10 +372,18 @@ async fn handle(shared: Arc<Shared>, request: Request<hyper::body::Incoming>) ->
     }
 }
 
+/// Whether the request asks to become a WebSocket.
+fn is_websocket_upgrade(headers: &axum::http::HeaderMap) -> bool {
+    headers
+        .get("upgrade")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.eq_ignore_ascii_case("websocket"))
+}
+
 async fn read_request(
-    request: Request<hyper::body::Incoming>,
+    parts: axum::http::request::Parts,
+    body: hyper::body::Incoming,
 ) -> Result<McpHttpRequest, McpHttpReadError> {
-    let (parts, body) = request.into_parts();
     let mut headers = BTreeMap::new();
     for (name, value) in &parts.headers {
         let name = name.as_str().to_string();
@@ -368,6 +468,10 @@ enum Head {
         content_type: &'static str,
         headers: Vec<(String, String)>,
     },
+    Upgrade {
+        max_message_bytes: usize,
+        task: SocketTask,
+    },
 }
 
 /// How a handler answers one request: [`Self::respond`] once, or
@@ -385,9 +489,32 @@ pub struct McpHttpConnection {
     streams: Option<Arc<Semaphore>>,
     head: Option<oneshot::Sender<Head>>,
     body: Option<mpsc::Sender<Bytes>>,
+    /// Whether the request was a WebSocket upgrade the adapter can accept.
+    upgradable: bool,
 }
 
 impl McpHttpConnection {
+    /// Whether [`Self::upgrade`] can answer this request: it asked for a
+    /// WebSocket, with the headers that takes.
+    #[must_use]
+    pub fn upgradable(&self) -> bool {
+        self.upgradable
+    }
+
+    /// Answer `101 Switching Protocols` and hand the socket to `task` on the
+    /// listener's runtime, with the connection's slot under the connection
+    /// limit. Messages over `max_message_bytes` end the socket.
+    pub fn upgrade(&mut self, max_message_bytes: usize, task: SocketTask) -> io::Result<()> {
+        if !self.upgradable {
+            return Err(io::Error::other("the request is not a WebSocket upgrade"));
+        }
+        self.body = None;
+        self.send_head(Head::Upgrade {
+            max_message_bytes,
+            task,
+        })
+    }
+
     /// Send one complete response.
     pub fn respond(&mut self, response: McpHttpResponse) -> io::Result<()> {
         self.body = None;
@@ -488,6 +615,7 @@ impl McpHttpConnection {
                 streams: Some(Arc::new(Semaphore::new(1))),
                 head: Some(head),
                 body: Some(body),
+                upgradable: false,
             },
             McpHttpTestCapture {
                 head: head_receiver,
@@ -519,6 +647,7 @@ impl McpHttpTestCapture {
                 content_type,
                 ..
             }) => (status, Some(content_type), String::new()),
+            Ok(Head::Upgrade { .. }) => (101, None, String::new()),
             Err(error) => panic!("the handler did not answer: {error}"),
         };
         while let Ok(chunk) = self.body.try_recv() {
@@ -911,5 +1040,148 @@ mod tests {
             .unwrap());
         stop.cancel();
         runner.join().unwrap().unwrap();
+    }
+
+    fn websocket_request(address: SocketAddr) -> String {
+        format!(
+            "GET /collab HTTP/1.1\r\nHost: {address}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+        )
+    }
+
+    fn websocket_client(address: SocketAddr) -> tungstenite::WebSocket<TcpStream> {
+        let stream = TcpStream::connect(address).unwrap();
+        stream
+            .set_read_timeout(Some(vulcan_test_support::patient(Duration::from_secs(5))))
+            .unwrap();
+        let (socket, response) =
+            tungstenite::client::client(format!("ws://{address}/collab"), stream).unwrap();
+        assert_eq!(response.status(), 101);
+        socket
+    }
+
+    /// Echoes every message back, until the socket closes or `goodbye` says
+    /// to send a last message (then confirms through `said`).
+    fn echo_task(
+        goodbye: Option<Arc<tokio::sync::Notify>>,
+        said: Option<std_mpsc::Sender<()>>,
+    ) -> SocketTask {
+        Box::new(move |mut socket: WebSocket, slot: UpgradeSlot| {
+            Box::pin(async move {
+                let _slot = slot;
+                let goodbye = goodbye.unwrap_or_default();
+                loop {
+                    tokio::select! {
+                        () = goodbye.notified() => {
+                            let _ = socket
+                                .send(axum::extract::ws::Message::text("bye"))
+                                .await;
+                            if let Some(said) = &said {
+                                let _ = said.send(());
+                            }
+                            return;
+                        }
+                        message = socket.recv() => match message {
+                            Some(Ok(axum::extract::ws::Message::Text(text))) => {
+                                if socket
+                                    .send(axum::extract::ws::Message::Text(text))
+                                    .await
+                                    .is_err()
+                                {
+                                    return;
+                                }
+                            }
+                            Some(Ok(_)) => {}
+                            _ => return,
+                        },
+                    }
+                }
+            })
+        })
+    }
+
+    #[test]
+    fn a_handler_upgrades_to_a_websocket_its_task_serves() {
+        let listener = McpHttpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let (address, stop, runner) = start(listener, move |request, connection| {
+            if request.path == "/collab" && connection.upgradable() {
+                connection.upgrade(1024, echo_task(None, None)).unwrap();
+            } else {
+                assert!(!connection.upgradable());
+                assert!(connection.upgrade(1024, echo_task(None, None)).is_err());
+                connection.respond(ok("plain")).unwrap();
+            }
+        });
+        let mut socket = websocket_client(address);
+        socket.send(tungstenite::Message::text("hello")).unwrap();
+        assert_eq!(socket.read().unwrap(), tungstenite::Message::text("hello"));
+        // A message over the limit ends the socket.
+        socket
+            .send(tungstenite::Message::text("x".repeat(2048)))
+            .unwrap();
+        assert!(!matches!(socket.read(), Ok(tungstenite::Message::Text(_))));
+        // Ordinary requests still get ordinary answers.
+        assert!(exchange(address, TEST_REQUEST).ends_with("\r\n\r\nplain"));
+        stop.cancel();
+        runner.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_handler_that_does_not_upgrade_answers_an_upgrade_request_normally() {
+        let listener = McpHttpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let (address, stop, runner) = start(listener, move |_request, connection| {
+            assert!(connection.upgradable());
+            connection.respond(ok("no")).unwrap();
+        });
+        let mut client = TcpStream::connect(address).unwrap();
+        client
+            .set_read_timeout(Some(vulcan_test_support::patient(Duration::from_secs(5))))
+            .unwrap();
+        client
+            .write_all(websocket_request(address).as_bytes())
+            .unwrap();
+        let mut reader = BufReader::new(client);
+        let mut status = String::new();
+        reader.read_line(&mut status).unwrap();
+        assert!(status.starts_with("HTTP/1.1 200"), "{status}");
+        stop.cancel();
+        runner.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_stopping_listener_drains_while_upgraded_sockets_still_run() {
+        let listener = McpHttpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = listener.local_addr();
+        let goodbye = Arc::new(tokio::sync::Notify::new());
+        let (said_sender, said) = std_mpsc::channel();
+        let said_sender = Mutex::new(said_sender);
+        let task_goodbye = Arc::clone(&goodbye);
+        let drained = Arc::new(AtomicUsize::new(0));
+        let drain_count = Arc::clone(&drained);
+        let stop = Arc::new(ShutdownSignal::new(false));
+        let runner_stop = Arc::clone(&stop);
+        let runner = thread::spawn(move || {
+            listener.serve_draining(
+                Some(&runner_stop),
+                move |_request, connection| {
+                    let said = said_sender.lock().unwrap().clone();
+                    connection
+                        .upgrade(1024, echo_task(Some(Arc::clone(&task_goodbye)), Some(said)))
+                        .unwrap();
+                },
+                Some(Box::new(move || {
+                    // The drain says goodbye and waits for it to go out.
+                    goodbye.notify_one();
+                    said.recv_timeout(Duration::from_secs(5)).unwrap();
+                    drain_count.fetch_add(1, Ordering::SeqCst);
+                })),
+            )
+        });
+        let mut socket = websocket_client(address);
+        socket.send(tungstenite::Message::text("ping")).unwrap();
+        assert_eq!(socket.read().unwrap(), tungstenite::Message::text("ping"));
+        stop.cancel();
+        assert_eq!(socket.read().unwrap(), tungstenite::Message::text("bye"));
+        runner.join().unwrap().unwrap();
+        assert_eq!(drained.load(Ordering::SeqCst), 1);
     }
 }

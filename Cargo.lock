@@ -5822,6 +5822,7 @@ dependencies = [
  "toml",
  "toml_edit 0.22.27",
  "tower",
+ "tungstenite",
  "ulid",
  "url",
  "vulcan-app",
