@@ -1428,13 +1428,40 @@ pub fn request_daemon_shutdown(
         DaemonProcessError::Configuration("the Vulcan daemon is not running".to_string())
     })?;
     authenticated_request(context, &record, "POST", "/shutdown")?;
-    for _ in 0..700 {
-        if read_runtime_record(&context.runtime_path())?.is_none() {
-            break;
+    wait_for_daemon_exit(&context.lock_path(), SHUTDOWN_WAIT)?;
+    daemon_status(context)
+}
+
+/// How long `daemon stop` waits for the daemon to let go of its process lock.
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(35);
+
+/// Waits until no process holds the daemon's process lock, which the daemon
+/// keeps until after it removed its runtime record, and the system releases
+/// when the process exits. Returns whether that happened within `within`.
+/// Polling the runtime record instead raced its removal: Windows refuses to
+/// open a file whose deletion is pending, so `daemon stop` failed with
+/// "Access is denied".
+fn wait_for_daemon_exit(lock_path: &Path, within: Duration) -> Result<bool, DaemonProcessError> {
+    let lock = match OpenOptions::new().read(true).write(true).open(lock_path) {
+        Ok(lock) => lock,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        Err(error) => return Err(error.into()),
+    };
+    let deadline = std::time::Instant::now() + within;
+    loop {
+        match lock.try_lock_exclusive() {
+            Ok(()) => {
+                let _ = fs2::FileExt::unlock(&lock);
+                return Ok(true);
+            }
+            Err(error) if error.kind() == fs2::lock_contended_error().kind() => {}
+            Err(error) => return Err(error.into()),
+        }
+        if std::time::Instant::now() >= deadline {
+            return Ok(false);
         }
         thread::sleep(Duration::from_millis(50));
     }
-    daemon_status(context)
 }
 
 /// One wiki's sync status now: from the running daemon, which knows its
@@ -2855,6 +2882,31 @@ mod tests {
             let error = read_runtime_record(&link).expect_err("symlink must fail");
             assert!(error.to_string().contains("bounded regular file"));
         }
+    }
+
+    #[test]
+    fn stopping_waits_for_the_daemon_to_release_its_process_lock() {
+        let temporary = tempfile::tempdir().expect("temporary directory");
+        let path = temporary.path().join(LOCK_FILE);
+        assert!(wait_for_daemon_exit(&path, Duration::ZERO).expect("no lock file"));
+        let held = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .expect("lock file");
+        held.try_lock_exclusive().expect("the daemon's lock");
+        assert!(!wait_for_daemon_exit(&path, Duration::from_millis(100)).expect("held lock"));
+        let releaser = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            drop(held);
+        });
+        assert!(
+            wait_for_daemon_exit(&path, vulcan_test_support::patient(Duration::from_secs(30)))
+                .expect("released lock")
+        );
+        releaser.join().expect("releaser");
     }
 
     #[test]
