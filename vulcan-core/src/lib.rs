@@ -136,6 +136,7 @@ pub mod scan_journal;
 pub mod schedules;
 pub mod search;
 pub mod selection;
+pub mod silverbullet;
 pub mod sites;
 pub(crate) mod source;
 pub mod suggestions;
