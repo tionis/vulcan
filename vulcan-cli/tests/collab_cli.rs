@@ -43,8 +43,11 @@ fn recoveries_are_listed_restored_and_discarded() {
         "orphaned",
     );
     orphan.save(&store).expect("save");
-    let unflushed =
+    let mut unflushed =
         RecoveryRecord::new("Other.md", "E2", "other\n".into(), Vec::new(), "unflushed");
+    // Listings sort by creation time, then id; ULIDs made in the same millisecond
+    // are not ordered, so keep the two records apart.
+    unflushed.created_ms = orphan.created_ms + 1;
     unflushed.save(&store).expect("save");
 
     let listed = json(
