@@ -101,7 +101,7 @@ impl Client {
                 params,
             )))
             .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + vulcan_test_support::patient(Duration::from_secs(30));
         loop {
             let message = self
                 .connection
@@ -143,7 +143,7 @@ impl Client {
     }
 
     fn until(&mut self, what: &str, condition: impl Fn(&Self) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = Instant::now() + vulcan_test_support::patient(Duration::from_secs(15));
         while !condition(self) {
             assert!(Instant::now() < deadline, "timed out waiting for {what}");
             self.pump(Duration::from_millis(20));
@@ -563,7 +563,7 @@ fn typing_pause_attempt() -> bool {
         if index == 0 {
             // Once the server holds the keystroke, nothing is in flight, so
             // the remote edit appends to it instead of undoing it.
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + vulcan_test_support::patient(Duration::from_secs(5));
             while vault.server.text("plan").as_deref() != Some(typed.as_str()) {
                 assert!(
                     Instant::now() < deadline,

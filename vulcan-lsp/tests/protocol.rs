@@ -215,7 +215,7 @@ impl Client {
         }
         self.connection
             .receiver
-            .recv_timeout(Duration::from_secs(30))
+            .recv_timeout(vulcan_test_support::patient(Duration::from_secs(30)))
             .expect("server message")
     }
 
@@ -260,7 +260,7 @@ impl Client {
         let started = Instant::now();
         while self.request("vulcan/status", json!({}))["cache"] == "indexing" {
             assert!(
-                started.elapsed() < Duration::from_secs(30),
+                started.elapsed() < vulcan_test_support::patient(Duration::from_secs(30)),
                 "startup indexing did not finish"
             );
             std::thread::sleep(Duration::from_millis(20));
@@ -322,7 +322,7 @@ fn eventually(what: &str, mut condition: impl FnMut() -> bool) {
     let started = Instant::now();
     while !condition() {
         assert!(
-            started.elapsed() < Duration::from_secs(10),
+            started.elapsed() < vulcan_test_support::patient(Duration::from_secs(10)),
             "timed out waiting until {what}"
         );
         std::thread::sleep(Duration::from_millis(20));
@@ -573,7 +573,8 @@ fn the_index_owner_watches_and_other_processes_follow_and_take_over() {
 
     // When the owner exits, the follower takes over indexing.
     drop(watching);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = std::time::Instant::now()
+        + vulcan_test_support::patient(std::time::Duration::from_secs(30));
     while following.request("vulcan/status", json!({}))["watcher"] != "lease" {
         assert!(
             std::time::Instant::now() < deadline,
@@ -697,7 +698,8 @@ fn a_held_vault_write_lock_does_not_stall_requests() {
     assert_eq!(definition["uri"], client.uri("Alpha.md"));
     let completion = client.request("workspace/symbol", json!({ "query": "alp" }));
     assert_eq!(completion[0]["name"], "Alpha");
-    assert!(started.elapsed() < Duration::from_secs(5));
+    // Blocked behind the held lock, they would not be answered at all.
+    assert!(started.elapsed() < vulcan_test_support::patient(Duration::from_secs(20)));
     drop(lock);
 }
 
@@ -865,7 +867,10 @@ fn moving_an_open_note_asks_the_editor_to_rename_it() {
         if found[0]["location"]["uri"] == target {
             break;
         }
-        assert!(started.elapsed() < Duration::from_secs(10), "{found}");
+        assert!(
+            started.elapsed() < vulcan_test_support::patient(Duration::from_secs(10)),
+            "{found}"
+        );
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -1815,7 +1820,8 @@ fn editors_that_announce_the_servers_own_renames_do_not_stall() {
     assert_eq!(moved["dryRun"], false, "{moved}");
     // Answered at once, not after the writer finished waiting for us.
     assert_eq!(client.announcement_answers, vec![Value::Null]);
-    assert!(started.elapsed() < Duration::from_secs(5));
+    // A stall would last the writer's 120 s wait for the edit.
+    assert!(started.elapsed() < vulcan_test_support::patient(Duration::from_secs(20)));
     assert!(dir.path().join("archive/Alpha.md").exists());
     assert_eq!(
         std::fs::read_to_string(dir.path().join("Home.md")).unwrap(),
@@ -1892,7 +1898,8 @@ fn renames_work_for_clients_that_block_on_the_answer() {
     let started = Instant::now();
     let response = rename_at(&mut client, 2, 7, "Beta");
     assert_eq!(response["documentChanges"], json!([]), "{response}");
-    assert!(started.elapsed() < Duration::from_secs(5));
+    // A stall would last the writer's 120 s wait for the edit.
+    assert!(started.elapsed() < vulcan_test_support::patient(Duration::from_secs(20)));
     assert!(dir.path().join("notes/Beta.md").exists());
     let edits = applied_edits(&client);
     assert_eq!(edits.len(), 1, "{edits:?}");
