@@ -140,8 +140,8 @@ change it before approving), and
 name and addresses it as `grant:<name>`; names are unique among a vault's active
 connections. Connections approved before names existed show as `grant-<id prefix>`.
 
-Hub operators can also rename and revoke connections in the web app's hub (`<endpoint>/app/`,
-Connections). Revocation also retires sessions and closes their SSE streams. Access tokens are
+Hub operators can also rename and revoke connections, and make service tokens, in the web app's
+hub (`<endpoint>/app/`, Connections; see [operating from the web app](web-operator.md)). Revocation also retires sessions and closes their SSE streams. Access tokens are
 short-lived; refresh tokens rotate. Requests and refreshes revalidate the approved
 snapshot against current policy. A connection used or refreshed under narrower
 permissions stays narrowed even if the profile is later widened, and a profile that
@@ -170,6 +170,9 @@ with `[hub.remote]`, gets a service token instead:
 vulcan mcp connections create-token sprites --remote personal-agent --profile agent --expires 365d --dry-run
 vulcan mcp connections create-token sprites --remote personal-agent --profile agent --expires 365d
 ```
+
+A hub operator can make the same token in the web app's Connections (**New service token**), which
+shows it once with a Copy button.
 
 The token (`vst_…`) is printed once; store it where the program reads it, such as the
 environment variable `[hub.remote] token_env` names. Vulcan keeps only its hash. It is a

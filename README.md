@@ -161,6 +161,7 @@ That integration is planned. The current mdbase query path still performs collec
 | Publish or exchange knowledge | [Static sites](docs/guide/static-sites.md), [Outline](docs/guide/outline-publishing.md), [external wikis](docs/guide/information-hub.md) |
 | Edit notes in Neovim, Vim, or Helix | [Editors](docs/guide/editors.md) |
 | Edit notes together in the browser | [Web editing](docs/guide/web-editing.md) |
+| Watch vaults and the daemon, and make tokens, in the browser | [Web operator views](docs/guide/web-operator.md) |
 | Sync devices and use Obsidian alongside Vulcan | [Git sync](docs/guide/git-sync.md), [device keys](docs/guide/device-keys.md), [companion plugin](integrations/obsidian-vulcan/README.md) |
 | Understand or contribute to the implementation | [Design document](docs/design_document.md), [roadmap](docs/ROADMAP.md), [hardening and verification](docs/hardening.md) |
 

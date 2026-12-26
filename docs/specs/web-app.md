@@ -66,8 +66,9 @@ Under the listener's endpoint (`<endpoint>`, e.g. `https://grimoire.example/mcp`
 Client routes carry the vault, so a link names what it shows on a remote serving several:
 `/app/<vault>/` (home note), `/app/<vault>/n/<note path>`, `/app/<vault>/search?q=`,
 `/app/<vault>/graph`, `/app/<vault>/tags/<tag>`, `/app/<vault>/hub/…`, and for note management
-`/app/<vault>/new` and `/app/<vault>/m/<note path>`, and for history `/app/<vault>/h/<note path>`
-and `/app/<vault>/changes` (§7).
+`/app/<vault>/new` and `/app/<vault>/m/<note path>`, for history `/app/<vault>/h/<note path>`
+and `/app/<vault>/changes`, and for operators `/app/<vault>/admin/vaults` and
+`/app/<vault>/admin/health` (§7).
 
 Wiki routes also carry the site they show (`?site=<name>`, left out for the vault's default
 site; [wiki-shell.md](wiki-shell.md) §2.4). A site only scopes navigation: note routes keep vault
@@ -338,8 +339,8 @@ section is the contract that settled.
 - **Hub:** everything today's page does (inbox, open questions, threads with reply and resolve,
   compose, scheduled posts with send-after and cancel, subscriptions), rebuilt in the shell and
   fed by the live stream instead of polling; posts link the notes and requests they cite.
-- **Operators:** the request log, connections (rename, revoke), webhooks with delivery state,
-  and the vault's sync and index state.
+- **Operators:** the request log, connections (rename, revoke, new service tokens), webhooks
+  with delivery state, and the vault's sync and index state (the operator views below).
 
 **Milestone 2 (write):** the note editor with co-editing (§6) and a live preview, wikilink and
 tag completion from `vulcan-app::editor::completion`, a properties form, create, move and delete
@@ -365,6 +366,20 @@ lines, unchanged runs folded to three lines around a change).
 **Milestone 3 (wiki mode and admin):** public read mode with an explicit public profile, theming
 (per-vault tokens, logo, header and footer), server-rendered first paint for links shared outside,
 daemon administration (vaults, tokens, health).
+
+Operator views (built, roadmap 13.2): an operator of the vault (`[hub.roles] operator`) finds
+**Operator** in the header and the folder menu. `/app/<vault>/admin/vaults` lists each vault of
+this listener they operate with one status (online, syncing, indexing, an error and its cause, or
+paused, offline and unindexed, which need a look), its sync state and conflicts, its index and the
+last sync attempt; `/app/<vault>/admin/health` shows the daemon (running, uptime, resident memory,
+services), this listener (version, uptime, memory, whether it runs inside the daemon, MCP
+sessions), the watcher components of the operated vaults with their restarts, and their newest
+errors. Both refresh every 10 seconds while the tab is visible, and say when no daemon answers.
+Tokens are made in the hub's Connections: a name, a profile among those within the remote's
+ceiling, and a lifetime of a day to a year; the token shows once with a Copy button and leaves the
+page with **Done** (it is never stored in the browser), and revoking one is immediate. Registering
+and removing vaults and editing their configuration from the browser are not built: they wait for
+Eric's decision, since `daemon.toml` is the device's declarative manifest (roadmap 10.12).
 
 ## 8. API
 
@@ -616,6 +631,35 @@ JSON `POST` whose `Origin`, when sent, is the listener's own (its public URL's, 
 request's host), whoever makes it: a session cookie rides along on any request a browser sends,
 and a loopback listener without a token admits any local caller, another site's page included.
 
+Milestone 3, operator views (roadmap 13.2, `vulcan-daemon/src/web_admin.rs`), on the hub API
+(`<endpoint>/hub/api/…?vault=<id>`) beside the grants, for a person signed in on the web whom the
+vault's `[hub.roles] operator` names; anyone else is 403 `permission_denied` (a person who is no
+operator and every bearer connection alike), and any method but `GET` is 405. They read what
+`vulcan daemon status` and `vulcan vault list` read (the registry, the daemon's durable state, and
+a running daemon's companion transport for job progress, watchers and cache freshness), so they
+work for a listener inside the daemon and for one run on its own, and cover only the vaults of
+this listener the caller operates:
+
+- `GET hub/api/admin/vaults`: `{daemon_running, checked_unix_ms, vaults: [{id, wiki_id,
+  registered, health, cache, watcher}]}`. `health` is `vulcan vault list`'s (`state`, `detail`,
+  `sync_state`, `unresolved_conflicts`, `last_sync_attempt_unix_ms`, `last_failure` while sync
+  needs attention), `cache` the running daemon's cache state (else the last scan it recorded),
+  `watcher` its components; a vault not registered on this device has `registered: false` and
+  nulls.
+- `GET hub/api/admin/health`: `{version, checked_unix_ms, daemon: {running, pid, started_unix_ms,
+  uptime_ms, memory_rss_bytes, probe_error, services} | null, listener: {pid, in_daemon,
+  started_unix_ms, uptime_ms, memory_rss_bytes, mcp_sessions}, watchers: [{vault, running,
+  total, components}], errors: [{at_unix_ms, vault, source, message, component?, fix?}]}`.
+  `services` leaves out those of other vaults; `errors` are the 50 newest of the operated vaults'
+  open problems (`problem`, with the notice's `fix`), recorded sync failures (`sync`, redacted),
+  watcher exits (`watcher`) and scan errors (`index`). Memory is the resident set where the system
+  tells it (`/proc` on Linux), else `null`.
+- Tokens: `POST hub/api/grants/token` and `token_profiles` in `GET grants`
+  ([agent-hub.md](agent-hub.md) §12). The token is the connection's only secret; the store keeps
+  its hash, nothing logs it, and the answer is `no-store`. Daemon REST API tokens (`vat_`) are not
+  made here: they act under the registration's profile, which may exceed what the remote's ceiling
+  lets an operator hand out.
+
 Handlers are thin adapters over `vulcan-app` services, running on the blocking pool like the hub
 API; anything reusable lands in `vulcan-app`, not in `vulcan-daemon`.
 
@@ -637,7 +681,9 @@ into the app, and sign-in, sign-out and the JSON API stay under `<endpoint>/hub/
   read-path filtering of every endpoint and of `vault.changed`; the management routes' authority
   (the person's write paths, refactor and destructive grants, the remote's ceiling, same-origin
   changes, hidden notes answering as missing), restore through a person's profile, and history's
-redaction of hidden files and renames from hidden paths; the embedded-assets fallback.
+redaction of hidden files and renames from hidden paths; the operator views and token creation
+  (operators only, connections and other people refused, only operated vaults and their errors,
+  profiles within the ceiling, the token shown once); the embedded-assets fallback.
 - **Web:** Vitest for stores and the live-event cache; component tests for the views; the
   co-editing provider against a scripted socket (`hello` first, the gate, held updates, `ack`
   per client id, `retry`, the watchdog, the backoff, refusals) and the stale-copy decision.
@@ -656,7 +702,9 @@ redaction of hidden files and renames from hidden paths; the embedded-assets fal
   history (`e2e/history.spec.ts`, over the fixture vault `serve.mjs` makes a Git repository: the
   pending diff, the timeline, a commit's changes, restore, the changes page), editor assistance
   (`e2e/assist.spec.ts`: link, heading and tag completion, the live preview, a properties edit a
-  second editor sees),
+  second editor sees), the operator views (`e2e/admin.spec.ts`, against the signed-in named remote
+  where Eric operates the hub: the vault list and health page, a service token made, copied, used
+  and revoked, a reader's connection refused),
   run axe (WCAG 2.1 A and AA; also with the drawer open, on the 404 page and with a
   callout expanded) and take screenshots at 390, 900 and 1400 px in light and dark, and fail on any console error
   (a CSP violation included). A second project, `signin` (`e2e/signin.spec.ts`), runs against a
