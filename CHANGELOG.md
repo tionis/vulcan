@@ -28,19 +28,24 @@ Vulcan is still pre-alpha: keep independent backups and review mutations with `-
 ### Highlights
 
 - **Editing notes together in the web app.** A note's **Edit** link opens
-  `<endpoint>/app/<vault>/e/<note>`, where several people and agents edit the whole file at
-  once and see each other's cursors. The shared text reaches the `.md` file through the usual
-  write path (permissions, plugins, mdbase validation, auto-commit) about 2 seconds after typing
-  stops. The editor keeps working offline and merges on reconnect; when it can't merge safely it
-  offers to save your text as a copy. Notes held elsewhere (a HedgeDoc share, an editor's live
-  session), notes you may only read, and notes over the size limit open read-only with the
-  reason. Moves and deletes in Vulcan flush the open text first and editors follow the note;
-  agent writes and connector pulls merge into open editors, and `note_move`, `note_delete`,
-  `vulcan note delete` and pull plans list `live_editors`. Edits are logged before they're
-  confirmed, so a crash loses nothing: text that can't be written back is kept as a recovery
-  record, which `vulcan web collab recoveries [--restore|--discard]` manages and doctor's new
-  `collab` section reports. Five `[web] collab_*` keys set limits and the quota. Guide:
-  docs/guide/web-editing.md.
+  `<endpoint>/app/<vault>/e/<note>`, where several people and agents edit the whole file at once
+  and see each other's cursors. The shared text reaches the `.md` file through the usual write
+  path (permissions, plugins, mdbase validation, auto-commit) about 2 seconds after typing stops.
+  The editor keeps working offline and merges on reconnect; when it can't merge safely it offers
+  to save your text as a copy. Notes held elsewhere (a HedgeDoc share, an editor's live session),
+  notes you may only read, and notes over the size limit open read-only with the reason. Moves and
+  deletes in Vulcan (CLI, MCP, scripts' `vault.refactor.move()` and transaction deletes, and
+  editor renames over LSP) flush the open text first and editors follow the note. A note renamed
+  outside Vulcan is followed too, when within 10 seconds exactly one note with the same content
+  appears elsewhere. Agent writes and connector pulls merge into open editors, and `note_move`,
+  `note_delete`, `vulcan note delete`, pull plans and the LSP's `vulcan.note.move` list live
+  editors. Edits are logged before they're confirmed, so a crash loses nothing: text that can't be
+  written back is kept as a recovery record, which `vulcan web collab recoveries
+  [--restore|--discard]` manages and doctor's new `collab` section reports. Five `[web] collab_*`
+  keys set limits and the quota. The editor completes links, headings, block ids, tags and
+  frontmatter keys and values from what you may read, shows a live preview beside the text, and
+  edits frontmatter in a properties form typed by mdbase schemas and the vault's property types;
+  form edits merge with typing like keystrokes. Guide: docs/guide/web-editing.md.
 - **Canvases.** JSON Canvas files are their own document kind. A scan stores their nodes, edges
   and groups, indexes text nodes for search, and registers file nodes as links, so canvases join
   the graph and a note's backlinks include the canvases that show it. `vulcan canvas` lists,
@@ -76,6 +81,11 @@ Vulcan is still pre-alpha: keep independent backups and review mutations with `-
   uncommitted change as a side-by-side diff, the commit timeline followed across renames, each
   commit's changes, a compare form for any two versions, and restore, previewed first, where the
   reader may write. `/app/<vault>/changes` lists the readable files with uncommitted changes.
+- **Operator views in the web app.** Operators (`[hub.roles] operator`) get an **Operator** page
+  listing the vaults they run with a live status (online, syncing, indexing, error), and a health
+  page with the daemon's uptime, memory, services, watchers and recent errors. The hub's
+  Connections page can make service tokens within the remote's ceiling, shown once with a Copy
+  button. Guide: docs/guide/web-operator.md.
 - **Git branch and snapshots.** `[git] branch` pins auto-commits and Git sync to one branch;
   while another is checked out they skip or pause with the reason, and Vulcan never switches
   branches itself. `vulcan git snapshot <name>` and `POST /{id}/git/snapshot` tag (or branch)
@@ -99,6 +109,13 @@ Vulcan is still pre-alpha: keep independent backups and review mutations with `-
   twice), each naming its fix. `GET /{id}/calendar/generations` reports each readable source's
   generation without reading items, and the companion plugin's agenda and person views poll it to
   stay live.
+- **Remote companion views.** The Obsidian companion's calendar agenda and person panel can read
+  from a daemon on another device through a path-limited HTTPS proxy
+  (`integrations/obsidian-vulcan/proxy/Caddyfile`), using a read-only API token and never the
+  companion credential.
+- **Read-only API tokens.** `vulcan vault token create --read-only` creates API tokens that reach
+  only the REST reads; every write is refused with 403. `GET /capabilities` reports the
+  presenting credential's scope.
 - **SilverBullet links.** A `[silverbullet]` section names vault folders read as SilverBullet 3.0
   spaces (`spaces = [...]`, and with `routes = true` every SilverBullet route's local folder).
   Notes there parse in SilverBullet's dialect and their links resolve as SilverBullet resolves
@@ -121,6 +138,17 @@ Vulcan is still pre-alpha: keep independent backups and review mutations with `-
   at all) are rewritten to the file SilverBullet reaches. Anything else stays as written and the
   plan reports it (`anchor-kept`, `link-kept`). Space folders and mirror routes are not
   translated.
+- **SilverBullet space export.** `vulcan export silverbullet-space [query] --path <dir|.zip>`
+  writes a selection as a SilverBullet 3.0 space that `silverbullet publish <dir>` serves as a
+  read-only site. Folder notes become the page beside their folder, links SilverBullet would
+  resolve differently are rewritten to full space paths, block ids become `$anchor`s, callouts
+  become admonitions, and attachments are copied. `--queries`, `--scripts` and `--space-runtime`
+  choose `preserve`, `evaluate`, `strip` or `error` for Dataview/Tasks/Bases, DataviewJS and Space
+  Lua; evaluated results are marked as projections. Missing files, links to notes left out, and
+  case or Unicode collisions refuse the export; a whole-vault export leaves `Library/` out.
+  Re-exporting into the folder updates it in place and removes what left the selection.
+  `--dry-run` and `--output json` report files with hashes, rewritten links and diagnostics.
+  Export profiles take `format = "silverbullet-space"`, bound to a permission profile.
 - **Conflict markers for routes.** `integration run --conflict-markers` makes a review pull or
   mirror route write diff3 markers for overlapping edits instead of stopping, and keeps the remote
   version pending. While a conflict is pending, pulls and pushes refuse with `conflicts_unresolved`
@@ -154,6 +182,24 @@ Vulcan is still pre-alpha: keep independent backups and review mutations with `-
   values, and `initializationOptions.semanticTokenLegend = "standard"` maps Vulcan's semantic
   tokens to standard LSP types for clients like yegappan/lsp. Workspace diagnostics include
   closed notes whose only problem is a broken subpath.
+- **Emacs.** `vulcan editor emacs install` installs vulcan.el, a package over Emacs 29+'s
+  built-in Eglot. It starts `vulcan lsp` for Markdown notes inside vaults and adds `M-x vulcan-…`
+  commands (note, search and tag pickers, backlinks, periodic notes, templates, task toggling,
+  capture, moves, section extraction, scans, doctor, TUIs, live sessions, `vulcan-health`). It
+  draws query results and the backlink count as overlays and keeps buffers on notes the server
+  moves.
+- **Plugin compatibility.** `vulcan board` is an alias of `vulcan kanban`, and MCP `task_create`
+  accepts `kind: "file"`. `vulcan doctor` lists Seafile `(SFConflict …)` conflict copies under
+  `sync_conflict_copies`, beside Syncthing's, and reports leftover Auto Link Title placeholders
+  (`[Fetching Title#…](url)`) in a new `link_title_placeholders` section (code
+  `link-title-placeholder`).
+- **MkDocs checks.** `vulcan doctor` reports what breaks only on an MkDocs site in a new `mkdocs`
+  section: nav entries naming missing files or files outside `docs_dir`, links from pages to
+  vault files outside `docs_dir`, and an unparsable `mkdocs.yml`.
+- **Externally synced vaults.** Vaults registered with `--no-sync` report their sync as
+  `external` in `vault list` and `show`, the daemon's sync status, `health.sync_state` and the
+  web operator view. `sync status <id>` lists them instead of failing, and `sync doctor` gives a
+  single `sync.external` note.
 - **Generated navigation.** A `[navigation]` section and `vulcan navigation plan|reconcile`
   generate folder-note navigation trees in Waypoint and Landmark regions, rewriting only the
   lines between a region's markers. `vulcan config import waypoint` maps Waypoint's settings.
@@ -205,6 +251,8 @@ Vulcan is still pre-alpha: keep independent backups and review mutations with `-
   as attachments are re-read and existing notes are re-parsed on the next scan; nothing needs
   doing.
 - **Hub index schema 19.** The hub index is rebuilt from the stream on first start.
+- **Hub grant routes answer 403.** A bearer connection asking the hub API for `grants` now gets
+  403 instead of 404.
 - **HTML markup.** Integrations that parse Vulcan's rendered HTML should read the Changed section
   above: heading ids, link classes and callout markup differ.
 - **`integration plan|run --output json` prints one report per route.** Each route's output is
@@ -221,11 +269,18 @@ Vulcan is still pre-alpha: keep independent backups and review mutations with `-
 - **Ambiguous links stay unresolved everywhere.** DQL, Bases, Meta Bind link objects and
   DataviewJS used to pick one candidate for an ambiguous link; they now leave it unresolved, as
   the index and doctor do. Qualify such links with enough of their folder path to pick one note.
+- **Sync label `external`.** Vaults registered with `--no-sync` show `external` instead of `off`
+  in `vault list`'s Sync column, and `health.sync_state` and the daemon's sync status gain the
+  value `external`; scripts that matched `off` need updating.
 - **SSH keys.** ssh-key 0.7 replaces 0.6 for device identities and signed schedules. Keys and
   signatures are unchanged.
 
 ### Fixes
 
+- `template` commands and QuickAdd template choices find templates in the folder imported from
+  QuickAdd (`quickadd.template_folder`).
+- QuickAdd template choices reuse the file name's `{{VALUE}}` answer in the template body, as
+  QuickAdd does, instead of failing with `template_input_required`.
 - Links resolve by one rule everywhere. A path-qualified link such as `[[Projects/Alpha/Notes]]`
   whose file name occurs more than once was reported ambiguous by the index and doctor while the
   HTML renderer resolved it. Now an exact path wins, a link with a folder matches only paths
