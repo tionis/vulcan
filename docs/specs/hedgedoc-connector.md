@@ -158,7 +158,8 @@ How live sessions are built: a session claims its note with an OS lock under the
 operational state (`integrations/sessions/<hash>.lock`, shared by every connector, released when the process ends,
 even after a crash) beside a JSON record of who holds it; routes probe the lock and skip held
 notes, `sessions` lists records whose locks are held (removing stale ones), and `stop` leaves a
-stop request the session polls every 200 ms, so it works wherever the session runs. Starting
+stop request the session polls every 200 ms, so it works wherever the session runs; a stopping
+session first sends a save it has not taken up yet, then waits for its edits to be acknowledged. Starting
 reconciles the two sides: equal texts or one empty side need nothing more, different texts merge
 from the route's base (given a route whose state has synced this note at this path), and different
 texts without a base are a `conflict`. Remote events write the remote text under the vault write

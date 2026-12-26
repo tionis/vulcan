@@ -1080,6 +1080,40 @@ mod tests {
     }
 
     #[test]
+    fn a_save_just_before_a_stop_is_sent_before_the_session_lets_go() {
+        let fixture = fixture("mine\n", "");
+        let target = resolve_target(&fixture.config, None, None).unwrap();
+        let note = fixture.paths.vault_root().join("Plan.md");
+        let stop = ShareStop::new();
+        // The save and the stop land together, before the session looks at
+        // the file again: the save is the last edit and still goes out.
+        let summary = share_note(
+            &fixture.paths,
+            &target,
+            &ShareRequest {
+                note: "Plan",
+                permissions: None,
+                holder: "cli",
+            },
+            &stop,
+            &mut |event| {
+                if matches!(event, ShareEvent::Started { .. }) {
+                    let text = std::fs::read_to_string(&note).unwrap();
+                    std::fs::write(&note, format!("{text}last words\n")).unwrap();
+                    stop.stop();
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(summary.ended, "stopped");
+        assert_eq!(summary.pushed, 1);
+        assert_eq!(
+            fixture.server.text("plan").as_deref(),
+            Some("mine\nlast words\n")
+        );
+    }
+
+    #[test]
     fn open_bound_merges_from_the_route_base_and_records_what_both_sides_agree_on() {
         use crate::hedgedoc::state::{Mapping, RouteState};
         use crate::integrations::live::LiveText;
