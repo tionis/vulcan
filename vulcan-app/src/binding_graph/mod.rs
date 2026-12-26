@@ -396,6 +396,19 @@ pub fn binding_graph_report(
     query: &BindingGraphQuery,
 ) -> Result<BindingGraphReport, AppError> {
     let projection = refresh_binding_projection(paths, config)?;
+    Ok(select_binding_edges(projection, filter, query))
+}
+
+/// The report of `projection` that `query` selects among the edges
+/// `filter` lets the caller read. Read-only surfaces (REST, MCP) build a
+/// projection with [`build_binding_projection`] and report it without
+/// storing it.
+#[must_use]
+pub fn select_binding_edges(
+    projection: BindingProjection,
+    filter: Option<&PermissionFilter>,
+    query: &BindingGraphQuery,
+) -> BindingGraphReport {
     let edges: Vec<BindingEdge> = projection
         .edges
         .into_iter()
@@ -438,11 +451,11 @@ pub fn binding_graph_report(
             error.message = "route state could not be read".to_string();
         }
     }
-    Ok(BindingGraphReport {
+    BindingGraphReport {
         summary,
         edges,
         route_errors,
-    })
+    }
 }
 
 #[cfg(test)]

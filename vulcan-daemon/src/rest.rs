@@ -841,9 +841,71 @@ async fn backlinks(
 struct GraphPathQuery {
     from: Option<String>,
     to: Option<String>,
+    // `graph/bindings` filters.
+    route: Option<String>,
+    note: Option<String>,
+    edge: Option<String>,
+    origin: Option<String>,
+    issue: Option<String>,
+    #[serde(default)]
+    issues: bool,
 }
 
-/// `GET /{id}/graph/{stats|hubs|path}` from the vault's retained graph.
+const BINDING_GRAPH_ABOUT: &str =
+    "Typed edges between notes and remote objects (bindings and route state)";
+
+/// The query parameters `graph/bindings` takes, for the API document.
+fn binding_graph_parameters() -> Vec<Value> {
+    vec![
+        json!({"name": "route", "in": "query", "required": false, "schema": {"type": "string"}}),
+        json!({"name": "note", "in": "query", "required": false, "schema": {"type": "string"}}),
+        json!({"name": "edge", "in": "query", "required": false, "schema": {"type": "string", "enum": ["published_to", "imported_from", "mirrors", "references", "proxies"]}}),
+        json!({"name": "origin", "in": "query", "required": false, "schema": {"type": "string", "enum": ["frontmatter", "property", "route_state"]}}),
+        json!({"name": "issue", "in": "query", "required": false, "schema": {"type": "string"}}),
+        json!({"name": "issues", "in": "query", "required": false, "schema": {"type": "boolean"}}),
+    ]
+}
+
+/// The `graph/bindings` query, or why it is not one.
+fn binding_graph_query(
+    query: GraphPathQuery,
+) -> Result<vulcan_app::binding_graph::BindingGraphQuery, RestError> {
+    use vulcan_core::binding_graph::{BindingEdgeKind, BindingOrigin};
+    use vulcan_core::bindings::BindingIssue;
+    let bad = |what: &str, value: &str| {
+        RestError::new(StatusCode::BAD_REQUEST, format!("unknown {what} `{value}`"))
+    };
+    Ok(vulcan_app::binding_graph::BindingGraphQuery {
+        note: query.note,
+        route: query.route,
+        edge: query
+            .edge
+            .map(|value| BindingEdgeKind::parse(&value).ok_or_else(|| bad("edge", &value)))
+            .transpose()?,
+        origin: query
+            .origin
+            .map(|value| {
+                [
+                    BindingOrigin::Frontmatter,
+                    BindingOrigin::Property,
+                    BindingOrigin::RouteState,
+                ]
+                .into_iter()
+                .find(|origin| origin.as_str() == value)
+                .ok_or_else(|| bad("origin", &value))
+            })
+            .transpose()?,
+        issue: query
+            .issue
+            .map(|value| BindingIssue::parse(&value).ok_or_else(|| bad("issue", &value)))
+            .transpose()?,
+        issues_only: query.issues,
+    })
+}
+
+/// `GET /{id}/graph/{stats|hubs|path}` from the vault's retained graph;
+/// `dead-ends`, `components` and `bindings` from the cache and, for
+/// bindings, the routes' state (built for the request, never stored).
 async fn graph(
     State(state): State<CompanionHttpState>,
     Extension(principal): Extension<Principal>,
@@ -864,6 +926,21 @@ async fn graph(
                 ))
             }
         },
+        "bindings" => {
+            let query = binding_graph_query(query)?;
+            return read_vault(&state, &principal, &id, move |vault, guard| {
+                let config = vulcan_core::load_vault_config(&vault.paths).config;
+                let projection =
+                    vulcan_app::binding_graph::build_binding_projection(&vault.paths, &config)
+                        .map_err(|error| RestError::from_message(error.to_string()))?;
+                Ok(json!(vulcan_app::binding_graph::select_binding_edges(
+                    projection,
+                    restricting_filter(guard).as_ref(),
+                    &query,
+                )))
+            })
+            .await;
+        }
         "dead-ends" | "components" => {
             let dead_ends = report == "dead-ends";
             return read_vault(&state, &principal, &id, move |vault, guard| {
@@ -1462,6 +1539,7 @@ fn native_route_documents(path_parameter: &Value) -> Vec<(&'static str, &'static
         ("/{id}/graph/stats", "Graph analytics", vec![]),
         ("/{id}/graph/hubs", "The most connected notes", vec![]),
         ("/{id}/graph/dead-ends", "Notes without outgoing links", vec![]),
+        ("/{id}/graph/bindings", BINDING_GRAPH_ABOUT, binding_graph_parameters()),
         (
             "/{id}/graph/components",
             "Connected components of the link graph",
@@ -2953,6 +3031,41 @@ mod tests {
             hero.contains("level: 5") && hero.contains("label: Level 5"),
             "{hero}"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn graph_bindings_reports_the_projection_with_filters() {
+        let served = served();
+        let device = device(&served);
+        for (path, remote) in [("Projects/Published", "doc-1"), ("Private/Copy", "doc-1")] {
+            let (status_code, created) = send(
+                &served,
+                &device,
+                Method::POST,
+                "/notes/notes",
+                Some(&format!("create-{path}")),
+                json!({ "path": path, "frontmatter": { "vulcan": { "bindings": [
+                    { "route": "nowhere", "remote_id": remote, "relation": "publication" }
+                ] } } }),
+            )
+            .await;
+            assert_eq!(status_code, StatusCode::OK, "{created}");
+        }
+        let (status, bindings) = get(&served, &device, "/notes/graph/bindings").await;
+        assert_eq!(status, StatusCode::OK, "{bindings}");
+        assert_eq!(bindings["summary"]["edges"], 2, "{bindings}");
+        assert_eq!(bindings["edges"][0]["edge"], "published_to");
+        assert_eq!(bindings["edges"][0]["issues"], json!(["unknown-route"]));
+        let (status, scoped) = get(
+            &served,
+            &device,
+            "/notes/graph/bindings?note=Projects/Published.md&issue=unknown-route",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{scoped}");
+        assert_eq!(scoped["summary"]["edges"], 1, "{scoped}");
+        let (status, _) = get(&served, &device, "/notes/graph/bindings?edge=sideways").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test(flavor = "multi_thread")]
