@@ -13,6 +13,7 @@ use vulcan_core::metabind::{
     write_target_in_source, BindTarget, DataviewJsScripts, MetaBindEnv, MetaBindField,
     MetaBindStorage,
 };
+use vulcan_core::note_lookup::{IdentityIndex, NoteLookup, SpaceAwareLookup};
 use vulcan_core::{NoteRecord, PermissionGuard, ProfilePermissionGuard, VaultConfig, VaultPaths};
 
 use crate::AppError;
@@ -88,28 +89,69 @@ fn scripts<'a>(
 
 struct Scope {
     note_index: Option<HashMap<String, NoteRecord>>,
+    /// Identities of `note_index` with the vault's SilverBullet space links.
+    space: Option<IdentityIndex>,
     guard: Option<ProfilePermissionGuard>,
 }
 
 impl Scope {
     fn load(
         paths: &VaultPaths,
+        config: &VaultConfig,
         path: &str,
         permission_profile: Option<&str>,
     ) -> Result<Self, AppError> {
-        if permission_profile.is_none() {
-            return Ok(Self {
-                note_index: vulcan_core::properties::load_note_index(paths).ok(),
-                guard: None,
+        let (note_index, guard) = if permission_profile.is_none() {
+            (vulcan_core::properties::load_note_index(paths).ok(), None)
+        } else {
+            let selection = vulcan_core::resolve_permission_profile(paths, permission_profile)
+                .map_err(AppError::operation)?;
+            let guard = ProfilePermissionGuard::new(paths, selection);
+            guard.check_read_path(path).map_err(AppError::operation)?;
+            (
+                vulcan_core::properties::load_note_index_with_guard(paths, &guard).ok(),
+                Some(guard),
+            )
+        };
+        let space = note_index
+            .as_ref()
+            .filter(|_| vulcan_core::silverbullet::SpaceScopes::configured(config))
+            .and_then(|note_index| {
+                let database = vulcan_core::CacheDatabase::open(paths).ok()?;
+                Some(
+                    IdentityIndex::from_notes(note_index)
+                        .with_spaces(config, database.connection()),
+                )
             });
-        }
-        let selection = vulcan_core::resolve_permission_profile(paths, permission_profile)
-            .map_err(AppError::operation)?;
-        let guard = ProfilePermissionGuard::new(paths, selection);
-        guard.check_read_path(path).map_err(AppError::operation)?;
         Ok(Self {
-            note_index: vulcan_core::properties::load_note_index_with_guard(paths, &guard).ok(),
-            guard: Some(guard),
+            note_index,
+            space,
+            guard,
+        })
+    }
+
+    /// Runs `f` over the readable notes, where links written in SilverBullet
+    /// spaces resolve as there; `None` when the vault is not indexed.
+    fn with_notes<R>(&self, f: impl FnOnce(Option<&dyn NoteLookup>) -> R) -> R {
+        let note_index = self.note_index.as_ref();
+        let spaced = note_index
+            .zip(self.space.as_ref())
+            .and_then(|(note_index, space)| SpaceAwareLookup::over(note_index, space));
+        f(spaced
+            .as_ref()
+            .map(|spaced| spaced as &dyn NoteLookup)
+            .or_else(|| note_index.map(|note_index| note_index as &dyn NoteLookup)))
+    }
+
+    /// The path of the note `file`, a target written in `source_path`, names.
+    fn resolve(&self, source_path: &str, file: &str) -> Result<String, AppError> {
+        self.with_notes(|notes| {
+            let notes = notes.ok_or_else(|| {
+                AppError::operation("the vault is not indexed; run `vulcan scan`")
+            })?;
+            resolve_target_note(notes, source_path, file)
+                .map(|note| note.document_path.clone())
+                .ok_or_else(|| AppError::operation(format!("no note `{file}`")))
         })
     }
 }
@@ -123,17 +165,19 @@ pub fn list_metabind_fields(
     source: &str,
     permission_profile: Option<&str>,
 ) -> Result<MetaBindReport, AppError> {
-    let scope = Scope::load(paths, path, permission_profile)?;
+    let scope = Scope::load(paths, config, path, permission_profile)?;
     Ok(MetaBindReport {
         path: path.to_string(),
         enabled: config.metabind.enabled,
-        fields: fields_in_source(
-            config,
-            scope.note_index.as_ref(),
-            Some(path),
-            source,
-            &env(paths, &scripts(paths, path, permission_profile)),
-        ),
+        fields: scope.with_notes(|notes| {
+            fields_in_source(
+                config,
+                notes,
+                Some(path),
+                source,
+                &env(paths, &scripts(paths, path, permission_profile)),
+            )
+        }),
     })
 }
 
@@ -149,15 +193,17 @@ pub fn plan_metabind_set(
     value: &str,
     permission_profile: Option<&str>,
 ) -> Result<MetaBindWritePlan, AppError> {
-    let scope = Scope::load(paths, path, permission_profile)?;
+    let scope = Scope::load(paths, config, path, permission_profile)?;
     let target = BindTarget::parse(target).map_err(AppError::operation)?;
-    let fields = fields_in_source(
-        config,
-        scope.note_index.as_ref(),
-        Some(path),
-        source,
-        &env(paths, &scripts(paths, path, permission_profile)),
-    );
+    let fields = scope.with_notes(|notes| {
+        fields_in_source(
+            config,
+            notes,
+            Some(path),
+            source,
+            &env(paths, &scripts(paths, path, permission_profile)),
+        )
+    });
     let inputs = inputs_bound_to(&fields, &target);
     let Some(first) = inputs.first() else {
         return Err(AppError::operation(format!(
@@ -197,14 +243,16 @@ pub fn plan_metabind_apply(
     source: &str,
     permission_profile: Option<&str>,
 ) -> Result<MetaBindWritePlan, AppError> {
-    let scope = Scope::load(paths, path, permission_profile)?;
-    let fields = fields_in_source(
-        config,
-        scope.note_index.as_ref(),
-        Some(path),
-        source,
-        &env(paths, &scripts(paths, path, permission_profile)),
-    );
+    let scope = Scope::load(paths, config, path, permission_profile)?;
+    let fields = scope.with_notes(|notes| {
+        fields_in_source(
+            config,
+            notes,
+            Some(path),
+            source,
+            &env(paths, &scripts(paths, path, permission_profile)),
+        )
+    });
     let mut plan = MetaBindWritePlan::default();
     let mut sources = BTreeMap::new();
     for write_back in view_write_backs(&fields) {
@@ -245,14 +293,7 @@ fn write_value(
     }
     let file = match &target.file {
         None => path.to_string(),
-        Some(file) => {
-            let index = scope.note_index.as_ref().ok_or_else(|| {
-                AppError::operation("the vault is not indexed; run `vulcan scan`")
-            })?;
-            resolve_target_note(index, path, file)
-                .map(|note| note.document_path.clone())
-                .ok_or_else(|| AppError::operation(format!("no note `{file}`")))?
-        }
+        Some(file) => scope.resolve(path, file)?,
     };
     if let Some(guard) = &scope.guard {
         guard.check_write_path(&file).map_err(AppError::operation)?;
@@ -315,7 +356,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         std::fs::create_dir_all(dir.path().join(".vulcan")).expect(".vulcan");
         for (path, source) in files {
-            std::fs::write(dir.path().join(path), source).expect("write");
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("parent dir");
+            std::fs::write(path, source).expect("write");
         }
         let paths = VaultPaths::new(dir.path());
         vulcan_core::scan_vault(&paths, vulcan_core::ScanMode::Full).expect("scan");
@@ -357,6 +400,32 @@ mod tests {
         .expect("plan");
         assert_eq!(plan.writes[0].path, "Stats.md");
         assert!(plan.writes[0].after.contains("color: blue"));
+    }
+
+    #[test]
+    fn targets_in_silverbullet_spaces_resolve_by_silverbullet_rules() {
+        let note = "`INPUT[text:Notes#fee]` `VIEW[{Notes#fee}]`\n";
+        let (_dir, paths) = vault(&[
+            (
+                ".vulcan/config.toml",
+                "[metabind]\nenabled = true\n\n[silverbullet]\nspaces = [\"Space\"]\n",
+            ),
+            ("Space/Projects/Alpha/Bill.md", note),
+            ("Space/Projects/Alpha/Notes.md", "---\nfee: near\n---\n"),
+            ("Space/Notes.md", "---\nfee: root\n---\n"),
+        ]);
+        let config = vulcan_core::load_vault_config(&paths).config;
+        let path = "Space/Projects/Alpha/Bill.md";
+        // SilverBullet takes the exact path from the space root, where
+        // Obsidian would take the nearer namesake.
+        let report = list_metabind_fields(&paths, &config, path, note, None).expect("fields");
+        let rendered = serde_json::to_string(&report.fields).expect("json");
+        assert!(rendered.contains("root"), "{rendered}");
+        assert!(!rendered.contains("near"), "{rendered}");
+
+        let plan = plan_metabind_set(&paths, &config, path, note, "Notes#fee", "paid", None)
+            .expect("plan");
+        assert_eq!(plan.writes[0].path, "Space/Notes.md");
     }
 
     #[test]

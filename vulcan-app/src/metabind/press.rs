@@ -15,7 +15,7 @@ use vulcan_core::metabind::buttons::{
     find_button, insert_at_line, line_number, regexp_replace, replace_block, replace_lines,
     ButtonBlock, ButtonSelector, PressableButton,
 };
-use vulcan_core::metabind::{frontmatter_json, read_path, resolve_target_note, BindTarget};
+use vulcan_core::metabind::{frontmatter_json, read_path, BindTarget};
 use vulcan_core::{
     DataviewJsEvalOptions, DataviewJsMutationChange, DataviewJsMutationCommitter,
     DataviewJsSession, VaultConfig, VaultPaths,
@@ -191,7 +191,7 @@ pub fn press_metabind_button(
             "Meta Bind support is off (`metabind.enabled`)",
         ));
     }
-    let scope = Scope::load(paths, path, options.permission_profile)?;
+    let scope = Scope::load(paths, config, path, options.permission_profile)?;
     let parsed = vulcan_core::parse_document(source, config);
     let button =
         find_button(&parsed, source, &config.metabind, selector).map_err(AppError::operation)?;
@@ -558,14 +558,7 @@ impl Press<'_> {
     fn read_target(&self, target: &BindTarget) -> Result<Value, AppError> {
         let file = match &target.file {
             None => self.path.to_string(),
-            Some(file) => {
-                let index = self.scope.note_index.as_ref().ok_or_else(|| {
-                    AppError::operation("the vault is not indexed; run `vulcan scan`")
-                })?;
-                resolve_target_note(index, self.path, file)
-                    .map(|note| note.document_path.clone())
-                    .ok_or_else(|| AppError::operation(format!("no note `{file}`")))?
-            }
+            Some(file) => self.scope.resolve(self.path, file)?,
         };
         let source = if let Some((_, current)) = self.sources.get(&file) {
             current.clone()

@@ -188,8 +188,23 @@ pub(crate) fn evaluate_dynamic_regions(
 
     push_script_regions(ctx, source_path, parsed, diagnostics, &mut regions);
 
+    // `[[Note]].property` in Numerals and Meta Bind fields naming another
+    // note, written in SilverBullet spaces, resolve as there.
+    let spaced = ctx
+        .notes
+        .filter(|notes| {
+            (ctx.config.numerals.enabled || ctx.config.metabind.enabled)
+                && !notes.indexes_identities()
+        })
+        .and_then(|notes| crate::note_lookup::SpaceAwareLookup::wrap(notes, ctx.config, ctx.paths));
+    let notes = spaced
+        .as_ref()
+        .map(|spaced| spaced as &dyn NoteLookup)
+        .or(ctx.notes);
+
     push_numerals_regions(
         ctx,
+        notes,
         note.map(|(note, _)| note),
         source,
         parsed,
@@ -200,7 +215,7 @@ pub(crate) fn evaluate_dynamic_regions(
         crate::metabind::DataviewJsScripts::new(ctx.paths, source_path, dataview_js_options(ctx));
     for field in crate::metabind::evaluate_note_fields(
         ctx.config,
-        ctx.notes,
+        notes,
         note.map(|(note, _)| note.document_path.as_str()),
         parsed,
         &crate::metabind::MetaBindEnv {
@@ -496,21 +511,13 @@ fn push_script_regions(
 /// vault enables Numerals; see [`crate::numerals::evaluate_numerals_in_source`].
 fn push_numerals_regions(
     ctx: &DynamicContentContext<'_>,
+    notes: Option<&dyn NoteLookup>,
     note: Option<&NoteRecord>,
     source: &str,
     parsed: &ParsedDocument,
     regions: &mut Vec<DynamicRegion>,
 ) {
     let source_path = note.map(|note| note.document_path.as_str());
-    // `[[Note]].property` written in SilverBullet spaces resolves as there.
-    let spaced = ctx
-        .notes
-        .filter(|notes| !notes.indexes_identities())
-        .and_then(|notes| crate::note_lookup::SpaceAwareLookup::wrap(notes, ctx.config, ctx.paths));
-    let notes = spaced
-        .as_ref()
-        .map(|spaced| spaced as &dyn NoteLookup)
-        .or(ctx.notes);
     for region in crate::numerals::evaluate_numerals_in_source(
         ctx.config,
         notes,
@@ -3183,6 +3190,35 @@ mod tests {
         let markdown =
             render_evaluated_markdown(&paths, "```math\n[[Notes]].$fee\n```\n", &options).markdown;
         assert!(markdown.contains("→ 50"), "{markdown}");
+    }
+
+    #[test]
+    fn metabind_targets_in_silverbullet_spaces_resolve_by_silverbullet_rules() {
+        let temp_dir = tempfile::tempdir().expect("temp dir should be created");
+        let paths = VaultPaths::new(temp_dir.path());
+        for (path, source) in [
+            (
+                ".vulcan/config.toml",
+                "[metabind]\nenabled = true\n\n[silverbullet]\nspaces = [\"Space\"]\n",
+            ),
+            ("Space/Projects/Alpha/Notes.md", "---\nfee: near\n---\n"),
+            ("Space/Notes.md", "---\nfee: root\n---\n"),
+            ("Space/Projects/Alpha/Bill.md", "Bill\n"),
+        ] {
+            let path = temp_dir.path().join(path);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("parent dir");
+            std::fs::write(path, source).expect("file should write");
+        }
+        crate::scan_vault(&paths, crate::ScanMode::Full).expect("scan should succeed");
+        let options = EvaluatedMarkdownOptions {
+            source_path: Some("Space/Projects/Alpha/Bill.md"),
+            ..EvaluatedMarkdownOptions::default()
+        };
+        // SilverBullet takes the exact path from the space root, where
+        // Obsidian would take the nearer namesake.
+        let markdown =
+            render_evaluated_markdown(&paths, "Fee: `VIEW[{Notes#fee}]`\n", &options).markdown;
+        assert!(markdown.contains("Fee: root"), "{markdown}");
     }
 
     /// Values that are not text, from `dv.paragraph` and its kin, write as
