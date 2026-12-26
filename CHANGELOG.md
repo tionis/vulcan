@@ -4,7 +4,8 @@
 
 Notes for 0.6.1. Canvases and Excalidraw drawings join the vault: they are indexed, searched,
 linked and drawn in the web app. Notes render from one document tree, every multi-file refactor is
-all-or-nothing, and the web app can create, move, delete and restore notes and show their history.
+all-or-nothing, and the web app can create, move, delete and restore notes, show their history, and edit them
+together live.
 Generated navigation reads and writes Waypoint regions, link diagnostics name broken headings and
 blocks, automatic Git work can be pinned to a branch and snapshotted, calendar changes reach the
 hub and plugins, the agent hub gains a bounded `wait`, and the MCP server is easier on agents.
@@ -26,6 +27,20 @@ Vulcan is still pre-alpha: keep independent backups and review mutations with `-
 
 ### Highlights
 
+- **Editing notes together in the web app.** A note's **Edit** link opens
+  `<endpoint>/app/<vault>/e/<note>`, where several people and agents edit the whole file at
+  once and see each other's cursors. The shared text reaches the `.md` file through the usual
+  write path (permissions, plugins, mdbase validation, auto-commit) about 2 seconds after typing
+  stops. The editor keeps working offline and merges on reconnect; when it can't merge safely it
+  offers to save your text as a copy. Notes held elsewhere (a HedgeDoc share, an editor's live
+  session), notes you may only read, and notes over the size limit open read-only with the
+  reason. Moves and deletes in Vulcan flush the open text first and editors follow the note;
+  agent writes and connector pulls merge into open editors, and `note_move`, `note_delete`,
+  `vulcan note delete` and pull plans list `live_editors`. Edits are logged before they're
+  confirmed, so a crash loses nothing: text that can't be written back is kept as a recovery
+  record, which `vulcan web collab recoveries [--restore|--discard]` manages and doctor's new
+  `collab` section reports. Five `[web] collab_*` keys set limits and the quota. Guide:
+  docs/guide/web-editing.md.
 - **Canvases.** JSON Canvas files are their own document kind. A scan stores their nodes, edges
   and groups, indexes text nodes for search, and registers file nodes as links, so canvases join
   the graph and a note's backlinks include the canvases that show it. `vulcan canvas` lists,
@@ -92,8 +107,10 @@ Vulcan is still pre-alpha: keep independent backups and review mutations with `-
   SilverBullet's rules, with new `missing-anchor` and `position-out-of-range` codes. The same
   rules apply everywhere else: note checks, the editor (resolve, complete, rename), moves (which
   rewrite links in SilverBullet syntax), renders and DataviewJS `Link` values and `dv.evaluate`,
-  exports, DQL and inline expressions, `tasks list --filter` expressions, and Bases rows from
-  custom sources. SilverBullet's other constructs (`${…}` directives, page variables, baked
+  exports and EPUB (inline expressions included), DQL and inline expressions, `vulcan dataview
+  inline`, `tasks list --filter` expressions, Bases rows from custom sources, Numerals
+  `[[Note]].$prop`, Meta Bind fields naming another note, and Kanban cards that inherit a linked
+  page's metadata. SilverBullet's other constructs (`${…}` directives, page variables, baked
   sections, @mentions, attributes, custom task states, admonitions, space-lua and space-style)
   are recognized but never run, and `vulcan doctor --compat silverbullet` reports them. Off by
   default.
