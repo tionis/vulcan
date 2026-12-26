@@ -1522,6 +1522,16 @@ mod tests {
     #[test]
     fn case_and_unicode_normalization_conflicts_collide() {
         let (_temp, paths) = vault(&[("Caf\u{e9}.md", "one\n"), ("Cafe\u{301}.md", "two\n")]);
+        // APFS and other normalization-insensitive file systems keep only one of
+        // the two names, so there is nothing to collide there.
+        let names = std::fs::read_dir(paths.vault_root())
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".md"))
+            .count();
+        if names < 2 {
+            return;
+        }
         let report = plan(&paths, None);
         assert_eq!(
             kinds(&report, SpaceDiagnosticSeverity::Error),
