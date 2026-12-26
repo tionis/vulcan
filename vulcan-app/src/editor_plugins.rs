@@ -1,5 +1,5 @@
 //! Install the editor plugins bundled with the binary (`vulcan.nvim`,
-//! `vulcan.vim`).
+//! `vulcan.vim`, `vulcan.el`).
 //!
 //! The plugins' files are built into the binary, so an installed copy always
 //! matches the server it talks to. An install writes them (plus generated
@@ -34,12 +34,14 @@ type Exists<'a> = &'a dyn Fn(&Path) -> bool;
 /// An editor plugin the binary carries.
 #[derive(Clone, Copy)]
 pub struct EditorPlugin {
-    /// The plugin's name, also its install directory's name.
+    /// The plugin's name, also its source directory under `integrations/`.
     pub name: &'static str,
+    /// The editor's word in `vulcan editor <editor>`.
+    pub editor: &'static str,
     /// Its files, by path relative to its root. Smoke tests under `test/`
     /// are not installed.
     pub files: &'static [(&'static str, &'static str)],
-    package_dir: fn(Env, Exists) -> Option<PathBuf>,
+    install_dir: fn(Env, Exists) -> Option<PathBuf>,
 }
 
 impl std::fmt::Debug for EditorPlugin {
@@ -51,6 +53,7 @@ impl std::fmt::Debug for EditorPlugin {
 /// `vulcan.nvim`, for Neovim.
 pub const NVIM: EditorPlugin = EditorPlugin {
     name: "vulcan.nvim",
+    editor: "nvim",
     files: bundled!["vulcan.nvim":
         "README.md",
         "doc/vulcan.txt",
@@ -63,12 +66,15 @@ pub const NVIM: EditorPlugin = EditorPlugin {
         "lua/vulcan/render.lua",
         "plugin/vulcan.lua",
     ],
-    package_dir: neovim_package_dir,
+    install_dir: |env, exists| {
+        Some(neovim_package_dir(env, exists)?.join("vulcan/start/vulcan.nvim"))
+    },
 };
 
 /// `vulcan.vim`, for Vim 9 with yegappan/lsp.
 pub const VIM: EditorPlugin = EditorPlugin {
     name: "vulcan.vim",
+    editor: "vim",
     files: bundled!["vulcan.vim":
         "README.md",
         "autoload/vulcan.vim",
@@ -80,8 +86,22 @@ pub const VIM: EditorPlugin = EditorPlugin {
         "doc/vulcan.txt",
         "plugin/vulcan.vim",
     ],
-    package_dir: vim_package_dir,
+    install_dir: |env, exists| Some(vim_package_dir(env, exists)?.join("vulcan/start/vulcan.vim")),
 };
+
+/// `vulcan.el`, for Emacs 29+ with the built-in Eglot.
+pub const EMACS: EditorPlugin = EditorPlugin {
+    name: "vulcan.el",
+    editor: "emacs",
+    files: bundled!["vulcan.el":
+        "README.md",
+        "vulcan.el",
+    ],
+    install_dir: |env, exists| Some(emacs_user_dir(env, exists)?.join("vulcan")),
+};
+
+/// Every bundled plugin.
+pub const PLUGINS: [EditorPlugin; 3] = [NVIM, VIM, EMACS];
 
 /// What is at an install location.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -178,9 +198,31 @@ fn vim_package_dir(env: Env, exists: Exists) -> Option<PathBuf> {
     Some(classic.join("pack"))
 }
 
+/// Emacs's `user-emacs-directory`: `~/.emacs.d` when it, `~/.emacs`, or
+/// `~/.emacs.el` exists, else `$XDG_CONFIG_HOME/emacs` (`~/.config/emacs`)
+/// when that exists, else `~/.emacs.d` (`HOME`, then `APPDATA` on Windows).
+fn emacs_user_dir(env: Env, exists: Exists) -> Option<PathBuf> {
+    let home =
+        PathBuf::from(env("HOME").or_else(|| if cfg!(windows) { env("APPDATA") } else { None })?);
+    let classic = home.join(".emacs.d");
+    if exists(&classic) || exists(&home.join(".emacs")) || exists(&home.join(".emacs.el")) {
+        return Some(classic);
+    }
+    if !cfg!(windows) {
+        let config = env("XDG_CONFIG_HOME").map_or_else(|| home.join(".config"), PathBuf::from);
+        let xdg = config.join("emacs");
+        if exists(&xdg) {
+            return Some(xdg);
+        }
+    }
+    Some(classic)
+}
+
 impl EditorPlugin {
-    /// Where the plugin goes by default: the editor's package directory plus
-    /// `vulcan/start/<name>`, which the editor loads at startup.
+    /// Where the plugin goes by default: for Neovim and Vim the package
+    /// directory plus `vulcan/start/<name>`, which the editor loads at
+    /// startup; for Emacs `vulcan/` in its user directory, which the init
+    /// file adds to `load-path`.
     #[must_use]
     pub fn default_install_dir(&self) -> Option<PathBuf> {
         let env = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
@@ -189,11 +231,7 @@ impl EditorPlugin {
     }
 
     fn default_install_dir_with(&self, env: Env, exists: Exists) -> Option<PathBuf> {
-        Some(
-            (self.package_dir)(env, exists)?
-                .join("vulcan/start")
-                .join(self.name),
-        )
+        (self.install_dir)(env, exists)
     }
 
     /// What is installed at `dir`.
@@ -488,7 +526,7 @@ mod tests {
 
     #[test]
     fn bundles_every_plugin_file_except_tests() {
-        for plugin in [NVIM, VIM] {
+        for plugin in PLUGINS {
             let root = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../integrations")
                 .join(plugin.name);
@@ -684,6 +722,62 @@ mod tests {
             VIM.default_install_dir_with(&home, &both),
             Some(PathBuf::from("/home/me/.vim/pack/vulcan/start/vulcan.vim"))
         );
+    }
+
+    #[test]
+    fn finds_emacs_user_directory() {
+        if cfg!(windows) {
+            let none = |_: &Path| false;
+            assert_eq!(
+                EMACS.default_install_dir_with(&env(&[("APPDATA", r"C:\Users\me\AppData")]), &none),
+                Some(PathBuf::from(r"C:\Users\me\AppData\.emacs.d").join("vulcan"))
+            );
+            return;
+        }
+        let home = env(&[("HOME", "/home/me")]);
+        let none = |_: &Path| false;
+        assert_eq!(
+            EMACS.default_install_dir_with(&home, &none),
+            Some(PathBuf::from("/home/me/.emacs.d/vulcan"))
+        );
+        // Emacs 27+ uses ~/.config/emacs when it exists and the classic
+        // locations do not.
+        let xdg = |path: &Path| path == Path::new("/home/me/.config/emacs");
+        assert_eq!(
+            EMACS.default_install_dir_with(&home, &xdg),
+            Some(PathBuf::from("/home/me/.config/emacs/vulcan"))
+        );
+        let custom = env(&[("HOME", "/home/me"), ("XDG_CONFIG_HOME", "/cfg")]);
+        let custom_xdg = |path: &Path| path == Path::new("/cfg/emacs");
+        assert_eq!(
+            EMACS.default_install_dir_with(&custom, &custom_xdg),
+            Some(PathBuf::from("/cfg/emacs/vulcan"))
+        );
+        // An ~/.emacs init file keeps ~/.emacs.d.
+        let dotfile = |path: &Path| {
+            path == Path::new("/home/me/.config/emacs") || path == Path::new("/home/me/.emacs")
+        };
+        assert_eq!(
+            EMACS.default_install_dir_with(&home, &dotfile),
+            Some(PathBuf::from("/home/me/.emacs.d/vulcan"))
+        );
+        assert_eq!(EMACS.default_install_dir_with(&env(&[]), &none), None);
+    }
+
+    #[test]
+    fn installs_the_emacs_package_without_help_tags() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("vulcan");
+        let report = EMACS.install(&dir, false, false).unwrap();
+        assert_eq!(
+            report.written,
+            vec!["README.md".to_string(), "vulcan.el".to_string()]
+        );
+        assert!(!dir.join("doc/tags").exists());
+        assert_eq!(EMACS.status(&dir).unwrap().state, PluginState::Current);
+        assert_eq!(VIM.status(&dir).unwrap().state, PluginState::Unmanaged);
+        EMACS.uninstall(&dir, false, false).unwrap();
+        assert!(!dir.exists());
     }
 
     #[test]

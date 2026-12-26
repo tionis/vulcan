@@ -3,13 +3,14 @@ use crate::output::print_json;
 use crate::{Cli, CliError, OutputFormat};
 use std::path::{Path, PathBuf};
 use vulcan_app::editor_plugins::{
-    EditorPlugin, PluginReport, PluginState, PluginStatus, NVIM, VIM,
+    EditorPlugin, PluginReport, PluginState, PluginStatus, EMACS, NVIM, VIM,
 };
 
 pub(crate) fn handle_editor_command(cli: &Cli, command: &EditorCommand) -> Result<(), CliError> {
     let (plugin, command) = match command {
         EditorCommand::Nvim { command } => (NVIM, command),
         EditorCommand::Vim { command } => (VIM, command),
+        EditorCommand::Emacs { command } => (EMACS, command),
         EditorCommand::Helix { command } => return handle_helix_command(cli, command),
     };
     match command {
@@ -176,9 +177,9 @@ fn install_dir(plugin: EditorPlugin, dir: Option<&Path>) -> Result<PathBuf, CliE
     }
 }
 
-/// The editor's subcommand word (`nvim` or `vim`), for messages.
+/// The editor's subcommand word (`nvim`, `vim`, `emacs`), for messages.
 fn editor_word(plugin: EditorPlugin) -> &'static str {
-    plugin.name.trim_start_matches("vulcan.")
+    plugin.editor
 }
 
 fn state_label(state: PluginState) -> &'static str {
@@ -253,6 +254,11 @@ fn print_report(
         if plugin.name == VIM.name {
             println!(
                 "Vim loads it from there at startup. It needs yegappan/lsp; check with :Vulcan health."
+            );
+        } else if plugin.name == EMACS.name {
+            println!(
+                "Add this to your Emacs init file, then check with M-x vulcan-health:\n  (add-to-list 'load-path \"{}\")\n  (require 'vulcan)\n  (vulcan-setup)",
+                report.path.display()
             );
         } else {
             println!(

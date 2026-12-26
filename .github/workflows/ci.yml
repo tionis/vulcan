@@ -322,6 +322,16 @@ jobs:
           echo "VULCAN_VIM_LSP=$RUNNER_TEMP/yegappan-lsp" >> "$GITHUB_ENV"
           echo "VULCAN_REQUIRE_VIM=1" >> "$GITHUB_ENV"
 
+      # The vulcan.el smoke test (vulcan-cli/tests/emacs_plugin.rs) needs
+      # Emacs 29 or newer, whose Eglot is built in; make a missing one a
+      # failure.
+      - name: Install Emacs for the package smoke test
+        if: matrix.os == 'ubuntu-latest' && matrix.suite == 'cli'
+        run: |
+          sudo apt-get install -y -q --no-install-recommends emacs-nox
+          emacs --version | head -n 1
+          echo "VULCAN_REQUIRE_EMACS=1" >> "$GITHUB_ENV"
+
       # The Helix end-to-end test (vulcan-cli/tests/helix_editor.rs) drives
       # a real Helix through tmux; install a checksum-pinned release.
       - name: Install Helix and tmux for the editor end-to-end test
