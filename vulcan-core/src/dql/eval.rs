@@ -1559,6 +1559,7 @@ fn group_keys_equal(left: &Value, right: &Value) -> bool {
 
 pub(crate) fn synthetic_group_note(fields: &Map<String, Value>) -> NoteRecord {
     NoteRecord {
+        bindings: Vec::new(),
         derived: crate::properties::NoteDerived::default(),
         document_id: String::new(),
         document_path: String::new(),

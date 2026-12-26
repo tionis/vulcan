@@ -26,6 +26,7 @@ impl FileMetadataResolver {
             "outlinks" | "links" => json_string_array(note.links.clone()),
             "inlinks" => json_string_array(note.inlinks.clone()),
             "aliases" => json_string_array(note.aliases.clone()),
+            "bindings" => Value::Array(note.bindings.clone()),
             "tasks" => Value::Array(Self::tasks(note).as_ref().clone()),
             "lists" => Value::Array(list_item_objects(note)),
             "frontmatter" => note.frontmatter.clone(),
@@ -48,7 +49,9 @@ impl FileMetadataResolver {
     }
 
     /// [`Self::object`] with `null` in place of each field in
-    /// `placeholders`, which is never computed.
+    /// `placeholders`, which is never computed. It holds the fields
+    /// Dataview's page objects carry: `file.bindings`, Vulcan's own, is
+    /// read by name only, so script pages keep Dataview's shape.
     #[must_use]
     pub fn object_with_placeholders(note: &NoteRecord, placeholders: &[&str]) -> Value {
         let mut object = Map::new();
@@ -912,6 +915,7 @@ mod tests {
 
     fn note_record() -> NoteRecord {
         NoteRecord {
+            bindings: Vec::new(),
             derived: crate::properties::NoteDerived::default(),
             document_id: "note-id".to_string(),
             document_path: "projects/2026-04-18-note.md".to_string(),

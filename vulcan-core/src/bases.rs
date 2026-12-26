@@ -4675,6 +4675,7 @@ SORT file.path ASC"#,
             .to_string();
 
         NoteRecord {
+            bindings: Vec::new(),
             derived: crate::properties::NoteDerived::default(),
             document_id: format!("doc-{file_name}"),
             document_path: path.to_string(),
