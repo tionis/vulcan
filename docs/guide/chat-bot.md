@@ -117,8 +117,9 @@ is `{{VALUE}}`.
   says to, and adds its format as a line, after the configured heading, at the top, or at the end.
   Task choices add `- [ ]`.
 - A template choice creates `<first folder>/<file name format>` from its template. It never
-  overwrites an existing note. The template's folder must be one of your template folders
-  (`templates.obsidian_folder` or `templates.templater_folder`).
+  overwrites an existing note. `{{VALUE}}` in the template body takes the same text as the file
+  name. The template's folder must be one of your template folders
+  (`templates.obsidian_folder`, `templates.templater_folder`, or `quickadd.template_folder`).
 - Choices that need an editor are refused with a reason: capturing to the active file, picking a
   file or folder, and macros.
 

@@ -285,10 +285,9 @@ created note are refused with the reason when run headlessly. `{{SELECTED}}`, `{
 silently dropped. Editor commands, the command palette, the one-page input form, URI callbacks,
 and the AI assistant UI stay in Obsidian.
 
-**Known gap.** A template choice's file name prompt (`{{VALUE}}` in `fileNameFormat`) is not shared
-with the template body: a template that also uses `{{VALUE}}` fails headlessly with
-`template_input_required`, where QuickAdd reuses the answer. `{{TITLE}}` renders the new note's
-name meanwhile (§8).
+**Answers shared.** A template choice asks for `{{VALUE}}` once: the answer that names the file
+(`fileNameFormat`, `{{VALUE}}` by default) also answers `{{VALUE}}` in the template body, as
+QuickAdd reuses it (2026-12-26; it failed with `template_input_required` before).
 
 ## 6. The @ Symbol Linking boundary
 
@@ -356,7 +355,8 @@ from plugin settings reaches the cache.
 
 **Follow-ups found during the inventory** (not done here):
 
-1. Share a QuickAdd template choice's `{{VALUE}}` answer with the template body (§5).
+1. ~~Share a QuickAdd template choice's `{{VALUE}}` answer with the template body (§5).~~ Done
+   2026-12-26.
 2. List Seafile `(SFConflict ...)` copies in `doctor`'s `sync_conflict_copies`, beside Syncthing's.
 3. Report leftover Auto Link Title placeholders (`[Fetching Title#....](url)`) in `doctor`.
 4. The renames marked "question" in §4.

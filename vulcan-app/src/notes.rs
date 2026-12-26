@@ -1042,6 +1042,24 @@ pub fn apply_note_create(
     permission_profile: Option<&str>,
     verbosity: Verbosity,
 ) -> Result<NoteCreateReport, AppError> {
+    apply_note_create_with_vars(
+        paths,
+        request,
+        &BTreeMap::new(),
+        permission_profile,
+        verbosity,
+    )
+}
+
+/// [`apply_note_create`] with template variables (`{{VALUE}}`, `{{VALUE:name}}`)
+/// answered for the request's template.
+pub fn apply_note_create_with_vars(
+    paths: &VaultPaths,
+    request: &NoteCreateRequest,
+    vars: &BTreeMap<String, String>,
+    permission_profile: Option<&str>,
+    verbosity: Verbosity,
+) -> Result<NoteCreateReport, AppError> {
     let requested_path = normalize_note_path(&request.path)?;
     let config = load_vault_config(paths).config;
     let mutation_guard = note_create_mutation_guard(paths, permission_profile)?;
@@ -1057,7 +1075,7 @@ pub fn apply_note_create(
 
     if let Some(template_name) = request.template.as_deref() {
         let loaded = load_named_template(paths, &config, template_name)?;
-        let vars = HashMap::new();
+        let vars = vars.clone().into_iter().collect::<HashMap<_, _>>();
         let rendered = render_loaded_template_with_staged_creates(
             paths,
             &config,

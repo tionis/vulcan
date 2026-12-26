@@ -16,7 +16,7 @@ use crate::mcp_protocol::{
     McpNotePatchArgs, McpNoteSetArgs,
 };
 use crate::notes::{
-    apply_note_append_expecting, apply_note_create, apply_note_delete_expecting,
+    apply_note_append_expecting, apply_note_create_with_vars, apply_note_delete_expecting,
     apply_note_patch_expecting, apply_note_set_expecting, finish_note_append_report,
     finish_note_create_report, finish_note_patch_report, finish_note_set_report,
     parse_note_frontmatter_bindings, resolve_existing_markdown_target, NoteAppendCommandReport,
@@ -95,6 +95,17 @@ pub fn note_create_report(
     profile_name: &str,
     args: McpNoteCreateArgs,
 ) -> Result<NoteCreateCommandReport, McpMethodError> {
+    note_create_report_with_vars(paths, guard, profile_name, args, &BTreeMap::new())
+}
+
+/// [`note_create_report`] with template variables answered for its template.
+pub fn note_create_report_with_vars(
+    paths: &VaultPaths,
+    guard: &ProfilePermissionGuard,
+    profile_name: &str,
+    args: McpNoteCreateArgs,
+    vars: &BTreeMap<String, String>,
+) -> Result<NoteCreateCommandReport, McpMethodError> {
     let normalized_path = normalize_relative_input_path(
         &args.path,
         RelativePathOptions {
@@ -106,7 +117,7 @@ pub fn note_create_report(
     check_write_path_access(guard, &normalized_path)?;
     let frontmatter = parse_note_frontmatter_bindings(&frontmatter_bindings(&args.frontmatter))
         .map_err(|error| McpMethodError::tool(error.to_string()))?;
-    let applied = apply_note_create(
+    let applied = apply_note_create_with_vars(
         paths,
         &NoteCreateRequest {
             path: normalized_path,
@@ -114,6 +125,7 @@ pub fn note_create_report(
             frontmatter,
             body: args.body,
         },
+        vars,
         Some(profile_name),
         Verbosity::Quiet,
     )

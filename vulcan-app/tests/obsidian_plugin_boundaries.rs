@@ -166,6 +166,10 @@ fn quickadd_choices_run_headlessly_and_refuse_what_needs_an_editor() {
     assert!(person.created);
     let note = fs::read_to_string(root.join(&person.path)).unwrap();
     assert!(note.contains("# Ada Lovelace"), "{note}");
+    assert!(
+        note.contains("Name as asked: Ada Lovelace"),
+        "the body reuses the file name's {{VALUE}} answer: {note}"
+    );
     assert!(note.contains(" for Vulcan."), "{note}");
     assert!(!note.contains("{{"), "every token renders: {note}");
 

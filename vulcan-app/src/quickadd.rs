@@ -186,7 +186,7 @@ fn run_capture(
             .create_with_template
             .then(|| choice.create_file_if_missing.template.clone())
             .flatten();
-        let created = create_note(paths, guard, profile, &path, template)?;
+        let created = create_note(paths, guard, profile, &path, template, value)?;
         changed_paths.extend(created);
     }
     let format = choice
@@ -260,6 +260,7 @@ fn run_template(
         profile,
         &path,
         Some(template.to_string_lossy().into_owned()),
+        value,
     )?;
     Ok(QuickAddRunReport {
         choice: choice.name.clone(),
@@ -275,8 +276,11 @@ fn create_note(
     profile: &str,
     path: &str,
     template: Option<String>,
+    value: &str,
 ) -> Result<Vec<String>, AppError> {
-    crate::mcp_notes::note_create_report(
+    // QuickAdd answers `{{VALUE}}` once per run: the template body reuses the
+    // value the file name took.
+    crate::mcp_notes::note_create_report_with_vars(
         paths,
         guard,
         profile,
@@ -289,6 +293,7 @@ fn create_note(
             dry_run: false,
             no_commit: false,
         },
+        &BTreeMap::from([("value".to_string(), value.to_string())]),
     )
     .map(|report| report.changed_paths)
     .map_err(method_error)
