@@ -656,7 +656,7 @@ Each editor gets the least layer its extension model allows; none of them adds v
 | Editor | Layer | Distribution |
 | --- | --- | --- |
 | Helix | Language server plus configuration (no plugin system yet): `languages.toml` and `space v` keybindings running `vulcan.*` commands; query results are not drawn. See "Helix" below. | `vulcan editor helix install` merges it into Helix's files; `print-config` prints it (`integrations/helix/`) |
-| Emacs | Eglot configuration plus a small Elisp package for `:Vulcan`-style commands and drawing `vulcan/render` results as overlays. | File-based, so the same installer (`vulcan editor emacs install`) |
+| Emacs | Eglot configuration plus a small Elisp package (`integrations/vulcan.el/`) for `M-x vulcan-...` commands and drawing `vulcan/render` results as overlays. See "Emacs" below. | File-based, so the same installer (`vulcan editor emacs install`) |
 | Zed | An extension registering `vulcan lsp` for Markdown. | Zed's extension registry (needs publishing) |
 | VS Code | An extension for commands and drawing `vulcan/render` results; the rest comes from the server. | Marketplace or Open VSX (needs publishing) |
 
@@ -706,6 +706,47 @@ own files), the first change to each file keeps `<file>.vulcan-backup`, `--dry-r
 diff, files that are not valid TOML or hold a value where a table is needed are refused, and
 `self-update` reruns `install` when the marker exists. New tables go after the user's, with a
 comment naming the command that manages them.
+
+### Emacs
+
+Checked against the source of Eglot 1.12 (Emacs 29.3) and 1.17 (Emacs 30.2); the headless smoke
+test runs on both (Emacs 30.2 locally, Ubuntu's 29.3 in CI). Eglot advertises `applyEdit` with versioned `documentChanges` but no resource
+operations, `window/showDocument`, watched files, and inlay hints; no code lenses, pull diagnostics,
+or (before Emacs 31) semantic tokens. Findings and what closes them:
+
+- **Starting only in vaults.** `vulcan-setup` puts one entry first in `eglot-server-programs` for
+  the Markdown modes whose contact is a function: inside a vault it answers `vulcan lsp` (an
+  `eglot-lsp-server` subclass, so the package can specialize methods on it), elsewhere the next
+  matching entry's contact, so another Markdown server keeps working. A `project-find-functions`
+  member makes the vault Eglot's project, only under `eglot-lsp-context`, so `project.el` commands
+  keep the Git repository. Visiting a note in a vault calls `eglot-ensure`.
+- **No file renames.** Eglot cannot apply a `RenameFile`, so the server refuses to move an open note
+  ("close the note before moving it"). `vulcan-move` saves the note, sends `didClose` (leaving
+  managed mode alone does not), runs `vulcan.note.move`, and visits the new path; buffers still on
+  a path the server moved on disk are re-pointed from `vulcan/indexChanged` `renames`.
+- **Confirmation prompts.** Eglot asks before applying server-initiated edits (always in Emacs 29,
+  for edits to unvisited files in 30). Vulcan sends `workspace/applyEdit` only for what the user
+  asked for, so the package binds the option to nil around it for its server.
+- **Stale edits.** Eglot refuses an edit whose version is not the buffer's current one with an
+  error, never `applied: true`, so live sessions need no `liveEdits` option.
+- **Client-side commands.** The backlink lens's `vulcan.showBacklinks` and code actions'
+  `vulcan.metabind.set` are handled in `eglot-execute` (Emacs 30) or `eglot-execute-command`
+  (Emacs 29) for the Vulcan server class. Eglot draws no lenses, so the package requests
+  `textDocument/codeLens` itself and draws the count as an overlay above its line.
+- **Semantic tokens.** The package asks for `semanticTokenLegend: "standard"` (overridable through
+  `vulcan-initialization-options`).
+
+Scope, mirroring `vulcan.vim`: commands for notes, search, and tag pickers (`completing-read`,
+over the CLI), backlinks in an xref buffer (`vulcan/backlinks`), periodic notes, templates (placing
+point at `tp.file.cursor()`), task toggling, capture (the region or minibuffer text), moves,
+section extraction, scans, render toggling, doctor in a `grep-mode` buffer, status, the TUIs in a
+`term` buffer, live-session start and stop with the state in the mode line, and `vulcan-health`.
+`vulcan editor emacs install` writes the package into `user-emacs-directory`'s `vulcan/`
+(`~/.emacs.d`, or `$XDG_CONFIG_HOME/emacs` when Emacs uses it); the user adds the `load-path`,
+`require`, and `vulcan-setup` lines it prints, since Emacs has no package directory it loads by
+itself. Testing: `emacs --batch -Q` byte-compiles the package with warnings as errors and runs the
+smoke test, from a `cargo test` wrapper that skips without Emacs 29 unless `VULCAN_REQUIRE_EMACS` is
+set; CI installs Ubuntu's `emacs-nox`.
 
 ## Testing
 

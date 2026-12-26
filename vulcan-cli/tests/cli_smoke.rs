@@ -19988,6 +19988,7 @@ fn init_agent_files_writes_agents_template_and_default_skills() {
     assert!(editor_skill.contains("vulcan.section.extract"));
     assert!(editor_skill.contains("vulcan editor nvim install"));
     assert!(editor_skill.contains("vulcan editor vim install"));
+    assert!(editor_skill.contains("vulcan editor emacs install"));
     assert!(editor_skill.contains("vulcan editor helix install"));
     assert!(editor_skill.contains("workspace/diagnostic"));
     assert!(editor_skill.contains("full evaluation\n  follows `vulcan trust`"));

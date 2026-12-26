@@ -1,4 +1,4 @@
-# Editing a vault in Neovim, Vim, and other editors
+# Editing a vault in Neovim, Vim, Emacs, and other editors
 
 Vulcan ships a language server, `vulcan lsp`, so any editor with an LSP client
 gets vault-aware editing: go to definition on links, backlinks, hover
@@ -119,7 +119,31 @@ drawn, since Helix has no virtual text for servers.
 
 ## Emacs
 
-With Eglot:
+The Emacs package is
+[`integrations/vulcan.el`](../../integrations/vulcan.el/README.md), a thin
+layer over the built-in Eglot (Emacs 29+). Install the copy that matches your
+binary, then load it from your init file:
+
+```sh
+vulcan editor emacs install   # into ~/.emacs.d/vulcan; re-run after updates
+```
+
+```elisp
+(add-to-list 'load-path "~/.emacs.d/vulcan")
+(require 'vulcan)
+(vulcan-setup)
+```
+
+`vulcan-setup` registers the server for Markdown only inside vaults (another
+Markdown server keeps working elsewhere) and starts it when you visit a
+note. The package adds `M-x vulcan-...` commands under `C-c v` (pickers for
+notes, search, and tags, backlinks, periodic notes, templates, task
+toggling, capture, moves, section extraction, scans, doctor, and the TUIs),
+draws query results and the backlink count as overlays, and keeps buffers on
+notes the server moves. Eglot cannot rename open files, so moving the open
+note goes through `vulcan-move`. `M-x vulcan-health` checks the setup.
+
+Without the package, Eglot needs only:
 
 ```elisp
 (with-eval-after-load 'eglot
@@ -163,6 +187,10 @@ The server reports each session with a `vulcan/liveSession` notification.
   session in the statusline. vulcan.vim checks each edit against the buffer
   before applying it; without the plugin, yegappan/lsp can put a remote edit
   in the wrong place if it crosses your typing.
+- **Emacs:** with vulcan.el, `vulcan-live-start` and `vulcan-live-stop`
+  control the session, and the mode line shows `Vulcan[live]`. Eglot refuses
+  an edit for a buffer version it has moved past, so a remote edit that
+  crosses your typing is merged again.
 - **Other clients:** sessions start the same way. Run `vulcan.live.start` or
   `vulcan.live.stop` with `[{"uri": "<file URI>"}]` as workspace commands to
   control them by hand.
