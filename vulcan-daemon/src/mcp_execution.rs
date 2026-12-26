@@ -699,6 +699,9 @@ mod tests {
             paths: paths.clone(),
             renders: std::sync::Arc::new(vulcan_app::routed::render::RetainedRenders::new(paths)),
             hub_web: std::sync::Arc::default(),
+            collab: std::sync::Arc::new(vulcan_app::collab::service::CollabService::new(
+                "app", 128,
+            )),
             requested_profile: Some("readonly".into()),
             endpoint: "/mcp".into(),
             auth_token: None,

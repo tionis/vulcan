@@ -48,6 +48,7 @@ rustix = { version = "1", default-features = false, features = ["process", "std"
 hedgesync-testserver.workspace = true
 ssh-key.workspace = true
 tungstenite.workspace = true
+yrs.workspace = true
 vulcan-test-support = { path = "../vulcan-test-support" }
 
 [lints]

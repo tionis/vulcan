@@ -893,6 +893,14 @@ fn run_mcp_http_server_inner(
             paths: paths.clone(),
             renders: std::sync::Arc::new(vulcan_app::routed::render::RetainedRenders::new(paths)),
             hub_web: std::sync::Arc::new(hub_web),
+            // The daemon's listener claims co-edited notes as `daemon`.
+            collab: std::sync::Arc::new(
+                vulcan_app::collab::service::CollabService::with_reporter(
+                    if lifecycle.stop.is_some() { "daemon" } else { "app" },
+                    vulcan_app::collab::CollabSettings::for_vault(paths).max_connections,
+                    Arc::new(|message| eprintln!("co-editing: {message}")),
+                ),
+            ),
             requested_profile: requested_profile.map(ToOwned::to_owned),
             endpoint,
             auth_token: options.auth_token.clone(),
@@ -954,12 +962,30 @@ fn serve_mcp_http(
     context: McpHttpServerContext,
 ) -> io::Result<()> {
     let handler_context = context.clone();
-    let result = listener.serve(stop, move |request, stream| {
-        if let Err(error) = handle_mcp_http_connection(&handler_context, request, stream) {
-            let response = mcp_http_json_error_response(500, error.to_string(), Value::Null);
-            let _ = stream.respond(response);
+    // Co-edited documents left by a crash are recovered as soon as the
+    // listener serves their vaults (design §6.6).
+    let collab = Arc::clone(&context.collab);
+    let vaults = served_vaults(&context);
+    std::thread::spawn(move || {
+        for paths in vaults {
+            collab.serve_vault(&paths);
         }
     });
+    let collab = Arc::clone(&context.collab);
+    let result = listener.serve_draining(
+        stop,
+        move |request, stream| {
+            if let Err(error) = handle_mcp_http_connection(&handler_context, request, stream) {
+                let response = mcp_http_json_error_response(500, error.to_string(), Value::Null);
+                let _ = stream.respond(response);
+            }
+        },
+        // Before the listener stops, editors are told and every document
+        // flushes (design §6.7).
+        Some(Box::new(move || {
+            collab.drain(std::time::Instant::now() + Duration::from_secs(10));
+        })),
+    );
     close_mcp_http_sessions(&context);
     result
 }
@@ -1045,6 +1071,21 @@ fn run_mcp_http_temporary_host(
         ))),
         None => Ok(()),
     }
+}
+
+/// The vaults a listener serves: its own, and a named remote's.
+fn served_vaults(context: &McpHttpServerContext) -> Vec<VaultPaths> {
+    #[cfg_attr(not(feature = "oauth"), allow(unused_mut))]
+    let mut vaults = vec![context.paths.clone()];
+    #[cfg(feature = "oauth")]
+    if let Some(named) = context.named_runtime.as_ref() {
+        for vault in named.vaults.values() {
+            if vault.paths.vault_root() != context.paths.vault_root() {
+                vaults.push(vault.paths.clone());
+            }
+        }
+    }
+    vaults
 }
 
 fn close_mcp_http_sessions(context: &McpHttpServerContext) {

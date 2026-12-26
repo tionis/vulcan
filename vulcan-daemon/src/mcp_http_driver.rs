@@ -231,6 +231,9 @@ impl<C: McpRequestCore> McpHttpRouteHandler for McpHttpDriver<'_, C> {
         rest: &str,
         stream: &mut McpHttpConnection,
     ) -> io::Result<()> {
+        if rest == "/collab" {
+            return crate::collab_ws::handle_collab(self, request, stream);
+        }
         if rest == "/live" {
             return crate::web_app_api::handle_web_app_live(
                 self,
@@ -1186,6 +1189,9 @@ mod tests {
             paths: paths.clone(),
             renders: std::sync::Arc::new(vulcan_app::routed::render::RetainedRenders::new(paths)),
             hub_web: std::sync::Arc::default(),
+            collab: std::sync::Arc::new(vulcan_app::collab::service::CollabService::new(
+                "app", 128,
+            )),
             requested_profile: Some("readonly".into()),
             endpoint: "/mcp".into(),
             auth_token: None,

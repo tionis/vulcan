@@ -21,16 +21,16 @@ use crate::mcp_transport::McpHttpConnection;
 pub const SINGLE_VAULT_ID: &str = "default";
 
 /// A vault this listener serves, with the profiles bounding its readers.
-struct WebVault {
-    id: String,
-    paths: VaultPaths,
+pub(crate) struct WebVault {
+    pub(crate) id: String,
+    pub(crate) paths: VaultPaths,
     /// No reader may exceed this profile.
     ceiling: Option<String>,
     /// The profile of a person who names none.
     default_profile: Option<String>,
 }
 
-fn web_vaults<C: McpRequestCore>(context: &McpHttpDriver<'_, C>) -> Vec<WebVault> {
+pub(crate) fn web_vaults<C: McpRequestCore>(context: &McpHttpDriver<'_, C>) -> Vec<WebVault> {
     #[cfg(feature = "oauth")]
     if let Some(runtime) = &context.named_runtime {
         return runtime
@@ -100,7 +100,7 @@ pub(crate) fn person_guard<C: McpRequestCore>(
 }
 
 /// Who is reading `vault`, and through which profile.
-enum Reader {
+pub(crate) enum Reader {
     /// A declared person, through `profile` (`None`: the vault's default).
     Person {
         human: String,
@@ -108,8 +108,11 @@ enum Reader {
     },
     /// Signed in, but not a person this vault declares.
     Stranger { subject: String },
-    /// A bearer connection to this vault.
-    Connection { profile: Option<String> },
+    /// A bearer connection to this vault, with its grant's key and name.
+    Connection {
+        profile: Option<String>,
+        grant: (String, String),
+    },
 }
 
 /// The profile a person reads through: their own, else the vault's
@@ -139,7 +142,7 @@ fn person_profile(vault: &WebVault, human: &str) -> Result<Option<String>, Strin
 
 /// The reader of `vault` behind `request`: its web session first, then a
 /// bearer token. `Ok(None)`: not signed in.
-fn reader<C: McpRequestCore>(
+pub(crate) fn reader<C: McpRequestCore>(
     context: &McpHttpDriver<'_, C>,
     request: &McpHttpRequest,
     vault: &WebVault,
@@ -190,6 +193,7 @@ fn reader_with<C: McpRequestCore>(
         .map_err(|error| json_error(error.status, "permission_denied", &error.message))?;
     Ok(Some(Reader::Connection {
         profile: config.permission_profile,
+        grant: (config.grant_key, config.grant_name),
     }))
 }
 
@@ -210,7 +214,7 @@ pub fn handle_web_app_api<C: McpRequestCore>(
         return json_error(404, "not_found", &format!("no vault `{id}` here"));
     };
     let profile = match reader(context, request, vault) {
-        Ok(Some(Reader::Person { profile, .. } | Reader::Connection { profile })) => profile,
+        Ok(Some(Reader::Person { profile, .. } | Reader::Connection { profile, .. })) => profile,
         Ok(Some(Reader::Stranger { subject })) => {
             return json_error(
                 403,
@@ -284,7 +288,7 @@ fn me<C: McpRequestCore>(
                 add_sites(context, &mut entry, &vault.paths, profile.as_deref());
                 open.push(entry);
             }
-            Ok(Some(Reader::Connection { profile })) => {
+            Ok(Some(Reader::Connection { profile, .. })) => {
                 let mut entry = json!({
                     "id": vault.id, "human": null, "profile": profile, "operator": false,
                 });
@@ -402,7 +406,7 @@ pub const LIVE_TIMING: LiveTiming = LiveTiming {
 fn reader_key(reader: &Reader) -> Option<(Option<&str>, Option<&str>)> {
     match reader {
         Reader::Person { human, profile } => Some((Some(human), profile.as_deref())),
-        Reader::Connection { profile } => Some((None, profile.as_deref())),
+        Reader::Connection { profile, .. } => Some((None, profile.as_deref())),
         Reader::Stranger { .. } => None,
     }
 }
@@ -654,7 +658,7 @@ fn live_reader<C: McpRequestCore>(
     };
     let (human, profile) = match &first {
         Reader::Person { human, profile } => (Some(human.clone()), profile.clone()),
-        Reader::Connection { profile } => (None, profile.clone()),
+        Reader::Connection { profile, .. } => (None, profile.clone()),
         Reader::Stranger { .. } => unreachable!("refused above"),
     };
     let guard = match resolve_permission_profile(&vault.paths, profile.as_deref()) {

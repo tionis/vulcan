@@ -5830,6 +5830,7 @@ dependencies = [
  "vulcan-secrets",
  "vulcan-sync",
  "vulcan-test-support",
+ "yrs",
 ]
 
 [[package]]

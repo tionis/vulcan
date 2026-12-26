@@ -46,6 +46,9 @@ pub struct McpHttpHost<C> {
     pub renders: Arc<RetainedRenders>,
     /// Web sessions of the hub's operator UI (`<endpoint>/hub`).
     pub hub_web: Arc<crate::hub_web::HubWebSessions>,
+    /// The co-edited documents of every vault the listener serves
+    /// (`<endpoint>/app/collab`).
+    pub collab: Arc<vulcan_app::collab::service::CollabService>,
     #[cfg(feature = "oauth")]
     pub oauth: Option<McpOAuthMode>,
     #[cfg(feature = "oauth")]
@@ -252,6 +255,9 @@ mod tests {
             paths: paths.clone(),
             renders: std::sync::Arc::new(vulcan_app::routed::render::RetainedRenders::new(paths)),
             hub_web: std::sync::Arc::default(),
+            collab: std::sync::Arc::new(vulcan_app::collab::service::CollabService::new(
+                "app", 128,
+            )),
             requested_profile: Some("readonly".into()),
             endpoint: "/mcp".into(),
             auth_token: None,

@@ -12,6 +12,7 @@ pub mod alerts;
 pub mod api_tokens;
 pub mod auto_commit_worker;
 pub mod clone;
+pub mod collab_ws;
 pub mod companion;
 pub mod conflict_worker;
 pub mod credentials;

@@ -170,7 +170,9 @@ pub fn dispatch_mcp_http_request<H: McpHttpRouteHandler>(
         },
         McpHttpRoute::NotFound => route_error(404, "Not Found"),
         McpHttpRoute::HubWeb(rest) => handler.hub_web(request, rest),
-        McpHttpRoute::WebApp(rest) if rest.starts_with("/api/") || rest == "/live" => {
+        McpHttpRoute::WebApp(rest)
+            if rest.starts_with("/api/") || rest == "/live" || rest == "/collab" =>
+        {
             return handler.web_app(request, rest, stream);
         }
         McpHttpRoute::WebApp(rest) => crate::web_app::serve_static(options.endpoint, request, rest),

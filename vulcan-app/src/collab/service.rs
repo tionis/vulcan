@@ -50,11 +50,12 @@ pub trait Sink: Send {
 }
 
 /// What became of a frame handed to [`Connection::frame`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Delivery {
     Sent,
-    /// The document's queue is full: try again shortly.
-    Full,
+    /// The document's queue is full: try again shortly with the frame
+    /// handed back.
+    Full(Vec<u8>),
     /// The document is gone; close the socket.
     Gone,
 }
@@ -90,7 +91,8 @@ impl Connection {
             bytes,
         }) {
             Ok(()) => Delivery::Sent,
-            Err(mpsc::TrySendError::Full(_)) => Delivery::Full,
+            Err(mpsc::TrySendError::Full(Command::Frame { bytes, .. })) => Delivery::Full(bytes),
+            Err(mpsc::TrySendError::Full(_)) => Delivery::Full(Vec::new()),
             Err(mpsc::TrySendError::Disconnected(_)) => Delivery::Gone,
         }
     }
