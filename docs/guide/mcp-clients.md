@@ -69,7 +69,7 @@ Then add the connector in the client with the public MCP URL, path included
 
 - **Tools:** every tool the profile allows, in a stable order, and nothing else. A missing tool
   means the profile does not grant it. The admin tools (`index_scan`, `config_*`,
-  `graph_communities`, `link_suggestion*`, `changeset_*`, `sync_*`) are listed only to profiles
+  `graph_communities`, `graph_bindings`, `link_suggestion*`, `changeset_*`, `sync_*`) are listed only to profiles
   with `admin_tools = true`, which `maintainer` and `unrestricted` have (see `vulcan help sandbox`). The core reading tools (`note_get`, `note_outline`,
   `search`, `query`) load up front in Claude Code; the rest load when needed.
 - **Resources:** `vulcan://note/{path}` and `vulcan://file/{path}` (with path completion),

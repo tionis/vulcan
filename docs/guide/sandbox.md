@@ -77,7 +77,7 @@ the chat bot's digest) therefore gets no calendar or contact data unless its pro
 source. Grants issued before `sources` existed deny every source.
 
 `admin_tools = true` lists the MCP admin tool pack: `index_scan`, `config_get`, `config_set`,
-`graph_communities`, `link_suggestions`, `link_suggestion_resolve`, the `changeset_*` tools (and
+`graph_communities`, `graph_bindings`, `link_suggestions`, `link_suggestion_resolve`, the `changeset_*` tools (and
 the `changeset` argument of other tools) and the `sync_*` tools. Each still needs its own
 permission (`index`, `config`, `git` and so on), but without the pack an MCP connection does not see
 them, so everyday agents get a shorter tool list. Only `maintainer` and `unrestricted` have it; a
