@@ -1,15 +1,14 @@
-use assert_cmd::Command;
 use serde_json::Value;
 use std::fs;
 use std::path::Path;
 use std::process::Command as ProcessCommand;
 use tempfile::TempDir;
+use vulcan_test_support::vulcan_command;
 
 fn run(root: &Path, args: &[&str]) -> std::process::Output {
     let home = root.join("home");
     fs::create_dir_all(&home).expect("home directory");
-    Command::cargo_bin("vulcan")
-        .expect("vulcan binary")
+    vulcan_command()
         .current_dir(root)
         .env("HOME", &home)
         .env("XDG_CONFIG_HOME", root.join("config"))
@@ -62,8 +61,7 @@ fn installation_inventory_keeps_registry_and_per_vault_remote_state_scoped() {
     .expect("shared device label");
 
     let run_vulcan = |args: &[&str]| {
-        Command::cargo_bin("vulcan")
-            .expect("vulcan binary")
+        vulcan_command()
             .current_dir(root)
             .env("HOME", &home)
             .env("XDG_CONFIG_HOME", &config)
@@ -119,8 +117,7 @@ fn assert_offline_inventory(root: &Path, vault: &Path, named_id: &str) {
     let state = root.join("state");
     let data = root.join("data");
     let trace = root.join("git-trace.log");
-    let offline = Command::cargo_bin("vulcan")
-        .expect("vulcan binary")
+    let offline = vulcan_command()
         .current_dir(root)
         .env("HOME", &home)
         .env("XDG_CONFIG_HOME", &config)
@@ -150,8 +147,7 @@ fn assert_offline_inventory(root: &Path, vault: &Path, named_id: &str) {
         "without remote observation, do not assert that the named device has no remote backup"
     );
 
-    let sync_offline = Command::cargo_bin("vulcan")
-        .expect("vulcan binary")
+    let sync_offline = vulcan_command()
         .current_dir(root)
         .env("HOME", &home)
         .env("XDG_CONFIG_HOME", &config)
@@ -185,8 +181,7 @@ fn assert_offline_inventory(root: &Path, vault: &Path, named_id: &str) {
     );
     assert_no_remote_git_trace(&trace);
 
-    let human = Command::cargo_bin("vulcan")
-        .expect("vulcan binary")
+    let human = vulcan_command()
         .current_dir(root)
         .env("HOME", &home)
         .env("XDG_CONFIG_HOME", &config)

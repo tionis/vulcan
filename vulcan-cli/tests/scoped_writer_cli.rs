@@ -6,6 +6,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use vulcan_core::VaultPaths;
+use vulcan_test_support::user_dir_env;
 
 fn write(path: &Path, contents: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -24,6 +25,7 @@ fn vault(root: &Path, profiles: &str) {
 
 fn run(root: &Path, profile: &str, args: &[&str], stdin: &str) -> Output {
     let mut child = Command::new(binary())
+        .envs(user_dir_env())
         .arg("--root")
         .arg(root)
         .args(["--permissions", profile])
@@ -60,6 +62,7 @@ fn a_folder_scoped_writer_writes_in_a_vault_without_mdbase() {
     );
     write(&root.join("Worlds/a.md"), "a\n");
     let scanned = Command::new(binary())
+        .envs(user_dir_env())
         .arg("--root")
         .arg(root)
         .args(["index", "scan"])

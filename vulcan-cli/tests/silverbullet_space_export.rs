@@ -11,9 +11,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command as StdCommand, Stdio};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
+use vulcan_test_support::vulcan_command;
 
 fn vulcan(vault: &Path) -> Command {
-    let mut command = Command::cargo_bin("vulcan").expect("binary should build");
+    let mut command = vulcan_command();
     command
         .env("XDG_CONFIG_HOME", vault.join("../config-home"))
         .args(["--root", vault.to_str().expect("utf-8 vault path")]);

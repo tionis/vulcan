@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 use vulcan_core::{PermissionGuard, VaultPaths};
+use vulcan_test_support::user_dir_env;
 
 const PROFILE: &str = "public";
 
@@ -73,6 +74,7 @@ fn collection(root: &Path) {
         "---\ntype: contact\n---\n",
     );
     let status = Command::new(binary())
+        .envs(user_dir_env())
         .arg("--root")
         .arg(root)
         .args(["index", "scan"])
@@ -142,6 +144,7 @@ fn in_process(root: &Path, query: &Value, profile: Option<&str>) -> Outcome {
 
 fn cli(root: &Path, query: &Value, profile: Option<&str>) -> Outcome {
     let mut command = Command::new(binary());
+    command.envs(user_dir_env());
     command.arg("--root").arg(root).args(["--output", "json"]);
     if let Some(profile) = profile {
         command.args(["--permissions", profile]);
@@ -222,6 +225,7 @@ struct Server {
 impl Server {
     fn start(root: &Path, watch: bool, profile: Option<&str>) -> Self {
         let mut command = Command::new(binary());
+        command.envs(user_dir_env());
         command.arg("--root").arg(root);
         if let Some(profile) = profile {
             command.args(["--permissions", profile]);

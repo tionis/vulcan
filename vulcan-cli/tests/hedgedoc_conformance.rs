@@ -13,8 +13,8 @@ use std::fs;
 use std::path::Path;
 use std::process::Command as StdCommand;
 
-use assert_cmd::Command;
 use tempfile::TempDir;
+use vulcan_test_support::vulcan_command;
 
 fn server_url() -> Option<String> {
     let url = std::env::var("VULCAN_HEDGEDOC_CONFORMANCE").ok()?;
@@ -87,8 +87,7 @@ local_root = "Pads"
 }
 
 fn run(temp: &Path, root: &Path) -> (bool, serde_json::Value) {
-    let output = Command::cargo_bin("vulcan")
-        .unwrap()
+    let output = vulcan_command()
         .args(["--root", root.to_str().unwrap(), "--output", "json"])
         .args(["integration", "run", "pad"])
         .env("XDG_CONFIG_HOME", temp.join("config-home"))

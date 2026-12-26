@@ -4,6 +4,7 @@ use assert_cmd::Command;
 use predicates::prelude::*;
 use serde_json::Value;
 use tempfile::TempDir;
+use vulcan_test_support::vulcan_command;
 
 const FEED: &str = "BEGIN:VCALENDAR\r
 VERSION:2.0\r
@@ -35,7 +36,7 @@ END:VCALENDAR\r
 ";
 
 fn vulcan() -> Command {
-    let mut command = Command::cargo_bin("vulcan").expect("binary should build");
+    let mut command = vulcan_command();
     command
         .env("VULCAN_FIXED_NOW", "2026-12-01T10:00:00Z")
         .env("TZ", "UTC");

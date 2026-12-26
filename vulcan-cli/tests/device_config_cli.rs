@@ -1,11 +1,11 @@
 //! Device-local settings written to and moved into `daemon.toml`
 //! (`docs/specs/declarative-device-config.md`, Roadmap 10.12.2).
 
-use assert_cmd::Command;
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
+use vulcan_test_support::vulcan_command;
 
 struct Device {
     _temporary: TempDir,
@@ -48,8 +48,7 @@ impl Device {
     }
 
     fn run(&self, args: &[&str]) -> std::process::Output {
-        Command::cargo_bin("vulcan")
-            .expect("vulcan binary")
+        vulcan_command()
             .current_dir(&self.root)
             .env("HOME", self.root.join("home"))
             .env("XDG_CONFIG_HOME", self.root.join("config"))

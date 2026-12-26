@@ -247,6 +247,8 @@ fn oauth_options() -> McpHttpOptions {
 #[cfg(feature = "oauth")]
 #[test]
 fn mcp_http_listener_reports_bound_address_and_stops_on_supervisor_signal() {
+    // The servers record to the device request log.
+    vulcan_test_support::isolate_process_user_dirs();
     let temporary = tempfile::tempdir().expect("temporary vault");
     let paths = VaultPaths::new(temporary.path());
     let mut options = oauth_options();
@@ -289,6 +291,8 @@ fn mcp_http_listener_reports_bound_address_and_stops_on_supervisor_signal() {
 #[test]
 #[allow(clippy::too_many_lines)] // Covers live listener isolation, grant attenuation, and revocation together.
 fn two_named_hosted_http_listeners_bind_and_stop_independently() {
+    // The servers record to the device request log.
+    vulcan_test_support::isolate_process_user_dirs();
     let temporary = tempfile::tempdir().expect("temporary state");
     let runtime = tokio::runtime::Runtime::new().expect("hosted runtime");
     let scheduler =
