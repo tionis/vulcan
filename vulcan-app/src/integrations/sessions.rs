@@ -347,11 +347,30 @@ pub fn request_flush_rekey(
     let done = session_file(paths, path, "rekey-done")?;
     let _ = std::fs::remove_file(&done);
     let bytes = serde_json::to_vec(&request).map_err(AppError::operation)?;
-    crate::durable_file::replace(&session_file(paths, path, "rekey")?, &bytes)?;
+    let request_path = session_file(paths, path, "rekey")?;
+    crate::durable_file::replace(&request_path, &bytes)?;
+    let outcome = await_rekey_reply(paths, path, to, wait, &request, &reply_path, done);
+    // A request nobody took up must not reach a later holder of the note, nor
+    // outlive the holder that let go meanwhile; a newer request is left alone.
+    if read_json::<RekeyRequest>(&request_path).is_some_and(|pending| pending.id == request.id) {
+        let _ = std::fs::remove_file(&request_path);
+    }
+    outcome
+}
+
+fn await_rekey_reply(
+    paths: &VaultPaths,
+    path: &str,
+    to: Option<&str>,
+    wait: Duration,
+    request: &RekeyRequest,
+    reply_path: &Path,
+    done: PathBuf,
+) -> Result<Option<RekeyTicket>, AppError> {
     let deadline = Instant::now() + wait;
     loop {
         if let Some(reply) =
-            read_json::<RekeyReply>(&reply_path).filter(|reply| reply.id == request.id)
+            read_json::<RekeyReply>(reply_path).filter(|reply| reply.id == request.id)
         {
             return match reply.error {
                 Some(error) => Err(AppError::operation_with_code("live_session_busy", error)),
@@ -364,7 +383,7 @@ pub fn request_flush_rekey(
                 }
                 None => Ok(Some(RekeyTicket {
                     done,
-                    id: request.id,
+                    id: request.id.clone(),
                 })),
             };
         }
