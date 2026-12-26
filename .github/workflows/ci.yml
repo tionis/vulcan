@@ -205,6 +205,15 @@ jobs:
       - name: Build vulcan
         run: cargo build -p vulcan-cli
 
+      # coedit.spec.ts opens a note HedgeDoc holds through hedgesync's test
+      # server, at the revision the workspace pins (a dev-dependency, which
+      # `cargo build -p` cannot build).
+      - name: Build the HedgeDoc test server
+        run: |
+          rev=$(sed -n 's/^hedgesync-testserver = .*rev = "\([0-9a-f]*\)".*/\1/p' Cargo.toml)
+          cargo install --locked --git https://github.com/tionis/hedgesync --rev "$rev" hedgesync-testserver --root target/hedgesync-install
+          echo "HEDGESYNC_TESTSERVER=$PWD/target/hedgesync-install/bin/hedgesync-testserver" >> "$GITHUB_ENV"
+
       - name: Install Chromium for Playwright
         working-directory: web
         run: npx playwright install --with-deps chromium

@@ -8,6 +8,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request as forward } from "node:http";
+import { connect } from "node:net";
 import { createServer } from "node:https";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -34,9 +35,13 @@ const { server: issuer, me } = startIssuer(issuerPort);
 // The vault knows the issuer's person as Eric, so the app names them.
 const config = readFileSync(join(here, "fixtures", "config.toml"), "utf8");
 if (!config.includes("[hub.humans.eric]\n")) throw new Error("the fixture config lost [hub.humans.eric]");
+// `reader` reads everything and writes nothing, within the remote's `writer`
+// ceiling (the built-in `readonly` has no script limits, which `writer` has).
 writeFileSync(
   join(vault, ".vulcan", "config.toml"),
-  config.replace("[hub.humans.eric]\n", `[hub.humans.eric]\nme = "${me}"\n`),
+  config.replace("[hub.humans.eric]\n", `[hub.humans.eric]\nme = "${me}"\n`) +
+    '\n[permissions.profiles.reader]\nread = "all"\nconfig = "read"\nhub = "read"\n' +
+    "cpu_limit_ms = 5000\nmemory_limit_mb = 64\nstack_limit_kb = 256\n",
 );
 
 function vulcan(...args) {
@@ -59,6 +64,11 @@ const token = JSON.parse(
   vulcan("mcp", "connections", "create-token", "agent", "--profile", "writer", "--expires", "1d", "--output", "json"),
 );
 writeFileSync(join(run, "agent-token"), token.token);
+// A read-only service token, for the co-editing test's reader (coedit.spec.ts).
+const reader = JSON.parse(
+  vulcan("mcp", "connections", "create-token", "reader", "--profile", "reader", "--expires", "1d", "--output", "json"),
+);
+writeFileSync(join(run, "reader-token"), reader.token);
 
 const tls = join(run, "tls");
 mkdirSync(tls);
@@ -99,6 +109,21 @@ const proxy = createServer(
     request.pipe(upstream);
   },
 );
+// WebSocket upgrades (co-editing, coedit.spec.ts) pass through as raw bytes.
+proxy.on("upgrade", (request, socket, head) => {
+  const upstream = connect(listenerPort, "127.0.0.1", () => {
+    const lines = [`${request.method} ${request.url} HTTP/1.1`];
+    for (let index = 0; index < request.rawHeaders.length; index += 2) {
+      lines.push(`${request.rawHeaders[index]}: ${request.rawHeaders[index + 1]}`);
+    }
+    upstream.write(`${lines.join("\r\n")}\r\n\r\n`);
+    if (head.length > 0) upstream.write(head);
+    upstream.pipe(socket);
+    socket.pipe(upstream);
+  });
+  upstream.on("error", () => socket.destroy());
+  socket.on("error", () => upstream.destroy());
+});
 proxy.listen(port, "127.0.0.1");
 
 for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => remote.kill(signal));

@@ -5,3 +5,4 @@
 /playwright-report
 /e2e/.run
 /e2e/.run-signin
+/e2e/.run-coedit
