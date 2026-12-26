@@ -183,7 +183,12 @@ impl Client {
         let change = &request.params["edit"]["documentChanges"][0];
         let path = self.path(change["textDocument"]["uri"].as_str().unwrap());
         let version = change["textDocument"]["version"].as_i64().unwrap();
-        let buffer = self.buffers.get(&path).expect("edit for an open buffer");
+        let Some(buffer) = self.buffers.get(&path) else {
+            // The buffer closed while the edit was on its way.
+            self.refused += 1;
+            self.respond(request.id, json!({ "applied": false }));
+            return;
+        };
         let current = if request.method == "vulcan/liveEdit" {
             assert_eq!(self.edits, Edits::Hashed, "live edits only when asked for");
             request.params["base"].as_str() == Some(sha256(&buffer.text).as_str())
@@ -419,6 +424,34 @@ fn an_open_bound_note_syncs_through_its_buffer_and_never_its_file() {
     assert_eq!(
         vault.server.text("plan").as_deref(),
         Some("zero\nONE\ntwo\nthree\nfour\nfive\n")
+    );
+    client.shutdown();
+}
+
+#[test]
+fn closing_right_after_a_keystroke_still_sends_it() {
+    let vault = vault("a\n", "a\n");
+    let mut client = Client::start(&vault.root, Edits::Checked, &Value::Null);
+    client.open("Plan.md");
+    client.until("the live status", |client| {
+        client.state().as_deref() == Some("live")
+    });
+
+    // The session waits for the editor to answer a remote edit while the
+    // user types a last line and closes the buffer: it learns of the
+    // keystroke and the close together, once the edit is refused.
+    client.hold = true;
+    vault.server.edit("plan", "a\ntheirs\n");
+    client.until("the remote edit", |client| !client.held.is_empty());
+    client.change("Plan.md", &format!("{FRONT}a\nlast\n"));
+    client.close("Plan.md");
+    client.release();
+    assert_eq!(client.refused, 1, "the edit for the closed buffer");
+    client.until("the session to end", |_| !held(&vault));
+    assert_eq!(
+        vault.server.text("plan").as_deref(),
+        Some("a\nlast\ntheirs\n"),
+        "the last keystroke was sent before letting go"
     );
     client.shutdown();
 }
