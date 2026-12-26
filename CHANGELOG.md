@@ -13,7 +13,9 @@
   children's folder, by the page's note name where the GMs' route serves one, else by its title.
   A rename in the app changes the title, not the note name, so the file stays where links find
   it. With a writing GM token, a pull reports file names back for app-led pages made in the app
-  and for names the vault had to change.
+  and for names the vault had to change. Pushes send every note's file name as its note name,
+  untyped notes included, so a GM's pull names them as the vault does; pages pushed earlier get
+  it on their next push.
 
 ### Fixes
 
