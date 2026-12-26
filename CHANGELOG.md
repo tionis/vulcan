@@ -26,9 +26,10 @@
 - Stopping an editor live session (`didClose` or `vulcan.live.stop`) sends a keystroke made just
   before it instead of dropping it, and a `vulcan hedgedoc share` session sends a save made just
   before its stop instead of leaving it for the next session.
-- Stopping co-editing on a note no longer gives up when a flush is refused for a moment (an I/O
-  error, or a file Windows holds open): the flush is retried within the stop's wait, so the note
-  is released.
+- Stopping co-editing on a note, or moving or renaming a co-edited open note, no longer fails
+  when saving it is refused for a moment (an I/O error, or a file Windows holds open): the save is
+  retried within the wait, so the note is released or moved instead of failing with "the open
+  note could not be saved".
 
 ## 0.6.1 — 2026-12-26
 
