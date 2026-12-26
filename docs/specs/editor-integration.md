@@ -389,8 +389,11 @@ with template mutations disabled and follows the existing template trust rules.
 
 ### Later
 
-Daemon-backed store. (mdbase schema-enum value completion and heading and block subpath
-diagnostics have landed.)
+Daemon-backed store. Measured on 2026-12-26 and not pursued for now: a routed daemon read costs
+about one whole warm LSP request per round trip, and answers over open buffers need the local cache
+anyway, so it would add latency; the server already follows the daemon's index through the scan
+journal (`docs/investigations/lsp-daemon-note-store.md`). (mdbase schema-enum value completion and
+heading and block subpath diagnostics have landed.)
 
 ### Explicitly not exposed over LSP
 

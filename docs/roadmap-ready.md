@@ -260,6 +260,9 @@ spec is a draft; spec changes are Eric's.
   renames and §8 follow-ups (a QuickAdd template choice's `{{VALUE}}` in the body, Seafile conflict
   copies in `doctor`, leftover Auto Link Title placeholders) are open.
 - Daemon-backed LSP note store over client routing (M, low value at about 8 ms per direct read; 9.40.5).
+  **Measured 2026-12-26, not pursued:** a routed read costs about 1.9 ms per round trip, as much
+  as a whole warm LSP request (1.3–4.7 ms), so routing cannot speed the editor up; the box stays
+  open with the numbers (`docs/investigations/lsp-daemon-note-store.md`).
 
 ## Needs a go-ahead or a decision from Eric
 

@@ -9156,7 +9156,7 @@ No skill changes required. Confidence tagging is internal metadata that enriches
 
 ### 9.40.5 Later capabilities
 
-**Triage 2026-12-25:** both blockers are gone (MDB.1–MDB.6 and 10.5 are done): enum completion is ready (R12 in `docs/roadmap-ready.md`); the daemon-backed note store is ready but low value.
+**Triage 2026-12-25:** both blockers are gone (MDB.1–MDB.6 and 10.5 are done): enum completion is ready (R12 in `docs/roadmap-ready.md`); the daemon-backed note store is ready but low value. Measured 2026-12-26: no gain, see its box.
 
 - [x] Heading and block subpath diagnostics (2026-12-24): `missing-heading`, `missing-block`, and `malformed-subpath` from `vulcan-core::link_diagnostics`, checked against the target's current text, an open buffer included
 - [x] mdbase schema-enum value completion (2026-12-25): frontmatter values, scalar or a block-list item, complete from the `const`, `enum`, `oneOf`, `anyOf`, and `allOf` values of the schemas of the note's matched types (local `$ref`s and array `items` followed), matched against the buffer's own frontmatter; YAML-ambiguous strings are inserted quoted
@@ -9165,7 +9165,7 @@ No skill changes required. Confidence tagging is internal metadata that enriches
 - [x] Minimal-diff `TextEdit`s (one edit per changed line)
 - [x] Semantic tokens: links, embeds, tags, inline-field keys, and block ids, with unresolved and ambiguous modifiers
 - [x] Multi-root workspaces: workspace folders spanning several vaults get one in-process server each behind a routing multiplexer, with added and removed folders handled
-- [ ] **Blocked on 10.5:** daemon-backed note store through client routing
+- [ ] Daemon-backed note store through client routing. **Measured and not pursued (2026-12-26):** 10.5 is done, but on a 2,000-note vault a routed daemon read costs about 1.9 ms per round trip, as much as a whole in-process `definition` (1.3 ms) and two thirds of a `references` request (2.8 ms), and the editor's answers over unsaved buffers need the local cache anyway; the LSP already follows the daemon's index through the scan journal. Revisit for remote-only caches or vaults where warm reads exceed a round trip. Record: [`docs/investigations/lsp-daemon-note-store.md`](investigations/lsp-daemon-note-store.md).
 - [x] Pull-model `workspace/diagnostic`: closed notes with indexed problems, re-diagnosed from disk; open notes stay push-only, and refreshes start only after a client first pulls (`:Vulcan problems`)
 
 ### 9.40.6 Vim and other editors
