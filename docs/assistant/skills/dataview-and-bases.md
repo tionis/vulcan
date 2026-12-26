@@ -1,7 +1,7 @@
 ---
 name: dataview-and-bases
 description: Work with Dataview, DataviewJS, Bases, and .base files. Use when the user asks about Dataview DQL, inline fields, DataviewJS blocks, Bases views (including plugin view types and chart views), formulas, saved task views, or .base editing/evaluation.
-version: 32
+version: 33
 tools:
   - dataview
   - bases
@@ -63,6 +63,7 @@ and translating view logic into Vulcan queries.
 - Numerals calculator blocks (` ```math `) and inline calculations (`` `#: 2 + 2` ``) render where `numerals.enabled` is on (`vulcan config import numerals`); `vulcan numerals eval <note>` shows the results and `vulcan numerals apply <note> --dry-run` previews the `@[name::result]` lines it would write. Rendering never writes them. See `docs/guide/live-documents.md`.
 - Rendered reads run `dataviewjs` read-only: a block that writes or executes shows an error there instead. Use `dataview eval` only when the user wants the block's side effects.
 - Evaluated reads (`note get --evaluate`, `note get --mode html`, `render`, browse previews) run every query under the selected `--permissions` profile, so tables and lists cover only readable notes. A short table under a restricted profile is not a reason to broaden the profile.
+- `file.bindings` is Vulcan's own field: a note's typed edges to remote objects (`edge`, `route`, `remote_id`, `origin`, `issues`, `authored`, `resolved`), as of the last `vulcan graph bindings` or `vulcan doctor` run, for example `LIST WHERE any(map(file.bindings, (b) => b.edge = "published_to"))`. Read it by name in DQL and Bases expressions; DataviewJS page objects keep Dataview's shape and do not carry it.
 - With a read-scoped query, `file.inlinks` describes readable backlink sources, including readable notes outside the query's selected rows. Do not treat its count as a whole-vault count or broaden the grant to discover hidden sources. Authored outgoing links in readable notes are still source content, not proof that their targets are readable.
 - `bases eval`, `bases tui`, and saved Bases reports keep the selected `--permissions` scope. The `.base` file must be readable. Rows, `file.inlinks`, and linked-note values such as `link.asFile()` come only from notes that pass path/tag grants and the policy hook. A link to a hidden note behaves like a link to a missing one, so a null or failed formula is not proof the target is absent. A broken policy hook or a changed grant is an error, not an empty view. `vulcan browse` scopes every surface to the selected profile (lists, search, tags, links, doctor rows, calendar, previews, and the embedded Bases TUI show only readable notes; edits, new notes, moves, Git history, and auto-commit need their grants) but refuses profiles with a policy hook; use `bases eval` there.
 - `bases create` (and note creation from `bases tui`) needs read access to the `.base` file and write access to the derived note path, not to the `.base` file. Like other note creates, it also needs read access to `mdbase.yaml` for routing. The view's template is chosen only among readable templates and rendered with the same authority. Use `--dry-run` to preview the path; a denial is not a reason to broaden the profile.

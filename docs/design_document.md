@@ -995,6 +995,7 @@ Dataview exposes a comprehensive set of implicit metadata fields on every note, 
 | `file.frontmatter` | Object | Raw frontmatter key-value pairs |
 | `file.day` | Date\|null | Date extracted from filename (`yyyy-mm-dd` or `yyyymmdd` patterns), or null |
 | `file.starred` | Boolean | Whether the file is bookmarked (requires `.obsidian/` bookmarks data) |
+| `file.bindings` | List | Vulcan extension: the note's typed edges to remote objects from the stored binding projection (`docs/specs/binding-graph.md`); not part of Dataview's page object |
 
 **Implementation:** The `file.*` namespace should be resolved lazily at query evaluation time by a `FileMetadataResolver` that reads from existing cache tables. No separate storage is needed. The resolver must handle missing data gracefully (e.g., `file.starred` returns `false` if bookmarks data is unavailable).
 

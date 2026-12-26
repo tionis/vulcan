@@ -19846,6 +19846,17 @@ fn init_agent_files_writes_agents_template_and_default_skills() {
             .expect("graph exploration skill should be readable");
     assert!(graph_exploration.contains("direct CLI graph read"));
     assert!(graph_exploration.contains("read authority for both endpoint notes"));
+    assert!(graph_exploration.contains("Use `graph bindings` when the question is"));
+    assert!(graph_exploration.contains("`file.bindings` lists a note's edges"));
+    assert!(graph_exploration.contains("  - graph_bindings\n"));
+    for flag in ["--note", "--edge", "--origin", "--issue", "--issues"] {
+        Command::cargo_bin("vulcan")
+            .expect("binary")
+            .args(["graph", "bindings", "--help"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains(flag));
+    }
     let properties =
         fs::read_to_string(vault_root.join(".agents/skills/properties-and-tags/SKILL.md"))
             .expect("properties skill should be readable");
