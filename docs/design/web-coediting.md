@@ -984,9 +984,29 @@ What the implementation settled or changed:
   is locked during a move and re-keyed after it; a delete ends it with `flushed: true` and removes
   its log without a recovery record (its text is the deleted file's, which Git keeps). The hooks
   are in `browse::move_note_with_profile`, `move_notes_journaled` and `apply_note_delete_expecting`,
-  which the CLI, MCP and web routes share; connector routes that move notes themselves
-  (`move_note_unlocked` in the Outline, SilverBullet and rpg-engine pulls) are not covered yet, so
-  an open document sees such a move as its file disappearing.
+  which the CLI, MCP and web routes share.
+- **Connector pulls (2026-12-26).** The Outline, SilverBullet and rpg-engine pulls move notes with
+  `move_note_unlocked` under the vault write lock they hold for the run, and the Outline pull
+  deletes confirmed missing documents. Each goes through `collab::moves::ConnectorMoves`: a
+  holder's flush is a note write and needs that lock, so the run makes its planned moves and
+  deletes ready *before* it takes the lock (SilverBullet and rpg-engine plan without it; the
+  Outline pull, which plans under it, plans once more without it when an `app` claim lies under
+  its destination, and prepares deletes only when their count is confirmed), then takes the lock,
+  checks its notes as before, and takes each prepared guard as it moves or deletes; a guard it does
+  not use reports that the note stayed. So text an editor had not saved lands in the file first:
+  where the pull checks the note against its plan (SilverBullet, rpg-engine) the run stops with
+  `local_changed` like at any local edit and the rerun moves the saved note; the Outline pull
+  plans under the lock after the save, so a title-only move keeps the text. A move or delete the
+  run did not prepare is made ready under the lock, which works while the editors have nothing
+  unsaved and otherwise fails as `live_session_busy` after 10 s, leaving the note in place. A
+  prepared move whose run takes longer than the holder's 30 s wait finds the editors resumed at
+  the old path; they then see the move as their file disappearing, as before. Dry-run reports of
+  the three pulls carry `live_editors` (note path → count) for the notes they move or delete.
+- **Other moves and deletes outside the workflows**, still uncovered: the editor's own file
+  renames over LSP (`workspace/willRenameFiles`; the client renames on disk), DataviewJS
+  `vault.refactor.move()` without an app committer (a core-only host) and vault transactions that
+  delete notes, and Git sync, Syncthing or anything else that renames or removes files from
+  outside, which the actor sees as its file disappearing (outside-rename detection, below).
 - **Previews.** The holder writes the number of open connections beside its claim;
   `sessions::editors` reads it from any process, and `note_delete`, `note_move` and `vulcan note
   delete` report `live_editors` when it is not zero.
@@ -998,14 +1018,16 @@ What the implementation settled or changed:
 - **`vulcan hedgedoc stop` on an app claim** winds the document down with `closing {revoked, retry:
   false}` and parks it once flushed; an unflushed document stays, as §6.4 says.
 - **Not yet:** outside-rename detection by hash and "Recreate here" (§9.4) wait for the client
-  (step 4), and the connector route moves above.
+  (step 4).
 
 Tests: `mcp_transport` (an upgrade served by a task, the message limit, a non-upgrading handler,
 the drain running while sockets live); `collab::service` over a real vault (joins, hidden and
 missing notes, another spelling, readers detached and attached, held notes naming only the
 connector, the document and connection limits, a slow consumer, a drain that parks and one that is
 cut off and recovered by the next listener, a move and a delete through `flush_rekey` and through
-the real move and delete workflows with `live_editors`, a stop request); `collab::tests` (winding
+the real move and delete workflows with `live_editors`, a SilverBullet, an rpg-engine and an
+Outline pull that move or delete open notes, a stop request); `collab::moves` (prepared connector
+guards handed out and released); `collab::tests` (winding
 down, pausing, re-keying, and fault injection that drops, duplicates and reorders frames: acks never
 cover an unapplied update and every line lands once; 30 seeds by default, 300 passed);
 `collab::moves`; `collab_ws` through a real listener and WebSocket clients (an edit reaching the
