@@ -15,6 +15,8 @@ The supported target names are:
 - `aarch64-linux-android` (Termux on 64-bit ARM Android)
 - `x86_64-unknown-linux-gnu`
 - `aarch64-unknown-linux-gnu`
+- `x86_64-unknown-linux-musl` (static, for musl systems such as Alpine)
+- `aarch64-unknown-linux-musl` (static, for musl systems such as Alpine)
 - `x86_64-apple-darwin`
 - `aarch64-apple-darwin`
 - `x86_64-pc-windows-msvc`
@@ -34,6 +36,32 @@ knowledge-specific services. Existing directories can be registered with
 `vulcan vault add <id> <path> --profile files-only`; add `--no-sync` when no file-tree backend is
 wanted. Files-only daemon sync has conservative Git-state checks, but does not support unattended
 management of active development checkouts and does not promise a complete repository or LFS backup.
+
+### Alpine and other musl systems
+
+The `-unknown-linux-musl` archives hold a statically linked executable with no shared-library
+dependencies, so it runs on Alpine Linux and in other musl containers, where the glibc build does
+not run even under `gcompat`. It has the same features as the glibc build, including QuickJS,
+OAuth, vectors, and web support. The POSIX installer selects it where the system C library is musl
+(it asks `ldd --version`) and the glibc build elsewhere; pass `--libc musl` or `--libc gnu`, or set
+`VULCAN_INSTALL_LIBC`, to choose explicitly. The static build also runs on glibc systems. A musl
+binary's `vulcan self-update` keeps to the musl archive. There is no Debian package of the musl
+build.
+
+Building it from source on Linux needs the musl C toolchain (`musl-tools` on Debian and Ubuntu)
+on a host of the target's architecture:
+
+```sh
+rustup target add x86_64-unknown-linux-musl
+CC_x86_64_unknown_linux_musl=musl-gcc \
+CFLAGS_x86_64_unknown_linux_musl='-Du_int8_t=uint8_t -Du_int16_t=uint16_t -Du_int64_t=uint64_t' \
+  cargo build --release --locked --target x86_64-unknown-linux-musl -p vulcan-cli
+```
+
+The `CFLAGS` work around the bundled `sqlite-vec` source, which uses the BSD `u_int8_t` type names
+without including the header that declares them on musl. Use the `aarch64` names on arm64, where
+`RUSTFLAGS='-Cllvm-args=--vectorize-slp=false'` also avoids a known rustc crash.
+`scripts/release/setup_musl.sh` is what the release workflows run.
 
 ### Android and Termux
 

@@ -4,14 +4,18 @@ set -eu
 version=${VULCAN_VERSION:-}
 prefix=${VULCAN_INSTALL_PREFIX:-}
 base_url=${VULCAN_RELEASE_BASE_URL:-}
+libc=${VULCAN_INSTALL_LIBC:-}
 dry_run=false
 
 usage() {
     cat <<'EOF'
-Usage: install.sh --version <version> [--prefix <directory>] [--base-url <url>] [--dry-run]
+Usage: install.sh --version <version> [--prefix <directory>] [--base-url <url>] [--libc gnu|musl] [--dry-run]
 
 Installs a checksummed Vulcan release archive without registering a wiki or enabling the daemon.
-Set VULCAN_VERSION, VULCAN_INSTALL_PREFIX, or VULCAN_RELEASE_BASE_URL for non-interactive use.
+On Linux the static musl build is chosen where the system C library is musl (Alpine, for
+example) and the glibc build elsewhere; --libc overrides the detection.
+Set VULCAN_VERSION, VULCAN_INSTALL_PREFIX, VULCAN_RELEASE_BASE_URL, or VULCAN_INSTALL_LIBC
+for non-interactive use.
 EOF
 }
 
@@ -20,6 +24,7 @@ while [ "$#" -gt 0 ]; do
         --version) version=${2-}; shift 2 ;;
         --prefix) prefix=${2-}; shift 2 ;;
         --base-url) base_url=${2-}; shift 2 ;;
+        --libc) libc=${2-}; shift 2 ;;
         --dry-run) dry_run=true; shift ;;
         -h|--help) usage; exit 0 ;;
         *) printf 'Unknown argument: %s\n' "$1" >&2; usage >&2; exit 2 ;;
@@ -29,6 +34,28 @@ done
 case "$version" in
     ''|*[!0-9A-Za-z.+-]*) printf '%s\n' 'A valid --version is required.' >&2; exit 2 ;;
 esac
+case "$libc" in
+    ''|gnu|musl) ;;
+    *) printf 'Unsupported --libc: %s (expected gnu or musl).\n' "$libc" >&2; exit 2 ;;
+esac
+
+# Report the C library this system runs on: musl's ldd names itself, glibc's
+# says GNU. Without ldd, a musl loader and no glibc loader means musl.
+detect_libc() {
+    if command -v ldd >/dev/null 2>&1; then
+        case "$(ldd --version 2>&1 || true)" in
+            *musl*) echo musl; return ;;
+            *GNU*|*GLIBC*|*glibc*) echo gnu; return ;;
+        esac
+    fi
+    for loader in /lib/ld-musl-*.so.1; do
+        if [ -e "$loader" ] && ! ls /lib*/ld-linux*.so.* >/dev/null 2>&1; then
+            echo musl
+            return
+        fi
+    done
+    echo gnu
+}
 
 termux=false
 case "${PREFIX:-}" in
@@ -50,7 +77,10 @@ case "$(uname -s)" in
         if [ "$termux" = true ]; then
             os=linux-android
         else
-            os=unknown-linux-gnu
+            if [ -z "$libc" ]; then
+                libc=$(detect_libc)
+            fi
+            os=unknown-linux-$libc
         fi
         ;;
     Darwin) os=apple-darwin ;;

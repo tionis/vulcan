@@ -1014,29 +1014,54 @@ mod tests {
     #[test]
     fn android_uses_the_bionic_release_artifact() {
         assert_eq!(
-            release_target("android", "aarch64"),
+            release_target("android", "aarch64", "gnu"),
             Some("aarch64-linux-android")
         );
-        assert_eq!(release_target("android", "x86_64"), None);
+        assert_eq!(release_target("android", "x86_64", "gnu"), None);
+    }
+
+    #[test]
+    fn musl_builds_update_to_the_static_musl_artifact() {
+        assert_eq!(
+            release_target("linux", "aarch64", "musl"),
+            Some("aarch64-unknown-linux-musl")
+        );
+        assert_eq!(
+            release_target("linux", "x86_64", "musl"),
+            Some("x86_64-unknown-linux-musl")
+        );
+        assert_eq!(
+            release_target("linux", "x86_64", "gnu"),
+            Some("x86_64-unknown-linux-gnu")
+        );
     }
 }
 
 #[cfg(feature = "web")]
 fn current_target() -> Result<&'static str, CliError> {
-    release_target(std::env::consts::OS, std::env::consts::ARCH).ok_or_else(|| {
+    // A musl binary updates to the musl archive: the libc is fixed at build
+    // time, and a glibc archive would not run where this binary was installed.
+    let libc = if cfg!(target_env = "musl") {
+        "musl"
+    } else {
+        "gnu"
+    };
+    release_target(std::env::consts::OS, std::env::consts::ARCH, libc).ok_or_else(|| {
         CliError::operation("this platform does not have a portable Vulcan update artifact")
     })
 }
 
 #[cfg(feature = "web")]
-fn release_target(os: &str, arch: &str) -> Option<&'static str> {
-    match (os, arch) {
-        ("android", "aarch64") => Some("aarch64-linux-android"),
-        ("linux", "x86_64") => Some("x86_64-unknown-linux-gnu"),
-        ("linux", "aarch64") => Some("aarch64-unknown-linux-gnu"),
-        ("macos", "x86_64") => Some("x86_64-apple-darwin"),
-        ("macos", "aarch64") => Some("aarch64-apple-darwin"),
-        ("windows", "x86_64") => Some("x86_64-pc-windows-msvc"),
+fn release_target(os: &str, arch: &str, libc: &str) -> Option<&'static str> {
+    match (os, arch, libc) {
+        ("android", "aarch64", _) => Some("aarch64-linux-android"),
+        ("linux", "x86_64", "musl") => Some("x86_64-unknown-linux-musl"),
+        ("linux", "aarch64", "musl") => Some("aarch64-unknown-linux-musl"),
+        ("linux", "x86_64", _) => Some("x86_64-unknown-linux-gnu"),
+        ("linux", "aarch64", _) => Some("aarch64-unknown-linux-gnu"),
+        ("macos", "x86_64", _) => Some("x86_64-apple-darwin"),
+        ("macos", "aarch64", _) => Some("aarch64-apple-darwin"),
+        ("windows", "x86_64", _) => Some("x86_64-pc-windows-msvc"),
         _ => None,
     }
 }

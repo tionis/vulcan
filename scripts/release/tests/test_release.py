@@ -289,6 +289,53 @@ class ReleasePackagingTests(unittest.TestCase):
         self.assertEqual(installed.read_bytes(), self.binary.read_bytes())
         self.assertTrue(os.access(installed, os.X_OK))
 
+    def test_posix_installer_selects_the_musl_archive_on_musl_systems(self) -> None:
+        fake_bin = self.root / "fake-bin"
+        fake_bin.mkdir()
+        uname = fake_bin / "uname"
+        uname.write_text(
+            '#!/bin/sh\ncase "$1" in -s) echo Linux ;; -m) echo aarch64 ;; *) exit 2 ;; esac\n',
+            encoding="utf-8",
+        )
+        uname.chmod(0o755)
+        ldd = fake_bin / "ldd"
+        environment = os.environ.copy()
+        environment.pop("TERMUX_VERSION", None)
+        environment.pop("PREFIX", None)
+        environment.pop("VULCAN_INSTALL_LIBC", None)
+        environment["PATH"] = f"{fake_bin}{os.pathsep}{environment['PATH']}"
+
+        def planned_target(ldd_output: str, *extra: str) -> str:
+            ldd.write_text(
+                f"#!/bin/sh\nprintf '%s\\n' '{ldd_output}' >&2\nexit 1\n",
+                encoding="utf-8",
+            )
+            ldd.chmod(0o755)
+            result = subprocess.run(
+                ["sh", str(SCRIPT_ROOT.parent / "install.sh"), "--version", "1.2.3", "--dry-run", *extra],
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                env=environment,
+            )
+            return next(
+                line.removeprefix("Target: ")
+                for line in result.stdout.splitlines()
+                if line.startswith("Target: ")
+            )
+
+        self.assertEqual(planned_target("musl libc (aarch64)"), "aarch64-unknown-linux-musl")
+        self.assertEqual(
+            planned_target("ldd (Ubuntu GLIBC 2.39-0ubuntu8) 2.39"), "aarch64-unknown-linux-gnu"
+        )
+        self.assertEqual(
+            planned_target("musl libc (aarch64)", "--libc", "gnu"), "aarch64-unknown-linux-gnu"
+        )
+        self.assertEqual(
+            planned_target("ldd (GNU libc) 2.39", "--libc", "musl"), "aarch64-unknown-linux-musl"
+        )
+
     def test_package_channel_metadata_uses_canonical_archives(self) -> None:
         for target in manifest_script.EXPECTED_TARGETS:
             self.package(target)
