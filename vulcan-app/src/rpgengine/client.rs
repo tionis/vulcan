@@ -264,6 +264,7 @@ impl HttpRpgEngineClient {
                 "application/json; charset=utf-8",
             ),
             WriteBody::Bytes(bytes) => (bytes.to_vec(), "application/octet-stream"),
+            WriteBody::Text(text) => (text.as_bytes().to_vec(), "application/json; charset=utf-8"),
         };
         let mut hasher = blake3::Hasher::new();
         hasher.update(method.as_str().as_bytes());
@@ -351,7 +352,14 @@ impl HttpRpgEngineClient {
             message: body.message.chars().take(500).collect(),
             pages: body.params.pages,
             replaced_by: body.params.replaced_by,
-            diagnostics: body.diagnostics,
+            diagnostics: body
+                .diagnostics
+                .into_iter()
+                .chain(body.params.diagnostics.into_iter().map(|mut diagnostic| {
+                    diagnostic.fatal |= diagnostic.severity.as_deref() == Some("error");
+                    diagnostic
+                }))
+                .collect(),
             partial,
         }))))
     }
@@ -404,6 +412,38 @@ enum WriteBody<'a> {
     None,
     Json(&'a serde_json::Value),
     Bytes(&'a [u8]),
+    /// JSON already encoded, so ordered `props` keep their order.
+    Text(&'a str),
+}
+
+/// `body` encoded with `props` spliced in as its first key, verbatim: a
+/// JSON value would sort the props' keys, and their order is part of them.
+fn encode_with_props(
+    operation: &str,
+    body: &serde_json::Value,
+    props: Option<&str>,
+) -> Result<String, RpgError> {
+    let encoded = serde_json::to_string(body)
+        .map_err(|_| RpgError::Protocol(format!("the {operation} request could not be encoded")))?;
+    let Some(props) = props else {
+        return Ok(encoded);
+    };
+    if serde_json::from_str::<serde_json::Value>(props)
+        .ok()
+        .is_none_or(|value| !value.is_object())
+    {
+        return Err(RpgError::Protocol(format!(
+            "the {operation} request's props are not a JSON object"
+        )));
+    }
+    let rest = encoded
+        .strip_prefix('{')
+        .ok_or_else(|| RpgError::Protocol(format!("the {operation} request is not an object")))?;
+    Ok(if rest == "}" {
+        format!("{{\"props\":{props}}}")
+    } else {
+        format!("{{\"props\":{props},{rest}")
+    })
 }
 
 /// A refusal's body: `{error, params, message}`, plus a strict refusal's
@@ -438,6 +478,10 @@ struct RefusalParams {
     pages: Vec<String>,
     #[serde(default, deserialize_with = "page_ref")]
     replaced_by: Option<String>,
+    /// v2's props refusals (`props.invalid`, …) list their diagnostics
+    /// here.
+    #[serde(default)]
+    diagnostics: Vec<WriteDiagnostic>,
 }
 
 fn page_list<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
@@ -797,7 +841,8 @@ impl RpgEngineApi for HttpRpgEngineClient {
             url.push_str("?dry_run=1");
         }
         let body = to_json("create", page)?;
-        let response = self.write("create", &Method::POST, &url, None, WriteBody::Json(&body))?;
+        let body = encode_with_props("create", &body, page.props.as_deref())?;
+        let response = self.write("create", &Method::POST, &url, None, WriteBody::Text(&body))?;
         self.write_result("create", response, true)?
             .ok_or_else(|| RpgError::Protocol("rpg-engine answered a create without a page".into()))
     }
@@ -817,20 +862,73 @@ impl RpgEngineApi for HttpRpgEngineClient {
         }
         let mut body = to_json("update", update)?;
         if self.v2() {
+            let mut base = serde_json::Map::new();
             if let Some(hash) = update.base_hash.as_deref() {
-                body["base"] = serde_json::json!({ "hash": hash });
+                base.insert("hash".into(), hash.into());
             }
+            if update.props.is_some() {
+                base.insert(
+                    "props_hash".into(),
+                    update
+                        .base_props_hash
+                        .as_deref()
+                        .map_or(serde_json::Value::Null, Into::into),
+                );
+            }
+            if !base.is_empty() {
+                body["base"] = serde_json::Value::Object(base);
+            }
+        } else if update.props.is_some() {
+            return Err(RpgError::Incompatible(
+                "props are written over `/v2/sync` only".into(),
+            ));
         }
+        let body = encode_with_props("update", &body, update.props.as_deref())?;
         let response = self.write(
             "update",
             &Method::PUT,
             &url,
             Some(if_match),
-            WriteBody::Json(&body),
+            WriteBody::Text(&body),
         )?;
         self.write_result("update", response, true)?.ok_or_else(|| {
             RpgError::Protocol("rpg-engine answered an update without a page".into())
         })
+    }
+
+    fn set_note_name(
+        &self,
+        wiki: &str,
+        id: &str,
+        note_name: &str,
+        base: Option<&str>,
+        if_match: &str,
+    ) -> Result<WriteResult, RpgError> {
+        if !self.v2() {
+            return Err(RpgError::Incompatible(
+                "note names are written over `/v2/sync` only".into(),
+            ));
+        }
+        let url = self.url(&Self::page_url(wiki, id, "/note_name")?);
+        let mut body = serde_json::json!({ "note_name": note_name });
+        let if_match = if let Some(base) = base.filter(|base| !base.is_empty()) {
+            body["base"] = serde_json::json!({ "note_name": base });
+            None
+        } else {
+            checked_id("revision", if_match)?;
+            Some(if_match)
+        };
+        let response = self.write(
+            "note name",
+            &Method::PUT,
+            &url,
+            if_match,
+            WriteBody::Json(&body),
+        )?;
+        self.write_result("note name", response, true)?
+            .ok_or_else(|| {
+                RpgError::Protocol("rpg-engine answered a note name without a page".into())
+            })
     }
 
     fn delete_page(
@@ -1366,6 +1464,128 @@ mod tests {
     }
 
     #[test]
+    fn v2_props_keep_their_order_and_are_written_against_their_hash() {
+        let written = format!(
+            r#"{{"page":{},"markdown":"x\n","diagnostics":[],"minted":{{"0193a000-0000-7000-8000-00000000e001":"01a2b2d0-0000-7000-8000-00000000e001"}}}}"#,
+            v2_entry("p1", "live")
+        );
+        let (url, requests) = serve(vec![
+            answer("201 Created", &written, ""),
+            answer("200 OK", &written, ""),
+            answer(
+                "422 Unprocessable Entity",
+                r#"{"error":"props.invalid","params":{"diagnostics":[{"code":"key.required","severity":"error","entity":"e","path":["universe"],"related":[],"params":{"key":"universe"}},{"code":"key.unknown","severity":"warning","path":["home",0]}]},"message":"The props are not valid."}"#,
+                "",
+            ),
+            answer("200 OK", &written, ""),
+        ]);
+        let client = client_v2(&url);
+        let props = r#"{"type":"npc","id":"0193a000-0000-7000-8000-00000000e001","canon":"table","name":"Hralf","tags":["audience/players"]}"#;
+        let created = client
+            .create_page(
+                "w1",
+                &CreatePage {
+                    props: Some(props.to_string()),
+                    note_name: Some("Hralf".to_string()),
+                    ..create()
+                },
+                false,
+            )
+            .expect("create");
+        let WriteResult::Written(created) = created else {
+            panic!("{created:?}");
+        };
+        assert_eq!(
+            created
+                .minted
+                .get("0193a000-0000-7000-8000-00000000e001")
+                .map(String::as_str),
+            Some("01a2b2d0-0000-7000-8000-00000000e001")
+        );
+        let first_write = UpdatePage {
+            props: Some(props.to_string()),
+            ..UpdatePage::default()
+        };
+        client
+            .update_page("w1", "p1", "rA", &first_write, false)
+            .expect("update");
+        let refused = client
+            .update_page(
+                "w1",
+                "p1",
+                "rA",
+                &UpdatePage {
+                    base_props_hash: Some("sha256:cc".to_string()),
+                    ..first_write.clone()
+                },
+                false,
+            )
+            .expect("refusal");
+        let WriteResult::Refused(refused) = refused else {
+            panic!("{refused:?}");
+        };
+        assert_eq!(refused.code, "props.invalid");
+        assert!(refused.diagnostics[0].fatal);
+        assert_eq!(refused.diagnostics[0].props_path(), "universe");
+        assert!(!refused.diagnostics[1].fatal);
+        assert_eq!(refused.diagnostics[1].props_path(), "home[0]");
+        client
+            .set_note_name("w1", "p1", "Hralf (Fährmann)", Some("Hralf"), "rA")
+            .expect("rename");
+        let seen = requests.lock().unwrap();
+        // Props go out byte for byte, keys in the note's order.
+        assert!(
+            seen[0].contains(&format!(r#"{{"props":{props},"#)),
+            "{}",
+            seen[0]
+        );
+        assert!(seen[0].contains(r#""note_name":"Hralf""#), "{}", seen[0]);
+        // A first props write to a page without props names `null`.
+        assert!(
+            seen[1].contains(r#""base":{"props_hash":null}"#),
+            "{}",
+            seen[1]
+        );
+        assert!(
+            seen[2].contains(r#""base":{"props_hash":"sha256:cc"}"#),
+            "{}",
+            seen[2]
+        );
+        assert!(
+            seen[3].starts_with("PUT /v2/sync/wikis/w1/pages/p1/note_name HTTP/1.1|"),
+            "{}",
+            seen[3]
+        );
+        assert!(
+            seen[3].contains(r#""base":{"note_name":"Hralf"}"#),
+            "{}",
+            seen[3]
+        );
+        assert!(
+            !seen[3].to_ascii_lowercase().contains("if-match"),
+            "{}",
+            seen[3]
+        );
+    }
+
+    #[test]
+    fn props_and_note_names_are_not_written_over_v1() {
+        let client = client("http://127.0.0.1:9");
+        let update = UpdatePage {
+            props: Some("{}".to_string()),
+            ..UpdatePage::default()
+        };
+        assert!(matches!(
+            client.update_page("w1", "p1", "rA", &update, false),
+            Err(RpgError::Incompatible(_))
+        ));
+        assert!(matches!(
+            client.set_note_name("w1", "p1", "N", None, "rA"),
+            Err(RpgError::Incompatible(_))
+        ));
+    }
+
+    #[test]
     fn an_unknown_api_version_is_refused_up_front() {
         assert!(matches!(
             HttpRpgEngineClient::new(
@@ -1417,6 +1637,8 @@ mod tests {
             strict: true,
             allow: vec!["link.forward".to_string()],
             replaces: None,
+            props: None,
+            note_name: None,
         }
     }
 

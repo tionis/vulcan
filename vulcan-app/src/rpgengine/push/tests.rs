@@ -513,6 +513,8 @@ fn app_leads_and_refused_writes_are_reported_per_page() {
             text: "notes are not embedded".to_string(),
             line: Some(1),
             fatal: true,
+            severity: None,
+            path: Vec::new(),
         }],
         ..Refusal::default()
     });
@@ -555,6 +557,7 @@ fn a_partial_answer_rebaselines_from_the_page_it_returns() {
             markdown: now.markdown.clone(),
             diagnostics: Vec::new(),
             replayed: false,
+            minted: std::collections::BTreeMap::new(),
         })),
         ..Refusal::default()
     });

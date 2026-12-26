@@ -1482,6 +1482,9 @@ pub(crate) mod tests {
             files_missing: 0,
             declined: None,
             state: None,
+            entity_id: None,
+            note_name: None,
+            props_hash: None,
         }
     }
 

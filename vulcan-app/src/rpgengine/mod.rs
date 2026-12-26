@@ -39,7 +39,8 @@ pub use state::{mapped_page_count, pulled_note_paths, pushed_page_ids};
 pub use transform::heading_slug;
 
 use serde::{Deserialize, Serialize};
-use std::fmt::{self, Display, Formatter};
+use std::collections::BTreeMap;
+use std::fmt::{self, Display, Formatter, Write as _};
 
 /// The API name the capability document must announce.
 pub const API_NAME: &str = "rpg-engine/wiki-sync";
@@ -86,6 +87,9 @@ pub const PUSH_FEATURES_V2: &[&str] = &[
     "conflicts",
     "files:wiki",
 ];
+/// The v2 feature that carries typed `props`, `note_name` and `entity_id`
+/// on entries and writes (RFC 0003 §6, §7).
+pub const FEATURE_PROPERTIES: &str = "properties";
 /// What a push sends as `allow` beside `strict: true`: a link to a page made
 /// later in the same run, and a file whose bytes go up after its page.
 pub const PUSH_ALLOWED_CODES: &[&str] = &["link.forward", "file.missing"];
@@ -364,6 +368,10 @@ pub struct Wiki {
     /// The feed's cursor now (v2's client takes it from `GET /cursor`).
     #[serde(default)]
     pub cursor: String,
+    /// v2: whether typed `props` may be written here (the home has a
+    /// world).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typed: Option<bool>,
 }
 
 /// A shelf: a top-level page with a role, the parent of a wiki's pages.
@@ -444,6 +452,16 @@ pub struct PageEntry {
     /// narrowed to its GMs); absent on v1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
+    /// v2 `properties`: the entity's id, on pages with `props`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity_id: Option<String>,
+    /// v2 `properties`: the vault note's name, on the GMs' route only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_name: Option<String>,
+    /// v2 `properties`: the hash of the props the token's class is served,
+    /// full on single reads and write answers, short on listings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub props_hash: Option<String>,
 }
 
 /// `GET …/pages/{id}`: an entry and its canonical Markdown.
@@ -531,6 +549,34 @@ pub struct WriteDiagnostic {
     pub line: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fatal: bool,
+    /// v2 props diagnostics: `error`, `warning` or `info`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub severity: Option<String>,
+    /// v2 props diagnostics: where in `props`, keys and indices.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub path: Vec<serde_json::Value>,
+}
+
+impl WriteDiagnostic {
+    /// Where a props diagnostic points, as `cites[0]`; empty for a body's.
+    #[must_use]
+    pub fn props_path(&self) -> String {
+        let mut out = String::new();
+        for part in &self.path {
+            match part {
+                serde_json::Value::Number(index) => {
+                    let _ = write!(out, "[{index}]");
+                }
+                serde_json::Value::String(key) if out.is_empty() => out.push_str(key),
+                serde_json::Value::String(key) => {
+                    out.push('.');
+                    out.push_str(key);
+                }
+                other => out.push_str(&other.to_string()),
+            }
+        }
+        out
+    }
 }
 
 /// `POST …/pages`: a page made by the token's integration.
@@ -552,6 +598,14 @@ pub struct CreatePage {
     /// The page this one replaces, widening it (§3.9 3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replaces: Option<String>,
+    /// v2 `properties`: the note's frontmatter as ordered JSON
+    /// (`JSON.stringify` form), which the client splices in as `props`
+    /// unchanged, since a JSON value would reorder its keys.
+    #[serde(skip)]
+    pub props: Option<String>,
+    /// v2 `properties`: the vault note's name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note_name: Option<String>,
 }
 
 /// `PUT …/pages/{id}`: the fields to change; absent ones stay.
@@ -579,6 +633,14 @@ pub struct UpdatePage {
     /// and records none). v1 has no `base` and never sends it.
     #[serde(skip)]
     pub base_hash: Option<String>,
+    /// v2 `properties`: new props, as [`CreatePage::props`].
+    #[serde(skip)]
+    pub props: Option<String>,
+    /// The props hash last agreed, sent as `base.props_hash` with `props`
+    /// (`null` when the page had none): props are conditioned on it, never
+    /// on `If-Match` alone.
+    #[serde(skip)]
+    pub base_props_hash: Option<String>,
 }
 
 impl UpdatePage {
@@ -591,6 +653,7 @@ impl UpdatePage {
             && self.files.is_none()
             && self.parent.is_none()
             && self.audience.is_none()
+            && self.props.is_none()
     }
 }
 
@@ -605,6 +668,11 @@ pub struct Written {
     pub diagnostics: Vec<WriteDiagnostic>,
     #[serde(default)]
     pub replayed: bool,
+    /// v2 `properties`: `{provisional id: minted id}` for every `props.id`
+    /// the server minted for this write (RFC 0003 §9.5); the client writes
+    /// the minted id back into its note.
+    #[serde(default)]
+    pub minted: BTreeMap<String, String>,
 }
 
 /// What a write gave.
@@ -763,6 +831,23 @@ pub trait RpgEngineApi {
         id: &str,
         if_match: &str,
     ) -> Result<Option<WriteResult>, RpgError>;
+
+    /// Renames the vault note a page stands for (`PUT …/pages/{id}/note_name`,
+    /// v2 `properties`), against the name last agreed (`base`) or, without
+    /// one, against `if_match`.
+    ///
+    /// # Errors
+    ///
+    /// On transport, auth, or protocol failures, and on a server that does
+    /// not speak v2.
+    fn set_note_name(
+        &self,
+        wiki: &str,
+        id: &str,
+        note_name: &str,
+        base: Option<&str>,
+        if_match: &str,
+    ) -> Result<WriteResult, RpgError>;
 
     /// Binds a page to the integration in `mode` (`vault` adopts it) or
     /// changes its mode (`PUT …/pages/{id}/mode`). The answer's `markdown`

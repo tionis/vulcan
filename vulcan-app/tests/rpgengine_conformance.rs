@@ -711,3 +711,102 @@ fn handing_a_conflicted_page_to_the_app_clears_its_conflict() {
         "The vault mends the truce.\n"
     );
 }
+
+fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).expect("dir");
+    for entry in std::fs::read_dir(from).expect("read dir") {
+        let entry = entry.expect("entry");
+        let target = to.join(entry.file_name());
+        if entry.file_type().expect("type").is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).expect("copy");
+        }
+    }
+}
+
+/// A page's props as the token's class is served them.
+fn served_props(seed: &Seed, token: &str, id: &str) -> serde_json::Value {
+    let page: serde_json::Value = reqwest::blocking::Client::new()
+        .get(format!(
+            "{}/v2/sync/wikis/{}/pages/{id}",
+            seed.url, seed.wiki
+        ))
+        .bearer_auth(token)
+        .send()
+        .expect("page")
+        .json()
+        .expect("page JSON");
+    page["props"].clone()
+}
+
+#[test]
+fn typed_notes_push_their_props_and_adopt_minted_ids() {
+    let Some(seed) = seed() else {
+        return;
+    };
+    let api = client(&seed, &seed.token);
+    if seed.api_version != 2 || !announces(&api, "properties") {
+        return;
+    }
+    let (dir, paths) = vault();
+    let pack = std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../vulcan-core/tests/fixtures/wb_pack"
+    ));
+    for folder in ["_types", "_schema", "_worldbuilding"] {
+        copy_tree(&pack.join(folder), &dir.path().join(folder));
+    }
+    write_note(
+        &paths,
+        "mdbase.yaml",
+        "spec_version: \"0.3.0\"\nsettings:\n  types_folder: _types\n  explicit_type_keys: [type]\n  validation: warn\n",
+    );
+    let suffix = &vulcan_app::rpgengine::new_page_id()[24..];
+    let provisional = format!("0193a000-0000-7000-8000-{suffix}");
+    let name = format!("Hralf {suffix}");
+    write_note(
+        &paths,
+        &format!("Lore/{name}.md"),
+        &format!("---\nid: {provisional}\ntype: npc\nschema: 1\ncanon: table\nuniverse: aeth\nname: Hralf\ntags: [audience/players, lorebook/x]\nsummary: Ferryman\n---\nA ferryman.\n"),
+    );
+    let report = push(&paths, &api, &seed, false).expect("push");
+    assert_eq!(report.created, 1, "{report:#?}");
+    let path = format!("Lore/{name}.md");
+    let id = pushed_id(&paths, &path);
+    let props = served_props(&seed, &seed.token, &id);
+    assert_eq!(props["summary"], "Ferryman", "{props}");
+    assert_eq!(props["tags"], serde_json::json!(["audience/players"]));
+    let held = props["id"].as_str().expect("entity id").to_string();
+    let note = read(&paths, &path);
+    assert!(note.contains(&format!("id: {held}")), "{note}");
+    assert!(note.contains("lorebook/x"), "{note}");
+
+    // Unchanged: nothing is sent. A changed summary goes against its hash.
+    assert_eq!(push(&paths, &api, &seed, false).expect("push").unchanged, 1);
+    write_note(&paths, &path, &note.replace("Ferryman", "Fährmann"));
+    let report = push(&paths, &api, &seed, false).expect("push");
+    assert_eq!(report.updated, 1, "{report:#?}");
+    assert_eq!(served_props(&seed, &seed.token, &id)["summary"], "Fährmann");
+
+    // A rename reaches rpg-engine as the note name.
+    let renamed = format!("Lore/{name} (Fährmann).md");
+    std::fs::rename(
+        paths.vault_root().join(&path),
+        paths.vault_root().join(&renamed),
+    )
+    .expect("rename");
+    let report = push(&paths, &api, &seed, false).expect("push");
+    assert_eq!(report.refused + report.conflicts, 0, "{report:#?}");
+    let page: serde_json::Value = reqwest::blocking::Client::new()
+        .get(format!(
+            "{}/v2/sync/wikis/{}/pages/{id}",
+            seed.url, seed.wiki
+        ))
+        .bearer_auth(&seed.token)
+        .send()
+        .expect("page")
+        .json()
+        .expect("page JSON");
+    assert_eq!(page["note_name"], format!("{name} (Fährmann)"), "{page}");
+}

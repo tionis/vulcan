@@ -2,8 +2,8 @@
 
 **Status:** Pull routes implemented 2026-12-03; push routes, adopting, and detaching
 implemented 2026-12-04 against rpg-engine's step 13d (protocol 18). `/v2/sync` (RFC 0003,
-rpg-engine's step 17) implemented 2026-12-26 for the same pulls and pushes, without typed
-props yet (see [API version 2](#api-version-2)). A two-way mirror is not built. Roadmap 15.8
+rpg-engine's step 17) implemented 2026-12-26 for the same pulls and pushes, with typed props
+on push (see [API version 2](#api-version-2)); pulled props are not built yet. A two-way mirror is not built. Roadmap 15.8
 (rpg-engine wikis).
 
 rpg-engine is Eric's tabletop app. Its written wikis (a campaign wiki now, a world wiki later)
@@ -104,9 +104,50 @@ cursor or revision of v1 means nothing to v2, so the first v2 run lists the wiki
 A push route whose state names another integration than the v2 token acts as is refused
 before anything is read, naming the integration to succeed.
 
-**Not yet:** typed props (`props`, `note_name`, entity ids). They wait for rpg-engine's
-`properties` feature, and for keeping `$unresolved` references in place on whole-props
-writes.
+### Props on push
+
+Where the capability document announces `properties`, every Vault-leads page carries `props`
+(RFC 0003 §7.1), because rpg-engine judges a page's audience by the `audience/*` tag there
+(`audience/players` is `inherit`, `audience/gm` is `restricted`; anything else, or no tag, is
+refused as `props.audienceMismatch` or `props.audienceMissing`):
+
+- **An untyped note** sends its frontmatter verbatim and unvalidated (worldbuilding RFC 0001
+  §3.2, decision Q-D2), converted as below, with only the public tags on a page every reader
+  opens. Its audience tag is added to `tags` when the note wrote it in its body. A typed note
+  where typed props cannot go (the vault is not a worldbuilding collection, or the wiki has no
+  world) sends only its audience tag.
+- **A typed note** (frontmatter `type`) sends its whole frontmatter when the vault is a
+  worldbuilding collection and the wiki document says `typed: true` (its home has a world).
+  The props are built from the raw YAML by `vulcan_core::interchange_props`
+  (worldbuilding RFC 0001 §4.3): key order kept, references to typed notes as `{"$id"}`, to the
+  route's untyped pages as `{"$page"}`, others as `{"$note"}`, and the structural refusals
+  (`props.tooDeep`, `props.protoKey`, `props.integerKey`, `props.mixedReference`) checked
+  before anything is sent (`props-refused`). On a page every reader opens only the pack's
+  public tag prefixes (`audience/`) travel. The note's file name is sent as `note_name`, and
+  its `name`, if any, as the title, which rpg-engine derives from it (`props.titleDerived`).
+  Attachment references travel as `{"$note"}` until pushes name frontmatter files.
+- **Unchanged props are not sent.** Route state keeps the hash of the props last sent and the
+  `props_hash` the server answered; a props write names the latter as `base.props_hash`
+  (`null` for a page that had none), so props edited in the app since are a conflict, never an
+  overwrite. A page made before `properties` gets its props on the next push.
+- **Entity ids:** a typed note without `id` is skipped (`entity-id-missing`); the push never
+  mints one. A token that is not a domain reader (RFC 0003 §9.4) has its ids taken as
+  provisional: the server mints new ones and answers `minted`, and the push writes the minted
+  id into the note's `id` (`entity-id-minted`). References in the vault go by name, so nothing
+  else changes. A note whose `id` changed during the run is left alone and reported
+  (`entity-id-not-adopted`), and the next run adopts the id the route state holds.
+- **Renames** move the note name with `PUT …/note_name` against the name last agreed
+  (`base.note_name`).
+- **Tightening** a child to GMs-only for its parent's replace replaces its audience tag with
+  `audience/gm` in the same write, since its audience and tag must agree.
+
+**Not yet:** pulled props. A pull is to write a page's props as canonical frontmatter; RFC
+0001 §4.4 (worldbuilding-model b2c9176) settles references it cannot name: a `$id` for an
+entity the vault has no note for is left out (the item, or the key when it held only that
+reference), kept in route state, pushed back unchanged by item key, and reported as
+`pull.referenceElsewhere`; a readers projection's `{"$unresolved": true}` is dropped with no
+diagnostic in the vault. Pushes of props from projected copies wait for rpg-engine's
+keep-in-place of `$unresolved` (17q part 2).
 
 ## Fail closed
 

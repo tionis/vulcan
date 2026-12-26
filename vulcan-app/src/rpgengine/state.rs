@@ -148,6 +148,20 @@ pub(super) struct PushMapping {
     /// The page went to the trash outside this route: not made again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) deleted: bool,
+    /// v2 `properties`: the hash of the props last sent (with the entity id
+    /// the server kept), so unchanged props are not sent again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) props_sent: Option<String>,
+    /// The props hash the server last answered: the next props write's
+    /// `base.props_hash`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) props_hash: Option<String>,
+    /// The note name the server holds: the next rename's `base.note_name`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) note_name: Option<String>,
+    /// The page's entity id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) entity_id: Option<String>,
 }
 
 /// A page as the listing or the feed last described it.

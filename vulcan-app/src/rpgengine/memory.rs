@@ -11,17 +11,24 @@
 //! yet are cut (`link.forward`), links a page's readers could not open are
 //! cut (`link.cut`), references to replaced ids name their replacement, and
 //! file embeds the page does not name are `file.missing`.
+//!
+//! Over v2 with `properties` ([`MemoryRpgEngine::enable_properties`]) it
+//! keeps `props` as sent, judges the audience tags against the page's
+//! audience (`props.audienceMissing`, `props.audienceMismatch`), checks
+//! `base.props_hash`, mints entity ids for a token that is not a domain
+//! reader (answering `minted`), and renames notes (`note_name`).
 
 use super::{
     canonical_hash, file_hash, By, Canonical, Capabilities, CreatePage, FeedEvent, FeedPage,
     FeedResult, Limits, Listing, Page, PageEntry, PageResult, Refusal, RpgEngineApi, RpgError,
     ServerInfo, Shelf, TokenInfo, TokenWiki, UpdatePage, Wiki, WriteDiagnostic, WriteResult,
-    Written, API_NAME, API_VERSION, API_VERSION_2, PUSH_FEATURES, PUSH_FEATURES_V2,
-    REQUIRED_FEATURES, REQUIRED_FEATURES_V2,
+    Written, API_NAME, API_VERSION, API_VERSION_2, FEATURE_PROPERTIES, PUSH_FEATURES,
+    PUSH_FEATURES_V2, REQUIRED_FEATURES, REQUIRED_FEATURES_V2,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+use vulcan_core::interchange_props::{props_hash, PropObject, PropValue};
 
 /// A wiki held in memory. Mutate it with [`MemoryRpgEngine::put`],
 /// [`MemoryRpgEngine::remove`], and [`MemoryRpgEngine::push_event`]; reads
@@ -59,6 +66,13 @@ struct Inner {
     injected: Vec<Refusal>,
     /// The API version served: 1, or 2 after [`MemoryRpgEngine::switch_to_v2`].
     api_version: u32,
+    /// Stored `props` by page id, as sent (`JSON.stringify` form).
+    props: BTreeMap<String, String>,
+    /// Whether the token may supply entity ids; otherwise they are minted.
+    domain_reader: bool,
+    /// Whether the wiki takes typed props (its home has a world).
+    typed: bool,
+    next_entity: u64,
 }
 
 impl MemoryRpgEngine {
@@ -91,6 +105,10 @@ impl MemoryRpgEngine {
                 next_rev: 1,
                 injected: Vec::new(),
                 api_version: API_VERSION,
+                props: BTreeMap::new(),
+                domain_reader: false,
+                typed: false,
+                next_entity: 1,
             }),
         }
     }
@@ -112,6 +130,53 @@ impl MemoryRpgEngine {
     /// Appends an event to the feed.
     pub fn push_event(&self, event: FeedEvent) {
         self.inner.borrow_mut().events.push(event);
+    }
+
+    /// Serves v2 with `properties` (switching to v2 first if needed) for a
+    /// wiki that takes typed props. `domain_reader` says whether the
+    /// token's entity ids are kept or minted anew.
+    pub fn enable_properties(&self, domain_reader: bool) {
+        if self.inner.borrow().api_version != API_VERSION_2 {
+            self.switch_to_v2();
+        }
+        let mut inner = self.inner.borrow_mut();
+        if !inner
+            .features
+            .iter()
+            .any(|feature| feature == FEATURE_PROPERTIES)
+        {
+            inner.features.push(FEATURE_PROPERTIES.to_string());
+        }
+        inner.domain_reader = domain_reader;
+        inner.typed = true;
+    }
+
+    /// Whether the wiki takes typed props (`typed` on the wiki document).
+    pub fn set_typed(&self, typed: bool) {
+        self.inner.borrow_mut().typed = typed;
+    }
+
+    /// The stored props of a page, as sent.
+    #[must_use]
+    pub fn props_of(&self, id: &str) -> Option<String> {
+        self.inner.borrow().props.get(id).cloned()
+    }
+
+    /// Changes a page's props as an app edit would (a new revision and
+    /// props hash, by a person).
+    pub fn edit_props_from_app(&self, id: &str, props: &str) {
+        let mut inner = self.inner.borrow_mut();
+        let Ok(object) = serde_json::from_str::<PropObject>(props) else {
+            return;
+        };
+        let rev = inner.rev();
+        if let Some(page) = inner.pages.get_mut(id) {
+            page.entry.rev = rev;
+            page.entry.props_hash = Some(props_hash(&object));
+            page.entry.by = Some(By::user("gm"));
+        }
+        inner.props.insert(id.to_string(), object.to_json());
+        inner.record_update(id, None, &By::user("gm"));
     }
 
     /// Drops every event so far: older cursors get 410.
@@ -311,6 +376,15 @@ fn event(kind: &str, page: &str) -> FeedEvent {
     }
 }
 
+/// The title an entity page's props give it: their `name`.
+fn derived_title(props: &str) -> Option<String> {
+    let value = serde_json::from_str::<serde_json::Value>(props).ok()?;
+    value["name"]
+        .as_str()
+        .filter(|name| !name.trim().is_empty())
+        .map(str::to_string)
+}
+
 fn refusal(status: u16, code: &str) -> WriteResult {
     WriteResult::Refused(Box::new(Refusal {
         status,
@@ -479,6 +553,8 @@ impl Inner {
                     text: format!("a link to {id}, not made yet, was cut"),
                     line: Some(line),
                     fatal: false,
+                    severity: None,
+                    path: Vec::new(),
                 });
                 out.push_str(&shown);
             } else if readers == "all" && self.readers_of(&id) != "all" {
@@ -487,6 +563,8 @@ impl Inner {
                     text: "a link its readers could not open was cut".to_string(),
                     line: Some(line),
                     fatal: false,
+                    severity: None,
+                    path: Vec::new(),
                 });
                 out.push_str(&shown);
             } else {
@@ -509,6 +587,8 @@ impl Inner {
                         text: format!("`{name}` is not one of the page's files"),
                         line: Some(number as u64 + 1),
                         fatal: false,
+                        severity: None,
+                        path: Vec::new(),
                     });
                 }
                 rest = &after[close + 2..];
@@ -623,6 +703,7 @@ impl Inner {
             markdown: page.markdown.clone(),
             diagnostics,
             replayed,
+            minted: BTreeMap::new(),
         }))
     }
 
@@ -640,6 +721,80 @@ impl Inner {
             (Some(_), Some("vault")) => None,
             _ => Some(refusal(409, "sync.appLeads")),
         }
+    }
+
+    /// Judges `props` for a page of `audience` as rpg-engine's rule layer
+    /// does, and settles its entity id: `entity_id` for a page that has
+    /// one, else the sent id for a domain reader, else a minted one. The
+    /// answer is the props to store and the ids minted.
+    fn judge_props(
+        &mut self,
+        props: &str,
+        audience: &str,
+        entity_id: Option<&str>,
+    ) -> Result<(PropObject, BTreeMap<String, String>), WriteResult> {
+        if self.api_version != API_VERSION_2
+            || !self
+                .features
+                .iter()
+                .any(|feature| feature == FEATURE_PROPERTIES)
+        {
+            return Err(refusal(400, "props.unsupported"));
+        }
+        let Ok(mut object) = serde_json::from_str::<PropObject>(props) else {
+            return Err(refusal(400, "props.invalid"));
+        };
+        let has_type = matches!(object.get("type"), Some(PropValue::String(_)));
+        if has_type && !self.typed {
+            return Err(refusal(422, "props.noWorld"));
+        }
+        let tags = match object.get("tags") {
+            Some(PropValue::Array(items)) => items
+                .iter()
+                .filter_map(|item| match item {
+                    PropValue::String(tag) => tag.strip_prefix("audience/").map(str::to_string),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            _ => Vec::new(),
+        };
+        let wanted = if tags.iter().any(|tag| tag == "players") {
+            "inherit"
+        } else if tags.iter().any(|tag| tag == "gm") {
+            "restricted"
+        } else if tags.is_empty() {
+            return Err(refusal(422, "props.audienceMissing"));
+        } else {
+            return Err(refusal(422, "props.audienceMismatch"));
+        };
+        if tags.iter().any(|tag| tag != "players" && tag != "gm") || wanted != audience {
+            return Err(refusal(422, "props.audienceMismatch"));
+        }
+        let sent = match object.get("id") {
+            Some(PropValue::String(id)) => Some(id.clone()),
+            _ => None,
+        };
+        let mut minted = BTreeMap::new();
+        if !has_type {
+            return Ok((object, BTreeMap::new()));
+        }
+        let id = if let Some(existing) = entity_id {
+            if sent.as_deref().is_some_and(|sent| sent != existing) {
+                return Err(refusal(422, "props.idChanged"));
+            }
+            existing.to_string()
+        } else if let (true, Some(sent)) = (self.domain_reader, &sent) {
+            sent.clone()
+        } else {
+            let id = format!("0193ffff-0000-7000-8000-{:012}", self.next_entity);
+            self.next_entity += 1;
+            if let Some(sent) = sent {
+                minted.insert(sent, id.clone());
+            }
+            id
+        };
+        object.insert("id", PropValue::String(id));
+        Ok((object, minted))
     }
 
     #[allow(clippy::too_many_lines)]
@@ -735,6 +890,27 @@ impl Inner {
         if let Some(refused) = Self::strict_refusal(request.strict, &request.allow, &diagnostics) {
             return refused;
         }
+        if let Some(name) = request.props.as_deref().and_then(derived_title) {
+            if name != request.title {
+                return refusal(422, "props.titleDerived");
+            }
+        }
+        let (props, minted) = match &request.props {
+            Some(props) => match self.judge_props(props, &request.audience, None) {
+                Ok((props, minted)) => (Some(props), minted),
+                Err(refused) => return refused,
+            },
+            // With `properties` a Vault-leads page says its audience in its
+            // props (RFC 0003 §7.1).
+            None if self
+                .features
+                .iter()
+                .any(|feature| feature == FEATURE_PROPERTIES) =>
+            {
+                return refusal(422, "props.audienceMissing");
+            }
+            None => (None, BTreeMap::new()),
+        };
         let entry = PageEntry {
             id: request.id.clone(),
             parent: request.parent.clone(),
@@ -757,6 +933,12 @@ impl Inner {
             files_missing: request.files.len() as u64,
             declined: None,
             state: None,
+            entity_id: props.as_ref().and_then(|props| match props.get("id") {
+                Some(PropValue::String(id)) => Some(id.clone()),
+                _ => None,
+            }),
+            note_name: request.note_name.clone(),
+            props_hash: props.as_ref().map(props_hash),
         };
         if dry_run {
             return WriteResult::Written(Box::new(Written {
@@ -764,7 +946,11 @@ impl Inner {
                 markdown,
                 diagnostics,
                 replayed: false,
+                minted,
             }));
+        }
+        if let Some(props) = &props {
+            self.props.insert(request.id.clone(), props.to_json());
         }
         let rev = self.rev();
         let id = request.id.clone();
@@ -803,7 +989,11 @@ impl Inner {
             });
             self.follow_redirect(&old, &id);
         }
-        self.written(&id, diagnostics, false)
+        let mut written = self.written(&id, diagnostics, false);
+        if let WriteResult::Written(written) = &mut written {
+            written.minted = minted;
+        }
+        written
     }
 
     #[allow(clippy::too_many_lines)]
@@ -837,6 +1027,14 @@ impl Inner {
                     ..event("conflict", id)
                 });
             }
+            return WriteResult::Stale {
+                rev: current.entry.rev,
+                hash: current.entry.hash,
+                modified: current.entry.modified,
+                by: current.entry.by,
+            };
+        }
+        if update.props.is_some() && update.base_props_hash != current.entry.props_hash {
             return WriteResult::Stale {
                 rev: current.entry.rev,
                 hash: current.entry.hash,
@@ -891,7 +1089,41 @@ impl Inner {
         if update.markdown.is_some() && current.entry.declined.as_deref() == Some(hash.as_str()) {
             return refusal(409, "sync.declined");
         }
+        let derived = update
+            .props
+            .as_deref()
+            .or(self.props.get(id).map(String::as_str))
+            .and_then(derived_title);
+        if let (Some(derived), Some(title)) = (&derived, &update.title) {
+            if derived != title {
+                return refusal(422, "props.titleDerived");
+            }
+        }
+        let audience_after = update
+            .audience
+            .clone()
+            .unwrap_or_else(|| current.entry.audience.clone());
+        // A write to a page whose stored props carry a tag is judged too:
+        // its audience must still agree with them.
+        let judged = update.props.clone().or_else(|| self.props.get(id).cloned());
+        let mut props = None;
+        if let Some(judged) = judged {
+            match self.judge_props(&judged, &audience_after, current.entry.entity_id.as_deref()) {
+                Ok((judged, _)) if update.props.is_some() => props = Some(judged),
+                Ok(_) => {}
+                Err(refused) => return refused,
+            }
+        }
         let mut entry = current.entry.clone();
+        if let Some(props) = &props {
+            entry.props_hash = Some(props_hash(props));
+            if entry.entity_id.is_none() {
+                entry.entity_id = match props.get("id") {
+                    Some(PropValue::String(id)) => Some(id.clone()),
+                    _ => None,
+                };
+            }
+        }
         if let Some(title) = &update.title {
             entry.title.clone_from(title);
         }
@@ -915,10 +1147,14 @@ impl Inner {
                 markdown,
                 diagnostics,
                 replayed: false,
+                minted: BTreeMap::new(),
             }));
         }
         if !changed {
             return self.written(id, diagnostics, true);
+        }
+        if let Some(props) = &props {
+            self.props.insert(id.to_string(), props.to_json());
         }
         entry.rev = self.rev();
         entry.declined = None;
@@ -930,6 +1166,49 @@ impl Inner {
         let by = self.by();
         self.record_update(id, None, &by);
         self.written(id, diagnostics, false)
+    }
+
+    fn set_note_name(
+        &mut self,
+        id: &str,
+        note_name: &str,
+        base: Option<&str>,
+        if_match: &str,
+    ) -> WriteResult {
+        if self.api_version != API_VERSION_2 {
+            return refusal(404, "notFound");
+        }
+        if !self.pages.contains_key(id) || !self.reads(id) {
+            return self.not_there(id);
+        }
+        if let Some(refused) = self.writable(id) {
+            return refused;
+        }
+        let current = self.pages[id].entry.clone();
+        let agreed = match base {
+            Some(base) => current.note_name.as_deref() == Some(base),
+            None => current.rev == if_match,
+        };
+        if !agreed {
+            return WriteResult::Stale {
+                rev: current.rev,
+                hash: current.hash,
+                modified: current.modified,
+                by: current.by,
+            };
+        }
+        if current.note_name.as_deref() == Some(note_name) {
+            return self.written(id, Vec::new(), true);
+        }
+        let rev = self.rev();
+        let by = self.by();
+        if let Some(page) = self.pages.get_mut(id) {
+            page.entry.note_name = Some(note_name.to_string());
+            page.entry.rev = rev;
+            page.entry.by = Some(by.clone());
+        }
+        self.record_update(id, None, &by);
+        self.written(id, Vec::new(), false)
     }
 
     fn delete(&mut self, id: &str, if_match: &str) -> Option<WriteResult> {
@@ -1140,6 +1419,7 @@ impl RpgEngineApi for MemoryRpgEngine {
                 .cloned()
                 .collect(),
             cursor: inner.cursor_at(inner.events.len()),
+            typed: (inner.api_version == API_VERSION_2).then_some(inner.typed),
         })
     }
 
@@ -1281,6 +1561,25 @@ impl RpgEngineApi for MemoryRpgEngine {
             return Ok(injected);
         }
         Ok(inner.set_mode(id, if_match, mode))
+    }
+
+    fn set_note_name(
+        &self,
+        wiki: &str,
+        id: &str,
+        note_name: &str,
+        base: Option<&str>,
+        if_match: &str,
+    ) -> Result<WriteResult, RpgError> {
+        let mut inner = self.inner.borrow_mut();
+        if wiki != inner.wiki {
+            return Err(RpgError::NotFound);
+        }
+        inner.writes += 1;
+        if let Some(injected) = inner.take_injected() {
+            return Ok(injected);
+        }
+        Ok(inner.set_note_name(id, note_name, base, if_match))
     }
 
     fn detach(&self, wiki: &str, id: &str, if_match: &str) -> Result<WriteResult, RpgError> {

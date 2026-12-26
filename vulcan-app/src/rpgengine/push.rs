@@ -39,6 +39,9 @@ use crate::AppError;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use vulcan_core::interchange_props::{
+    frontmatter_to_props, props_hash, InterchangeContext, PropObject, PropValue,
+};
 use vulcan_core::paths::secure_read;
 use vulcan_core::VaultPaths;
 
@@ -230,6 +233,15 @@ struct Target {
     readers: String,
     projection: Option<Projection>,
     projection_hash: String,
+    /// v2 `properties`, typed notes only: the frontmatter as `props`
+    /// (`JSON.stringify` form), its hash, the note's name, and the entity
+    /// id it carries.
+    props: Option<String>,
+    props_hash: Option<String>,
+    note_name: Option<String>,
+    entity_id: Option<String>,
+    /// Why the note is not pushed this run, found while building its props.
+    skip: Option<(&'static str, &'static str)>,
 }
 
 fn under_root<'a>(path: &'a str, root: &str) -> Option<&'a str> {
@@ -390,6 +402,11 @@ fn collect_targets(
             readers: String::new(),
             projection: None,
             projection_hash: String::new(),
+            props: None,
+            props_hash: None,
+            note_name: None,
+            entity_id: None,
+            skip: None,
             path,
         });
     }
@@ -700,6 +717,9 @@ fn page_files(target: &Target) -> Vec<PageFile> {
 }
 
 fn decide(mapping: Option<&PushMapping>, target: &Target) -> Decision {
+    if let Some((kind, reason)) = target.skip {
+        return Decision::Skip(kind, reason);
+    }
     let Some(mapping) = mapping else {
         return Decision::Create;
     };
@@ -766,6 +786,10 @@ fn decide(mapping: Option<&PushMapping>, target: &Target) -> Decision {
     if mapping.audience != target.audience {
         update.audience = Some(target.audience.clone());
     }
+    if target.props.is_some() && mapping.props_sent != target.props_hash {
+        update.props.clone_from(&target.props);
+        update.base_props_hash.clone_from(&mapping.props_hash);
+    }
     if update.is_empty() {
         Decision::Unchanged
     } else {
@@ -796,6 +820,278 @@ fn agree(mapping: &mut PushMapping, target: &Target, written: &Written) {
     mapping.declined = None;
     mapping.deleted = false;
     mapping.app_leads = false;
+    if target.props.is_some() {
+        mapping.props_sent.clone_from(&target.props_hash);
+        // An id the server minted in place of the note's: what the note
+        // holds once it has adopted it.
+        if let Some(minted) = target
+            .entity_id
+            .as_ref()
+            .and_then(|sent| written.minted.get(sent))
+        {
+            mapping.props_sent = target
+                .props
+                .as_deref()
+                .and_then(|props| with_entity_id(props, minted))
+                .map(|(_, hash)| hash);
+        }
+        mapping.props_hash.clone_from(&written.page.props_hash);
+    }
+    if written.page.note_name.is_some() {
+        mapping.note_name.clone_from(&written.page.note_name);
+    }
+    if written.page.entity_id.is_some() {
+        mapping.entity_id.clone_from(&written.page.entity_id);
+    }
+}
+
+/// `props` (`JSON.stringify` form) with `id` set to `entity_id`, and the
+/// result's hash.
+fn with_entity_id(props: &str, entity_id: &str) -> Option<(String, String)> {
+    let mut object = serde_json::from_str::<PropObject>(props).ok()?;
+    object.insert("id", PropValue::String(entity_id.to_string()));
+    Some((object.to_json(), props_hash(&object)))
+}
+
+/// `props` with its audience tags replaced by `tag` (in the first one's
+/// place), and the result's hash.
+fn with_audience_tag(props: &str, tag: &str) -> Option<(String, String)> {
+    let object = serde_json::from_str::<PropObject>(props).ok()?;
+    let mut out = PropObject::new();
+    let mut placed = false;
+    for (key, value) in object.iter() {
+        match (key, value) {
+            ("tags", PropValue::Array(items)) => {
+                let mut tags = Vec::new();
+                for item in items {
+                    match item {
+                        PropValue::String(existing) if existing.starts_with("audience/") => {
+                            if !placed {
+                                tags.push(PropValue::String(tag.to_string()));
+                                placed = true;
+                            }
+                        }
+                        other => tags.push(other.clone()),
+                    }
+                }
+                if !placed {
+                    tags.push(PropValue::String(tag.to_string()));
+                    placed = true;
+                }
+                out.insert(key, PropValue::Array(tags));
+            }
+            _ => out.insert(key, value.clone()),
+        }
+    }
+    if !placed {
+        out.insert(
+            "tags",
+            PropValue::Array(vec![PropValue::String(tag.to_string())]),
+        );
+    }
+    Some((out.to_json(), props_hash(&out)))
+}
+
+/// `props` with `tag` added to its tags when they hold no audience tag (the
+/// note's tag was written in its body): rpg-engine reads the page's
+/// audience from there.
+fn with_audience_tag_kept(props: &PropObject, tag: &str) -> PropObject {
+    let is_audience = |value: &PropValue| matches!(value, PropValue::String(existing) if existing.starts_with("audience/"));
+    let mut out = PropObject::new();
+    let mut placed = false;
+    for (key, value) in props.iter() {
+        if key != "tags" {
+            out.insert(key, value.clone());
+            continue;
+        }
+        placed = true;
+        let mut items = match value {
+            PropValue::Array(items) => items.clone(),
+            PropValue::Null => Vec::new(),
+            other => vec![other.clone()],
+        };
+        if !items.iter().any(is_audience) {
+            items.push(PropValue::String(tag.to_string()));
+        }
+        out.insert(key, PropValue::Array(items));
+    }
+    if !placed {
+        out.insert(
+            "tags",
+            PropValue::Array(vec![PropValue::String(tag.to_string())]),
+        );
+    }
+    out
+}
+
+/// The YAML between a note's frontmatter fences, if it has a block.
+fn frontmatter_text(content: &str) -> Option<&str> {
+    let rest = content
+        .strip_prefix("---\n")
+        .or_else(|| content.strip_prefix("---\r\n"))?;
+    let mut offset = 0;
+    for line in rest.split_inclusive('\n') {
+        let trimmed = line.trim_end_matches(['\n', '\r']);
+        if trimmed == "---" || trimmed == "..." {
+            return Some(&rest[..offset]);
+        }
+        offset += line.len();
+    }
+    None
+}
+
+/// Keeps only the tags readers may see: on a page every reader opens, the
+/// pack's public prefixes (`audience/`); the rest stay in the vault (RFC
+/// 0001 §4.5).
+fn public_tags_only(props: &PropObject, public: &[String]) -> PropObject {
+    let is_public = |tag: &str| public.iter().any(|prefix| tag.starts_with(prefix.as_str()));
+    let mut out = PropObject::new();
+    for (key, value) in props.iter() {
+        if key != "tags" {
+            out.insert(key, value.clone());
+            continue;
+        }
+        match value {
+            PropValue::Array(items) => out.insert(
+                key,
+                PropValue::Array(
+                    items
+                        .iter()
+                        .filter(|item| matches!(item, PropValue::String(tag) if is_public(tag)))
+                        .cloned()
+                        .collect(),
+                ),
+            ),
+            PropValue::String(tag) if is_public(tag) => out.insert(key, value.clone()),
+            PropValue::String(_) => {}
+            _ => out.insert(key, value.clone()),
+        }
+    }
+    out
+}
+
+/// v2 `properties`: every page's `props` (RFC 0003 §7.1). A Vault-leads
+/// page needs its audience tag there, so an untyped note sends that tag
+/// alone and keeps the rest of its frontmatter. With `typed`, a typed
+/// note's whole frontmatter travels (RFC 0001 §4.3), references resolved
+/// against the collection's typed notes and the route's untyped pages, and
+/// on pages every reader opens only the public tags. A note whose
+/// frontmatter cannot travel, or a typed note without an `id`, is not
+/// pushed this run.
+fn attach_props(
+    paths: &VaultPaths,
+    targets: &mut [Target],
+    typed: bool,
+    report: &mut RpgPushReport,
+) -> Result<(), AppError> {
+    let mut context = InterchangeContext::new();
+    let mut typed_paths = BTreeSet::new();
+    // `audience/*` and the prefixes the pack declares public travel on
+    // pages players read (RFC 0001 §4.5).
+    let mut public = vec!["audience/".to_string()];
+    if crate::worldbuilding::is_worldbuilding_vault(paths) {
+        if let Ok(pack) = vulcan_core::worldbuilding::check::WbPack::load(paths.vault_root()) {
+            for prefix in pack.public_tags {
+                if !public.contains(&prefix) {
+                    public.push(prefix);
+                }
+            }
+        }
+    }
+    if typed {
+        let (_, _, records, _) = crate::mdbase::load_worldbuilding_inputs(paths, None)?;
+        for record in &records.records {
+            let field = |key: &str| {
+                record
+                    .frontmatter
+                    .get(key)
+                    .and_then(serde_json::Value::as_str)
+            };
+            if field("type").is_some() {
+                typed_paths.insert(record.path.clone());
+                if let Some(id) = field("id") {
+                    context.add_note(file_stem(&record.path), id);
+                }
+            }
+        }
+    }
+    for target in targets.iter() {
+        if !typed_paths.contains(&target.path) {
+            context.add_page(file_stem(&target.path), target.id.clone());
+        }
+    }
+    for target in targets.iter_mut() {
+        let tag = if target.audience == "restricted" {
+            "audience/gm"
+        } else {
+            "audience/players"
+        };
+        if !typed_paths.contains(&target.path) {
+            // An untyped page carries its frontmatter verbatim, unvalidated
+            // (RFC 0001 §3.2, Q-D2).
+            let source = frontmatter_text(&target.content).unwrap_or("");
+            let mut props = match frontmatter_to_props(source, &context) {
+                Ok(props) => props,
+                Err(error) => {
+                    report.diagnostic(&target.path, "props-refused", error.to_string());
+                    target.skip = Some((
+                        "props-refused",
+                        "its frontmatter cannot travel as props (see the diagnostics)",
+                    ));
+                    continue;
+                }
+            };
+            if matches!(props.get("type"), Some(PropValue::String(_))) {
+                // A typed note where typed props cannot go (no world, or
+                // not a worldbuilding collection): its audience tag alone.
+                props = PropObject::new();
+            } else if target.readers == "all" {
+                props = public_tags_only(&props, &public);
+            }
+            let props = with_audience_tag_kept(&props, tag);
+            target.props_hash = Some(props_hash(&props));
+            target.props = Some(props.to_json());
+            continue;
+        }
+        let source = frontmatter_text(&target.content).unwrap_or("");
+        let props = match frontmatter_to_props(source, &context) {
+            Ok(props) => props,
+            Err(error) => {
+                report.diagnostic(&target.path, "props-refused", error.to_string());
+                target.skip = Some((
+                    "props-refused",
+                    "its frontmatter cannot travel as props (see the diagnostics)",
+                ));
+                continue;
+            }
+        };
+        let Some(PropValue::String(entity_id)) = props.get("id").cloned() else {
+            report.diagnostic(
+                &target.path,
+                "entity-id-missing",
+                "a typed note without an `id`; give it one (worldbuilding spec 2.4) to push it",
+            );
+            target.skip = Some(("entity-id-missing", "a typed note without an `id`"));
+            continue;
+        };
+        let props = if target.readers == "all" {
+            public_tags_only(&props, &public)
+        } else {
+            props
+        };
+        // An entity page's title is its `name` (RFC 0003 §6.1): a title
+        // that differs is refused (`props.titleDerived`).
+        if let Some(PropValue::String(name)) = props.get("name") {
+            if !name.trim().is_empty() {
+                target.title.clone_from(name);
+            }
+        }
+        target.props_hash = Some(props_hash(&props));
+        target.props = Some(props.to_json());
+        target.note_name = Some(file_stem(&target.path).to_string());
+        target.entity_id = Some(entity_id);
+    }
+    Ok(())
 }
 
 fn has_forward_links(written: &Written) -> bool {
@@ -826,6 +1122,9 @@ fn diagnostic_lines(refusal: &Refusal) -> Vec<String> {
         .filter(|diagnostic| diagnostic.fatal)
         .map(|diagnostic| match diagnostic.line {
             Some(line) => format!("line {line}: {} {}", diagnostic.code, diagnostic.text),
+            None if diagnostic.text.is_empty() && !diagnostic.path.is_empty() => {
+                format!("{} at {}", diagnostic.code, diagnostic.props_path())
+            }
             None => format!("{} {}", diagnostic.code, diagnostic.text),
         })
         .collect()
@@ -845,6 +1144,9 @@ struct Run<'a> {
     /// uploads are per wiki: the order RFC 0003 recommends) instead of after
     /// it (v1, whose uploads are per page).
     uploads_first: bool,
+    /// v2 `properties`: each target's props by path, for tightening a
+    /// child, whose audience tag must move with its audience.
+    props: BTreeMap<String, String>,
 }
 
 impl Run<'_> {
@@ -852,6 +1154,7 @@ impl Run<'_> {
         self.request.wiki
     }
 
+    #[allow(clippy::too_many_lines)]
     fn create(&mut self, target: &Target) -> Result<(), AppError> {
         let mapping = self
             .state
@@ -875,6 +1178,8 @@ impl Run<'_> {
             strict: true,
             allow: PUSH_ALLOWED_CODES.iter().map(ToString::to_string).collect(),
             replaces: replaces.clone(),
+            props: target.props.clone(),
+            note_name: target.note_name.clone(),
         };
         if self.uploads_first {
             self.upload(target, true)?;
@@ -908,6 +1213,13 @@ impl Run<'_> {
                 }
                 self.report
                     .action(kind, &target.path, &written.page.id, None);
+                if let Some(minted) = target
+                    .entity_id
+                    .as_ref()
+                    .and_then(|sent| written.minted.get(sent))
+                {
+                    self.adopt_entity_id(&target.path, target.entity_id.as_deref(), minted)?;
+                }
                 if written.replayed {
                     self.settle_replay(target, &written)?;
                 }
@@ -962,6 +1274,113 @@ impl Run<'_> {
         Ok(())
     }
 
+    /// Writes the entity id rpg-engine holds into the note at `path`, in
+    /// place of `provisional` (RFC 0003 §9.5): references in the vault go
+    /// by name, so the note's own `id` is all that changes. A note whose id
+    /// changed meanwhile is left alone and reported.
+    fn adopt_entity_id(
+        &mut self,
+        path: &str,
+        provisional: Option<&str>,
+        entity_id: &str,
+    ) -> Result<(), AppError> {
+        let source = String::from_utf8(
+            secure_read(self.paths.vault_root(), Path::new(path)).map_err(|error| {
+                AppError::operation(format!("could not read `{path}`: {error}"))
+            })?,
+        )
+        .map_err(|_| AppError::operation(format!("`{path}` is not UTF-8")))?;
+        let held = frontmatter_text(&source)
+            .and_then(|yaml| yaml_serde::from_str::<yaml_serde::Value>(yaml).ok())
+            .and_then(|yaml| {
+                yaml.get("id")
+                    .and_then(|id| id.as_str())
+                    .map(str::to_string)
+            });
+        if held.as_deref() == Some(entity_id) {
+            return Ok(());
+        }
+        if held.as_deref() != provisional {
+            self.report.diagnostic(
+                path,
+                "entity-id-not-adopted",
+                format!("rpg-engine holds the entity as `{entity_id}`, but the note's `id` changed during the run; set it to that id"),
+            );
+            return Ok(());
+        }
+        let value = yaml_serde::Value::String(entity_id.to_string());
+        let Some(after) = vulcan_core::refactor::set_frontmatter_property_in_source(
+            &source,
+            path,
+            "id",
+            Some(&value),
+        )
+        .map_err(AppError::operation)?
+        else {
+            return Ok(());
+        };
+        crate::notes::write_note_content(
+            self.paths,
+            path,
+            Some(&source),
+            &after,
+            "rpgengine.entity_id",
+            self.request
+                .selected_permissions
+                .or(self.request.bound_permissions),
+            vulcan_core::Verbosity::Quiet,
+        )?;
+        self.report.diagnostic(
+            path,
+            "entity-id-minted",
+            format!(
+                "rpg-engine minted the entity id `{entity_id}` in place of `{}`; the note now carries it",
+                provisional.unwrap_or("")
+            ),
+        );
+        Ok(())
+    }
+
+    /// Renames the note a page stands for, when the vault's name moved on
+    /// from the one rpg-engine holds.
+    fn rename(&mut self, target: &Target) -> Result<(), AppError> {
+        let Some(note_name) = target.note_name.as_deref() else {
+            return Ok(());
+        };
+        let Some(mapping) = self.state.pushed.get(&target.path).cloned() else {
+            return Ok(());
+        };
+        if !mapping.created || mapping.note_name.as_deref() == Some(note_name) {
+            return Ok(());
+        }
+        let answer = self.api.set_note_name(
+            self.wiki(),
+            &mapping.id,
+            note_name,
+            mapping.note_name.as_deref(),
+            &mapping.rev,
+        )?;
+        match answer {
+            WriteResult::Written(written) => {
+                if let Some(entry) = self.state.pushed.get_mut(&target.path) {
+                    entry.rev.clone_from(&written.page.rev);
+                    entry.hash.clone_from(&written.page.hash);
+                    entry.note_name = Some(note_name.to_string());
+                    if written.page.props_hash.is_some() {
+                        entry.props_hash.clone_from(&written.page.props_hash);
+                    }
+                }
+            }
+            WriteResult::Stale { .. } => self.report.diagnostic(
+                &target.path,
+                "note-name-moved",
+                "rpg-engine holds another note name than the one last agreed; the page keeps it",
+            ),
+            WriteResult::Refused(refusal) => self.refused(&target.path, &mapping.id, &refusal),
+        }
+        Ok(())
+    }
+
     fn refused(&mut self, path: &str, page: &str, refusal: &Refusal) {
         self.report.action(
             RpgPushActionKind::Refused,
@@ -990,8 +1409,14 @@ impl Run<'_> {
             );
             return Ok(false);
         };
+        let tightened = self
+            .props
+            .get(&path)
+            .and_then(|props| with_audience_tag(props, "audience/gm"));
         let update = UpdatePage {
             audience: Some("restricted".to_string()),
+            props: tightened.as_ref().map(|(props, _)| props.clone()),
+            base_props_hash: mapping.props_hash.clone(),
             ..UpdatePage::default()
         };
         match self
@@ -1004,6 +1429,10 @@ impl Run<'_> {
                 entry.hash.clone_from(&written.page.hash);
                 entry.audience = "restricted".to_string();
                 entry.readers = "restricted".to_string();
+                if let Some((_, hash)) = tightened {
+                    entry.props_sent = Some(hash);
+                    entry.props_hash.clone_from(&written.page.props_hash);
+                }
                 self.report.action(
                     RpgPushActionKind::Tighten,
                     &path,
@@ -1398,6 +1827,11 @@ impl Target {
             readers: self.readers.clone(),
             projection: self.projection.clone(),
             projection_hash: self.projection_hash.clone(),
+            props: self.props.clone(),
+            props_hash: self.props_hash.clone(),
+            note_name: self.note_name.clone(),
+            entity_id: self.entity_id.clone(),
+            skip: self.skip,
         }
     }
 }
@@ -1682,6 +2116,20 @@ pub fn push_rpgengine(
     }
     // A page shown to more readers is replaced under a new id: choose it
     // now, so its children and the notes linking it name the new page.
+    // Over v2 `properties` every page carries `props` with its audience
+    // tag; typed notes carry their whole frontmatter where the wiki takes
+    // typed props and the vault is a worldbuilding collection.
+    let properties = capabilities.version == super::API_VERSION_2
+        && capabilities
+            .features
+            .iter()
+            .any(|feature| feature == super::FEATURE_PROPERTIES);
+    let typed = properties
+        && wiki.typed == Some(true)
+        && crate::worldbuilding::is_worldbuilding_vault(paths);
+    // Notes to give the entity id rpg-engine holds: path, the id they
+    // carry, the held one.
+    let mut adopt: Vec<(String, Option<String>, String)> = Vec::new();
     let mut replacing = BTreeMap::new();
     for target in &mut targets {
         if let Some(mapping) = state.pushed.get(&target.path) {
@@ -1708,6 +2156,27 @@ pub fn push_rpgengine(
             .unwrap_or_else(|| shelf.id.clone());
     }
     project_all(paths, &mut targets, audience.as_ref())?;
+    if properties {
+        attach_props(paths, &mut targets, typed, &mut report)?;
+        // The entity ids rpg-engine holds win over notes that have not
+        // adopted them yet (a write-back cut short).
+        for target in &mut targets {
+            let held = state
+                .pushed
+                .get(&target.path)
+                .and_then(|mapping| mapping.entity_id.clone());
+            if let (Some(held), Some(props)) = (held, target.props.as_deref()) {
+                if target.entity_id.as_deref() != Some(held.as_str()) {
+                    if let Some((props, hash)) = with_entity_id(props, &held) {
+                        adopt.push((target.path.clone(), target.entity_id.clone(), held.clone()));
+                        target.props = Some(props);
+                        target.props_hash = Some(hash);
+                        target.entity_id = Some(held);
+                    }
+                }
+            }
+        }
+    }
     let mut bytes = 0_u64;
     for target in &targets {
         if let Some(projection) = &target.projection {
@@ -1835,8 +2304,15 @@ pub fn push_rpgengine(
         report,
         second_pass: Vec::new(),
         uploads_first: capabilities.version == super::API_VERSION_2,
+        props: targets
+            .iter()
+            .filter_map(|target| Some((target.path.clone(), target.props.clone()?)))
+            .collect(),
     };
     let outcome = (|| -> Result<(), AppError> {
+        for (path, provisional, held) in &adopt {
+            run.adopt_entity_id(path, provisional.as_deref(), held)?;
+        }
         for target in &targets {
             // Decide now: an earlier replace may have tightened this page.
             let mut target = target.shallow_clone();
@@ -1894,6 +2370,7 @@ pub fn push_rpgengine(
                 }
                 Decision::Update(update) => {
                     run.update(&target, &update, RpgPushActionKind::Update)?;
+                    run.rename(&target)?;
                 }
                 Decision::Unchanged => {
                     run.report.unchanged += 1;
@@ -1914,6 +2391,7 @@ pub fn push_rpgengine(
                         let check = !run.uploads_first;
                         run.upload(&target, check)?;
                     }
+                    run.rename(&target)?;
                 }
                 Decision::Pending => run.report.action(
                     RpgPushActionKind::Conflict,
@@ -1966,5 +2444,7 @@ pub fn push_rpgengine(
     Ok(report)
 }
 
+#[cfg(test)]
+mod props_tests;
 #[cfg(test)]
 pub(super) mod tests;
