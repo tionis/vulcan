@@ -7034,11 +7034,13 @@ Hub S4–S6 are on hold (Eric, 2026-12-19) until a design study of the hub settl
 
 **Triage 2026-12-25:** milestone 3 admin: vault status, health and token generation are ready on top of the operator views; registering vaults and editing config from the browser need Eric's decision (they conflict with 10.12's declarative `daemon.toml`).
 
-- [ ] Vault list with status indicators (online, syncing, error, indexing)
-- [ ] Register/unregister vaults
-- [ ] Per-vault config editing (sync settings, git settings, embedding config)
-- [ ] Daemon health dashboard: uptime, memory, active watchers, recent errors
-- [ ] Token management: generate, revoke, copy
+**Status (2026-12-26):** the operator views are built (`docs/specs/web-app.md` §7 and §8, guide `docs/guide/web-operator.md`); the two boxes left open wait for Eric's decision.
+
+- [x] Vault list with status indicators (online, syncing, error, indexing) (2026-12-26: `/app/<vault>/admin/vaults` (`web/src/views/AdminView.svelte`) over `GET hub/api/admin/vaults` (`vulcan-daemon/src/web_admin.rs`): each vault of the listener the signed-in person operates with the health `vulcan vault list` shows, its cache (live from a running daemon) and watcher, refreshed every 10 s; works with or without a daemon. Tested in `mcp_http_driver` tests, Vitest and `web/e2e/admin.spec.ts`)
+- [ ] Register/unregister vaults (not built: needs Eric's decision, it conflicts with 10.12's declarative `daemon.toml`)
+- [ ] Per-vault config editing (sync settings, git settings, embedding config) (not built: needs Eric's decision, as above)
+- [x] Daemon health dashboard: uptime, memory, active watchers, recent errors (2026-12-26: `/app/<vault>/admin/health` over `GET hub/api/admin/health`: the daemon's state, uptime, resident memory and services, the listener's own process and MCP sessions, the operated vaults' watcher components from the daemon's `GET /health`, and their newest errors (open problems, sync failures, watcher exits, scan errors); nothing about vaults the person does not operate)
+- [x] Token management: generate, revoke, copy (2026-12-26: the hub's Connections makes service tokens (`POST hub/api/grants/token`, as `vulcan mcp connections create-token`, a profile within the remote's ceiling, at most a year) shown once with Copy; revoke was already there. `vat_` REST tokens stay CLI-only: they act under the registration's profile, which may exceed what the remote lets an operator grant)
 
 ### 13.3 Vault browser
 

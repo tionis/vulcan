@@ -19998,6 +19998,8 @@ fn init_agent_files_writes_agents_template_and_default_skills() {
         .expect("MCP skill should be readable");
     assert!(mcp_skill.contains("vulcan help device-config"));
     assert!(mcp_skill.contains("vulcan help mcp-remotes"));
+    assert!(mcp_skill.contains("<endpoint>/app/<vault>/admin/vaults"));
+    assert!(mcp_skill.contains("an agent's connection is always refused those"));
     assert!(mcp_skill.contains("vulcan vault set <id> --serve-remote <bind>"));
     assert!(mcp_skill.contains("never run `vulcan daemon apply --accept-remote` yourself"));
     assert!(mcp_skill.contains("does not expose conflict resolution"));

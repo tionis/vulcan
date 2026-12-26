@@ -1033,9 +1033,14 @@ over the JSON API at `<endpoint>/hub/api/`. `<endpoint>/hub` redirects into the 
   - `GET feed?after=` (the push feed of §11);
   - `GET scheduled`, `POST scheduled/<id>/cancel` (delayed posts, §5);
   - `GET requests?grant=&tool=&outcome=&since=&until=`, `GET requests/<id>`;
-  - `GET grants` (each with `kind`, `oauth` or `service_token`, and `state`),
-    `POST grants/<id>/rename` (`{"name": "…"}`, `null` clears it) and `POST grants/<id>/revoke`,
-    for grants of this remote's vault;
+  - `GET grants` (each with `kind`, `oauth` or `service_token`, and `state`; with
+    `token_profiles`, the profiles within the remote's ceiling a new token may have, and
+    `default_profile`), `POST grants/<id>/rename` (`{"name": "…"}`, `null` clears it),
+    `POST grants/<id>/revoke`, and `POST grants/token` (`{"name", "expires", "profile"?}`, as
+    `vulcan mcp connections create-token`; 201 `{"grant", "token"}`, the token's only showing,
+    `Cache-Control: no-store`), for grants of this remote's vault;
+  - `GET admin/vaults` and `GET admin/health`: the web app's operator views
+    ([web-app.md](web-app.md) §8);
   - `GET webhooks`: every live agent webhook (owner, connection name and session, host only,
     lease end), with, on the web, `delivery`: how its doorbell went on this device
     (`last_rung_at`, `last_failed_at`, `last_error`, `failures` in a row) from the delivery
@@ -1043,7 +1048,8 @@ over the JSON API at `<endpoint>/hub/api/`. `<endpoint>/hub` redirects into the 
 
   Programs may call the API with the listener's bearer tokens instead of a cookie and act as
   their grant (`?session=` sets the session label). The request log and the grants are for
-  people with the `operator` role, as is the webhook list (`[hub.roles] operator = ["human:<name>"]`).
+  people with the `operator` role, as are the webhook list and the `admin/` routes (`[hub.roles]
+  operator = ["human:<name>"]`); a bearer connection asking for the grants or `admin/` is 403.
   `?vault=<id>` picks the vault on a named remote that serves several.
 - **The page:** a single static page with no data of its own. It is served with a strict
   content security policy (inline script and style only, `connect-src 'self'`, no framing).
