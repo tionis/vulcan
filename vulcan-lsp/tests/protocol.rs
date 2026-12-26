@@ -1908,3 +1908,62 @@ fn renames_work_for_clients_that_block_on_the_answer() {
         json!(client.uri("Home.md"))
     );
 }
+
+/// A parked co-editing epoch for `path` (web co-editing design §9.4).
+fn park(dir: &Path, path: &str, epoch: &str) -> vulcan_app::collab::log::CollabStore {
+    let store =
+        vulcan_app::collab::log::CollabStore::open(&vulcan_core::VaultPaths::new(dir)).unwrap();
+    store
+        .update_index(|index| {
+            index.set(path, epoch, vulcan_app::collab::log::EpochState::Parked, 1);
+        })
+        .unwrap();
+    store
+}
+
+fn parked_at(store: &vulcan_app::collab::log::CollabStore, path: &str) -> Option<String> {
+    store
+        .index()
+        .unwrap()
+        .paths
+        .get(path)
+        .map(|entry| entry.epoch.clone())
+}
+
+#[test]
+fn client_renames_and_move_commands_carry_co_edited_notes_along() {
+    let dir = rename_vault();
+    let store = park(dir.path(), "notes/Alpha.md", "E1");
+    let (mut client, _) = Client::start(dir.path(), &editing_client());
+    let renamed = json!({ "files": [{
+        "oldUri": client.uri("notes/Alpha.md"), "newUri": client.uri("notes/Beta.md"),
+    }]});
+    client.request("workspace/willRenameFiles", renamed.clone());
+    // Until the editor reports the rename, nobody revives the epoch.
+    assert_eq!(
+        store.lock_epoch("E1").unwrap_err().code(),
+        Some(vulcan_app::state_lock::STATE_LOCKED)
+    );
+    std::fs::rename(
+        dir.path().join("notes/Alpha.md"),
+        dir.path().join("notes/Beta.md"),
+    )
+    .unwrap();
+    client.notify("workspace/didRenameFiles", renamed);
+    eventually("the epoch follows the rename", || {
+        parked_at(&store, "notes/Beta.md").as_deref() == Some("E1")
+    });
+    assert_eq!(parked_at(&store, "notes/Alpha.md"), None);
+
+    // The server's own moves carry it along too, and report open editors.
+    let moved = client.request(
+        "workspace/executeCommand",
+        json!({ "command": "vulcan.note.move", "arguments": [{
+            "from": "notes/Beta.md", "to": "Gamma.md",
+        }]}),
+    );
+    assert_eq!(moved["liveEditors"], 0, "{moved}");
+    assert!(dir.path().join("Gamma.md").exists());
+    assert_eq!(parked_at(&store, "Gamma.md").as_deref(), Some("E1"));
+    drop(store.lock_epoch("E1").unwrap());
+}

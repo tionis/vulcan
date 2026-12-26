@@ -16,13 +16,18 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use vulcan_app::collab::moves::MoveGuard;
 use vulcan_app::editor::{
     inverse_changes, EditorEditPlan, EditorMove, EditorSession, EditorTemplatePlacement,
 };
 
 /// How long the server waits for the client to apply an edit.
 const APPLY_EDIT_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// How long a client rename may go unreported before the server looks on
+/// disk whether it happened (the co-editors' process waits as long).
+const CLIENT_RENAME_WAIT: Duration = Duration::from_secs(30);
 
 /// Commands served through `workspace/executeCommand`.
 pub(crate) const COMMANDS: &[&str] = &[
@@ -176,8 +181,17 @@ impl From<&lsp::ClientCapabilities> for EditSupport {
     }
 }
 
-/// Plans for client renames, published once the rename happened.
-pub(crate) type PendingRenames = Arc<Mutex<HashMap<(String, String), EditorEditPlan>>>;
+/// Client renames announced with `willRenameFiles`, finished once the
+/// rename happened (`didRenameFiles`).
+pub(crate) type PendingRenames = Arc<Mutex<HashMap<(String, String), PendingRename>>>;
+
+/// A client rename's plan, published once it happened, and the co-edited
+/// note's guard (web co-editing design §9.4), told whether it moved.
+pub(crate) struct PendingRename {
+    plan: EditorEditPlan,
+    guard: MoveGuard,
+    since: Instant,
+}
 
 /// Renames (from, to) the server is asking the editor to perform right now.
 /// Editors that announce file renames to servers (Helix's `move_path` sends
@@ -249,7 +263,10 @@ pub(crate) fn apply_pending(
     from: &str,
     to: &str,
 ) -> Option<String> {
-    let plan = lock(&context.pending).remove(&(from.to_string(), to.to_string()))?;
+    let pending = lock(&context.pending).remove(&(from.to_string(), to.to_string()))?;
+    // The co-editors follow the note before its links are rewritten.
+    pending.guard.finish(true);
+    let plan = pending.plan;
     session
         .apply_disk_changes(&plan.disk, &BTreeMap::new())
         .err()
@@ -304,17 +321,68 @@ fn will_rename(
             })
         })
         .collect::<Vec<_>>();
-    let plans = session.plan_client_renames(&renames)?;
-    for plan in &plans {
-        session.authorize_plan(plan)?;
+    finish_unreported_renames(context, session);
+    // Co-edited notes flush before the plan reads them, and their editors
+    // get ready to follow the rename.
+    let guards = session.prepare_client_renames(&renames)?;
+    let planned = session.plan_client_renames(&renames).and_then(|plans| {
+        plans
+            .iter()
+            .try_for_each(|plan| session.authorize_plan(plan))
+            .map(|()| plans)
+    });
+    let changes = planned.map_err(ResponseFailure::from).and_then(|plans| {
+        plans
+            .iter()
+            .map(|plan| document_changes(session, plan))
+            .collect::<Result<Vec<_>, _>>()
+            .map(|changes| (plans, changes))
+    });
+    let (plans, changes) = match changes {
+        Ok(planned) => planned,
+        Err(failure) => {
+            for guard in guards {
+                guard.finish(false);
+            }
+            return Err(failure);
+        }
+    };
+    let mut pending = lock(&context.pending);
+    for (plan, guard) in plans.into_iter().zip(guards) {
+        let Some(moved) = plan.moved.clone() else {
+            guard.finish(false);
+            continue;
+        };
+        if let Some(earlier) = pending.insert(
+            (moved.from, moved.to),
+            PendingRename {
+                plan,
+                guard,
+                since: Instant::now(),
+            },
+        ) {
+            earlier.guard.finish(false);
+        }
     }
-    let mut changes = Vec::new();
-    for (rename, plan) in renames.iter().zip(plans) {
-        changes.extend(document_changes(session, &plan)?);
-        lock(&context.pending).insert((rename.from.clone(), rename.to.clone()), plan);
-    }
+    let changes = changes.into_iter().flatten().collect::<Vec<_>>();
     // The client applies these edits itself, then renames the files.
     Ok(json!({ "documentChanges": changes }))
+}
+
+/// Client renames the editor announced and never reported: each finishes
+/// as the disk says, so a co-edited note is not held back any longer.
+fn finish_unreported_renames(context: &MutationContext, session: &EditorSession) {
+    let mut pending = lock(&context.pending);
+    let stale = pending
+        .iter()
+        .filter(|(_, rename)| rename.since.elapsed() >= CLIENT_RENAME_WAIT)
+        .map(|(key, _)| key.clone())
+        .collect::<Vec<_>>();
+    for (from, to) in stale {
+        if let Some(rename) = pending.remove(&(from.clone(), to.clone())) {
+            rename.guard.finish_as_found(session.paths(), &from, &to);
+        }
+    }
 }
 
 #[allow(clippy::too_many_lines)] // one arm per command
@@ -430,8 +498,13 @@ fn execute_command(
         command => return Err(invalid(format!("unknown command {command}"))),
     };
     session.authorize_plan(&plan)?;
+    // People with the moved note open in the web app, counted before their
+    // editors follow it.
+    let live_editors = plan.moved.as_ref().map_or(0, |moved| {
+        vulcan_app::collab::moves::live_editors(session.paths(), &moved.from)
+    });
     if argument["dryRun"].as_bool() == Some(true) {
-        return Ok(report(&plan, true));
+        return Ok(report(&plan, true, live_editors));
     }
     execute(context, session, &plan)?;
     let shown = match command {
@@ -447,7 +520,7 @@ fn execute_command(
             );
         }
     }
-    Ok(report(&plan, false))
+    Ok(report(&plan, false, live_editors))
 }
 
 /// Apply a plan: the disk batch, then the editor's part, undoing the disk
@@ -458,6 +531,28 @@ fn execute(
     plan: &EditorEditPlan,
 ) -> Result<(), ResponseFailure> {
     check_support(context, plan)?;
+    // A co-edited note flushes first, and its editors follow the move (web
+    // co-editing design §9.4). Text they had not saved makes the planned
+    // preimage stale, so the move then fails and can be retried.
+    let guard = plan
+        .moved
+        .as_ref()
+        .map(|moved| {
+            vulcan_app::collab::moves::before_move(session.paths(), &moved.from, &moved.to)
+        })
+        .transpose()?;
+    let result = apply_plan(context, session, plan);
+    if let Some(guard) = guard {
+        guard.finish(result.is_ok());
+    }
+    result
+}
+
+fn apply_plan(
+    context: &MutationContext,
+    session: &EditorSession,
+    plan: &EditorEditPlan,
+) -> Result<(), ResponseFailure> {
     let needs_editor = !plan.open.is_empty() || plan.editor_rename.is_some();
     session.apply_disk_changes(&plan.disk, &plan.disk_renames)?;
     let record_move = || {
@@ -654,7 +749,7 @@ fn document_changes(
     Ok(changes)
 }
 
-fn report(plan: &EditorEditPlan, dry_run: bool) -> Value {
+fn report(plan: &EditorEditPlan, dry_run: bool, live_editors: usize) -> Value {
     let mut editor = plan
         .open
         .iter()
@@ -672,6 +767,7 @@ fn report(plan: &EditorEditPlan, dry_run: bool) -> Value {
         "disk": plan.disk.iter().map(|change| &change.path).collect::<Vec<_>>(),
         "editor": editor,
         "moved": plan.moved,
+        "liveEditors": live_editors,
     })
 }
 

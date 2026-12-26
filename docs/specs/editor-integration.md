@@ -206,7 +206,7 @@ Failure reporting (LSP `ResponseError.data = { kind, detail, ... }`):
 | Editor rejects, inverse hits a preimage mismatch | `conflict`, names the changed paths and points to `vulcan doctor` |
 | Client cannot apply versioned edits (or rename files, for an open moved note) | `conflict`; nothing changed |
 | Success of `textDocument/rename` | an empty `WorkspaceEdit`, sent once the plan is checked and before the `workspace/applyEdit` that carries the change: some clients (Helix) wait for the rename's answer without handling requests. A failure after that (the editor rejects the edit) is a `window/showMessage` error, with the vault restored as usual |
-| Success of `vulcan.note.move` | `{ dryRun, action, report, disk: [paths], editor: [paths], moved }` |
+| Success of `vulcan.note.move` | `{ dryRun, action, report, disk: [paths], editor: [paths], moved, liveEditors }` (`liveEditors`: people with the moved note open in the web app, counted before the move) |
 
 **Who moves the file depends on whether it is open.** A closed note is moved by Vulcan: its delete
 and create are part of the journaled batch, with a rename hint so the document keeps its
@@ -227,6 +227,16 @@ client applies itself. Rewrites of closed files are held until `workspace/didRen
 that the rename happened; the server then indexes the rename with a hint first, and publishes the
 held rewrites as a preimage-checked batch, the moved note's own rewrite addressed by its new
 path.
+
+**Notes co-edited in the web app** (web co-editing design §9.4) take part in both kinds of move.
+Before a server move applies its plan, the editors' process saves their text and gets ready to
+follow the note (text it had not saved makes the plan's preimage stale, so that move fails with a
+conflict and can be retried); afterwards it follows the note or stays, as the move went. For a
+client rename the server does the same before planning, when `willRenameFiles` arrives, and tells
+the editors the note moved when `didRenameFiles` reports it; a rename the client never reports is
+settled from disk after 30 seconds (the note moved when the new path exists and the old one does
+not). Editors that do not get ready within 10 seconds make the move or the `willRenameFiles`
+request fail with `live_session_busy`.
 
 Rename entry points:
 

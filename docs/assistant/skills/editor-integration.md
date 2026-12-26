@@ -99,6 +99,10 @@ exits.
   enables its startup scripts and plugins.
 - Editor renames work with unsaved buffers: each one is rewritten from its own text. Only moving a
   note that itself has unsaved changes is refused; save it first.
+- Moving or renaming a note people have open in the web app (from the editor, its file explorer, or
+  `vulcan.note.move`, whose result counts them in `liveEditors`) saves their text first and their
+  editors follow the note. If that saved text was new, the move fails with a conflict: run it again.
+  `live_session_busy` means their editors could not save in time; retry shortly.
 - Notes in `[silverbullet]` space folders get SilverBullet's link rules in the editor too:
   diagnostics, go-to-definition (to the `#header`, `$name`, or position named), completion of the
   space's own files as SilverBullet writes them, and renames in SilverBullet syntax.

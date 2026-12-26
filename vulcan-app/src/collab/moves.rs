@@ -43,6 +43,13 @@ impl MoveGuard {
             });
         }
     }
+
+    /// For a move someone else makes and may never report (an editor's own
+    /// rename): the note moved when `to` exists and `from` no longer does.
+    pub fn finish_as_found(self, paths: &VaultPaths, from: &str, to: &str) {
+        let root = paths.vault_root();
+        self.finish(!root.join(from).exists() && root.join(to).exists());
+    }
 }
 
 /// Before moving `from` to `to`: a live document flushes and gets ready to

@@ -945,3 +945,64 @@ fn a_script_transaction_that_deletes_a_note_keeps_its_editors_text() {
     assert_eq!(records[0].reason, "deleted");
     assert!(records[0].text.contains("typed before the delete"));
 }
+
+#[test]
+fn an_editor_s_own_rename_carries_open_co_editors_along() {
+    use crate::editor::{EditorMove, EditorSession};
+    let (_dir, paths) = vault("");
+    let service = CollabService::new("app", 16);
+    let mut alice = Tab::join(&service, &paths, "Notes/Plan.md", anyone("alice"), 1).unwrap();
+    alice.type_text("typed before the editor's rename\n");
+    let session = EditorSession::new(paths.clone(), vulcan_core::editor::PositionEncoding::Utf16);
+    let renames = [
+        EditorMove {
+            from: "Notes/Plan.md".to_string(),
+            to: "Notes/Renamed.md".to_string(),
+        },
+        EditorMove {
+            from: "Notes/diagram.png".to_string(),
+            to: "Notes/figure.png".to_string(),
+        },
+    ];
+    // The note flushes before the rewrites are planned from disk.
+    let guards = session.prepare_client_renames(&renames).unwrap();
+    assert_eq!(guards.len(), 1, "one guard per Markdown rename");
+    assert_eq!(
+        file(&paths, "Notes/Plan.md").as_deref(),
+        Some("# Plan\ntyped before the editor's rename\n")
+    );
+    assert_eq!(session.plan_client_renames(&renames).unwrap().len(), 1);
+    // The editor renames the file; the server finishes the guard when it
+    // reports the rename, or looks on disk when it never does.
+    fs::rename(
+        paths.vault_root().join("Notes/Plan.md"),
+        paths.vault_root().join("Notes/Renamed.md"),
+    )
+    .unwrap();
+    for guard in guards {
+        guard.finish_as_found(&paths, "Notes/Plan.md", "Notes/Renamed.md");
+    }
+    alice.pump_until("the new path", |alice| {
+        alice.client.path.as_deref() == Some("Notes/Renamed.md")
+    });
+    assert!(sessions::is_held(&paths, "Notes/Renamed.md"));
+    alice.type_text("after the rename\n");
+    wait_for("the flush at the new path", || {
+        file(&paths, "Notes/Renamed.md").as_deref()
+            == Some("# Plan\ntyped before the editor's rename\nafter the rename\n")
+    });
+
+    // A rename the editor did not carry out leaves the editors in place.
+    let renames = [EditorMove {
+        from: "Notes/Renamed.md".to_string(),
+        to: "Notes/Abandoned.md".to_string(),
+    }];
+    for guard in session.prepare_client_renames(&renames).unwrap() {
+        guard.finish_as_found(&paths, "Notes/Renamed.md", "Notes/Abandoned.md");
+    }
+    alice.type_text("still here\n");
+    wait_for("the flush at the same path", || {
+        file(&paths, "Notes/Renamed.md").is_some_and(|text| text.ends_with("still here\n"))
+    });
+    assert_eq!(alice.client.path.as_deref(), Some("Notes/Renamed.md"));
+}

@@ -8,6 +8,7 @@
 //! changes) is refused rather than overwritten.
 
 use super::{EditorRange, EditorSession};
+use crate::collab::moves::MoveGuard;
 use crate::AppError;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -247,6 +248,39 @@ impl EditorSession {
             plans.push(plan);
         }
         Ok(plans)
+    }
+
+    /// Before the editor renames files itself: a co-edited note flushes
+    /// and gets ready to follow (web co-editing design §9.4), so plan the
+    /// renames after this. One guard per Markdown rename, in the order of
+    /// [`Self::plan_client_renames`]'s plans; report how each went with
+    /// [`MoveGuard::finish`], or [`MoveGuard::finish_as_found`] when the
+    /// editor never said.
+    ///
+    /// # Errors
+    ///
+    /// `live_session_busy` when the editors of a note do not get ready in
+    /// time; the guards made so far report that their note stayed.
+    pub fn prepare_client_renames(
+        &self,
+        renames: &[EditorMove],
+    ) -> Result<Vec<MoveGuard>, AppError> {
+        let mut guards = Vec::new();
+        for rename in renames {
+            if !super::is_markdown_path(&rename.from) {
+                continue;
+            }
+            match crate::collab::moves::before_move(self.paths(), &rename.from, &rename.to) {
+                Ok(guard) => guards.push(guard),
+                Err(error) => {
+                    for guard in guards {
+                        guard.finish(false);
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        Ok(guards)
     }
 
     fn renamable_at(
