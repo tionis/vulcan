@@ -375,8 +375,8 @@ pub struct CollabHost {
     edit_left_at: Option<Instant>,
     flush: FlushState,
     stale_attempts: u32,
-    /// Flushes refused since the document started winding down.
-    refused_winding_down: u32,
+    /// Flushes refused since a requester started waiting for one.
+    refused_awaited: u32,
     retry_at: Option<Instant>,
     retry_now: bool,
     refused: Option<String>,
@@ -418,6 +418,9 @@ pub struct CollabHost {
     /// The document is being given up (shutdown, a stop or delete request):
     /// it flushes and commits at once and may park without waiting.
     winding_down: bool,
+    /// A move or hold waits for the flush it asked for with
+    /// [`CollabHost::flush_now`].
+    flush_awaited: bool,
     /// A move is under way: no outside-write detection and no flushes until
     /// [`CollabHost::rekey`] or [`CollabHost::resume`].
     paused: bool,
@@ -525,7 +528,7 @@ impl CollabHost {
             edit_left_at: None,
             flush: FlushState::Idle,
             stale_attempts: 0,
-            refused_winding_down: 0,
+            refused_awaited: 0,
             retry_at: None,
             retry_now: false,
             refused: None,
@@ -551,6 +554,7 @@ impl CollabHost {
             unflushed_since: None,
             rolling: false,
             winding_down: false,
+            flush_awaited: false,
             paused: false,
             missing_since: None,
         }
@@ -575,6 +579,7 @@ impl CollabHost {
         }
         self.winding_down = true;
         self.edit_left_at = Some(now);
+        self.refused_awaited = 0;
         self.retry_refused();
         self.schedule_flush(now, &mut out);
         self.sync_log(now, true, &mut out);
@@ -599,6 +604,8 @@ impl CollabHost {
     /// §9.4), without waiting for the quiet period.
     pub fn flush_now(&mut self, now: Instant) -> Vec<Output> {
         let mut out = Vec::new();
+        self.flush_awaited = true;
+        self.refused_awaited = 0;
         if self.is_dirty() {
             self.retry_now = true;
             self.retry_refused();
@@ -612,12 +619,20 @@ impl CollabHost {
     /// Stops outside-write detection and flushes while a move runs.
     pub fn pause(&mut self) {
         self.paused = true;
+        self.flush_awaited = false;
+    }
+
+    /// The move or hold that asked for [`Self::flush_now`] stopped waiting
+    /// for the flush: a refused one is retried a minute apart again.
+    pub fn release_flush(&mut self) {
+        self.flush_awaited = false;
     }
 
     /// Resumes after [`Self::pause`] at the same path (the move failed or
     /// never came): the file is looked at once.
     pub fn resume(&mut self, now: Instant) -> Vec<Output> {
         self.paused = false;
+        self.flush_awaited = false;
         self.on_file_event(now)
     }
 
@@ -2058,16 +2073,17 @@ impl CollabHost {
     }
 
     /// How long a refused flush waits before it is tried again: a minute,
-    /// but while the document winds down (a stop or delete waits for it to
-    /// let go) from a second, doubling up to that minute, so that what
-    /// refused it for a moment (a file another program held open) does
-    /// not keep the note past the requester's wait.
+    /// but while a requester waits for the flush (a move or hold that asked
+    /// for it, a stop or delete winding the document down) from a second,
+    /// doubling up to that minute, so that what refused it for a moment (a
+    /// file another program held open) does not fail the requester or keep
+    /// the note past its wait.
     fn refused_wait(&mut self) -> Duration {
-        if !self.winding_down {
+        if !self.winding_down && !self.flush_awaited {
             return self.settings.refused_retry;
         }
-        let exponent = self.refused_winding_down.min(16);
-        self.refused_winding_down += 1;
+        let exponent = self.refused_awaited.min(16);
+        self.refused_awaited += 1;
         (self.settings.backoff_start * (1_u32 << exponent)).min(self.settings.refused_retry)
     }
 

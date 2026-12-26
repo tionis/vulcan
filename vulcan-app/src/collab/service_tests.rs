@@ -750,6 +750,27 @@ fn a_stop_request_revokes_flushes_and_parks() {
     );
 }
 
+/// Nobody may write the notes in `Notes/` for a moment, as when another
+/// program holds a file open (Windows refuses to replace it): every flush
+/// is refused for 1.5 s, past the first retry, and then goes through. Join
+/// the handle to know the refusal is over.
+fn refuse_writes_for_a_moment(paths: &VaultPaths) -> std::thread::JoinHandle<()> {
+    let config = paths.vault_root().join(".vulcan/config.toml");
+    let writable = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        writable.replace(
+            "write = { allow = [\"folder:Notes/**\"] }",
+            "write = { allow = [\"folder:Elsewhere/**\"] }",
+        ),
+    )
+    .unwrap();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1500));
+        fs::write(config, writable).unwrap();
+    })
+}
+
 #[test]
 fn a_stop_outlasts_a_flush_refused_for_a_moment() {
     let (_dir, paths) = vault("");
@@ -763,9 +784,123 @@ fn a_stop_outlasts_a_flush_refused_for_a_moment() {
     )
     .unwrap();
     alice.type_text("stopped\n");
-    // Nobody may write the note for a moment, as when another program holds
-    // the file open: the stop's flush is refused, and retried well within
-    // the stop's wait rather than after a minute.
+    // The stop's flush is refused, and retried well within the stop's wait
+    // rather than after a minute.
+    let restore = refuse_writes_for_a_moment(&paths);
+    let stopped = sessions::request_stop(&paths, "Notes/Plan.md", Duration::from_secs(10)).unwrap();
+    restore.join().unwrap();
+    assert!(stopped, "the holder still holds the note");
+    alice.pump_until("the closing", |alice| alice.client.closing.is_some());
+    assert_eq!(alice.client.closing, Some((CloseReason::Revoked, false)));
+    assert_eq!(
+        file(&paths, "Notes/Plan.md").as_deref(),
+        Some("# Plan\nstopped\n")
+    );
+}
+
+#[test]
+fn a_move_outlasts_a_flush_refused_for_a_moment() {
+    let (_dir, paths) = vault("");
+    let service = CollabService::new("app", 16);
+    let mut alice = Tab::join(
+        &service,
+        &paths,
+        "Notes/Plan.md",
+        principal("alice", "editor"),
+        1,
+    )
+    .unwrap();
+    alice.type_text("unsaved\n");
+    // The move's flush is refused, and retried well within the holder's
+    // wait rather than after a minute, so the move goes ahead.
+    let restore = refuse_writes_for_a_moment(&paths);
+    let guard = crate::collab::moves::before_move(&paths, "Notes/Plan.md", "Notes/Moved.md")
+        .expect("the holder gets ready");
+    restore.join().unwrap();
+    assert_eq!(
+        file(&paths, "Notes/Plan.md").as_deref(),
+        Some("# Plan\nunsaved\n"),
+        "flushed before the move"
+    );
+    fs::rename(
+        paths.vault_root().join("Notes/Plan.md"),
+        paths.vault_root().join("Notes/Moved.md"),
+    )
+    .unwrap();
+    guard.finish(true);
+    wait_for("the new path", || {
+        alice.pump(Duration::from_millis(20));
+        alice.client.path.as_deref() == Some("Notes/Moved.md")
+    });
+}
+
+#[test]
+fn a_delete_outlasts_a_flush_refused_for_a_moment() {
+    let (_dir, paths) = vault("");
+    let service = CollabService::new("app", 16);
+    let mut alice = Tab::join(
+        &service,
+        &paths,
+        "Notes/Plan.md",
+        principal("alice", "editor"),
+        1,
+    )
+    .unwrap();
+    alice.type_text("last words\n");
+    let restore = refuse_writes_for_a_moment(&paths);
+    crate::collab::moves::before_delete(&paths, "Notes/Plan.md").unwrap();
+    restore.join().unwrap();
+    assert_eq!(
+        file(&paths, "Notes/Plan.md").as_deref(),
+        Some("# Plan\nlast words\n"),
+        "flushed before the delete"
+    );
+    assert!(!sessions::is_held(&paths, "Notes/Plan.md"));
+    alice.pump_until("the closing", |alice| alice.client.closing.is_some());
+    assert_eq!(alice.client.closing, Some((CloseReason::Deleted, false)));
+}
+
+#[test]
+fn a_hold_outlasts_a_flush_refused_for_a_moment() {
+    let (_dir, paths) = vault("");
+    let service = CollabService::new("app", 16);
+    let mut alice = Tab::join(
+        &service,
+        &paths,
+        "Notes/Plan.md",
+        principal("alice", "editor"),
+        1,
+    )
+    .unwrap();
+    alice.type_text("unsaved\n");
+    let restore = refuse_writes_for_a_moment(&paths);
+    let guard = crate::collab::moves::hold(&paths, "Notes/Plan.md")
+        .unwrap()
+        .expect("the holder holds the note");
+    restore.join().unwrap();
+    assert_eq!(
+        file(&paths, "Notes/Plan.md").as_deref(),
+        Some("# Plan\nunsaved\n"),
+        "flushed before the hold"
+    );
+    guard.release();
+}
+
+#[test]
+fn a_move_whose_flush_stays_refused_fails_busy() {
+    let (_dir, paths) = vault("");
+    let service = CollabService::new("app", 16);
+    let mut alice = Tab::join(
+        &service,
+        &paths,
+        "Notes/Plan.md",
+        principal("alice", "editor"),
+        1,
+    )
+    .unwrap();
+    alice.type_text("unsaved\n");
+    // Nobody may write the note any more: the retries do not help, and the
+    // move fails as before once the holder's wait is used up.
     let config = paths.vault_root().join(".vulcan/config.toml");
     let writable = fs::read_to_string(&config).unwrap();
     fs::write(
@@ -776,22 +911,11 @@ fn a_stop_outlasts_a_flush_refused_for_a_moment() {
         ),
     )
     .unwrap();
-    let restore = std::thread::spawn({
-        let config = config.clone();
-        move || {
-            std::thread::sleep(Duration::from_millis(1500));
-            fs::write(config, writable).unwrap();
-        }
-    });
-    let stopped = sessions::request_stop(&paths, "Notes/Plan.md", Duration::from_secs(10)).unwrap();
-    restore.join().unwrap();
-    assert!(stopped, "the holder still holds the note");
-    alice.pump_until("the closing", |alice| alice.client.closing.is_some());
-    assert_eq!(alice.client.closing, Some((CloseReason::Revoked, false)));
-    assert_eq!(
-        file(&paths, "Notes/Plan.md").as_deref(),
-        Some("# Plan\nstopped\n")
-    );
+    let error = crate::collab::moves::before_move(&paths, "Notes/Plan.md", "Notes/Moved.md")
+        .expect_err("the flush never comes");
+    assert_eq!(error.code(), Some("live_session_busy"));
+    assert!(error.to_string().contains("could not be saved"), "{error}");
+    assert!(file(&paths, "Notes/Moved.md").is_none());
 }
 
 #[test]

@@ -1201,6 +1201,7 @@ impl Actor {
         let host = self.host();
         if host.is_dirty() || host.flush_in_flight() {
             if now >= deadline {
+                self.host().release_flush();
                 self.answer(&request, Err("the open note could not be saved".into()));
             } else {
                 self.rekey = Some(Rekey::Flushing {
@@ -1240,6 +1241,7 @@ impl Actor {
                 }
             }
             Err(error) => {
+                self.host().release_flush();
                 self.answer(&request, Err(error.to_string()));
             }
         }
