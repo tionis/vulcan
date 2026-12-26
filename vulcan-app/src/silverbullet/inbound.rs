@@ -588,9 +588,12 @@ mod tests {
             index,
             &mut diagnostics,
         );
+        // A folder-qualified link matches only paths that end with it (the
+        // shared rule since 1.8), so Obsidian finds no `Garden/media/img.png`
+        // and the embed is rewritten to the file SilverBullet reaches.
         assert_eq!(
             output,
-            "[[Plan|Garden/Projects/Plan]] [[Plan]] [[Notes]] [[Notes|n]] ![[Garden/media/img.png]]\n\
+            "[[Plan|Garden/Projects/Plan]] [[Plan]] [[Notes]] [[Notes|n]] ![[img.png]]\n\
             [[Plan#^goal|Plan#goal]] [[Plan#^goal|goal]] [[Plan$mid]] [[Plan@12]] [[Plan#Steps]] [[Gone]]\n\
             [up](../Elsewhere.md) ${query[[Plan]]}\n"
         );
