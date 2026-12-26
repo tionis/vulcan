@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Highlights
+
+- **Static Linux builds for musl.** Stable and rolling releases publish statically linked
+  `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` archives with every feature of the
+  glibc build, so Vulcan runs on Alpine and in other musl containers. `install.sh` picks them on a
+  musl system (`--libc musl|gnu` or `VULCAN_INSTALL_LIBC` chooses explicitly), and a musl
+  binary's `self-update` stays on musl. There is no Debian package of the musl build.
+
 ### Fixes
 
 - The MCP HTTP server no longer hangs when a request arrives as its index watcher starts a scan.
