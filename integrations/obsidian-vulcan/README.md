@@ -67,7 +67,8 @@ failure. Disable **Notify on failed synchronization** to suppress every failure 
 ## Calendar views
 
 Two read-only views show the vault's calendar and contact sources (configured in Vulcan; see
-`vulcan calendar list`). Both ask the local daemon, so they need the pairing above.
+`vulcan calendar list`). Both ask the local daemon, so they need the pairing above, or a daemon on
+another machine through a proxy (see [Remote calendar views](#remote-calendar-views)).
 
 - **Open calendar agenda** shows the next seven days of events from the calendar sources, grouped by
   day, and names any source that has not been refreshed on this device yet.
@@ -81,8 +82,49 @@ the daemon's source watcher, a CLI command or a webhook brought in shows up with
 view. While the daemon is unreachable they keep what they show.
 
 Sources appear only when the registration's permission profile names them in its `sources` scope.
-The views use the loopback endpoint only; remote use through a proxy with a read-only `vat_` token
-is not built yet.
+
+## Remote calendar views
+
+On a device without its own daemon (a phone, another laptop), the two views can read from the daemon
+on another machine. The daemon stays on loopback: an HTTPS reverse proxy on its machine forwards only
+the views' reads, and the companion authenticates with a read-only API token. The companion
+credential never leaves its device, and the remote views use no other route.
+
+1. On the daemon's machine, create a read-only token for the wiki. It reaches the vault's REST reads
+   under the registration's permission profile and is refused every write (403 `this API token is
+   read-only`):
+
+   ```sh
+   vulcan vault token create personal --read-only --label "phone agenda"
+   ```
+
+2. Run the path-limited proxy in [`proxy/Caddyfile`](proxy/Caddyfile), with your host name and wiki
+   ID in place of `vulcan.example.com` and `notes`. It forwards `GET /capabilities`,
+   `GET /<id>/calendar/agenda`, `GET /<id>/calendar/generations`, and `GET /<id>/contacts/person` to
+   `127.0.0.1:3210` and answers 404 for everything else, including the sync, job, event, write, and
+   administration routes. Another proxy works if it enforces the same allowlist; Vulcan's tests read
+   this file and send the views' requests and refused writes through its allowlist. To serve Vulcan
+   under a path prefix, wrap the two `handle` blocks in `handle_path /vulcan/* { … }`, which strips
+   the prefix before `@views` matches.
+
+3. In the companion's settings on the other device, set **Wiki ID**, set **Remote endpoint** to the
+   proxy's HTTPS URL (with the prefix, if any), store the token under **Read-only API token**, and
+   press **Test remote views**. With an endpoint set, the views read only from it; clear it to go
+   back to the loopback daemon. The token is kept in Obsidian `SecretStorage`, never in `data.json`.
+
+Before its first read the companion asks `GET /capabilities` what its token is, and stops with a
+message instead of reading when:
+
+- the token is not a `vat_` API token (the companion credential is refused before any request);
+- the daemon reports a token broader than a read token (`vault` or the companion credential's
+  `device`), or a token of another wiki: create a `--read-only` token and revoke the broad one;
+- the daemon is too old to report the token's scope;
+- the proxy cannot be reached, does not forward `/capabilities`, or does not forward one of the
+  views' routes (its allowlist is incomplete);
+- the daemon refuses the token (revoked, or created on another device).
+
+The views poll `calendar/generations` every 15 seconds as they do on loopback, so each open view
+sends about four small requests a minute through the proxy.
 
 ## Conflict review
 

@@ -3,6 +3,7 @@
 const DEFAULT_SETTINGS = Object.freeze({
   baseUrl: "http://127.0.0.1:3210",
   wikiId: "",
+  remoteViewsUrl: "",
   syncOnSave: false,
   saveDebounceMs: 1500,
   eventStream: true,
@@ -31,6 +32,7 @@ function sanitizeSettings(value) {
   return {
     baseUrl: typeof input.baseUrl === "string" ? input.baseUrl : DEFAULT_SETTINGS.baseUrl,
     wikiId: typeof input.wikiId === "string" ? input.wikiId : "",
+    remoteViewsUrl: typeof input.remoteViewsUrl === "string" ? input.remoteViewsUrl.trim() : "",
     syncOnSave: input.syncOnSave === true,
     saveDebounceMs: Number.isFinite(debounce)
       ? Math.min(60_000, Math.max(250, Math.round(debounce)))

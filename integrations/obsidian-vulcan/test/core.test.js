@@ -17,6 +17,8 @@ test("settings persistence is allowlisted and cannot retain bearer material", ()
   assert.deepEqual(sanitizeSettings({
     baseUrl: "http://127.0.0.1:4000",
     wikiId: "personal",
+    remoteViewsUrl: " https://vulcan.example.com ",
+    remoteViewsToken: "vat_must-not-survive",
     syncOnSave: true,
     saveDebounceMs: 1,
     eventStream: false,
@@ -28,6 +30,7 @@ test("settings persistence is allowlisted and cannot retain bearer material", ()
   }), {
     baseUrl: "http://127.0.0.1:4000",
     wikiId: "personal",
+    remoteViewsUrl: "https://vulcan.example.com",
     syncOnSave: true,
     saveDebounceMs: 250,
     eventStream: false,
@@ -36,6 +39,7 @@ test("settings persistence is allowlisted and cannot retain bearer material", ()
     networkFailureCount: 4,
     networkFailureMinutes: 20,
   });
+  assert.equal(sanitizeSettings({}).remoteViewsUrl, "");
   assert.equal(sanitizeSettings({}).networkFailureNotifications, "immediate");
   assert.equal(sanitizeSettings({}).networkFailureCount, 3);
   assert.equal(sanitizeSettings({}).networkFailureMinutes, 15);

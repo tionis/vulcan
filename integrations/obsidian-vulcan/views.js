@@ -1,6 +1,7 @@
 "use strict";
 
-// Read-only calendar views over the daemon's loopback companion protocol:
+// Read-only calendar views over the daemon's loopback companion protocol,
+// or a daemon elsewhere through a path-limited proxy with a read-only token:
 // the agenda of the vault's calendar sources and a person panel for the
 // active note. Nothing here writes to the vault. Open views stay live: they
 // poll the sources' generations and refetch when one moves, whether the
@@ -39,7 +40,7 @@ class VulcanCalendarView extends ItemView {
     if (this.polling) return;
     this.polling = true;
     try {
-      const client = await this.plugin.client();
+      const client = await this.plugin.viewClient();
       const response = await client.calendarGenerations(this.plugin.settings.wikiId);
       if (this.generations.observe(response)) await this.refresh();
     } catch (_) {
@@ -80,7 +81,7 @@ class VulcanAgendaView extends VulcanCalendarView {
 
   async refresh() {
     try {
-      const client = await this.plugin.client();
+      const client = await this.plugin.viewClient();
       await this.seedGenerations(client);
       const agenda = await client.calendarAgenda(this.plugin.settings.wikiId);
       this.contentEl.empty();
@@ -112,7 +113,7 @@ class VulcanPersonView extends VulcanCalendarView {
       return;
     }
     try {
-      const client = await this.plugin.client();
+      const client = await this.plugin.viewClient();
       await this.seedGenerations(client);
       const panel = await client.personPanel(this.plugin.settings.wikiId, file.path);
       this.contentEl.empty();

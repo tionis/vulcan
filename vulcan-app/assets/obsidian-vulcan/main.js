@@ -142,43 +142,184 @@ var require_protocol = __commonJS({
         return socket;
       }
       async request(method, path, body, extraHeaders = {}) {
-        const headers = {
-          Authorization: `Bearer ${this.token}`,
-          "Vulcan-Protocol-Version": String(PROTOCOL_VERSION),
-          ...extraHeaders
-        };
-        if (body !== void 0) headers["Content-Type"] = "application/json";
-        let response;
+        return exchange(this.transport, `${this.baseUrl}${path}`, method, this.token, body, extraHeaders);
+      }
+    };
+    async function exchange(transport, url, method, token, body, extraHeaders = {}) {
+      const headers = {
+        Authorization: `Bearer ${token}`,
+        "Vulcan-Protocol-Version": String(PROTOCOL_VERSION),
+        ...extraHeaders
+      };
+      if (body !== void 0) headers["Content-Type"] = "application/json";
+      let response;
+      try {
+        response = await transport({
+          url,
+          method,
+          headers,
+          body: body === void 0 ? void 0 : JSON.stringify(body)
+        });
+      } catch (error) {
+        throw new VulcanProtocolError("offline", error.message || String(error), 0);
+      }
+      const status = Number(response.status);
+      let value = response.json;
+      if (value === void 0 && response.text) {
         try {
-          response = await this.transport({
-            url: `${this.baseUrl}${path}`,
-            method,
-            headers,
-            body: body === void 0 ? void 0 : JSON.stringify(body)
+          value = JSON.parse(response.text);
+        } catch (_) {
+          value = void 0;
+        }
+      }
+      if (status < 200 || status >= 300) {
+        throw new VulcanProtocolError(
+          value && value.kind ? value.kind : "transport",
+          value && value.detail ? value.detail : `Vulcan request failed with HTTP ${status}`,
+          status
+        );
+      }
+      if (value === void 0) {
+        throw new VulcanProtocolError("transport", "Vulcan returned no JSON body", status);
+      }
+      return value;
+    }
+    var API_TOKEN_PATTERN = /^vat_[0-9A-HJKMNP-TV-Z]{26}_[A-Za-z0-9_-]{40,}$/;
+    function normalizeRemoteUrl(value) {
+      let url;
+      try {
+        url = new URL(String(value).trim());
+      } catch (_) {
+        throw new Error("The remote Vulcan endpoint must be an absolute HTTPS URL");
+      }
+      if (url.protocol !== "https:" && !(url.protocol === "http:" && isLoopbackHost(url.hostname))) {
+        throw new Error("The remote Vulcan endpoint must use HTTPS");
+      }
+      if (url.username || url.password || url.search || url.hash) {
+        throw new Error("The remote Vulcan endpoint must not contain credentials, a query, or a fragment");
+      }
+      return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
+    }
+    function remoteTokenError() {
+      return new Error(
+        "Remote views need a read-only API token (vat_\u2026) from `vulcan vault token create <wiki> --read-only`; the companion credential never leaves its device"
+      );
+    }
+    var VulcanRemoteViewsClient2 = class {
+      constructor({ baseUrl, token, wiki, request }) {
+        this.baseUrl = normalizeRemoteUrl(baseUrl);
+        this.token = String(token || "").trim();
+        if (!API_TOKEN_PATTERN.test(this.token)) throw remoteTokenError();
+        this.wiki = String(wiki || "");
+        if (!this.wiki) throw new Error("Configure the registered Vulcan wiki ID first");
+        if (typeof request !== "function") {
+          throw new Error("a companion HTTP transport is required");
+        }
+        this.transport = request;
+        this.checked = null;
+      }
+      /** Confirms once that the proxy reaches a daemon that sees a read token. */
+      verify() {
+        if (!this.checked) {
+          this.checked = this.checkCredential().catch((error) => {
+            this.checked = null;
+            throw error;
           });
+        }
+        return this.checked;
+      }
+      async checkCredential() {
+        let capabilities;
+        try {
+          capabilities = await this.get("/capabilities");
         } catch (error) {
-          throw new VulcanProtocolError("offline", error.message || String(error), 0);
-        }
-        const status = Number(response.status);
-        let value = response.json;
-        if (value === void 0 && response.text) {
-          try {
-            value = JSON.parse(response.text);
-          } catch (_) {
-            value = void 0;
+          if (error.status === 404 && error.kind !== "not_found") {
+            throw new VulcanProtocolError(
+              "proxy",
+              `The proxy at ${this.baseUrl} does not forward /capabilities; configure it as in the companion's proxy/Caddyfile`,
+              404
+            );
           }
+          throw error;
         }
-        if (status < 200 || status >= 300) {
+        if (capabilities.protocol_version !== PROTOCOL_VERSION) {
+          throw new Error(`${this.baseUrl} is not a compatible Vulcan daemon`);
+        }
+        const credential = capabilities.credential;
+        if (!credential || typeof credential.scope !== "string") {
           throw new VulcanProtocolError(
-            value && value.kind ? value.kind : "transport",
-            value && value.detail ? value.detail : `Vulcan request failed with HTTP ${status}`,
-            status
+            "too_broad",
+            "The remote daemon does not report its token's scope; update Vulcan there before using remote views",
+            0
           );
         }
-        if (value === void 0) {
-          throw new VulcanProtocolError("transport", "Vulcan returned no JSON body", status);
+        if (credential.scope !== "read") {
+          throw new VulcanProtocolError(
+            "too_broad",
+            `The remote token is too broad (scope \`${credential.scope}\`); create a read-only one with \`vulcan vault token create ${this.wiki} --read-only\` and revoke this one`,
+            0
+          );
         }
-        return value;
+        if (credential.wiki_id !== this.wiki) {
+          throw new VulcanProtocolError(
+            "wrong_wiki",
+            `The remote token belongs to wiki \`${credential.wiki_id}\`, not \`${this.wiki}\``,
+            0
+          );
+        }
+        return capabilities;
+      }
+      async read(path) {
+        await this.verify();
+        try {
+          return await this.get(`/${segment(this.wiki)}${path}`);
+        } catch (error) {
+          if (error.status === 404 && error.kind !== "not_found") {
+            const route = path.split("?")[0];
+            throw new VulcanProtocolError(
+              "proxy",
+              `The proxy at ${this.baseUrl} does not forward /${this.wiki}${route}; add it to the proxy's allowlist`,
+              404
+            );
+          }
+          throw error;
+        }
+      }
+      async get(path) {
+        try {
+          return await exchange(this.transport, `${this.baseUrl}${path}`, "GET", this.token);
+        } catch (error) {
+          if (error.kind === "offline") {
+            throw new VulcanProtocolError(
+              "offline",
+              `Cannot reach the Vulcan proxy at ${this.baseUrl}: ${error.message}`,
+              0
+            );
+          }
+          if (error.status === 401) {
+            throw new VulcanProtocolError(
+              "permission_denied",
+              "The remote daemon refused the read-only token; it may be revoked or belong to another device",
+              401
+            );
+          }
+          throw error;
+        }
+      }
+      async calendarAgenda(wiki, { from, to } = {}) {
+        this.sameWiki(wiki);
+        return this.read(`/calendar/agenda${query({ from, to })}`);
+      }
+      async calendarGenerations(wiki) {
+        this.sameWiki(wiki);
+        return this.read("/calendar/generations");
+      }
+      async personPanel(wiki, path, { from, to } = {}) {
+        this.sameWiki(wiki);
+        return this.read(`/contacts/person${query({ path, from, to })}`);
+      }
+      sameWiki(wiki) {
+        if (wiki !== this.wiki) throw new Error(`This remote client reads wiki \`${this.wiki}\` only`);
       }
     };
     function query(values) {
@@ -194,8 +335,10 @@ var require_protocol = __commonJS({
       PROTOCOL_VERSION,
       VulcanCompanionClient: VulcanCompanionClient2,
       VulcanProtocolError,
+      VulcanRemoteViewsClient: VulcanRemoteViewsClient2,
       isLoopbackHost,
-      normalizeBaseUrl
+      normalizeBaseUrl,
+      normalizeRemoteUrl
     };
   }
 });
@@ -207,6 +350,7 @@ var require_core = __commonJS({
     var DEFAULT_SETTINGS2 = Object.freeze({
       baseUrl: "http://127.0.0.1:3210",
       wikiId: "",
+      remoteViewsUrl: "",
       syncOnSave: false,
       saveDebounceMs: 1500,
       eventStream: true,
@@ -232,6 +376,7 @@ var require_core = __commonJS({
       return {
         baseUrl: typeof input.baseUrl === "string" ? input.baseUrl : DEFAULT_SETTINGS2.baseUrl,
         wikiId: typeof input.wikiId === "string" ? input.wikiId : "",
+        remoteViewsUrl: typeof input.remoteViewsUrl === "string" ? input.remoteViewsUrl.trim() : "",
         syncOnSave: input.syncOnSave === true,
         saveDebounceMs: Number.isFinite(debounce) ? Math.min(6e4, Math.max(250, Math.round(debounce))) : DEFAULT_SETTINGS2.saveDebounceMs,
         eventStream: input.eventStream !== false,
@@ -488,7 +633,7 @@ var require_views = __commonJS({
         if (this.polling) return;
         this.polling = true;
         try {
-          const client = await this.plugin.client();
+          const client = await this.plugin.viewClient();
           const response = await client.calendarGenerations(this.plugin.settings.wikiId);
           if (this.generations.observe(response)) await this.refresh();
         } catch (_) {
@@ -530,7 +675,7 @@ var require_views = __commonJS({
       }
       async refresh() {
         try {
-          const client = await this.plugin.client();
+          const client = await this.plugin.viewClient();
           await this.seedGenerations(client);
           const agenda = await client.calendarAgenda(this.plugin.settings.wikiId);
           this.contentEl.empty();
@@ -566,7 +711,7 @@ var require_views = __commonJS({
           return;
         }
         try {
-          const client = await this.plugin.client();
+          const client = await this.plugin.viewClient();
           await this.seedGenerations(client);
           const panel = await client.personPanel(this.plugin.settings.wikiId, file.path);
           this.contentEl.empty();
@@ -612,7 +757,7 @@ var {
   Setting,
   requestUrl
 } = require("obsidian");
-var { VulcanCompanionClient } = require_protocol();
+var { VulcanCompanionClient, VulcanRemoteViewsClient } = require_protocol();
 var {
   AGENDA_VIEW,
   PERSON_VIEW,
@@ -627,6 +772,7 @@ var {
   statusPresentation
 } = require_core();
 var TOKEN_SECRET_ID = "vulcan-companion-token";
+var REMOTE_VIEWS_TOKEN_SECRET_ID = "vulcan-remote-views-token";
 var EVENT_RECONNECT_MS = 5e3;
 module.exports = class VulcanCompanionPlugin extends Plugin {
   async onload() {
@@ -723,18 +869,37 @@ module.exports = class VulcanCompanionPlugin extends Plugin {
     return new VulcanCompanionClient({
       baseUrl: this.settings.baseUrl,
       token,
-      request: async (request) => {
-        const response = await requestUrl({
-          url: request.url,
-          method: request.method,
-          headers: request.headers,
-          body: request.body,
-          throw: false
-        });
-        return { status: response.status, json: response.json, text: response.text };
-      },
+      request: obsidianRequest,
       WebSocketCtor: globalThis.WebSocket
     });
+  }
+  /**
+   * The client the calendar views read through: the loopback daemon, or,
+   * with a remote endpoint configured, the path-limited proxy in front of a
+   * daemon elsewhere with the read-only token. The remote client is kept
+   * while its settings stay the same, so it checks its token once.
+   */
+  async viewClient() {
+    if (!this.settings.remoteViewsUrl) return this.client();
+    const token = this.app.secretStorage.getSecret(REMOTE_VIEWS_TOKEN_SECRET_ID);
+    if (!token) {
+      throw new Error("Store a read-only API token for the remote endpoint first");
+    }
+    const key = `${this.settings.remoteViewsUrl}
+${this.settings.wikiId}
+${token}`;
+    if (!this.remoteViews || this.remoteViews.key !== key) {
+      this.remoteViews = {
+        key,
+        client: new VulcanRemoteViewsClient({
+          baseUrl: this.settings.remoteViewsUrl,
+          token,
+          wiki: this.settings.wikiId,
+          request: obsidianRequest
+        })
+      };
+    }
+    return this.remoteViews.client;
   }
   rebuildSaveCoordinator() {
     if (this.saveCoordinator) this.saveCoordinator.dispose();
@@ -869,6 +1034,7 @@ var VulcanSettingTab = class extends PluginSettingTab {
     super(app, plugin);
     this.plugin = plugin;
     this.pendingToken = "";
+    this.pendingRemoteToken = "";
   }
   display() {
     const { containerEl } = this;
@@ -943,6 +1109,47 @@ var VulcanSettingTab = class extends PluginSettingTab {
         await client.capabilities();
         await this.plugin.refreshStatus(false);
         new Notice("Connected to the Vulcan daemon");
+      } catch (error) {
+        this.plugin.handleError(error, true);
+      }
+    }));
+    containerEl.createEl("h3", { text: "Remote calendar views" });
+    containerEl.createEl("p", {
+      text: "To show the agenda and person panel from a daemon on another device, put the path-limited HTTPS proxy from the companion's proxy/Caddyfile in front of it and store a read-only API token here. Leave the endpoint empty to use the loopback daemon above."
+    });
+    new Setting(containerEl).setName("Remote endpoint").setDesc("HTTPS URL of the proxy, optionally with the path prefix it serves Vulcan under.").addText((text) => text.setPlaceholder("https://vulcan.example.com").setValue(this.plugin.settings.remoteViewsUrl).onChange(async (value) => {
+      this.plugin.settings.remoteViewsUrl = value.trim();
+      await this.plugin.saveSettings();
+    }));
+    new Setting(containerEl).setName("Read-only API token").setDesc("Paste the token from `vulcan vault token create <wiki> --read-only` on the daemon's device. Never the companion token.").addText((text) => {
+      text.inputEl.type = "password";
+      text.setPlaceholder(this.app.secretStorage.getSecret(REMOTE_VIEWS_TOKEN_SECRET_ID) ? "Token stored" : "Paste token");
+      text.onChange((value) => {
+        this.pendingRemoteToken = value;
+      });
+    }).addButton((button) => button.setButtonText("Store on device").onClick(() => {
+      const token = (this.pendingRemoteToken || "").trim();
+      if (!token.startsWith("vat_")) {
+        new Notice("Paste a read-only API token (vat_\u2026), not the companion token");
+        return;
+      }
+      this.app.secretStorage.setSecret(REMOTE_VIEWS_TOKEN_SECRET_ID, token);
+      this.pendingRemoteToken = "";
+      new Notice("Read-only token stored in Obsidian SecretStorage");
+      this.display();
+    })).addButton((button) => button.setButtonText("Clear").setWarning().onClick(() => {
+      this.app.secretStorage.setSecret(REMOTE_VIEWS_TOKEN_SECRET_ID, "");
+      this.pendingRemoteToken = "";
+      new Notice("Read-only token cleared");
+      this.display();
+    }));
+    new Setting(containerEl).setName("Test remote views").addButton((button) => button.setButtonText("Test").onClick(async () => {
+      try {
+        if (!this.plugin.settings.remoteViewsUrl) throw new Error("Configure the remote endpoint first");
+        const client = await this.plugin.viewClient();
+        await client.verify();
+        await client.calendarGenerations(this.plugin.settings.wikiId);
+        new Notice("Remote calendar views are reachable with a read-only token");
       } catch (error) {
         this.plugin.handleError(error, true);
       }
@@ -1032,6 +1239,16 @@ var ConflictDetailModal = class extends Modal {
     this.contentEl.empty();
   }
 };
+async function obsidianRequest(request) {
+  const response = await requestUrl({
+    url: request.url,
+    method: request.method,
+    headers: request.headers,
+    body: request.body,
+    throw: false
+  });
+  return { status: response.status, json: response.json, text: response.text };
+}
 function detail(container, name, value) {
   if (value === void 0 || value === null) return;
   container.createEl("dt", { text: name });

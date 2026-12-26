@@ -10,7 +10,7 @@ const {
   Setting,
   requestUrl,
 } = require("obsidian");
-const { VulcanCompanionClient } = require("./protocol");
+const { VulcanCompanionClient, VulcanRemoteViewsClient } = require("./protocol");
 const {
   AGENDA_VIEW,
   PERSON_VIEW,
@@ -26,6 +26,7 @@ const {
 } = require("./core");
 
 const TOKEN_SECRET_ID = "vulcan-companion-token";
+const REMOTE_VIEWS_TOKEN_SECRET_ID = "vulcan-remote-views-token";
 const EVENT_RECONNECT_MS = 5000;
 
 module.exports = class VulcanCompanionPlugin extends Plugin {
@@ -130,18 +131,36 @@ module.exports = class VulcanCompanionPlugin extends Plugin {
     return new VulcanCompanionClient({
       baseUrl: this.settings.baseUrl,
       token,
-      request: async (request) => {
-        const response = await requestUrl({
-          url: request.url,
-          method: request.method,
-          headers: request.headers,
-          body: request.body,
-          throw: false,
-        });
-        return { status: response.status, json: response.json, text: response.text };
-      },
+      request: obsidianRequest,
       WebSocketCtor: globalThis.WebSocket,
     });
+  }
+
+  /**
+   * The client the calendar views read through: the loopback daemon, or,
+   * with a remote endpoint configured, the path-limited proxy in front of a
+   * daemon elsewhere with the read-only token. The remote client is kept
+   * while its settings stay the same, so it checks its token once.
+   */
+  async viewClient() {
+    if (!this.settings.remoteViewsUrl) return this.client();
+    const token = this.app.secretStorage.getSecret(REMOTE_VIEWS_TOKEN_SECRET_ID);
+    if (!token) {
+      throw new Error("Store a read-only API token for the remote endpoint first");
+    }
+    const key = `${this.settings.remoteViewsUrl}\n${this.settings.wikiId}\n${token}`;
+    if (!this.remoteViews || this.remoteViews.key !== key) {
+      this.remoteViews = {
+        key,
+        client: new VulcanRemoteViewsClient({
+          baseUrl: this.settings.remoteViewsUrl,
+          token,
+          wiki: this.settings.wikiId,
+          request: obsidianRequest,
+        }),
+      };
+    }
+    return this.remoteViews.client;
   }
 
   rebuildSaveCoordinator() {
@@ -290,6 +309,7 @@ class VulcanSettingTab extends PluginSettingTab {
     super(app, plugin);
     this.plugin = plugin;
     this.pendingToken = "";
+    this.pendingRemoteToken = "";
   }
 
   display() {
@@ -436,6 +456,62 @@ class VulcanSettingTab extends PluginSettingTab {
           this.plugin.handleError(error, true);
         }
       }));
+
+    containerEl.createEl("h3", { text: "Remote calendar views" });
+    containerEl.createEl("p", {
+      text: "To show the agenda and person panel from a daemon on another device, put the path-limited HTTPS proxy from the companion's proxy/Caddyfile in front of it and store a read-only API token here. Leave the endpoint empty to use the loopback daemon above.",
+    });
+
+    new Setting(containerEl)
+      .setName("Remote endpoint")
+      .setDesc("HTTPS URL of the proxy, optionally with the path prefix it serves Vulcan under.")
+      .addText((text) => text
+        .setPlaceholder("https://vulcan.example.com")
+        .setValue(this.plugin.settings.remoteViewsUrl)
+        .onChange(async (value) => {
+          this.plugin.settings.remoteViewsUrl = value.trim();
+          await this.plugin.saveSettings();
+        }));
+
+    new Setting(containerEl)
+      .setName("Read-only API token")
+      .setDesc("Paste the token from `vulcan vault token create <wiki> --read-only` on the daemon's device. Never the companion token.")
+      .addText((text) => {
+        text.inputEl.type = "password";
+        text.setPlaceholder(this.app.secretStorage.getSecret(REMOTE_VIEWS_TOKEN_SECRET_ID) ? "Token stored" : "Paste token");
+        text.onChange((value) => { this.pendingRemoteToken = value; });
+      })
+      .addButton((button) => button.setButtonText("Store on device").onClick(() => {
+        const token = (this.pendingRemoteToken || "").trim();
+        if (!token.startsWith("vat_")) {
+          new Notice("Paste a read-only API token (vat_…), not the companion token");
+          return;
+        }
+        this.app.secretStorage.setSecret(REMOTE_VIEWS_TOKEN_SECRET_ID, token);
+        this.pendingRemoteToken = "";
+        new Notice("Read-only token stored in Obsidian SecretStorage");
+        this.display();
+      }))
+      .addButton((button) => button.setButtonText("Clear").setWarning().onClick(() => {
+        this.app.secretStorage.setSecret(REMOTE_VIEWS_TOKEN_SECRET_ID, "");
+        this.pendingRemoteToken = "";
+        new Notice("Read-only token cleared");
+        this.display();
+      }));
+
+    new Setting(containerEl)
+      .setName("Test remote views")
+      .addButton((button) => button.setButtonText("Test").onClick(async () => {
+        try {
+          if (!this.plugin.settings.remoteViewsUrl) throw new Error("Configure the remote endpoint first");
+          const client = await this.plugin.viewClient();
+          await client.verify();
+          await client.calendarGenerations(this.plugin.settings.wikiId);
+          new Notice("Remote calendar views are reachable with a read-only token");
+        } catch (error) {
+          this.plugin.handleError(error, true);
+        }
+      }));
   }
 }
 
@@ -526,6 +602,17 @@ class ConflictDetailModal extends Modal {
   }
 
   onClose() { this.contentEl.empty(); }
+}
+
+async function obsidianRequest(request) {
+  const response = await requestUrl({
+    url: request.url,
+    method: request.method,
+    headers: request.headers,
+    body: request.body,
+    throw: false,
+  });
+  return { status: response.status, json: response.json, text: response.text };
 }
 
 function detail(container, name, value) {
