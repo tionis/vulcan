@@ -393,6 +393,37 @@ impl CollabService {
         }
     }
 
+    /// The note's path as [`resolve_path`] finds it, or the path of a live
+    /// document the index does not know yet: one that followed a rename
+    /// made outside Vulcan before a scan saw the new file (design §9.4),
+    /// whose editors rejoin at the new path at once.
+    fn resolve(
+        &self,
+        paths: &VaultPaths,
+        raw: &str,
+        epoch: Option<&str>,
+    ) -> Result<String, JoinRefusal> {
+        resolve_path(paths, raw, epoch).or_else(|refusal| {
+            let input = vulcan_core::paths::normalize_relative_input_path(
+                raw,
+                vulcan_core::paths::RelativePathOptions {
+                    expected_extension: Some("md"),
+                    append_extension_if_missing: true,
+                },
+            )
+            .map_err(|_| JoinRefusal::NotFound)?;
+            let key = DocKey {
+                root: paths.vault_root().to_path_buf(),
+                path: input,
+            };
+            if self.shared.registry().docs.contains_key(&key) {
+                Ok(key.path)
+            } else {
+                Err(refusal)
+            }
+        })
+    }
+
     /// What a join for `request` would be refused with, without joining:
     /// the answer to a plain request for the endpoint, since a browser
     /// cannot read why an upgrade was refused. `Ok` when a join could
@@ -410,7 +441,7 @@ impl CollabService {
             });
         }
         let paths = request.paths;
-        let path = resolve_path(paths, request.path, request.epoch)?;
+        let path = self.resolve(paths, request.path, request.epoch)?;
         let key = DocKey {
             root: paths.vault_root().to_path_buf(),
             path: path.clone(),
@@ -455,7 +486,7 @@ impl CollabService {
         }
         self.serve_vault(request.paths);
         let paths = request.paths;
-        let path = resolve_path(paths, request.path, request.epoch)?;
+        let path = self.resolve(paths, request.path, request.epoch)?;
         let authority = ProfileAuthority::new(paths);
         let settings = CollabSettings::for_vault(paths);
         let key = DocKey {

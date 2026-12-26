@@ -556,6 +556,37 @@ fn a_document_follows_a_note_renamed_outside_vulcan() {
     });
     assert_eq!(alice.client.mode, Some(Mode::Edit));
     assert_eq!(service.open_documents(&paths), ["Notes/Done/Plan.md"]);
+    // The index has not seen the new file, yet a tab that reopens the
+    // editor at the new path joins the document.
+    let request = JoinRequest {
+        paths: &paths,
+        path: "Notes/Done/Plan.md",
+        epoch: None,
+        principal: principal("bob", "editor"),
+    };
+    assert_eq!(service.probe(&request), Ok(()));
+    let bob = Tab::join(
+        &service,
+        &paths,
+        "Notes/Done/Plan.md",
+        principal("bob", "editor"),
+        2,
+    )
+    .unwrap();
+    assert!(bob.client.content().starts_with("# Plan\nsaved\n"));
+    // A path the index does not know and nobody has open is still missing.
+    fs::write(paths.vault_root().join("Notes/Done/Unscanned.md"), "x\n").unwrap();
+    assert_eq!(
+        Tab::join(
+            &service,
+            &paths,
+            "Notes/Done/Unscanned.md",
+            principal("bob", "editor"),
+            3,
+        )
+        .err(),
+        Some(JoinRefusal::NotFound)
+    );
     assert!(!sessions::is_held(&paths, "Notes/Plan.md"));
     assert!(sessions::is_held(&paths, "Notes/Done/Plan.md"));
     let index = CollabStore::open(&paths).unwrap().index().unwrap();
