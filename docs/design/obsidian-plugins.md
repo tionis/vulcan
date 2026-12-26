@@ -97,8 +97,9 @@ Vulcan's shared configuration, notes, cache, or logs.
   after the extension. Sync state lives in the plugin folder and Obsidian's local storage.
 - **Mutation:** background two-way file sync, three-way merges of text and settings, conflict copies.
 - **Without the plugin:** a normal folder. Vulcan indexes the policy and ignore files as files and
-  never as notes, and a conflict copy is not a Markdown note because of its suffix. `doctor` does
-  not list SFConflict copies the way it lists Syncthing's (§8).
+  never as notes, and a conflict copy is not a Markdown note because of its suffix. `doctor` lists
+  SFConflict copies (either suffix placement, the desktop client's before the extension too) in
+  `sync_conflict_copies` beside Syncthing's (2026-12-26).
 
 ### Broken Links
 
@@ -357,6 +358,7 @@ from plugin settings reaches the cache.
 
 1. ~~Share a QuickAdd template choice's `{{VALUE}}` answer with the template body (§5).~~ Done
    2026-12-26.
-2. List Seafile `(SFConflict ...)` copies in `doctor`'s `sync_conflict_copies`, beside Syncthing's.
+2. ~~List Seafile `(SFConflict ...)` copies in `doctor`'s `sync_conflict_copies`, beside
+   Syncthing's.~~ Done 2026-12-26.
 3. Report leftover Auto Link Title placeholders (`[Fetching Title#....](url)`) in `doctor`.
 4. The renames marked "question" in §4.

@@ -181,8 +181,8 @@ which register the folder with `--no-sync`, and Git sync carries the history fro
 For such a folder the warning becomes a note (`info`). A folder that
 only Syncthing replicates can still be a Vulcan vault: register it with `--no-sync` (the default
 for a directory that is not a Git repository). `vulcan doctor` lists Syncthing's
-`*.sync-conflict-*` copies under `sync_conflict_copies`; merge each into its original and delete
-it.
+`*.sync-conflict-*` copies under `sync_conflict_copies`, beside Seafile's
+`<name> (SFConflict <account> <date>)` copies; merge each into its original and delete it.
 
 ## Per-device files
 

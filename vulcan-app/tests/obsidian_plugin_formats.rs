@@ -264,7 +264,13 @@ fn seafile_conflict_copies_and_policy_files_are_not_notes() {
         links_of(&paths, "Index.md")[0].2.as_deref(),
         Some("Notes/Plan.md")
     );
-    assert_links_and_parse_clean(&doctor_vault(&paths).unwrap());
+    let doctor = doctor_vault(&paths).unwrap();
+    assert_links_and_parse_clean(&doctor);
+    assert_eq!(
+        doctor.sync_conflict_copies,
+        vec!["Notes/Plan.md (SFConflict eric@example.com 2026-12-20-10-00-00)".to_string()],
+        "doctor lists the conflict copy for merging"
+    );
 }
 
 #[test]

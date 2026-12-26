@@ -99,9 +99,10 @@ pub struct DoctorReport {
     pub orphan_notes: Vec<String>,
     pub orphan_assets: Vec<String>,
     pub html_links: Vec<DoctorDiagnosticIssue>,
-    /// Conflict copies a file synchronizer such as Syncthing left beside
-    /// the original (`Note.sync-conflict-20261123-101500-ABCDEFG.md`). They
-    /// are indexed like any file until someone merges and deletes them.
+    /// Conflict copies a file synchronizer left beside the original:
+    /// Syncthing's (`Note.sync-conflict-20261123-101500-ABCDEFG.md`) and
+    /// Seafile's (`Note.md (SFConflict me@example.com 2026-11-23-10-15-00)`).
+    /// They are indexed like any file until someone merges and deletes them.
     pub sync_conflict_copies: Vec<String>,
     /// Plugin settings that risk calendar data: DAV passwords or tokens in
     /// `.obsidian/plugins/*/data.json`, which is usually synced, and one
@@ -595,6 +596,40 @@ pub fn is_sync_conflict_copy(path: &str) -> bool {
         && !device.is_empty()
 }
 
+/// Whether `path` names a Seafile conflict copy:
+/// `<name> (SFConflict <account> <YYYY-MM-DD-HH-MM-SS>)` followed by nothing,
+/// a `-<N>` counter (Seafile Sync Improved, which keeps the suffix after the
+/// extension), or `.<ext>` (the Seafile desktop client, which puts it before).
+#[must_use]
+pub fn is_seafile_conflict_copy(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let Some((stem, rest)) = name.split_once(" (SFConflict ") else {
+        return false;
+    };
+    let Some((inner, tail)) = rest.split_once(')') else {
+        return false;
+    };
+    let Some((account, stamp)) = inner.rsplit_once(' ') else {
+        return false;
+    };
+    let stamp_ok = stamp.len() == 19
+        && stamp.bytes().enumerate().all(|(index, byte)| {
+            if [4, 7, 10, 13, 16].contains(&index) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_digit()
+            }
+        });
+    let tail_ok = tail.is_empty()
+        || tail.strip_prefix('-').is_some_and(|counter| {
+            !counter.is_empty() && counter.bytes().all(|b| b.is_ascii_digit())
+        })
+        || tail
+            .strip_prefix('.')
+            .is_some_and(|extension| !extension.is_empty() && !extension.contains(' '));
+    !stem.is_empty() && !account.trim().is_empty() && stamp_ok && tail_ok
+}
+
 impl DoctorReport {
     /// Attach generated-navigation issues found by the planner.
     #[must_use]
@@ -902,7 +937,7 @@ impl DoctorReport {
     ) -> Self {
         self.sync_conflict_copies = on_disk
             .into_iter()
-            .filter(|path| is_sync_conflict_copy(path))
+            .filter(|path| is_sync_conflict_copy(path) || is_seafile_conflict_copy(path))
             .cloned()
             .collect();
         self.summary.sync_conflict_copies = self.sync_conflict_copies.len();
@@ -1816,6 +1851,44 @@ mod tests {
         assert!(!is_sync_conflict_copy(
             "Notes/Plan.sync-conflict-2026-101500-A.md"
         ));
+    }
+
+    #[test]
+    fn seafile_conflict_copies_are_recognized_by_name() {
+        for copy in [
+            "Notes/Plan.md (SFConflict eric@example.com 2026-12-20-10-00-00)",
+            "Notes/Plan.md (SFConflict eric@example.com 2026-12-20-10-00-00)-2",
+            "Notes/Plan (SFConflict eric@example.com 2026-12-20-10-00-00).md",
+            "Plan (SFConflict Eric W 2026-12-20-10-00-00).md",
+        ] {
+            assert!(is_seafile_conflict_copy(copy), "{copy}");
+        }
+        for other in [
+            "Notes/Plan.md",
+            "Notes/Plan (SFConflict).md",
+            "Notes/Plan (SFConflict eric@example.com 2026-12-20).md",
+            "Notes/Plan.md (SFConflict eric@example.com 2026-12-20-10-00-00) notes",
+            "Notes/Plan.md (SFConflict eric@example.com 2026-12-20-10-00-00)-x",
+            " (SFConflict eric@example.com 2026-12-20-10-00-00).md",
+        ] {
+            assert!(!is_seafile_conflict_copy(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn doctor_lists_seafile_conflict_copies_from_the_fixture() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let vault_root = temp_dir.path().join("vault");
+        copy_fixture_vault("obsidian-plugins/seafile-improved", &vault_root);
+        let paths = VaultPaths::new(&vault_root);
+        let copy = "Notes/Plan.md (SFConflict eric@example.com 2026-12-20-10-00-00)".to_string();
+
+        let before_scan = doctor_vault(&paths).expect("doctor should succeed");
+        assert_eq!(before_scan.sync_conflict_copies, vec![copy.clone()]);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+        let report = doctor_vault(&paths).expect("doctor should succeed");
+        assert_eq!(report.sync_conflict_copies, vec![copy]);
+        assert_eq!(report.summary.sync_conflict_copies, 1);
     }
 
     #[test]

@@ -164,8 +164,9 @@ Pass `--id`, `--git-dir`, or `--platform` only when those defaults are not appro
   and Syncthing copies `.git`. The exception is a folder whose `.stignore` ignores `.git` with one
   committing device running Git sync (the others use `--no-sync`); that is reported only as a note.
   `vulcan doctor` lists Syncthing's leftover
-  `*.sync-conflict-*` copies under `sync_conflict_copies`: merge each into its original, then
-  delete the copy; until then it is indexed and searched like any note.
+  `*.sync-conflict-*` copies under `sync_conflict_copies`, beside Seafile's
+  `<name> (SFConflict <account> <date>)` copies: merge each into its original, then delete the
+  copy; until then it is indexed and searched like any file.
 - Use `vulcan vault show <id>` or `vulcan vault list` to inspect registration. Human output is a
   table (kind, sync, status, last sync, groups, path) that ends with a next step for each vault
   needing attention; parse `--output json` rather than the table. Each entry's `health.state` names what most needs attention
