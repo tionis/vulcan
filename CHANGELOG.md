@@ -203,7 +203,11 @@ Vulcan is still pre-alpha: keep independent backups and review mutations with `-
 - **rpg-engine `/v2/sync`.** rpg-engine routes can speak rpg-engine's `/v2/sync`: set
   `api_version = 2` in `[integrations.rpgengine.profiles.<name>]` (default 1). A v2 token is
   minted for one reader class (`gm`, or the read-only `readers`) over one or more wikis; the
-  profile's `wiki` must be one of them. Typed page props are not synced yet.
+  profile's `wiki` must be one of them. Push routes over v2 send note frontmatter as `props`
+  where the server offers `properties`: player pages carry only public tags and the pack's
+  public tag prefixes, typed worldbuilding notes travel whole and are written against their
+  `props_hash`, note renames reach rpg-engine, and entity ids rpg-engine mints are written back
+  into the notes.
 - **Generated navigation.** A `[navigation]` section and `vulcan navigation plan|reconcile`
   generate folder-note navigation trees in Waypoint and Landmark regions, rewriting only the
   lines between a region's markers. `vulcan config import waypoint` maps Waypoint's settings.
