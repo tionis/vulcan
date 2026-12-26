@@ -116,7 +116,9 @@ refused as `props.audienceMismatch` or `props.audienceMissing`):
   §3.2, decision Q-D2), converted as below, with only the public tags on a page every reader
   opens. Its audience tag is added to `tags` when the note wrote it in its body. A typed note
   where typed props cannot go (the vault is not a worldbuilding collection, or the wiki has no
-  world) sends only its audience tag.
+  world) sends only its audience tag. Its file name is sent as `note_name` too, so a GM's
+  pull names the note as the vault does (rpg-engine serves it on the GMs' route only); a page
+  pushed before that gets it by `PUT …/note_name` on its next push.
 - **A typed note** (frontmatter `type`) sends its whole frontmatter when the vault is a
   worldbuilding collection and the wiki document says `typed: true` (its home has a world).
   The props are built from the raw YAML by `vulcan_core::interchange_props`

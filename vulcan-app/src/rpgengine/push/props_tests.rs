@@ -321,6 +321,16 @@ fn pages_made_before_properties_get_their_tags_on_the_next_push() {
         engine.props_of(&id).as_deref(),
         Some(r#"{"tags":["audience/gm"]}"#)
     );
+    // The page gets its note name with them, and keeps it.
+    assert_eq!(
+        engine
+            .page_now(&id)
+            .and_then(|page| page.entry.note_name)
+            .as_deref(),
+        Some("Plain")
+    );
+    let again = push(&paths, &engine);
+    assert_eq!((again.updated, again.refused), (0, 0), "{again:#?}");
 }
 
 #[test]
@@ -407,6 +417,15 @@ fn untyped_notes_carry_their_frontmatter_verbatim() {
             .props_of(&mapping(&paths, "Lore/Prep.md").id)
             .as_deref(),
         Some(r#"{"kind":"prep","tags":["audience/gm"]}"#)
+    );
+    // Its file name travels as the note name, as a typed note's does.
+    let status = mapping(&paths, "Lore/Status.md").id;
+    assert_eq!(
+        engine
+            .page_now(&status)
+            .and_then(|page| page.entry.note_name)
+            .as_deref(),
+        Some("Status")
     );
 }
 

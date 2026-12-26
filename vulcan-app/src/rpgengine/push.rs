@@ -1088,6 +1088,9 @@ fn attach_props(
             let props = restore_withheld(&with_audience_tag_kept(&props, tag), &target.withheld);
             target.props_hash = Some(props_hash(&props));
             target.props = Some(props.to_json());
+            // Its file name travels too, so a GM's pull names the note as
+            // the vault does (RFC 0001 §4.3); readers are never served it.
+            target.note_name = Some(file_stem(&target.path).to_string());
             continue;
         }
         let source = frontmatter_text(&target.content).unwrap_or("");
