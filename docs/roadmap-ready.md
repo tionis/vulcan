@@ -53,7 +53,12 @@ losing text under a concurrent delete), and the provider must hold local updates
 the server's sync step 1. Step 2 (the update log and crash recovery) is implemented too and ticks
 14.1's session persistence; the property test with restarts found recovery re-resolving a flush
 intent it had settled only in memory, and the intent resolution was changed so a stale flush cut off
-before its outcome cannot drop text (design §18). Next: step 3, the daemon transport.
+before its outcome cannot drop text (design §18). Step 3 (the daemon transport) is implemented
+too and ticks 16.5's endpoint, per-note documents, sync protocol, presence and materialization: the
+actor threads went to `vulcan-app::collab::service` rather than the daemon crate, the open
+question Q5 numbers became `[web] collab_*` keys, and moves and deletes reach open editors through
+`flush_rekey` (design §18). Next: step 4, the client editor; connector route moves and outside
+rename detection remain open.
 
 1. **Server core, no transport (M).** `vulcan-app::collab`: `CollabDoc` (UTF-16 offsets,
    normalization, epoch, per-run client ids, `LiveDocument`), the v1 update pre-parser with the

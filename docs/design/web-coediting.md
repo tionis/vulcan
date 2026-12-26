@@ -1,8 +1,8 @@
 # Web co-editing design (R2: roadmap 14.1, 16.5)
 
 Status: design, 2026-12-25, revised after two independent adversarial reviews (§15). Steps 1 (the
-server core, no transport) and 2 (the update log and crash recovery) are implemented; §18 records
-how they settled what this design left open.
+server core, no transport), 2 (the update log and crash recovery) and 3 (the daemon transport) are
+implemented; §18 records how they settled what this design left open.
 This is the design step of package R2 in [`docs/roadmap-ready.md`](../roadmap-ready.md); it refines
 [`docs/specs/web-app.md`](../specs/web-app.md) §6 against the code as it stands. Where it settles
 something §6 left open, the spec is updated when the matching step lands, not before. The
@@ -925,3 +925,92 @@ revival, both rollovers, unflushed expiry, parked expiry and lost logs, the quot
 records against a real vault; `doctor.rs`; `vulcan-cli/tests/collab_cli.rs`; and the property test
 with restarts (a process crash or a power loss at random points, flushes cut before or after the
 write; 60 seeds by default, 400 passed).
+
+### Step 3: daemon transport (2026-12-25)
+
+`vulcan-daemon/src/mcp_transport.rs` (upgrades and the drain), `vulcan-daemon/src/collab_ws.rs`
+(the endpoint and socket tasks), `vulcan-app/src/collab/service.rs` (the documents of a listener)
+and `collab/moves.rs` (moves and deletes), with `presence` in `vulcan-daemon::web_app_api` and
+`flush_rekey` in `integrations::sessions`. `CollabHost` gains `wind_down`, `flush_now`, `pause`,
+`resume`, `rekey` and `people`.
+
+What the implementation settled or changed:
+
+- **The actors live in `vulcan-app`, not in `collab_ws` (§2, §12).** The document registry, the
+  actor threads, joins, recovery at start, parking, moves, deletes, stop requests and the drain are
+  synchronous business logic, so they are `collab::service::CollabService` (the contributor
+  boundary rule), driven in tests over channel sinks. `collab_ws` only authorizes the upgrade and
+  moves frames between a socket and the service. The collab semaphore is the service's connection
+  count, sized by `[web] collab_max_connections` of the listener's first vault.
+- **Settings (open question Q5).** `[web] collab_max_note_bytes`, `collab_max_documents`,
+  `collab_max_connections`, `collab_park_hours` and `collab_quota_mib` feed `CollabSettings`; the
+  timings and the other limits stay the design's numbers. This is the one step-3 choice that rests
+  on a §16 default: the numbers are those of Q5's current answer, all configurable. Q1 (the flush's
+  authority) and Q3 (`note_get` reads the file) are unchanged from step 1.
+- **The upgrade.** `McpHttpConnection::upgrade` answers `101` through axum's `WebSocketUpgrade`
+  (taken from the request before the handler runs) and hands the socket and the connection's slot
+  under the 256-connection limit to an async task; `serve_draining` runs a drain on a blocking
+  thread after the stop signal while upgraded sockets are still driven. Only `/app/collab`
+  upgrades; every other route answers an upgrade request as an ordinary request.
+- **Origin (§5.1).** Besides an exact match whenever `Origin` is present, a request carrying the
+  web session cookie without `Origin` is refused before the cookie is looked at.
+- **Detached joins (§6.1).** A connection that gets no document (a reader with none open,
+  `not_open`; a writer whose note another session or listener holds, `held` with the holder's
+  connector and kind only) receives `hello {mode: "read", reason, epoch: "", settled: "fresh"}` and
+  a normal close; it reconnects when `presence` says a document exists. Readers never claim a note,
+  so a reader on a second listener sees `not_open`, not `held`.
+- **Queues (§10).** A socket's outgoing queue holds 256 frames or 8 MiB; when a send would exceed
+  it the actor closes the connection (`overloaded`, with no `closing`, since the queue is full) and
+  goes on. Incoming frames wait in their socket while the document's command queue (1,024) is full,
+  so a fast client is slowed rather than dropped. Close codes are informative: 1001 shutdown, 1007
+  invalid update, 1009 limit, 1013 overloaded, 4403 revoked, 4404 deleted, 4410 orphaned.
+- **Shutdown (§6.7).** The drain refuses new joins, winds every document down (`closing {shutdown,
+  retry: true}`, an immediate commit-bearing flush) and parks it, within 10 s; a document that
+  cannot flush in time is dropped with its log still live, and the next listener recovers it.
+- **Recovery at start (§6.6).** The listener calls `serve_vault` for every vault it serves when it
+  starts (on a thread of its own), and joins call it too: the first call recovers the vault's live
+  logs that have no host, under each note's claim; later calls expire parked epochs at most every
+  10 minutes. The daemon's watcher does not wake actors yet (`CollabService::file_changed` exists);
+  the 250 ms poll is what notices outside writes.
+- **`flush_rekey` (§7, §9.4)** is three files beside the claim: the request (`to`, or none for a
+  delete), the holder's reply and, for a move, the requester's outcome. A move: the holder flushes
+  (without waiting for the quiet period), claims the destination, stops detecting and flushing,
+  replies, and on the outcome follows the note (`CollabHost::rekey`: the index entry moves, every
+  connection is rechecked for the new path, those that may not read it are closed as `deleted` and
+  the others get `hello {path}`) or resumes; if the requester never reports within 30 s it looks
+  where the file is. A delete: the holder winds down with `closing {deleted, retry: false}`, waits
+  for the flush (at most 10 s), keeps the text as a recovery record, ends the epoch and lets go;
+  the delete then runs, so its `expected_hash` is checked against the flushed file. A parked epoch
+  is locked during a move and re-keyed after it; a delete ends it with `flushed: true` and removes
+  its log without a recovery record (its text is the deleted file's, which Git keeps). The hooks
+  are in `browse::move_note_with_profile`, `move_notes_journaled` and `apply_note_delete_expecting`,
+  which the CLI, MCP and web routes share; connector routes that move notes themselves
+  (`move_note_unlocked` in the Outline, SilverBullet and rpg-engine pulls) are not covered yet, so
+  an open document sees such a move as its file disappearing.
+- **Previews.** The holder writes the number of open connections beside its claim;
+  `sessions::editors` reads it from any process, and `note_delete`, `note_move` and `vulcan note
+  delete` report `live_editors` when it is not zero.
+- **Presence on `/app/live` (§11).** The service keeps a versioned board of who is in each document
+  with the document's text at that moment; each live stream sends `presence {path, people}` for
+  the changes it may see, checked by the reader's profile against that text, and an empty list once
+  for a note that turned hidden. A tag added later without anyone joining or leaving is evaluated at
+  the next change.
+- **`vulcan hedgedoc stop` on an app claim** winds the document down with `closing {revoked, retry:
+  false}` and parks it once flushed; an unflushed document stays, as §6.4 says.
+- **Not yet:** outside-rename detection by hash and "Recreate here" (§9.4) wait for the client
+  (step 4), and the connector route moves above.
+
+Tests: `mcp_transport` (an upgrade served by a task, the message limit, a non-upgrading handler,
+the drain running while sockets live); `collab::service` over a real vault (joins, hidden and
+missing notes, another spelling, readers detached and attached, held notes naming only the
+connector, the document and connection limits, a slow consumer, a drain that parks and one that is
+cut off and recovered by the next listener, a move and a delete through `flush_rekey` and through
+the real move and delete workflows with `live_editors`, a stop request); `collab::tests` (winding
+down, pausing, re-keying, and fault injection that drops, duplicates and reorders frames: acks never
+cover an unapplied update and every line lands once; 30 seeds by default, 300 passed);
+`collab::moves`; `collab_ws` through a real listener and WebSocket clients (an edit reaching the
+file through the workflow and an outside write reaching the editor, 403, 404 and 426 refusals
+including a `localhost` page on another port and a cookie without `Origin`, another listener
+seeing the note held, a profile rule edited while connected turning the editor into a reader whose
+updates are not applied, the connection limit's 503 with `Retry-After`, shutdown telling the
+editor and flushing, and `presence` filtered by read paths).
