@@ -831,10 +831,12 @@ fn notes_pushed_with_props_are_pulled_back_byte_for_byte() {
     let status_text = format!(
         "---\nkind: status\ncanon: table\nsee: \"[[{prep}]]\"\ntags:\n  - audience/players\n---\n\nWhere things stand.\n"
     );
-    // rpg-engine refuses a body's literal tag (`literal.tag`), so the
-    // GMs' note says its audience in frontmatter here; the memory model
-    // covers a body-only tag.
-    let prep_text = "---\nkind: prep\ntags:\n  - audience/gm\n---\n\nNext time.\n".to_string();
+    // A body-only audience tag is written (`allow: ["literal.tag"]`) and
+    // kept escaped (`\#audience/gm`): pulled, the note keeps its audience in
+    // frontmatter (RFC 0001 §4.5; IX-7 covers frontmatter).
+    let prep_text = "---\nkind: prep\n---\n\nNext time. #audience/gm\n".to_string();
+    let prep_pulled =
+        "---\nkind: prep\ntags:\n  - audience/gm\n---\n\nNext time. \\#audience/gm\n".to_string();
     write_note(&paths, &format!("Lore/{status}.md"), &status_text);
     write_note(&paths, &format!("Lore/{prep}.md"), &prep_text);
     let report = push(&paths, &api, &seed, false).expect("push");
@@ -842,7 +844,7 @@ fn notes_pushed_with_props_are_pulled_back_byte_for_byte() {
     let (_reader_dir, reader) = vault();
     let pulled = pull(&reader, &api, &seed.wiki, false);
     let ids = vulcan_app::rpgengine::pulled_page_paths(&reader, "seed").expect("pull state");
-    for (name, text) in [(&status, &status_text), (&prep, &prep_text)] {
+    for (name, text) in [(&status, &status_text), (&prep, &prep_pulled)] {
         let id = pushed_id(&paths, &format!("Lore/{name}.md"));
         let path = ids
             .get(&id)

@@ -134,7 +134,7 @@ pub struct RpgPushDiagnostic {
     /// `link-redacted`, `link-dropped`, `link-unresolved`, `embed-linked`,
     /// `file-name-taken`, `file-link-dropped`, `pulled-note`,
     /// `outside-local-root`, `remote-edited`, `link-forward`,
-    /// `files-pending`, …
+    /// `files-pending`, `private-body-tag`, …
     pub kind: String,
     pub message: String,
 }
@@ -243,6 +243,9 @@ struct Target {
     entity_id: Option<String>,
     /// References a pull left out of the note, put back into its props.
     withheld: BTreeMap<String, String>,
+    /// v2 `properties`: the body's tags may stay as literal text
+    /// (`allow: ["literal.tag"]`, RFC 0001 §4.5).
+    literal_tags: bool,
     /// Why the note is not pushed this run, found while building its props.
     skip: Option<(&'static str, &'static str)>,
 }
@@ -410,6 +413,7 @@ fn collect_targets(
             note_name: None,
             entity_id: None,
             withheld: BTreeMap::new(),
+            literal_tags: false,
             skip: None,
             path,
         });
@@ -757,7 +761,7 @@ fn decide(mapping: Option<&PushMapping>, target: &Target) -> Decision {
     let body_changed = mapping.sent != target.projection_hash || mapping.files != file_hashes;
     let mut update = UpdatePage {
         strict: true,
-        allow: PUSH_ALLOWED_CODES.iter().map(ToString::to_string).collect(),
+        allow: allowed_codes(target),
         ..UpdatePage::default()
     };
     if body_changed {
@@ -1026,6 +1030,34 @@ fn attach_props(
         }
     }
     for target in targets.iter_mut() {
+        // Body tags stay in the body as literal text (RFC 0001 §4.5,
+        // worldbuilding-model 24d7030): allowed on a GMs' page or when all
+        // are public; a players' page with a private body tag is held back,
+        // since only frontmatter tags are kept from players [SEC-12].
+        let private = body_tags(&target.content)
+            .into_iter()
+            .filter(|tag| !public.iter().any(|prefix| tag.starts_with(prefix.as_str())))
+            .collect::<Vec<_>>();
+        if target.readers == "all" && !private.is_empty() {
+            report.diagnostic(
+                &target.path,
+                "private-body-tag",
+                format!(
+                    "players read this page, but its body carries tags they may not see ({}); move them into frontmatter, where the push keeps them back",
+                    private
+                        .iter()
+                        .map(|tag| format!("#{tag}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            );
+            target.skip = Some((
+                "private-body-tag",
+                "its body carries tags players may not see (see the diagnostics)",
+            ));
+            continue;
+        }
+        target.literal_tags = true;
         let tag = if target.audience == "restricted" {
             "audience/gm"
         } else {
@@ -1098,6 +1130,32 @@ fn attach_props(
         target.entity_id = Some(entity_id);
     }
     Ok(())
+}
+
+/// The codes a write of `target` lets through.
+fn allowed_codes(target: &Target) -> Vec<String> {
+    let mut codes = PUSH_ALLOWED_CODES
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+    if target.literal_tags {
+        codes.push("literal.tag".to_string());
+    }
+    codes
+}
+
+/// The tags written in a note's body, outside code.
+fn body_tags(content: &str) -> Vec<String> {
+    let body = frontmatter_text(content).map_or(content, |frontmatter| {
+        // The frontmatter is a slice of the note: the body starts after
+        // its closing line.
+        let end = frontmatter.as_ptr() as usize - content.as_ptr() as usize + frontmatter.len();
+        content[end..].split_once('\n').map_or("", |(_, body)| body)
+    });
+    super::transform::literal_tags(body)
+        .into_iter()
+        .map(|(_, tag)| tag)
+        .collect()
 }
 
 fn has_forward_links(written: &Written) -> bool {
@@ -1182,7 +1240,7 @@ impl Run<'_> {
                 .map_or_else(String::new, |projection| projection.markdown.clone()),
             files: page_files(target),
             strict: true,
-            allow: PUSH_ALLOWED_CODES.iter().map(ToString::to_string).collect(),
+            allow: allowed_codes(target),
             replaces: replaces.clone(),
             props: target.props.clone(),
             note_name: target.note_name.clone(),
@@ -1834,6 +1892,7 @@ impl Target {
             projection: self.projection.clone(),
             projection_hash: self.projection_hash.clone(),
             withheld: self.withheld.clone(),
+            literal_tags: self.literal_tags,
             props: self.props.clone(),
             props_hash: self.props_hash.clone(),
             note_name: self.note_name.clone(),
@@ -2432,7 +2491,7 @@ pub fn push_rpgengine(
                     .as_ref()
                     .map(|projection| projection.markdown.clone()),
                 strict: true,
-                allow: PUSH_ALLOWED_CODES.iter().map(ToString::to_string).collect(),
+                allow: allowed_codes(&target),
                 ..UpdatePage::default()
             };
             run.update(&target, &update, RpgPushActionKind::Link)?;

@@ -489,3 +489,106 @@ mod tests {
         assert_eq!(audience_tag("some"), "audience/gm");
     }
 }
+
+/// The tags written in Markdown outside code, with their 1-based lines,
+/// each once: what rpg-engine reports as `literal.tag`.
+pub(super) fn literal_tags(markdown: &str) -> Vec<(u64, String)> {
+    static TAG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?:^|\s)#([\p{L}\p{N}_/-]*[\p{L}_/-][\p{L}\p{N}_/-]*)")
+            .expect("pattern is valid")
+    });
+    let mut tags: Vec<(u64, String)> = Vec::new();
+    let mut fence: Option<&str> = None;
+    for (number, line) in markdown.lines().enumerate() {
+        let trimmed = line.trim_start();
+        let marker = ["```", "~~~"]
+            .into_iter()
+            .find(|marker| trimmed.starts_with(marker));
+        match (fence, marker) {
+            (None, Some(marker)) => fence = Some(marker),
+            (Some(open), Some(marker)) if open == marker => fence = None,
+            (None, None) => {
+                // Inline code spans are not tags.
+                let text = line.split('`').step_by(2).collect::<Vec<_>>().join(" ");
+                for captures in TAG.captures_iter(&text) {
+                    let tag = captures[1].trim_end_matches('/').to_string();
+                    if !tags.iter().any(|(_, seen)| *seen == tag) {
+                        tags.push((number as u64 + 1, tag));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    tags
+}
+
+/// `markdown` with its tags outside code escaped (`\#tag`): how
+/// rpg-engine's canonical form keeps a literal tag.
+pub(super) fn escape_literal_tags(markdown: &str) -> String {
+    static TAG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(^|\s)#([\p{L}\p{N}_/-]*[\p{L}_/-][\p{L}\p{N}_/-]*)")
+            .expect("pattern is valid")
+    });
+    let mut out = String::with_capacity(markdown.len());
+    let mut fence: Option<&str> = None;
+    for line in markdown.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        let marker = ["```", "~~~"]
+            .into_iter()
+            .find(|marker| trimmed.starts_with(marker));
+        match (fence, marker) {
+            (None, Some(marker)) => {
+                fence = Some(marker);
+                out.push_str(line);
+            }
+            (Some(open), Some(marker)) if open == marker => {
+                fence = None;
+                out.push_str(line);
+            }
+            (None, None) => {
+                let escaped = line
+                    .split('`')
+                    .enumerate()
+                    .map(|(index, part)| {
+                        if index % 2 == 0 {
+                            TAG.replace_all(part, "${1}\\#${2}").into_owned()
+                        } else {
+                            part.to_string()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("`");
+                out.push_str(&escaped);
+            }
+            _ => out.push_str(line),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod literal_tag_tests {
+    #[test]
+    fn literal_tags_are_escaped_outside_code() {
+        assert_eq!(
+            escape_literal_tags("Next #audience/gm, `#code` #2\n```\n#x\n```\n"),
+            "Next \\#audience/gm, `#code` #2\n```\n#x\n```\n"
+        );
+    }
+
+    use super::{escape_literal_tags, literal_tags};
+
+    #[test]
+    fn tags_outside_code_are_found_once_with_their_line() {
+        let markdown = "# Heading\n\nA #lorebook/x and #audience/gm, #2 and #lorebook/x.\n`#code` here\n```\n#fenced\n```\nissue#5 #end\n";
+        assert_eq!(
+            literal_tags(markdown),
+            vec![
+                (3, "lorebook/x".to_string()),
+                (3, "audience/gm".to_string()),
+                (8, "end".to_string()),
+            ]
+        );
+    }
+}

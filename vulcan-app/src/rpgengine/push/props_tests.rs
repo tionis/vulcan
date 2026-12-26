@@ -438,3 +438,50 @@ fn the_packs_public_tag_prefixes_travel_to_player_pages() {
         serde_json::json!({"tags": ["audience/players", "region/north"]})
     );
 }
+
+#[test]
+fn a_player_page_with_a_private_body_tag_is_held_back() {
+    let (_dir, paths) = wb_vault();
+    write(
+        &paths,
+        "Lore/Rumor.md",
+        "---\nkind: rumor\ntags: [audience/players]\n---\nSaid at the inn. #lorebook/x and #audience/players\n",
+    );
+    write(
+        &paths,
+        "Lore/Open.md",
+        "---\nkind: rumor\n---\nKnown to all. #audience/players\n",
+    );
+    write(
+        &paths,
+        "Lore/Secret.md",
+        "---\nkind: prep\ntags: [audience/gm]\n---\nOnly us. #lorebook/x\n",
+    );
+    let engine = engine();
+    engine.enable_properties(true);
+    let report = push(&paths, &engine);
+    assert_eq!(report.refused, 0, "{report:#?}");
+    let state = load_state(&paths, "lore").expect("state").expect("saved");
+    assert!(!state.pushed.contains_key("Lore/Rumor.md"), "{report:#?}");
+    let diagnostic = report
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.kind == "private-body-tag")
+        .expect("reported");
+    assert!(diagnostic.message.contains("#lorebook/x"), "{diagnostic:?}");
+    assert!(
+        !diagnostic.message.contains("#audience/players"),
+        "{diagnostic:?}"
+    );
+    // Public body tags on a players' page, and any body tag on a GMs'
+    // page, stay in the body as literal text.
+    assert!(state.pushed.contains_key("Lore/Open.md"));
+    assert!(state.pushed.contains_key("Lore/Secret.md"));
+    assert_eq!(
+        engine
+            .page_now(&state.pushed["Lore/Secret.md"].id)
+            .expect("page")
+            .markdown,
+        "Only us. \\#lorebook/x\n"
+    );
+}

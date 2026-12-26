@@ -171,8 +171,16 @@ round-trips byte for byte (IX-7). A page without props keeps the pull's frontmat
 - Props that are not an object are reported (`props-unreadable`) and the pull's own
   frontmatter is written.
 
-rpg-engine refuses a body's literal tag on write (`literal.tag`, strict), so a note whose
-audience tag is only in its body is refused there; such notes round-trip in the memory model.
+**Body tags** stay in the body as literal text, so the page's body is the note's (RFC 0001
+§4.5, worldbuilding-model 24d7030): writes allow `literal.tag` on a GMs' page and on a players'
+page whose body tags are all public (`audience/*` or a pack-public prefix). A players' page whose
+body carries any other tag is not pushed (`private-body-tag`): the user moves the tag into
+frontmatter, where the push keeps it back [SEC-12]. A body's audience tag also goes into
+`props.tags`.
+rpg-engine keeps an allowed body tag escaped (`\#audience/gm`, its canonical form). The body
+round-trips by canonical form and hash (IX-7 covers frontmatter). A body pulled with the tag
+escaped no longer carries it, so the audience tag goes into frontmatter from `props.tags` and
+the note keeps its audience. The pull never un-escapes `\#`, since a user may have written it.
 
 ## Fail closed
 

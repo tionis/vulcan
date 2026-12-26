@@ -573,6 +573,21 @@ impl Inner {
             last = end;
         }
         out.push_str(&text[last..]);
+        // Tags stay in the body as literal text, escaped, with a warning.
+        let tags = super::transform::literal_tags(&out);
+        if !tags.is_empty() {
+            out = super::transform::escape_literal_tags(&out);
+        }
+        for (line, tag) in tags {
+            diagnostics.push(WriteDiagnostic {
+                code: "literal.tag".to_string(),
+                text: format!("#{tag}"),
+                line: Some(line),
+                fatal: false,
+                severity: None,
+                path: Vec::new(),
+            });
+        }
         for (number, line) in out.lines().enumerate() {
             let mut rest = line;
             while let Some(start) = rest.find("![[") {

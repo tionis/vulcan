@@ -24,6 +24,10 @@ fn pulled(reader: &VaultPaths, writer: &VaultPaths, pushed_path: &str) -> (Strin
     (page, text)
 }
 
+fn read_note(paths: &VaultPaths, path: &str) -> String {
+    std::fs::read_to_string(paths.vault_root().join(path)).expect("note")
+}
+
 const STATUS: &str = "---\nkind: status\ncanon: table\nsee: \"[[Prep]]\"\ntags:\n  - audience/players\n---\n\nWhere things stand.\n";
 const PREP: &str = "---\nkind: prep\n---\n\nNext time. #audience/gm\n";
 
@@ -41,8 +45,17 @@ fn notes_pushed_with_props_come_back_byte_for_byte() {
     let report = pull(&reader, &engine);
     assert_eq!(report.created, 2, "{report:#?}");
     assert_eq!(pulled(&reader, &writer, "Lore/Status.md").1, STATUS);
-    assert_eq!(pulled(&reader, &writer, "Lore/Prep.md").1, PREP);
+    // rpg-engine keeps a body tag as an escaped literal (`\#`): the body
+    // pulled no longer carries it, so the audience moves into frontmatter
+    // and the note keeps it (RFC 0001 §4.5; IX-7 covers frontmatter).
+    assert_eq!(
+        pulled(&reader, &writer, "Lore/Prep.md").1,
+        "---\nkind: prep\ntags:\n  - audience/gm\n---\n\nNext time. \\#audience/gm\n"
+    );
     assert!(report.diagnostics.is_empty(), "{:#?}", report.diagnostics);
+    // The pushing vault's notes are left as they were.
+    assert_eq!(read_note(&writer, "Lore/Status.md"), STATUS);
+    assert_eq!(read_note(&writer, "Lore/Prep.md"), PREP);
 
     // Nothing changed: the next pull reads nothing and writes nothing.
     let again = pull(&reader, &engine);
