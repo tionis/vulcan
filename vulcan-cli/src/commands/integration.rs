@@ -1284,6 +1284,7 @@ mod tests {
                 kind: "admonition".into(),
                 message: "converted 1 SilverBullet admonition(s) to callouts".into(),
             }],
+            live_editors: std::collections::BTreeMap::new(),
         };
         let out = render_silverbullet_pull(&report, plain());
         assert_eq!(
@@ -1349,6 +1350,7 @@ mod tests {
                 kind: "file-missing".into(),
                 message: "rpg-engine has no bytes for `plan.png` yet; pulled by a later run".into(),
             }],
+            live_editors: std::collections::BTreeMap::new(),
         };
         assert_eq!(
             render_rpgengine_pull(&report, plain()),

@@ -1,3 +1,4 @@
+use crate::collab::moves::ConnectorMoves;
 use crate::keyed_state::{KeyedStateStore, TrackedMap, TrackedSet};
 use crate::outline_markdown::{
     outline_document_links_to_obsidian, outline_to_obsidian_markdown,
@@ -308,6 +309,11 @@ pub struct OutlinePullReport {
     /// What the run did with the route's shared bindings, when enabled.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shared_bindings: Option<OutlineSharedBindingsReport>,
+    /// Editors who have a note the pull moves or deletes open in the web
+    /// app, by the note's path: they follow a move, and a delete closes the
+    /// note for them and keeps their text as a recovery record.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub live_editors: BTreeMap<String, usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -1167,6 +1173,7 @@ pub fn pull_outline_with_options_progress_and_write_authorizer(
             .incomplete_operation
             .as_ref()
             .map(|operation| operation.operation_id.clone());
+        let editors = live_editors(paths, &actions);
         let mut report = report(
             profile,
             collection_id,
@@ -1179,6 +1186,7 @@ pub fn pull_outline_with_options_progress_and_write_authorizer(
             actions,
         );
         report.shared_bindings = shared_bindings;
+        report.live_editors = editors;
         emit_pull_progress(
             on_progress,
             OutlinePullPhase::Completed,
@@ -1190,6 +1198,15 @@ pub fn pull_outline_with_options_progress_and_write_authorizer(
         return Ok(report);
     }
 
+    let mut live = prepare_live_moves(
+        paths,
+        api,
+        profile,
+        collection_id,
+        &destination,
+        conflict_policy,
+        options,
+    )?;
     let _write_lock =
         vulcan_core::write_lock::acquire_write_lock(paths).map_err(AppError::operation)?;
     let mut lock = StateLock::acquire(paths, profile)?;
@@ -1226,6 +1243,7 @@ pub fn pull_outline_with_options_progress_and_write_authorizer(
             .incomplete_operation
             .as_ref()
             .map(|operation| operation.operation_id.clone());
+        let editors = live_editors(paths, &actions);
         let mut stopped = report(
             profile,
             collection_id,
@@ -1238,6 +1256,7 @@ pub fn pull_outline_with_options_progress_and_write_authorizer(
             actions,
         );
         stopped.shared_bindings = shared_bindings;
+        stopped.live_editors = editors;
         return Ok(stopped);
     }
     let verified_remote = api.list_collection_documents(collection_id)?;
@@ -1403,13 +1422,7 @@ pub fn pull_outline_with_options_progress_and_write_authorizer(
         ) {
             if action.kind == OutlinePullActionKind::ArchiveMissing {
                 if let Some(source_path) = action.source_local_path.as_deref() {
-                    let moved = vulcan_core::move_rewrite::move_note_unlocked(
-                        paths,
-                        source_path,
-                        &action.local_path,
-                        false,
-                    )
-                    .map_err(AppError::operation)?;
+                    let moved = move_note(paths, &mut live, source_path, &action.local_path)?;
                     action.rewritten_local_paths = moved
                         .rewritten_files
                         .into_iter()
@@ -1417,6 +1430,9 @@ pub fn pull_outline_with_options_progress_and_write_authorizer(
                         .collect();
                 }
             } else {
+                // Open editors save, are closed, and keep their text as a
+                // recovery record (web co-editing design §9.4).
+                live.before_delete(paths, &action.local_path)?;
                 remove_managed_file(paths, &action.local_path)?;
                 for attachment_path in &action.attachment_paths {
                     remove_managed_file(paths, attachment_path)?;
@@ -1454,13 +1470,7 @@ pub fn pull_outline_with_options_progress_and_write_authorizer(
                 .source_local_path
                 .as_deref()
                 .ok_or_else(|| AppError::operation("Outline pull move omitted its source path"))?;
-            let moved = vulcan_core::move_rewrite::move_note_unlocked(
-                paths,
-                source_path,
-                &action.local_path,
-                false,
-            )
-            .map_err(AppError::operation)?;
+            let moved = move_note(paths, &mut live, source_path, &action.local_path)?;
             action.rewritten_local_paths = moved
                 .rewritten_files
                 .into_iter()
@@ -2665,6 +2675,21 @@ fn validate_contained_file_path(directory: &str, local_path: &str) -> Result<(),
     Ok(())
 }
 
+/// Moves a note under the held write lock; open editors follow it (web
+/// co-editing design §9.4).
+fn move_note(
+    paths: &VaultPaths,
+    live: &mut ConnectorMoves,
+    from: &str,
+    to: &str,
+) -> Result<vulcan_core::MoveSummary, AppError> {
+    let guard = live.before_move(paths, from, to)?;
+    let moved = vulcan_core::move_rewrite::move_note_unlocked(paths, from, to, false)
+        .map_err(AppError::operation);
+    guard.finish(moved.is_ok());
+    moved
+}
+
 fn remove_managed_file(paths: &VaultPaths, local_path: &str) -> Result<(), AppError> {
     match secure_read(paths.vault_root(), Path::new(local_path)) {
         Ok(_) => fs::remove_file(paths.vault_root().join(local_path)).map_err(AppError::operation),
@@ -2802,7 +2827,94 @@ fn report(
         remote_capabilities,
         actions,
         shared_bindings: None,
+        live_editors: BTreeMap::new(),
     }
+}
+
+/// The notes a pull's actions move or delete: (`from`, `to`) for moves,
+/// the path for deletes.
+fn moved_and_deleted(actions: &[OutlinePullAction]) -> (Vec<(&str, &str)>, Vec<&str>) {
+    let mut moves = Vec::new();
+    let mut deletes = Vec::new();
+    for action in actions {
+        match action.kind {
+            OutlinePullActionKind::Move | OutlinePullActionKind::ArchiveMissing => {
+                if let Some(from) = action.source_local_path.as_deref() {
+                    moves.push((from, action.local_path.as_str()));
+                }
+            }
+            OutlinePullActionKind::DeleteMissing => deletes.push(action.local_path.as_str()),
+            _ => {}
+        }
+    }
+    (moves, deletes)
+}
+
+/// Editors per note the actions move or delete, for a plan.
+fn live_editors(paths: &VaultPaths, actions: &[OutlinePullAction]) -> BTreeMap<String, usize> {
+    let (moves, deletes) = moved_and_deleted(actions);
+    crate::collab::moves::live_editors_of(
+        paths,
+        moves.into_iter().map(|(from, _)| from).chain(deletes),
+    )
+}
+
+/// Before the write lock, which an editor's save needs (web co-editing
+/// design §9.4): when someone co-edits a note under the destination, plans
+/// once without the lock and has the open notes the pull moves or deletes
+/// save and get ready, so the locked plan sees what they saved. The planned
+/// deletes are prepared only when their count is confirmed, as the run
+/// checks before it applies anything.
+fn prepare_live_moves(
+    paths: &VaultPaths,
+    api: &dyn OutlineApi,
+    profile: &str,
+    collection_id: &str,
+    destination: &str,
+    conflict_policy: &OutlinePullConflictPolicy,
+    options: &OutlinePullOptions,
+) -> Result<ConnectorMoves, AppError> {
+    let prefix = format!("{destination}/");
+    let co_edited = crate::integrations::sessions::active_sessions(paths)?
+        .into_iter()
+        .filter(|record| {
+            record.connector == crate::integrations::sessions::APP_CONNECTOR
+                && record.path.starts_with(&prefix)
+        })
+        .map(|record| record.path)
+        .collect::<BTreeSet<_>>();
+    if co_edited.is_empty() {
+        return Ok(ConnectorMoves::default());
+    }
+    let state = load_state(
+        paths,
+        profile,
+        collection_id,
+        destination,
+        options.connector_identity.as_deref(),
+    )?;
+    let remote = api.list_collection_documents(collection_id)?;
+    validate_remote_work_limit(&remote, options)?;
+    let actions = plan_pull(paths, &remote, &state, conflict_policy, options, false)?;
+    if actions
+        .iter()
+        .any(|action| action.kind == OutlinePullActionKind::Conflict)
+    {
+        return Ok(ConnectorMoves::default());
+    }
+    let (moves, deletes) = moved_and_deleted(&actions);
+    let deletes = if options.confirmed_delete_count == Some(deletes.len()) {
+        deletes
+    } else {
+        Vec::new()
+    };
+    ConnectorMoves::prepare(
+        paths,
+        moves
+            .into_iter()
+            .filter(|(from, _)| co_edited.contains(*from)),
+        deletes.into_iter().filter(|path| co_edited.contains(*path)),
+    )
 }
 
 fn content_hash(content: &str) -> String {
@@ -3520,7 +3632,7 @@ fn write_content_snapshot(directory: &Path, hash: &str, content: &str) -> Result
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::publish::outline::{OutlineDownloadedAttachment, OutlineRemoteAttachment};
     use std::cell::Cell;
@@ -3578,7 +3690,7 @@ mod tests {
         assert!(validate_managed_path("Wiki", "Other/Page.md").is_err());
     }
 
-    struct MockApi {
+    pub(crate) struct MockApi {
         documents: Vec<OutlineRemoteDocument>,
         second_documents: Option<Vec<OutlineRemoteDocument>>,
         list_count: Cell<usize>,
@@ -3667,7 +3779,7 @@ mod tests {
         }
     }
 
-    fn api(documents: Vec<OutlineRemoteDocument>) -> MockApi {
+    pub(crate) fn api(documents: Vec<OutlineRemoteDocument>) -> MockApi {
         MockApi {
             documents,
             second_documents: None,
@@ -3676,7 +3788,12 @@ mod tests {
         }
     }
 
-    fn document(id: &str, title: &str, text: &str, parent: Option<&str>) -> OutlineRemoteDocument {
+    pub(crate) fn document(
+        id: &str,
+        title: &str,
+        text: &str,
+        parent: Option<&str>,
+    ) -> OutlineRemoteDocument {
         OutlineRemoteDocument {
             id: id.to_string(),
             title: title.to_string(),

@@ -654,3 +654,193 @@ fn the_move_and_delete_workflows_carry_open_editors_along() {
     assert_eq!(records.len(), 1);
     assert!(records[0].text.contains("typed before the delete"));
 }
+
+/// Someone with no permission profile, who may read and write everywhere.
+fn anyone(name: &str) -> Principal {
+    Principal {
+        profile: None,
+        ..principal(name, "editor")
+    }
+}
+
+#[test]
+fn a_silverbullet_pull_saves_an_open_note_first_and_its_editors_follow_the_rename() {
+    use crate::silverbullet::{
+        pull_space, MemorySpace, SpaceMissingPolicy, SpacePullAuthority, SpacePullRequest,
+    };
+    let (_dir, paths) = vault("");
+    let space = MemorySpace::default();
+    space.put("Garden/Old.md", "content\n");
+    let excluded = Vec::new();
+    let request = |dry_run| SpacePullRequest {
+        route: "garden",
+        space_url: "https://sb.example/notes/",
+        remote_root: Some("Garden"),
+        local_root: "Notes/Garden",
+        excluded: &excluded,
+        authority: SpacePullAuthority::Review,
+        missing: SpaceMissingPolicy::Retain,
+        apply_remote_moves: true,
+        conflict_markers: false,
+        link_transforms: false,
+        max_files: 100,
+        max_content_bytes: 1_000_000,
+        dry_run,
+    };
+    pull_space(&paths, &space, &request(false), &|_| Ok(())).unwrap();
+    let service = CollabService::new("app", 16);
+    let mut alice = Tab::join(&service, &paths, "Notes/Garden/Old.md", anyone("alice"), 1).unwrap();
+    wait_for("the editor count", || {
+        sessions::editors(&paths, "Notes/Garden/Old.md") == 1
+    });
+    space.remove("Garden/Old.md");
+    space.put("Garden/New.md", "content\n");
+    let plan = pull_space(&paths, &space, &request(true), &|_| Ok(())).unwrap();
+    assert_eq!(plan.live_editors["Notes/Garden/Old.md"], 1);
+
+    let moved = pull_space(&paths, &space, &request(false), &|_| Ok(())).unwrap();
+    assert_eq!(moved.moved, 1);
+    alice.pump_until("the new path", |alice| {
+        alice.client.path.as_deref() == Some("Notes/Garden/New.md")
+    });
+    assert!(sessions::is_held(&paths, "Notes/Garden/New.md"));
+    assert!(!sessions::is_held(&paths, "Notes/Garden/Old.md"));
+    wait_for("the editor count at the new path", || {
+        sessions::editors(&paths, "Notes/Garden/New.md") == 1
+    });
+
+    // Unsaved text is saved before the pull takes the write lock (the save
+    // needs it), and the pull, planned before, stops as at any local edit.
+    alice.type_text("unsaved\n");
+    space.remove("Garden/New.md");
+    space.put("Garden/Newer.md", "content\n");
+    let stopped = pull_space(&paths, &space, &request(false), &|_| Ok(())).unwrap_err();
+    assert_eq!(stopped.code(), Some("local_changed"));
+    assert_eq!(
+        file(&paths, "Notes/Garden/New.md").as_deref(),
+        Some("content\nunsaved\n")
+    );
+    alice.pump(Duration::from_millis(200));
+    assert_eq!(alice.client.path.as_deref(), Some("Notes/Garden/New.md"));
+    assert!(sessions::is_held(&paths, "Notes/Garden/New.md"));
+}
+
+#[test]
+fn an_rpgengine_pull_carries_the_editors_of_a_retitled_page_along() {
+    use crate::rpgengine::pull::tests::{engine, event, page, request};
+    use crate::rpgengine::{pull_rpgengine, RpgPullRequest};
+    let (_dir, paths) = vault("");
+    let engine = engine();
+    let request = |dry_run| RpgPullRequest {
+        local_root: "Notes/Review",
+        ..request(dry_run)
+    };
+    pull_rpgengine(&paths, &engine, &request(false), &|_| Ok(())).unwrap();
+    let old = "Notes/Review/People & places/Redmond Barrens.md";
+    let new = "Notes/Review/People & places/The Barrens.md";
+    let service = CollabService::new("app", 16);
+    let mut alice = Tab::join(&service, &paths, old, anyone("alice"), 1).unwrap();
+    wait_for("the editor count", || sessions::editors(&paths, old) == 1);
+    let renamed = page(
+        "p1",
+        "s-people",
+        "The Barrens",
+        "all",
+        "## Gangs\n\nThe Ancients ride here.\n",
+    );
+    let mut retitled = event("update", "p1");
+    retitled.parts = vec!["title".to_string()];
+    retitled.entry = Some(renamed.entry.clone());
+    engine.put(renamed);
+    engine.push_event(retitled);
+    let plan = pull_rpgengine(&paths, &engine, &request(true), &|_| Ok(())).unwrap();
+    assert_eq!(plan.live_editors[old], 1);
+
+    let report = pull_rpgengine(&paths, &engine, &request(false), &|_| Ok(())).unwrap();
+    assert_eq!(report.moved, 2);
+    alice.pump_until("the new path", |alice| {
+        alice.client.path.as_deref() == Some(new)
+    });
+    assert!(sessions::is_held(&paths, new));
+    alice.type_text("after the move\n");
+    wait_for("the flush at the new path", || {
+        file(&paths, new).is_some_and(|text| text.ends_with("after the move\n"))
+    });
+    assert!(file(&paths, old).is_none());
+}
+
+#[test]
+fn an_outline_pull_carries_editors_through_a_move_and_keeps_a_deleted_note_s_text() {
+    use crate::pull::outline::tests::{api, document};
+    use crate::pull::outline::{
+        pull_outline, pull_outline_with_options_and_write_authorizer, OutlinePullConflictPolicy,
+        OutlinePullMissingPolicy, OutlinePullOptions,
+    };
+    let (_dir, paths) = vault("");
+    pull_outline(
+        &paths,
+        &api(vec![
+            document("home", "Home", "home\n", None),
+            document("other", "Other", "other\n", None),
+        ]),
+        "wiki",
+        "collection",
+        "Notes/Wiki",
+        false,
+        &OutlinePullConflictPolicy::abort(),
+    )
+    .unwrap();
+    let service = CollabService::new("app", 16);
+    let mut alice = Tab::join(&service, &paths, "Notes/Wiki/Home.md", anyone("alice"), 1).unwrap();
+    let mut bob = Tab::join(&service, &paths, "Notes/Wiki/Other.md", anyone("bob"), 2).unwrap();
+    wait_for("the editor counts", || {
+        sessions::editors(&paths, "Notes/Wiki/Home.md") == 1
+            && sessions::editors(&paths, "Notes/Wiki/Other.md") == 1
+    });
+    // Home is retitled, Other is gone and its deletion confirmed.
+    let changed = api(vec![document("home", "Start", "home\n", None)]);
+    let options = OutlinePullOptions {
+        missing_policy: OutlinePullMissingPolicy::delete_all(),
+        confirmed_delete_count: Some(1),
+        apply_remote_moves: true,
+        ..OutlinePullOptions::default()
+    };
+    let pull = |dry_run| {
+        pull_outline_with_options_and_write_authorizer(
+            &paths,
+            &changed,
+            "wiki",
+            "collection",
+            "Notes/Wiki",
+            dry_run,
+            &OutlinePullConflictPolicy::abort(),
+            &options,
+            &|_| Ok(()),
+        )
+        .unwrap()
+    };
+    let plan = pull(true);
+    assert_eq!(plan.live_editors["Notes/Wiki/Home.md"], 1);
+    assert_eq!(plan.live_editors["Notes/Wiki/Other.md"], 1);
+
+    alice.type_text("typed before the move\n");
+    bob.type_text("typed before the delete\n");
+    let report = pull(false);
+    assert_eq!((report.moved, report.deleted_missing), (1, 1));
+    alice.pump_until("the new path", |alice| {
+        alice.client.path.as_deref() == Some("Notes/Wiki/Start.md")
+    });
+    assert!(sessions::is_held(&paths, "Notes/Wiki/Start.md"));
+    // Saved before the move, and kept: Outline changed only the title.
+    assert_eq!(
+        file(&paths, "Notes/Wiki/Start.md").as_deref(),
+        Some("home\ntyped before the move\n")
+    );
+    bob.pump_until("the closing", |bob| bob.client.closing.is_some());
+    assert_eq!(bob.client.closing, Some((CloseReason::Deleted, false)));
+    assert!(file(&paths, "Notes/Wiki/Other.md").is_none());
+    let store = CollabStore::open(&paths).unwrap();
+    let records = recovery::list_recoveries(&store).unwrap();
+    assert_eq!(records.len(), 1);
+    assert!(records[0].text.contains("typed before the delete"));
+}

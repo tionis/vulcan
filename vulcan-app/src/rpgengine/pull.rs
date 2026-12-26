@@ -26,6 +26,7 @@ use super::{
     check_capabilities, file_hash, FeedEvent, FeedResult, PageFile, PageResult, RpgDiagnostic,
     RpgEngineApi, RpgError, Shelf,
 };
+use crate::collab::moves::ConnectorMoves;
 use crate::AppError;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -162,6 +163,10 @@ pub struct RpgPullReport {
     pub files: usize,
     pub actions: Vec<RpgPullAction>,
     pub diagnostics: Vec<RpgDiagnostic>,
+    /// Editors who have a note the pull moves open in the web app, by the
+    /// note's path; they follow it.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub live_editors: BTreeMap<String, usize>,
 }
 
 impl RpgPullReport {
@@ -584,6 +589,7 @@ fn plan_pull(
         files: 0,
         actions: Vec::new(),
         diagnostics: Vec::new(),
+        live_editors: BTreeMap::new(),
     };
 
     let excluded = request
@@ -1015,6 +1021,13 @@ fn plan_pull(
         }
     }
     state.integration = Some(integration);
+    report.live_editors = crate::collab::moves::live_editors_of(
+        paths,
+        report
+            .actions
+            .iter()
+            .filter_map(|action| action.from_local_path.as_deref()),
+    );
     Ok(Plan {
         report,
         changes,
@@ -1207,15 +1220,24 @@ fn ensure_local(paths: &VaultPaths, path: &str, expected: Option<&str>) -> Resul
     }
 }
 
-fn move_note(paths: &VaultPaths, from: &str, to: &str) -> Result<(), AppError> {
+/// Moves `from` to `to`; open editors follow the note (design §9.4).
+fn move_note(
+    paths: &VaultPaths,
+    live: &mut ConnectorMoves,
+    from: &str,
+    to: &str,
+) -> Result<(), AppError> {
     if read_local(paths, to)?.is_some() {
         return Err(AppError::operation(format!(
             "cannot move `{from}` to `{to}`: the destination exists"
         )));
     }
-    vulcan_core::move_rewrite::move_note_unlocked(paths, from, to, false)
+    let guard = live.before_move(paths, from, to)?;
+    let moved = vulcan_core::move_rewrite::move_note_unlocked(paths, from, to, false)
         .map(|_| ())
-        .map_err(AppError::operation)
+        .map_err(AppError::operation);
+    guard.finish(moved.is_ok());
+    moved
 }
 
 /// Pulls a route's rpg-engine wiki into its vault folder: follows the feed
@@ -1256,6 +1278,19 @@ pub fn pull_rpgengine(
             }
         }
     }
+    // Open notes the pull moves save their unsaved text and get ready to
+    // follow before the write lock, which their save needs (web co-editing
+    // design §9.4); the checks below then see what they saved.
+    let mut live = ConnectorMoves::prepare(
+        paths,
+        changes.iter().filter_map(|change| match change {
+            Planned::Move { from, to, .. } | Planned::Archive { from, to, .. } => {
+                Some((from.as_str(), to.as_str()))
+            }
+            _ => None,
+        }),
+        [],
+    )?;
     let _write_lock =
         vulcan_core::write_lock::acquire_write_lock(paths).map_err(AppError::operation)?;
     for change in &changes {
@@ -1299,7 +1334,7 @@ pub fn pull_rpgengine(
     // Moves first, so writes land on the moved notes.
     for change in &changes {
         if let Planned::Move { from, to, .. } = change {
-            move_note(paths, from, to)?;
+            move_note(paths, &mut live, from, to)?;
             written = true;
         }
     }
@@ -1340,7 +1375,7 @@ pub fn pull_rpgengine(
             }
             Planned::Move { .. } => {}
             Planned::Archive { id, from, to, .. } => {
-                move_note(paths, &from, &to)?;
+                move_note(paths, &mut live, &from, &to)?;
                 written = true;
                 state.pages.remove(&id);
             }
@@ -1379,7 +1414,7 @@ pub fn pull_rpgengine(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::super::state::state_relative;
     use super::super::{By, FeedEvent, MemoryRpgEngine, Page, PageEntry, PageFile, Shelf};
     use super::*;
@@ -1443,14 +1478,14 @@ mod tests {
         }
     }
 
-    fn page(id: &str, parent: &str, title: &str, readers: &str, markdown: &str) -> Page {
+    pub(crate) fn page(id: &str, parent: &str, title: &str, readers: &str, markdown: &str) -> Page {
         Page {
             entry: entry(id, parent, title, readers, markdown),
             markdown: markdown.to_string(),
         }
     }
 
-    fn engine() -> MemoryRpgEngine {
+    pub(crate) fn engine() -> MemoryRpgEngine {
         let engine = MemoryRpgEngine::new(WIKI, ME, shelves());
         engine.put(page(
             "p1",
@@ -1470,7 +1505,7 @@ mod tests {
         engine
     }
 
-    fn request(dry_run: bool) -> RpgPullRequest<'static> {
+    pub(crate) fn request(dry_run: bool) -> RpgPullRequest<'static> {
         RpgPullRequest {
             route: "wiki",
             base_url: "https://rpg.example",
@@ -1493,7 +1528,7 @@ mod tests {
         std::fs::read_to_string(paths.vault_root().join(path)).expect(path)
     }
 
-    fn event(kind: &str, page: &str) -> FeedEvent {
+    pub(crate) fn event(kind: &str, page: &str) -> FeedEvent {
         FeedEvent {
             at: None,
             page: page.to_string(),

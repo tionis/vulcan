@@ -100,6 +100,110 @@ pub fn live_editors(paths: &VaultPaths, path: &str) -> usize {
     sessions::editors(paths, path)
 }
 
+/// The co-edited notes a connector run moves or deletes (design §9.4), made
+/// ready before the run takes the vault write lock: an editors' process
+/// with unsaved text flushes through the note-write workflow, which needs
+/// that lock. A run that planned without the lock prepares its planned
+/// moves and deletes, takes the lock, checks its notes as before (so text
+/// the editors just saved stops the run like any local edit), and asks for
+/// each guard as it moves or deletes. What it did not prepare is made ready
+/// then; that works under the lock while the editors have nothing unsaved.
+/// Guards still held when the run ends report that their note stayed.
+#[derive(Debug, Default)]
+pub struct ConnectorMoves {
+    moves: Vec<(String, String, MoveGuard)>,
+    deletes: Vec<String>,
+}
+
+impl ConnectorMoves {
+    /// Makes the notes of `moves` (`from`, `to`) ready to move and those of
+    /// `deletes` ready to go; notes nobody co-edits cost a lookup each.
+    ///
+    /// # Errors
+    ///
+    /// `live_session_busy` as [`before_move`] and [`before_delete`]; guards
+    /// already made ready report that their note stayed.
+    pub fn prepare<'a>(
+        paths: &VaultPaths,
+        moves: impl IntoIterator<Item = (&'a str, &'a str)>,
+        deletes: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Self, AppError> {
+        let mut prepared = Self::default();
+        for (from, to) in moves {
+            let guard = before_move(paths, from, to)?;
+            prepared
+                .moves
+                .push((from.to_string(), to.to_string(), guard));
+        }
+        for path in deletes {
+            before_delete(paths, path)?;
+            prepared.deletes.push(path.to_string());
+        }
+        Ok(prepared)
+    }
+
+    /// The guard for moving `from` to `to`: the one prepared, or one made
+    /// now. Report how the move went with [`MoveGuard::finish`].
+    ///
+    /// # Errors
+    ///
+    /// `live_session_busy` as [`before_move`].
+    pub fn before_move(
+        &mut self,
+        paths: &VaultPaths,
+        from: &str,
+        to: &str,
+    ) -> Result<MoveGuard, AppError> {
+        match self
+            .moves
+            .iter()
+            .position(|(source, destination, _)| source == from && destination == to)
+        {
+            Some(index) => Ok(self.moves.swap_remove(index).2),
+            None => before_move(paths, from, to),
+        }
+    }
+
+    /// Before deleting `path`: nothing more when it was prepared.
+    ///
+    /// # Errors
+    ///
+    /// `live_session_busy` as [`before_delete`].
+    pub fn before_delete(&mut self, paths: &VaultPaths, path: &str) -> Result<(), AppError> {
+        match self.deletes.iter().position(|prepared| prepared == path) {
+            Some(index) => {
+                self.deletes.swap_remove(index);
+                Ok(())
+            }
+            None => before_delete(paths, path),
+        }
+    }
+}
+
+impl Drop for ConnectorMoves {
+    fn drop(&mut self) {
+        for (_, _, guard) in self.moves.drain(..) {
+            guard.finish(false);
+        }
+    }
+}
+
+/// Editors per note for a connector plan's moves and deletes (`from`
+/// paths), the notes nobody has open left out.
+#[must_use]
+pub fn live_editors_of<'a>(
+    paths: &VaultPaths,
+    notes: impl IntoIterator<Item = &'a str>,
+) -> std::collections::BTreeMap<String, usize> {
+    notes
+        .into_iter()
+        .filter_map(|path| {
+            let editors = live_editors(paths, path);
+            (editors > 0).then(|| (path.to_string(), editors))
+        })
+        .collect()
+}
+
 fn indexed_epoch(
     paths: &VaultPaths,
     path: &str,
@@ -169,5 +273,44 @@ mod tests {
         before_move(&paths, "C.md", "D.md").unwrap().finish(true);
         before_delete(&paths, "C.md").unwrap();
         assert_eq!(live_editors(&paths, "C.md"), 0);
+    }
+
+    #[test]
+    fn connector_moves_hand_out_prepared_guards_and_release_the_rest() {
+        let (_dir, paths, store) = store();
+        store
+            .update_index(|index| {
+                index.set("A.md", "E1", EpochState::Parked, 1);
+                index.set("B.md", "E2", EpochState::Parked, 1);
+                index.set("C.md", "E3", EpochState::Parked, 1);
+            })
+            .unwrap();
+        let mut moves =
+            ConnectorMoves::prepare(&paths, [("A.md", "A2.md"), ("B.md", "B2.md")], ["C.md"])
+                .unwrap();
+        // Prepared epochs stay locked until the run is done with them.
+        assert_eq!(
+            store.lock_epoch("E2").unwrap_err().code(),
+            Some(STATE_LOCKED)
+        );
+        // The prepared delete ended its epoch.
+        assert!(!store.index().unwrap().paths.contains_key("C.md"));
+        moves.before_delete(&paths, "C.md").unwrap();
+        moves
+            .before_move(&paths, "A.md", "A2.md")
+            .unwrap()
+            .finish(true);
+        // A move the run did not prepare is made ready on the spot.
+        moves
+            .before_move(&paths, "D.md", "D2.md")
+            .unwrap()
+            .finish(true);
+        drop(moves);
+        let index = store.index().unwrap();
+        assert_eq!(index.paths["A2.md"].epoch, "E1");
+        // The unused guard reported that B.md stayed and let go of it.
+        assert_eq!(index.paths["B.md"].epoch, "E2");
+        drop(store.lock_epoch("E2").unwrap());
+        assert!(live_editors_of(&paths, ["A2.md", "B.md"]).is_empty());
     }
 }

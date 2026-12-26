@@ -18,7 +18,7 @@ mod bind;
 mod client;
 mod memory;
 mod outbound;
-mod pull;
+pub(crate) mod pull;
 mod push;
 mod state;
 mod transform;

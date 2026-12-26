@@ -22,6 +22,7 @@ use super::state::{
 };
 use super::transform::transform_inbound;
 use super::{is_safe_space_path, SpaceApi, SpaceDiagnostic, SpaceError, SpaceFileMeta, SpaceKind};
+use crate::collab::moves::ConnectorMoves;
 use crate::AppError;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -147,6 +148,10 @@ pub struct SpacePullReport {
     pub archived: usize,
     pub actions: Vec<SpacePullAction>,
     pub diagnostics: Vec<SpaceDiagnostic>,
+    /// Editors who have a note the pull moves open in the web app, by the
+    /// note's path; they follow it.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub live_editors: BTreeMap<String, usize>,
 }
 
 impl SpacePullReport {
@@ -386,6 +391,7 @@ fn plan_pull(
         archived: 0,
         actions: Vec::new(),
         diagnostics: Vec::new(),
+        live_editors: BTreeMap::new(),
     };
 
     // Local paths, keeping each mapped file's path and suffixing new ones
@@ -709,6 +715,13 @@ fn plan_pull(
         }
     }
 
+    report.live_editors = crate::collab::moves::live_editors_of(
+        paths,
+        report
+            .actions
+            .iter()
+            .filter_map(|action| action.from_local_path.as_deref()),
+    );
     Ok(Plan {
         report,
         changes,
@@ -793,7 +806,20 @@ fn ensure_local(paths: &VaultPaths, path: &str, expected: Option<&str>) -> Resul
     }
 }
 
-fn move_file(paths: &VaultPaths, from: &str, to: &str) -> Result<(), AppError> {
+/// Moves `from` to `to`; open editors follow a note (design §9.4).
+fn move_file(
+    paths: &VaultPaths,
+    live: &mut ConnectorMoves,
+    from: &str,
+    to: &str,
+) -> Result<(), AppError> {
+    let guard = live.before_move(paths, from, to)?;
+    let moved = move_file_unguarded(paths, from, to);
+    guard.finish(moved.is_ok());
+    moved
+}
+
+fn move_file_unguarded(paths: &VaultPaths, from: &str, to: &str) -> Result<(), AppError> {
     if read_local(paths, to)?.is_some() {
         return Err(AppError::operation(format!(
             "cannot move `{from}` to `{to}`: the destination exists"
@@ -849,6 +875,19 @@ pub fn pull_space(
             }
         }
     }
+    // Open notes the pull moves save their unsaved text and get ready to
+    // follow before the write lock, which their save needs (web co-editing
+    // design §9.4); the checks below then see what they saved.
+    let mut live = ConnectorMoves::prepare(
+        paths,
+        changes.iter().filter_map(|change| match change {
+            Planned::Move { from, to, .. } | Planned::Archive { from, to, .. } => {
+                Some((from.as_str(), to.as_str()))
+            }
+            _ => None,
+        }),
+        [],
+    )?;
     let _write_lock =
         vulcan_core::write_lock::acquire_write_lock(paths).map_err(AppError::operation)?;
     let recheck = selected_listing(kind, space.list()?, request)?;
@@ -958,7 +997,7 @@ pub fn pull_space(
                 to,
                 expected_local,
             } => {
-                move_file(paths, &from, &to)?;
+                move_file(paths, &mut live, &from, &to)?;
                 written = true;
                 let old = state.files.remove(&old_remote);
                 let local_now =
@@ -985,7 +1024,7 @@ pub fn pull_space(
                 to,
                 ..
             } => {
-                move_file(paths, &from, &to)?;
+                move_file(paths, &mut live, &from, &to)?;
                 written = true;
                 state.files.remove(&old_remote);
             }

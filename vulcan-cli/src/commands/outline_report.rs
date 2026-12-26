@@ -959,6 +959,7 @@ mod reports {
                 },
                 actions,
                 shared_bindings: None,
+                live_editors: std::collections::BTreeMap::new(),
             }
         }
 
