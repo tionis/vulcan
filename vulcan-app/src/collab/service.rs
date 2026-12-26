@@ -16,6 +16,7 @@ use super::host::{
 use super::log::CollabStore;
 use super::protocol::{self, CloseReason, Holder, Mode, Settled, VulcanMessage};
 use super::recovery::{self, Opened};
+use super::renames::{self, RenameMatch};
 use super::vault::{ProfileAuthority, VaultNoteFile};
 use super::CollabSettings;
 use crate::integrations::sessions::{self, RekeyRequest, SessionClaim};
@@ -615,6 +616,7 @@ impl CollabService {
             rekey: None,
             drain: None,
             people: Vec::new(),
+            rename_searched: None,
         };
         let thread = std::thread::Builder::new()
             .name("vulcan-collab".into())
@@ -831,6 +833,9 @@ struct Actor {
     drain: Option<Instant>,
     /// The people last published.
     people: Vec<Person>,
+    /// When the vault was last searched for the note the file was renamed
+    /// to outside Vulcan.
+    rename_searched: Option<Instant>,
 }
 
 impl Actor {
@@ -1000,6 +1005,7 @@ impl Actor {
         if self.host.is_none() || self.rekey.is_some() {
             return;
         }
+        self.step_rename(now);
         if self.claim().stop_requested() && !self.host().winding_down() {
             // `vulcan hedgedoc stop` on an app claim (design §7).
             let outputs = self.host().wind_down(CloseReason::Revoked, false, now);
@@ -1161,6 +1167,46 @@ impl Actor {
                     .map_err(|error| format!("the open note could not be kept: {error}"));
                 self.answer(&request, answer);
             }
+        }
+    }
+
+    /// The file is gone: looks for the note it was renamed to outside Vulcan
+    /// (design §9.4) and follows it like a move, or makes the document an
+    /// orphan at once when several notes match or the one that does is
+    /// another document's.
+    fn step_rename(&mut self, now: Instant) {
+        let Some(probe) = self.host().rename_probe() else {
+            self.rename_searched = None;
+            return;
+        };
+        let every = self.host().settings().rename_search_every;
+        if self
+            .rename_searched
+            .is_some_and(|at| now.saturating_duration_since(at) < every)
+        {
+            return;
+        }
+        self.rename_searched = Some(now);
+        let found = match renames::find_rename(&self.paths, &probe) {
+            RenameMatch::Missing => return,
+            RenameMatch::Found(to) => {
+                let key = DocKey {
+                    root: self.key.root.clone(),
+                    path: to.clone(),
+                };
+                let open = self.shared.registry().docs.contains_key(&key);
+                (!open)
+                    .then(|| sessions::claim_app(&self.paths, &to, &self.shared.holder).ok())
+                    .flatten()
+                    .map(|claim| (to, claim))
+            }
+            RenameMatch::Ambiguous => None,
+        };
+        if let Some((to, claim)) = found {
+            self.follow(&to, claim, now);
+        } else {
+            let outputs = self.host().give_up_rename(now);
+            self.dispatch(outputs);
         }
     }
 

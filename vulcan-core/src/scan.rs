@@ -1824,6 +1824,29 @@ fn vault_walker(vault_root: &Path, only: Option<PathBuf>) -> WalkBuilder {
     builder
 }
 
+/// The vault-relative paths of the Markdown notes discovery would include
+/// whose size is `len`, sorted: a cheap first cut for finding a note by its
+/// content without reading every file. Unreadable entries are skipped.
+#[must_use]
+pub fn notes_with_len(vault_root: &Path, len: u64) -> Vec<String> {
+    let mut found: Vec<String> = vault_walker(vault_root, None)
+        .build()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
+        .filter(|entry| detect_document_kind(entry.path()) == DocumentKind::Note)
+        .filter(|entry| entry.metadata().is_ok_and(|metadata| metadata.len() == len))
+        .filter_map(|entry| {
+            entry
+                .path()
+                .strip_prefix(vault_root)
+                .ok()
+                .map(normalize_relative_path)
+        })
+        .collect();
+    found.sort();
+    found
+}
+
 /// Whether full discovery would include the file at `absolute`; `None` when
 /// the walk fails, so the caller falls back to full discovery.
 fn discovery_includes(vault_root: &Path, absolute: &Path) -> Option<bool> {
@@ -6513,6 +6536,26 @@ mod tests {
         assert_eq!(summary.updated, 2);
         let database = CacheDatabase::open(&paths).expect("database should open");
         assert_eq!(count_rows(database.connection(), "canvas_nodes"), 6);
+    }
+
+    #[test]
+    fn notes_with_len_lists_discoverable_notes_of_one_size() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path();
+        for (path, text) in [
+            ("A.md", "same"),
+            ("sub/B.md", "same"),
+            ("C.md", "other text"),
+            ("D.txt", "same"),
+            (".trash/E.md", "same"),
+            ("ignored/F.md", "same"),
+        ] {
+            fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+            fs::write(root.join(path), text).unwrap();
+        }
+        fs::write(root.join(".gitignore"), "ignored/\n").unwrap();
+        assert_eq!(notes_with_len(root, 4), ["A.md", "sub/B.md"]);
+        assert!(notes_with_len(root, 99).is_empty());
     }
 
     #[test]

@@ -1158,7 +1158,16 @@ fn a_note_deleted_outside_vulcan_stops_flushing_and_turns_editors_read_only() {
     harness.type_text(alice, "b\n");
     harness.file.state().bytes = None;
     harness.advance(250);
+    // The rename grace: nothing is flushed, editors keep typing.
+    assert_eq!(harness.host.blocked(), None);
+    assert!(harness.host.rename_probe().is_some());
+    assert_eq!(harness.client(alice).mode, Some(Mode::Edit));
+    harness.advance(9_500);
+    assert_eq!(harness.host.blocked(), None);
+    assert_eq!(harness.writes(), 0);
+    harness.advance(500);
     assert_eq!(harness.host.blocked(), Some("orphaned"));
+    assert_eq!(harness.host.rename_probe(), None, "the grace is over");
     assert_eq!(harness.client(alice).mode, Some(Mode::Read));
     assert_eq!(harness.client(alice).reason.as_deref(), Some("orphaned"));
     harness.advance(10_000);
@@ -1172,7 +1181,7 @@ fn an_orphan_recreated_with_its_text_is_the_note_again() {
     let alice = harness.join("alice", 101);
     harness.type_text(alice, "b\n");
     harness.file.state().bytes = None;
-    harness.advance(250);
+    harness.advance(10_500);
     assert_eq!(harness.host.blocked(), Some("orphaned"));
     // Someone else's note at the old path is not adopted.
     harness.file.outside_write("other\n");
@@ -1192,6 +1201,112 @@ fn an_orphan_recreated_with_its_text_is_the_note_again() {
     harness.advance(3_000);
     assert_eq!(harness.writes(), writes + 1);
     assert_eq!(harness.file.text(), "a\nb\nc\n");
+}
+
+#[test]
+fn a_file_gone_and_back_within_the_rename_grace_is_the_note_again() {
+    let mut harness = Harness::new("a\n");
+    let alice = harness.join("alice", 101);
+    harness.file.state().bytes = None;
+    harness.advance(250);
+    harness.type_text(alice, "b\n");
+    harness.advance(5_000);
+    assert_eq!(
+        harness.writes(),
+        0,
+        "nothing is written while the file is gone"
+    );
+    // An editor's delete-and-rewrite save: the new text is an outside write.
+    harness.file.outside_write("a\nz\n");
+    harness.advance(250);
+    assert_eq!(harness.host.rename_probe(), None);
+    harness.advance(10_000);
+    assert_eq!(harness.host.blocked(), None);
+    assert_eq!(harness.file.text(), "a\nz\nb\n");
+}
+
+#[test]
+fn the_rename_probe_names_the_flushed_base_not_the_unflushed_text() {
+    let style = FileStyle {
+        bom: false,
+        crlf: true,
+    };
+    let original = denormalize("a\nb\n", style);
+    let mut harness = Harness::new(&original);
+    let alice = harness.join("alice", 101);
+    assert_eq!(harness.host.rename_probe(), None, "the file is there");
+    harness.type_text(alice, "c\n");
+    harness.file.state().bytes = None;
+    harness.advance(250);
+    let probe = harness.host.rename_probe().unwrap();
+    assert_eq!(probe.from, "Plan.md");
+    assert_eq!(probe.hash, file_hash(original.as_bytes()));
+    assert_eq!(probe.len, original.len() as u64);
+}
+
+#[test]
+fn an_empty_note_gone_is_not_searched_for() {
+    let mut harness = Harness::new("");
+    harness.join("alice", 101);
+    harness.file.state().bytes = None;
+    harness.advance(250);
+    assert_eq!(
+        harness.host.rename_probe(),
+        None,
+        "any empty note would match"
+    );
+    harness.advance(10_500);
+    assert_eq!(harness.host.blocked(), Some("orphaned"));
+}
+
+#[test]
+fn a_rename_that_cannot_be_followed_orphans_at_once() {
+    let mut harness = Harness::new("a\n");
+    let alice = harness.join("alice", 101);
+    harness.file.state().bytes = None;
+    harness.advance(250);
+    let outputs = harness.host.give_up_rename(harness.now);
+    harness.take(outputs);
+    harness.pump();
+    assert_eq!(harness.host.blocked(), Some("orphaned"));
+    assert_eq!(harness.client(alice).reason.as_deref(), Some("orphaned"));
+}
+
+#[test]
+fn a_document_follows_a_note_renamed_outside_vulcan_with_its_unflushed_text() {
+    let mut harness = Harness::new("a\n");
+    let alice = harness.join("alice", 101);
+    harness.type_text(alice, "b\n");
+    harness.advance(2_500);
+    assert_eq!(harness.file.text(), "a\nb\n");
+    // `mv Note.md New.md`, while Alice goes on typing.
+    let moved = FakeFile::new("a\nb\n");
+    harness.file.state().bytes = None;
+    harness.advance(250);
+    harness.type_text(alice, "c\n");
+    harness.advance(1_000);
+    assert!(harness.host.rename_probe().is_some());
+    let outputs = harness
+        .host
+        .rekey(
+            "New.md",
+            Arc::clone(&moved) as Arc<dyn NoteFile>,
+            harness.now,
+        )
+        .unwrap();
+    harness.take(outputs);
+    harness.pump();
+    assert_eq!(harness.host.path(), "New.md");
+    assert_eq!(harness.client(alice).path.as_deref(), Some("New.md"));
+    assert_eq!(harness.client(alice).mode, Some(Mode::Edit));
+    assert_eq!(harness.host.rename_probe(), None);
+    harness.advance(10_000);
+    assert_eq!(harness.host.blocked(), None);
+    assert_eq!(
+        moved.text(),
+        "a\nb\nc\n",
+        "the text typed meanwhile is saved"
+    );
 }
 
 #[test]

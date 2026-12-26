@@ -525,6 +525,82 @@ fn a_move_flushes_and_the_document_follows_the_note() {
 }
 
 #[test]
+fn a_document_follows_a_note_renamed_outside_vulcan() {
+    let (_dir, paths) = vault("");
+    let service = CollabService::new("app", 16);
+    let mut alice = Tab::join(
+        &service,
+        &paths,
+        "Notes/Plan.md",
+        principal("alice", "editor"),
+        1,
+    )
+    .unwrap();
+    alice.type_text("saved\n");
+    wait_for("the flush", || {
+        file(&paths, "Notes/Plan.md").as_deref() == Some("# Plan\nsaved\n")
+    });
+    let epoch = alice.client.epoch.clone().unwrap();
+    // `mv`, as Git sync, Syncthing or a file manager would, while Alice
+    // goes on typing.
+    fs::create_dir_all(paths.vault_root().join("Notes/Done")).unwrap();
+    fs::rename(
+        paths.vault_root().join("Notes/Plan.md"),
+        paths.vault_root().join("Notes/Done/Plan.md"),
+    )
+    .unwrap();
+    service.file_changed(&paths, "Notes/Plan.md");
+    alice.type_text("typed meanwhile\n");
+    alice.pump_until("the new path", |alice| {
+        alice.client.path.as_deref() == Some("Notes/Done/Plan.md")
+    });
+    assert_eq!(alice.client.mode, Some(Mode::Edit));
+    assert_eq!(service.open_documents(&paths), ["Notes/Done/Plan.md"]);
+    assert!(!sessions::is_held(&paths, "Notes/Plan.md"));
+    assert!(sessions::is_held(&paths, "Notes/Done/Plan.md"));
+    let index = CollabStore::open(&paths).unwrap().index().unwrap();
+    assert_eq!(
+        index.find(&epoch).map(|(path, _)| path),
+        Some("Notes/Done/Plan.md")
+    );
+    wait_for("the flush at the new path", || {
+        file(&paths, "Notes/Done/Plan.md").as_deref() == Some("# Plan\nsaved\ntyped meanwhile\n")
+    });
+    assert!(
+        file(&paths, "Notes/Plan.md").is_none(),
+        "nothing is recreated"
+    );
+}
+
+#[test]
+fn a_note_renamed_and_copied_outside_vulcan_is_an_orphan_at_once() {
+    let (_dir, paths) = vault("");
+    let service = CollabService::new("app", 16);
+    let mut alice = Tab::join(
+        &service,
+        &paths,
+        "Notes/Plan.md",
+        principal("alice", "editor"),
+        1,
+    )
+    .unwrap();
+    let root = paths.vault_root();
+    fs::copy(root.join("Notes/Plan.md"), root.join("Notes/Copy.md")).unwrap();
+    fs::rename(root.join("Notes/Plan.md"), root.join("Notes/Moved.md")).unwrap();
+    let started = Instant::now();
+    alice.pump_until("the orphan", |alice| {
+        alice.client.reason.as_deref() == Some("orphaned")
+    });
+    assert!(
+        started.elapsed() < CollabSettings::default().rename_grace,
+        "two candidates end the search before the grace does"
+    );
+    assert_eq!(alice.client.path.as_deref(), Some("Notes/Plan.md"));
+    assert_eq!(service.open_documents(&paths), ["Notes/Plan.md"]);
+    assert_eq!(file(&paths, "Notes/Moved.md").as_deref(), Some("# Plan\n"));
+}
+
+#[test]
 fn a_delete_flushes_closes_everyone_and_keeps_a_recovery_record() {
     let (_dir, paths) = vault("");
     let service = CollabService::new("app", 16);

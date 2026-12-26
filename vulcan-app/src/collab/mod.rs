@@ -27,6 +27,7 @@ pub mod log;
 pub mod moves;
 pub mod protocol;
 pub mod recovery;
+pub mod renames;
 pub mod service;
 pub mod validate;
 pub mod vault;
@@ -98,6 +99,11 @@ pub struct CollabSettings {
     /// Logs and recovery records of one vault together; past it new
     /// documents are refused.
     pub max_store_bytes: u64,
+    /// How long a document whose file disappeared looks for the note it was
+    /// renamed to outside Vulcan before it becomes an orphan (design §9.4).
+    pub rename_grace: Duration,
+    /// How often it looks during that grace.
+    pub rename_search_every: Duration,
 }
 
 impl Default for CollabSettings {
@@ -134,6 +140,8 @@ impl Default for CollabSettings {
             unflushed_retention: Duration::from_hours(24),
             rollover_factor: 4,
             max_store_bytes: 256 << 20,
+            rename_grace: Duration::from_secs(10),
+            rename_search_every: Duration::from_secs(1),
         }
     }
 }

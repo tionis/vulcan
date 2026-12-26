@@ -26,6 +26,7 @@ use super::log::{
     FORMAT_VERSION,
 };
 use super::protocol::{self, CloseReason, Holder, Incoming, Mode, Settled, VulcanMessage};
+use super::renames::RenameProbe;
 use super::validate::{self, Admission, Refusal};
 use super::CollabSettings;
 use crate::integrations::live::{now_unix_ms, LiveText};
@@ -418,6 +419,10 @@ pub struct CollabHost {
     /// A move is under way: no outside-write detection and no flushes until
     /// [`CollabHost::rekey`] or [`CollabHost::resume`].
     paused: bool,
+    /// Since when the file is gone: no flushes while the service looks for
+    /// the note it was renamed to, and an orphan after the rename grace
+    /// (design §9.4).
+    missing_since: Option<Instant>,
 }
 
 /// How a document parked.
@@ -544,6 +549,7 @@ impl CollabHost {
             rolling: false,
             winding_down: false,
             paused: false,
+            missing_since: None,
         }
     }
 
@@ -635,6 +641,7 @@ impl CollabHost {
         self.path = path.to_string();
         self.file = file;
         self.last_stat = None;
+        self.missing_since = None;
         let mut out = Vec::new();
         let ids: Vec<ConnId> = self.connections.keys().copied().collect();
         for conn in ids {
@@ -670,6 +677,43 @@ impl CollabHost {
         Ok(out)
     }
 
+    /// What the note the file was renamed to outside Vulcan must hold while
+    /// the file is gone and the rename grace runs (design §9.4): the base's
+    /// hash and size. `None` otherwise, for an empty base (any empty note
+    /// would match it), and for a base whose file did not round-trip through
+    /// normalization (its size is not known).
+    #[must_use]
+    pub fn rename_probe(&self) -> Option<RenameProbe> {
+        self.missing_since?;
+        if self.blocked.is_some() || self.paused || self.base().is_empty() {
+            return None;
+        }
+        let bytes = denormalize(self.base(), self.style);
+        (file_hash(bytes.as_bytes()) == self.base_hash).then(|| RenameProbe {
+            from: self.path.clone(),
+            hash: self.base_hash.clone(),
+            len: bytes.len() as u64,
+        })
+    }
+
+    /// The numbers the document runs by.
+    #[must_use]
+    pub fn settings(&self) -> &CollabSettings {
+        &self.settings
+    }
+
+    /// The renamed note cannot be followed (several notes match, or the one
+    /// that does is another document's): the document is an orphan at once
+    /// rather than guess (design §9.4).
+    pub fn give_up_rename(&mut self, now: Instant) -> Vec<Output> {
+        let mut out = Vec::new();
+        if self.missing_since.take().is_some() {
+            self.block("orphaned", now, &mut out);
+            self.finish(now, &mut out);
+        }
+        out
+    }
+
     /// Who is connected, for presence on `/app/live`: each connection's
     /// principal and mode.
     #[must_use]
@@ -694,6 +738,7 @@ impl CollabHost {
             && !self.uncommitted
             && !self.rolling
             && self.blocked.is_none()
+            && self.missing_since.is_none()
             && self.refused.is_none()
             && self.log.is_some()
     }
@@ -1697,9 +1742,12 @@ impl CollabHost {
         self.last_stat_at = now;
         let stat = match self.file.stat() {
             Ok(Some(stat)) => stat,
-            Ok(None) => return self.block("orphaned", now, out),
+            Ok(None) => return self.file_missing(now, out),
             Err(_) => return,
         };
+        // Back within the grace (a delete and rewrite, a rename undone): the
+        // file is the note again, whatever it holds.
+        self.missing_since = None;
         let stat_changed = self.last_stat != Some(stat);
         self.last_stat = Some(stat);
         if !force && !stat_changed && !hash_due {
@@ -1708,7 +1756,7 @@ impl CollabHost {
         self.last_hash_at = now;
         let bytes = match self.file.read() {
             Ok(Some(bytes)) => bytes,
-            Ok(None) => return self.block("orphaned", now, out),
+            Ok(None) => return self.file_missing(now, out),
             Err(_) => return,
         };
         let hash = file_hash(&bytes);
@@ -1722,6 +1770,17 @@ impl CollabHost {
             self.base_hash = hash;
         } else {
             self.merge_file(&normalized.text, &hash, now, out);
+        }
+    }
+
+    /// The file is gone: flushing stops while the service looks for the note
+    /// it was renamed to ([`Self::rename_probe`]), and once the rename grace
+    /// has passed without one the document is an orphan (design §9.4).
+    fn file_missing(&mut self, now: Instant, out: &mut Vec<Output>) {
+        let since = *self.missing_since.get_or_insert(now);
+        if now.saturating_duration_since(since) >= self.settings.rename_grace {
+            self.missing_since = None;
+            self.block("orphaned", now, out);
         }
     }
 
@@ -1799,7 +1858,11 @@ impl CollabHost {
 
     /// Starts a flush when one is due (design §6.2).
     fn schedule_flush(&mut self, now: Instant, out: &mut Vec<Output>) {
-        if self.flush_in_flight() || self.blocked.is_some() || self.paused {
+        if self.flush_in_flight()
+            || self.blocked.is_some()
+            || self.paused
+            || self.missing_since.is_some()
+        {
             return;
         }
         if self.retry_at.is_some_and(|at| now < at) {
