@@ -5564,3 +5564,54 @@ fn log_lines_skip_quoted_headings_subsections_and_open_fences() {
         "## Log\n```\ncode\n```\n\n- 2026-12-19: done\n"
     );
 }
+
+#[test]
+fn dataview_filters_resolve_task_links_in_silverbullet_spaces_by_silverbullet_rules() {
+    fn copy_dir(source: &Path, destination: &Path) {
+        fs::create_dir_all(destination).expect("create dir");
+        for entry in fs::read_dir(source).expect("read dir") {
+            let entry = entry.expect("dir entry");
+            let target = destination.join(entry.file_name());
+            if entry.file_type().expect("file type").is_dir() {
+                copy_dir(&entry.path(), &target);
+            } else {
+                fs::copy(entry.path(), target).expect("copy file");
+            }
+        }
+    }
+    let dir = tempdir().expect("temp dir");
+    let root = dir.path().join("vault");
+    copy_dir(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/vaults/silverbullet"),
+        &root,
+    );
+    fs::create_dir_all(root.join(".vulcan")).expect("create .vulcan");
+    fs::write(
+        root.join(".vulcan/config.toml"),
+        "[silverbullet]\nspaces = [\"Space\"]\n",
+    )
+    .expect("write config");
+    let paths = VaultPaths::new(&root);
+    scan_vault_with_progress(&paths, ScanMode::Full, |_| {}).expect("scan");
+    let texts = |filter: &str| {
+        build_tasks_list_report(
+            &paths,
+            &TaskListRequest {
+                filter: Some(filter.to_string()),
+                source: Some(vulcan_core::config::TasksDefaultSource::Inline),
+                ..TaskListRequest::default()
+            },
+        )
+        .unwrap_or_else(|error| panic!("{filter}: {error}"))
+        .tasks
+        .iter()
+        .map(|task| task["text"].as_str().unwrap_or_default().to_string())
+        .collect::<Vec<_>>()
+    };
+    // `[[Notes]]` in Space/Projects/Alpha/Plan.md: SilverBullet's exact path
+    // from the space root, where Obsidian would take the nearer namesake.
+    let root_owner = texts(r#"owner.file.path = "Space/Notes.md""#);
+    assert_eq!(root_owner.len(), 1, "{root_owner:?}");
+    assert!(root_owner[0].starts_with("review"), "{root_owner:?}");
+    assert!(texts(r#"owner.file.path = "Space/Projects/Alpha/Notes.md""#).is_empty());
+}

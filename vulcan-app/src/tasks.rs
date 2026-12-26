@@ -4004,6 +4004,14 @@ fn build_tasks_list_dql_filter(
         .values()
         .map(|note| (note.document_path.as_str(), note))
         .collect::<HashMap<_, _>>();
+    // Links in task fields written in SilverBullet spaces resolve as there.
+    let vault_config = load_vault_config(paths).config;
+    let spaced =
+        vulcan_core::note_lookup::SpaceAwareLookup::wrap(&note_index, &vault_config, paths);
+    let lookup: &dyn vulcan_core::note_lookup::NoteLookup =
+        spaced.as_ref().map_or(&note_index, |spaced| {
+            spaced as &dyn vulcan_core::note_lookup::NoteLookup
+        });
     let formulas = BTreeMap::new();
     let mut tasks = Vec::new();
 
@@ -4020,7 +4028,7 @@ fn build_tasks_list_dql_filter(
 
         let mut scoped_note = (*note).clone();
         scoped_note.properties = Value::Object(task_fields);
-        let context = EvalContext::new(&scoped_note, &formulas).with_note_lookup(&note_index);
+        let context = EvalContext::new(&scoped_note, &formulas).with_note_lookup(lookup);
         let value = evaluate_expression(&expression, &context).map_err(|error| {
             AppError::operation(format!(
                 "failed to evaluate Dataview expression for {path}: {error}"
