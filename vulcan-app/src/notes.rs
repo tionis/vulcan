@@ -993,8 +993,16 @@ pub struct NoteDeleteReport {
     pub deleted: bool,
     pub backlink_count: usize,
     pub backlinks: Vec<BacklinkRecord>,
+    /// Editors who have the note open in the web app (the preview warns).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub live_editors: usize,
     #[serde(skip)]
     pub changed_paths: Vec<String>,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's signature
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 #[derive(Debug, Clone)]
@@ -1880,6 +1888,12 @@ pub fn apply_note_delete_expecting(
         Err(GraphQueryError::CacheMissing | GraphQueryError::NoteNotFound { .. }) => Vec::new(),
         Err(error) => return Err(AppError::operation(error)),
     };
+    let live_editors = crate::collab::moves::live_editors(paths, &path);
+    if !request.dry_run {
+        // Open editors flush and are closed first; their text is kept as a
+        // recovery record (web co-editing design §9.4).
+        crate::collab::moves::before_delete(paths, &path)?;
+    }
     let source =
         secure_read_to_string(paths.vault_root(), Path::new(&path)).map_err(AppError::operation)?;
     check_expected_hash(expected_hash, &path, &source)?;
@@ -1913,6 +1927,7 @@ pub fn apply_note_delete_expecting(
         deleted: !request.dry_run,
         backlink_count: backlinks.len(),
         backlinks,
+        live_editors,
         changed_paths: vec![path],
     })
 }

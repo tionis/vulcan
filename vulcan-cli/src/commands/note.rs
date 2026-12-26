@@ -656,6 +656,14 @@ pub(crate) struct NoteDeleteReport {
     pub(crate) deleted: bool,
     pub(crate) backlink_count: usize,
     pub(crate) backlinks: Vec<BacklinkRecord>,
+    /// Editors who have the note open in the web app.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub(crate) live_editors: usize,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's signature
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1109,6 +1117,7 @@ pub(crate) fn run_note_delete_command(
         deleted: report.deleted,
         backlink_count: report.backlink_count,
         backlinks: report.backlinks,
+        live_editors: report.live_editors,
     })
 }
 
@@ -1679,6 +1688,13 @@ pub(crate) fn print_note_delete_report(
                 println!("Dry run: would delete {}.", report.path);
             } else {
                 println!("Deleted {}.", report.path);
+            }
+            if report.live_editors > 0 {
+                println!(
+                    "{} editor{} had it open in the web app; their text is kept as a recovery record.",
+                    report.live_editors,
+                    if report.live_editors == 1 { "" } else { "s" }
+                );
             }
 
             if report.backlinks.is_empty() {

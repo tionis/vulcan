@@ -781,9 +781,23 @@ pub fn move_notes_journaled(
             }
         }
     }
-    vulcan_core::move_notes(paths, moves, false)
-        .map(Some)
-        .map_err(move_error)
+    let mut guards = Vec::new();
+    for (source, destination) in moves {
+        match crate::collab::moves::before_move(paths, source, destination) {
+            Ok(guard) => guards.push(guard),
+            Err(error) => {
+                for guard in guards {
+                    guard.finish(false);
+                }
+                return Err(error);
+            }
+        }
+    }
+    let result = vulcan_core::move_notes(paths, moves, false);
+    for guard in guards {
+        guard.finish(result.is_ok());
+    }
+    result.map(Some).map_err(move_error)
 }
 
 /// A move error, with the rewrite journal's codes for a stale note
@@ -807,6 +821,24 @@ fn move_error(error: vulcan_core::MoveError) -> AppError {
 /// never retried as an ordinary move. Other moves use the ordinary move
 /// journal.
 pub fn move_note_with_profile(
+    paths: &VaultPaths,
+    source_path: &str,
+    destination: &str,
+    dry_run: bool,
+    permission_profile: Option<&str>,
+) -> Result<MoveSummary, AppError> {
+    if dry_run {
+        return move_note_routed(paths, source_path, destination, true, permission_profile);
+    }
+    // A co-edited note flushes first, and its editors follow it (web
+    // co-editing design §9.4).
+    let guard = crate::collab::moves::before_move(paths, source_path, destination)?;
+    let result = move_note_routed(paths, source_path, destination, false, permission_profile);
+    guard.finish(result.is_ok());
+    result
+}
+
+fn move_note_routed(
     paths: &VaultPaths,
     source_path: &str,
     destination: &str,

@@ -586,3 +586,71 @@ fn a_stop_request_revokes_flushes_and_parks() {
         EpochState::Parked
     );
 }
+
+#[test]
+fn the_move_and_delete_workflows_carry_open_editors_along() {
+    let (_dir, paths) = vault("");
+    let service = CollabService::new("app", 16);
+    let mut alice = Tab::join(
+        &service,
+        &paths,
+        "Notes/Plan.md",
+        principal("alice", "editor"),
+        1,
+    )
+    .unwrap();
+    alice.type_text("typed before the rename\n");
+    wait_for("the editor count", || {
+        sessions::editors(&paths, "Notes/Plan.md") == 1
+    });
+    crate::browse::move_note_with_profile(&paths, "Notes/Plan.md", "Notes/Renamed.md", false, None)
+        .unwrap();
+    alice.pump_until("the new path", |alice| {
+        alice.client.path.as_deref() == Some("Notes/Renamed.md")
+    });
+    assert_eq!(
+        file(&paths, "Notes/Renamed.md").as_deref(),
+        Some("# Plan\ntyped before the rename\n")
+    );
+    vulcan_core::scan_vault(&paths, ScanMode::Incremental).unwrap();
+    wait_for("the editor count at the new path", || {
+        sessions::editors(&paths, "Notes/Renamed.md") == 1
+    });
+
+    let request = crate::notes::NoteDeleteRequest {
+        note: "Notes/Renamed.md".into(),
+        dry_run: true,
+    };
+    let preview = crate::notes::apply_note_delete_expecting(
+        &paths,
+        &request,
+        None,
+        None,
+        vulcan_core::Verbosity::Quiet,
+    )
+    .unwrap();
+    assert_eq!(preview.live_editors, 1);
+    assert!(serde_json::to_string(&preview)
+        .unwrap()
+        .contains(r#""live_editors":1"#));
+    alice.type_text("typed before the delete\n");
+    let deleted = crate::notes::apply_note_delete_expecting(
+        &paths,
+        &crate::notes::NoteDeleteRequest {
+            dry_run: false,
+            ..request
+        },
+        None,
+        None,
+        vulcan_core::Verbosity::Quiet,
+    )
+    .unwrap();
+    assert!(deleted.deleted);
+    alice.pump_until("the closing", |alice| alice.client.closing.is_some());
+    assert_eq!(alice.client.closing, Some((CloseReason::Deleted, false)));
+    assert!(file(&paths, "Notes/Renamed.md").is_none());
+    let store = CollabStore::open(&paths).unwrap();
+    let records = recovery::list_recoveries(&store).unwrap();
+    assert_eq!(records.len(), 1);
+    assert!(records[0].text.contains("typed before the delete"));
+}

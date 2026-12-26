@@ -24,6 +24,7 @@ pub mod doctor;
 pub mod host;
 mod lib0;
 pub mod log;
+pub mod moves;
 pub mod protocol;
 pub mod recovery;
 pub mod service;

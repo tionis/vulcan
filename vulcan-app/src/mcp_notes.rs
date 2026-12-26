@@ -486,6 +486,7 @@ pub fn note_move(
     )
     .map_err(|error| McpMethodError::tool(error.to_string()))?;
     check_write_path_access(guard, &destination)?;
+    let live_editors = crate::collab::moves::live_editors(paths, &resolved.path);
     let summary = crate::browse::move_note_with_profile(
         paths,
         &resolved.path,
@@ -534,6 +535,7 @@ pub fn note_move(
         summary,
         navigation,
         navigation_warning,
+        live_editors,
     })
 }
 
@@ -548,6 +550,14 @@ pub struct NoteMoveReport {
     /// Why the navigation check failed; the move itself stands.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub navigation_warning: Option<String>,
+    /// Editors who have the note open in the web app; they follow it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub live_editors: usize,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's signature
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 /// The generated navigation a move changes, reconciled in the same
