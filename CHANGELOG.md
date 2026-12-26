@@ -200,6 +200,10 @@ Vulcan is still pre-alpha: keep independent backups and review mutations with `-
   `external` in `vault list` and `show`, the daemon's sync status, `health.sync_state` and the
   web operator view. `sync status <id>` lists them instead of failing, and `sync doctor` gives a
   single `sync.external` note.
+- **rpg-engine `/v2/sync`.** rpg-engine routes can speak rpg-engine's `/v2/sync`: set
+  `api_version = 2` in `[integrations.rpgengine.profiles.<name>]` (default 1). A v2 token is
+  minted for one reader class (`gm`, or the read-only `readers`) over one or more wikis; the
+  profile's `wiki` must be one of them. Typed page props are not synced yet.
 - **Generated navigation.** A `[navigation]` section and `vulcan navigation plan|reconcile`
   generate folder-note navigation trees in Waypoint and Landmark regions, rewriting only the
   lines between a region's markers. `vulcan config import waypoint` maps Waypoint's settings.
@@ -272,6 +276,11 @@ Vulcan is still pre-alpha: keep independent backups and review mutations with `-
 - **Sync label `external`.** Vaults registered with `--no-sync` show `external` instead of `off`
   in `vault list`'s Sync column, and `health.sync_state` and the daemon's sync status gain the
   value `external`; scripts that matched `off` need updating.
+- **Moving an rpg-engine route to v2.** Mint the v2 token as the successor of the route's v1
+  integration (`succeeds`), then set `api_version = 2`. The first v2 run lists the wiki again.
+  Pushed pages whose body is unchanged stay led by the vault; a page edited in the app since is
+  reported as a conflict, never overwritten. A push whose v2 token doesn't succeed the old
+  integration is refused (`route_state_invalid`).
 - **SSH keys.** ssh-key 0.7 replaces 0.6 for device identities and signed schedules. Keys and
   signatures are unchanged.
 
