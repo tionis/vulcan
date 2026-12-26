@@ -66,6 +66,7 @@ curl -s -H "Authorization: Bearer $TOKEN" -H "Vulcan-Protocol-Version: 1" \
 | `GET /{id}/links/{path}`, `GET /{id}/backlinks/{path}` | `vulcan links`, `vulcan backlinks` |
 | `GET /{id}/graph/stats`, `/graph/hubs`, `/graph/path?from=...&to=...` | `vulcan graph stats|hubs|path` |
 | `GET /{id}/graph/dead-ends`, `/graph/components` | `vulcan graph dead-ends|components` |
+| `GET /{id}/graph/bindings?route=&note=&edge=&origin=&issue=&issues=` | `vulcan graph bindings` |
 | `GET /{id}/vectors/models` | `vulcan vectors models` |
 | `GET /{id}/vectors/neighbors?q=...` or `?note=...` | `vulcan vectors neighbors`; embeds with the vault's provider from the daemon, so the profile must allow the provider's endpoint (the key comes from the daemon's environment) |
 | `GET /{id}/doctor?group_by=...&code=...&path=...&target=...` | `vulcan doctor` (diagnostics only, never `--fix`), with its `--group-by`, `--code` (comma-separated), `--path`, and `--target`; needs a profile that reads every note |
