@@ -10,12 +10,12 @@
 //! `outside-vault-link`, so the link check covers project-root vaults.
 
 use super::{DoctorDiagnosticIssue, DoctorError};
+use crate::mkdocs::{classify_nav_target, nav_entries, parse_mkdocs_nav, MkDocsNavTarget};
 use crate::vault_discovery::{enclosing_mkdocs_project, MkDocsProject};
 use crate::VaultPaths;
 use rusqlite::Connection;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
-use yaml_serde::Value;
+use std::path::{Path, PathBuf};
 
 /// A `nav` entry names no file inside `docs_dir`.
 pub const MKDOCS_NAV_MISSING: &str = "mkdocs-nav-missing";
@@ -67,10 +67,8 @@ fn nav_issues(
     let Ok(source) = fs::read_to_string(&project.config_file) else {
         return Vec::new();
     };
-    // MkDocs configuration carries Python and `!ENV` tags; they parse as
-    // tagged values, which nav never needs.
-    let config = match yaml_serde::from_str::<Value>(&source) {
-        Ok(config) => config,
+    let items = match parse_mkdocs_nav(&source) {
+        Ok(items) => items.unwrap_or_default(),
         Err(error) => {
             return vec![DoctorDiagnosticIssue {
                 document_path: Some(config_path),
@@ -82,15 +80,15 @@ fn nav_issues(
             }];
         }
     };
-    let mut entries = Vec::new();
-    if let Some(nav) = config.get("nav") {
-        collect_nav_paths(nav, &mut entries);
-    }
+    let entries = nav_entries(&items)
+        .into_iter()
+        .map(|(_, target)| target)
+        .collect::<Vec<_>>();
     let mut lines = NavLines::new(&source);
     let mut issues = Vec::new();
     for entry in entries {
-        let line = lines.find(&entry);
-        let (code, message) = match nav_target(docs_dir, &entry) {
+        let line = lines.find(entry);
+        let (code, message) = match nav_target(docs_dir, entry) {
             NavTarget::External | NavTarget::File => continue,
             NavTarget::Outside => (
                 MKDOCS_NAV_OUTSIDE_DOCS,
@@ -114,25 +112,6 @@ fn nav_issues(
     issues
 }
 
-/// The page paths of a `nav` tree: bare strings and `Title: path` entries,
-/// with sections (`Title: [...]`) walked. Tagged values are skipped.
-fn collect_nav_paths(value: &Value, out: &mut Vec<String>) {
-    match value {
-        Value::String(path) => out.push(path.clone()),
-        Value::Sequence(items) => {
-            for item in items {
-                collect_nav_paths(item, out);
-            }
-        }
-        Value::Mapping(mapping) => {
-            for (_, item) in mapping {
-                collect_nav_paths(item, out);
-            }
-        }
-        _ => {}
-    }
-}
-
 enum NavTarget {
     /// A URL or absolute path, which MkDocs links to as written.
     External,
@@ -142,37 +121,12 @@ enum NavTarget {
 }
 
 fn nav_target(docs_dir: &Path, entry: &str) -> NavTarget {
-    if entry.starts_with('/') || entry.starts_with('#') || has_scheme(entry) {
-        return NavTarget::External;
+    match classify_nav_target(entry) {
+        MkDocsNavTarget::External => NavTarget::External,
+        MkDocsNavTarget::Outside => NavTarget::Outside,
+        MkDocsNavTarget::Page(path) if docs_dir.join(&path).is_file() => NavTarget::File,
+        MkDocsNavTarget::Page(_) => NavTarget::Missing,
     }
-    let mut depth = 0_usize;
-    for component in Path::new(entry).components() {
-        match component {
-            Component::Normal(_) => depth += 1,
-            Component::ParentDir if depth == 0 => return NavTarget::Outside,
-            Component::ParentDir => depth -= 1,
-            Component::CurDir => {}
-            Component::RootDir | Component::Prefix(_) => return NavTarget::External,
-        }
-    }
-    if docs_dir.join(entry).is_file() {
-        NavTarget::File
-    } else {
-        NavTarget::Missing
-    }
-}
-
-fn has_scheme(entry: &str) -> bool {
-    let Some((scheme, _)) = entry.split_once(':') else {
-        return false;
-    };
-    scheme
-        .chars()
-        .next()
-        .is_some_and(|first| first.is_ascii_alphabetic())
-        && scheme
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || "+.-".contains(character))
 }
 
 /// Finds the 1-based lines of nav entries in order, so repeated entries get
@@ -286,27 +240,6 @@ fn display_path(vault_root: &Path, path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn nav_paths_walk_sections_and_skip_tags() {
-        let config: Value = yaml_serde::from_str(
-            "site_name: Demo\n\
-             markdown_extensions:\n  - pymdownx.emoji:\n      emoji_index: !!python/name:material.extensions.emoji.twemoji\n\
-             nav:\n  - index.md\n  - Guide:\n      - Intro: guide/intro.md\n      - guide/more.md\n  - Home: https://example.com\n",
-        )
-        .expect("config with Python tags parses");
-        let mut paths = Vec::new();
-        collect_nav_paths(config.get("nav").expect("nav"), &mut paths);
-        assert_eq!(
-            paths,
-            [
-                "index.md",
-                "guide/intro.md",
-                "guide/more.md",
-                "https://example.com"
-            ]
-        );
-    }
 
     #[test]
     fn nav_targets_tell_external_outside_and_missing_apart() {
