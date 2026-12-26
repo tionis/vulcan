@@ -409,7 +409,16 @@ impl Session {
         );
         loop {
             if self.stop.requested() || claim.stop_requested() {
-                let flushed = live.document_mut().flush(FLUSH_TIMEOUT);
+                // Keystrokes reported just before the stop are the last
+                // edits: send them (merged from the base, so an edit the
+                // buffer never showed is not undone) before letting go.
+                if let Some(target) = self.drain(&mut pending) {
+                    live.applied(&target);
+                }
+                let (_, body) = split(live.document(), &self.text);
+                let flushed = live
+                    .sync(&body)
+                    .and_then(|_| live.document_mut().flush(FLUSH_TIMEOUT));
                 return match flushed {
                     Err(error) if error.code() == Some(CANCELLED) => Ok(()),
                     other => other,
