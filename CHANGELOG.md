@@ -39,8 +39,11 @@ Vulcan is still pre-alpha: keep independent backups and review mutations with `-
   `vulcan note delete` and pull plans list `live_editors`. Edits are logged before they're
   confirmed, so a crash loses nothing: text that can't be written back is kept as a recovery
   record, which `vulcan web collab recoveries [--restore|--discard]` manages and doctor's new
-  `collab` section reports. Five `[web] collab_*` keys set limits and the quota. Guide:
-  docs/guide/web-editing.md.
+  `collab` section reports. Five `[web] collab_*` keys set limits and the quota. The editor
+  completes links, headings, block ids, tags and frontmatter keys and values from what you may
+  read, shows a live preview of the text beside it, and edits the frontmatter in a properties
+  form typed by mdbase schemas and the vault's property types; form edits merge with typing like
+  keystrokes. Guide: docs/guide/web-editing.md.
 - **Canvases.** JSON Canvas files are their own document kind. A scan stores their nodes, edges
   and groups, indexes text nodes for search, and registers file nodes as links, so canvases join
   the graph and a note's backlinks include the canvases that show it. `vulcan canvas` lists,

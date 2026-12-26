@@ -229,6 +229,18 @@ section is the contract that settled.
   Nothing is kept in the browser across a reload, so the page warns before closing with
   unacknowledged edits. The app's CSP holds: the editor runs in a shadow root, where CodeMirror's
   styles are constructed style sheets, and peer colors are classes per palette entry.
+- **Editor assistance** (roadmap 14.1, the `editor/*` routes of §8): completion through
+  CodeMirror's autocompletion over `editor/complete`, asked only where the server completes
+  something (inside `[[…`, after a tag's `#`, an inline field's `[`, anywhere in the frontmatter;
+  Ctrl-Space asks anywhere), the server's ranking shown as is; a **Preview** toggle rendering the
+  shared text through `editor/preview` 350 ms after typing pauses, beside the editor or below it on
+  a narrow window (the rendered HTML is the wiki's sanitized HTML in the page, like a note's); and
+  a **Properties** form over the frontmatter, typed by `editor/properties`. The form reads scalars
+  and lists of scalars (`web/src/lib/collab/frontmatter.ts`) and turns each edit into the smallest
+  change to the `content` text, applied as one Yjs transaction, so it merges with typing, reaches
+  every editor like a keystroke and is undone by Yjs undo; values it cannot edit (maps, block
+  scalars) are shown raw and never rewritten. Preview and form are only asked for by an editor
+  that may write the note.
 - Replaces the Automerge plan of roadmap 14.1 and 16.5. rpg-engine's Automerge documents are a
   different system and stay so; nothing crosses between them.
 
@@ -640,7 +652,9 @@ redaction of hidden files and renames from hidden paths; the embedded-assets fal
   404 page, note management (`e2e/manage.spec.ts`: create from a template, move after the
   rewrite preview, delete after the broken-link preview, inbox capture, a foreign origin refused),
   history (`e2e/history.spec.ts`, over the fixture vault `serve.mjs` makes a Git repository: the
-  pending diff, the timeline, a commit's changes, restore, the changes page),
+  pending diff, the timeline, a commit's changes, restore, the changes page), editor assistance
+  (`e2e/assist.spec.ts`: link, heading and tag completion, the live preview, a properties edit a
+  second editor sees),
   run axe (WCAG 2.1 A and AA; also with the drawer open, on the 404 page and with a
   callout expanded) and take screenshots at 390, 900 and 1400 px in light and dark, and fail on any console error
   (a CSP violation included). A second project, `signin` (`e2e/signin.spec.ts`), runs against a
