@@ -1007,6 +1007,31 @@ fn build_template_list_report_lists_vulcan_templates() {
 }
 
 #[test]
+fn template_discovery_includes_the_imported_quickadd_template_folder() {
+    let temp_dir = tempdir().expect("temp dir");
+    let root = temp_dir.path();
+    fs::create_dir_all(root.join(".vulcan/templates")).expect("template dir");
+    fs::create_dir_all(root.join("QuickAdd")).expect("quickadd dir");
+    fs::write(
+        root.join(".vulcan/config.toml"),
+        "[quickadd]\ntemplate_folder = \"QuickAdd\"\n",
+    )
+    .expect("config");
+    fs::write(root.join(".vulcan/templates/daily.md"), "# Daily\n").expect("daily template");
+    fs::write(root.join("QuickAdd/daily.md"), "# Shadowed\n").expect("shadowed template");
+    fs::write(root.join("QuickAdd/Person.md"), "# Person\n").expect("person template");
+
+    let report = build_template_list_report(&VaultPaths::new(root)).expect("list report");
+    let listed = report
+        .templates
+        .iter()
+        .map(|template| (template.name.as_str(), template.source.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(listed, [("Person.md", "quickadd"), ("daily.md", "vulcan")]);
+    assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+}
+
+#[test]
 fn build_template_show_report_reads_template_contents() {
     let temp_dir = tempdir().expect("temp dir");
     let root = temp_dir.path();

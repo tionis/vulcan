@@ -387,11 +387,7 @@ impl Press<'_> {
         target_contents: Option<&str>,
     ) -> Result<crate::templates::TemplateRenderOutput, AppError> {
         use vulcan_core::PermissionGuard;
-        let templates = crate::templates::discover_templates(
-            self.paths,
-            self.config.templates.obsidian_folder.as_deref(),
-            self.config.templates.templater_folder.as_deref(),
-        )?;
+        let templates = crate::templates::discover_templates(self.paths, self.config)?;
         let vars = std::collections::HashMap::new();
         let read_filter = self.scope.guard.as_ref().map(PermissionGuard::read_filter);
         crate::templates::render_template_request_with_authority(

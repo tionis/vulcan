@@ -792,11 +792,7 @@ pub fn build_template_list_report(paths: &VaultPaths) -> Result<TemplateListRepo
     let _read_guard = vulcan_core::ordinary_write::acquire_consistent_ordinary_read(paths)
         .map_err(|error| AppError::operation_with_code(error.code, error.message))?;
     let config = load_vault_config(paths).config;
-    let templates = discover_templates(
-        paths,
-        config.templates.obsidian_folder.as_deref(),
-        config.templates.templater_folder.as_deref(),
-    )?;
+    let templates = discover_templates(paths, &config)?;
     Ok(TemplateListReport {
         templates: templates
             .templates
@@ -816,11 +812,7 @@ pub fn load_named_template(
     vault_config: &VaultConfig,
     template_name: &str,
 ) -> Result<LoadedTemplateSource, AppError> {
-    let templates = discover_templates(
-        paths,
-        vault_config.templates.obsidian_folder.as_deref(),
-        vault_config.templates.templater_folder.as_deref(),
-    )?;
+    let templates = discover_templates(paths, vault_config)?;
     let template = resolve_template_file(paths, &templates.templates, template_name)?;
     let source = fs::read_to_string(&template.absolute_path).map_err(AppError::operation)?;
     Ok(LoadedTemplateSource {
@@ -1119,11 +1111,7 @@ pub(crate) fn render_creation_trigger_with_staged_creates(
         return Ok(None);
     }
 
-    let discovery = discover_templates(
-        paths,
-        config.templates.obsidian_folder.as_deref(),
-        config.templates.templater_folder.as_deref(),
-    )?;
+    let discovery = discover_templates(paths, config)?;
     let vars = HashMap::new();
     let rendered = render_template_request_with_authority(
         TemplateRenderRequest {
@@ -5901,10 +5889,11 @@ pub struct TimestampStrings {
     pub datetime: String,
 }
 
+/// Templates in `.vulcan/templates` and the configured Templater, core
+/// Templates, and imported `QuickAdd` template folders, in that precedence.
 pub fn discover_templates(
     paths: &VaultPaths,
-    obsidian_folder: Option<&Path>,
-    templater_folder: Option<&Path>,
+    config: &VaultConfig,
 ) -> Result<TemplateDiscovery, CliError> {
     let mut warnings = Vec::new();
     let mut templates = list_templates_in_directory(
@@ -5916,15 +5905,22 @@ pub fn discover_templates(
         &mut templates,
         &mut warnings,
         paths,
-        templater_folder,
+        config.templates.templater_folder.as_deref(),
         "templater",
     )?;
     merge_template_source(
         &mut templates,
         &mut warnings,
         paths,
-        obsidian_folder,
+        config.templates.obsidian_folder.as_deref(),
         "obsidian",
+    )?;
+    merge_template_source(
+        &mut templates,
+        &mut warnings,
+        paths,
+        config.quickadd.template_folder.as_deref(),
+        "quickadd",
     )?;
 
     templates.sort_by(|left, right| left.name.cmp(&right.name));
@@ -5994,13 +5990,17 @@ pub fn resolve_template_file(
     }
 
     let mut searched = vec![paths.vulcan_dir().join("templates").display().to_string()];
-    let templates_config = load_vault_config(paths).config.templates;
-    let templater_folder = templates_config.templater_folder;
-    let obsidian_folder = templates_config.obsidian_folder;
+    let config = load_vault_config(paths).config;
+    let templater_folder = config.templates.templater_folder;
+    let obsidian_folder = config.templates.obsidian_folder;
+    let quickadd_folder = config.quickadd.template_folder;
     if let Some(folder) = templater_folder.filter(|folder| !folder.as_os_str().is_empty()) {
         searched.push(paths.vault_root().join(folder).display().to_string());
     }
     if let Some(folder) = obsidian_folder.filter(|folder| !folder.as_os_str().is_empty()) {
+        searched.push(paths.vault_root().join(folder).display().to_string());
+    }
+    if let Some(folder) = quickadd_folder.filter(|folder| !folder.as_os_str().is_empty()) {
         searched.push(paths.vault_root().join(folder).display().to_string());
     }
 

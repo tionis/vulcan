@@ -14,8 +14,9 @@ vulcan template meeting --path Meetings/Kickoff --var note_type=Idea
 vulcan template insert meeting Projects/Alpha --var project=Vulcan
 ```
 
-Templates live in `.vulcan/templates`, plus any folder configured for Obsidian core templates or
-the Templater plugin (`vulcan config import --all` imports those settings).
+Templates live in `.vulcan/templates`, plus any folder configured for the Templater plugin, Obsidian
+core templates, or QuickAdd (`quickadd.template_folder`); `vulcan config import --all` imports those
+settings. A name found in several folders resolves in that order, with a warning.
 
 ## How Templater templates run
 
