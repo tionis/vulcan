@@ -9,7 +9,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -64,7 +64,7 @@ test.beforeAll(async () => {
   mkdirSync(join(vault, ".vulcan"), { recursive: true });
   copyFileSync(join(here, "fixtures", "config.toml"), join(vault, ".vulcan", "config.toml"));
   mkdirSync(join(vault, "Pads"), { recursive: true });
-  for (const name of ["Together", "Outside", "Offline", "Restart", "Axe", "Gone"]) {
+  for (const name of ["Together", "Outside", "Offline", "Restart", "Axe", "Gone", "Renamed"]) {
     writeFileSync(join(vault, "Pads", `${name}.md`), `# ${name}\n\nFirst line.\n`);
   }
   writeFileSync(join(vault, "Pads", "Big.md"), `# Big\n\n${"x".repeat((1 << 20) + 10)}\n`);
@@ -206,7 +206,8 @@ test.describe("co-editing", () => {
     await typeAtEnd(one.page, "\nKeep me.");
     await expect.poll(() => file("Pads/Gone.md"), { timeout: 15_000 }).toContain("Keep me.");
     rmSync(join(vault, "Pads", "Gone.md"));
-    await expect(one.page.getByRole("heading", { name: "The note is gone" })).toBeVisible();
+    // After the rename grace (10 s) finds no note holding its text.
+    await expect(one.page.getByRole("heading", { name: "The note is gone" })).toBeVisible({ timeout: 20_000 });
     await expect(one.page.getByRole("status")).toContainText("moved or deleted outside Vulcan");
     await one.page.getByRole("button", { name: "Recreate here" }).click();
     await expect(one.page.getByRole("status")).toHaveText("Saved");
@@ -215,6 +216,23 @@ test.describe("co-editing", () => {
       timeout: 15_000,
     }).toContain("After recreating.");
     expect(count(file("Pads/Gone.md"), "Keep me.")).toBe(1);
+    await one.context.close();
+  });
+
+  test("a note renamed outside Vulcan takes its editor along", async ({ browser }) => {
+    const one = await openEditor(browser, "Pads/Renamed.md");
+    await typeAtEnd(one.page, "\nBefore the rename.");
+    await expect.poll(() => file("Pads/Renamed.md"), { timeout: 15_000 }).toContain("Before the rename.");
+    await expect(one.page.getByRole("status")).toHaveText("Saved");
+    mkdirSync(join(vault, "Pads", "Done"), { recursive: true });
+    renameSync(join(vault, "Pads", "Renamed.md"), join(vault, "Pads", "Done", "Renamed.md"));
+    await expect(one.page).toHaveURL(/Pads\/Done\/Renamed/, { timeout: 15_000 });
+    await expect(one.page.getByRole("status")).toHaveText("Saved");
+    await expect(editor(one.page)).toContainText("Before the rename.");
+    await typeAtEnd(one.page, "\nAfter the rename.");
+    await expect.poll(() => file("Pads/Done/Renamed.md"), { timeout: 15_000 }).toContain("After the rename.");
+    expect(existsSync(join(vault, "Pads", "Renamed.md"))).toBe(false);
+    expect(one.problems).toEqual([]);
     await one.context.close();
   });
 
