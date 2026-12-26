@@ -9,11 +9,20 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
+use vulcan_test_support::user_dir_env;
 
 fn helix() -> Option<PathBuf> {
     let helix = std::env::var_os("VULCAN_HELIX").map_or_else(|| PathBuf::from("hx"), PathBuf::from);
-    let version = Command::new(&helix).arg("--version").output().ok()?;
-    let tmux = Command::new("tmux").arg("-V").output().ok()?;
+    let version = Command::new(&helix)
+        .envs(user_dir_env())
+        .arg("--version")
+        .output()
+        .ok()?;
+    let tmux = Command::new("tmux")
+        .envs(user_dir_env())
+        .arg("-V")
+        .output()
+        .ok()?;
     (version.status.success() && tmux.status.success()).then_some(helix)
 }
 
@@ -26,6 +35,7 @@ struct Session {
 impl Session {
     fn tmux(&self) -> Command {
         let mut command = Command::new("tmux");
+        command.envs(user_dir_env());
         command.arg("-S").arg(&self.socket);
         command
     }
@@ -101,6 +111,7 @@ fn start_helix(helix: &Path, temp: &Path) -> (PathBuf, Session) {
         &["index", "scan"][..],
     ] {
         let status = Command::new(binary)
+            .envs(user_dir_env())
             .arg("--root")
             .arg(&vault)
             .args(args)
@@ -121,6 +132,7 @@ fn start_helix(helix: &Path, temp: &Path) -> (PathBuf, Session) {
         "[editor]\nline-number = \"relative\"\n\n[keys.normal.space.v]\nz = \":echo mine\"\n",
     );
     let installed = Command::new(binary)
+        .envs(user_dir_env())
         .args(["--output", "json", "editor", "helix", "install", "--dir"])
         .arg(&config_dir)
         .output()

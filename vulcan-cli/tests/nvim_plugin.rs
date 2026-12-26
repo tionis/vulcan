@@ -5,9 +5,11 @@
 
 use std::path::Path;
 use std::process::Command;
+use vulcan_test_support::user_dir_env;
 
 fn neovim_available() -> bool {
     let Ok(output) = Command::new("nvim")
+        .envs(user_dir_env())
         .args([
             "--headless",
             "-u",
@@ -43,6 +45,7 @@ fn run_script(name: &str, extra: &[&str]) -> Option<String> {
     // Keep the user's Neovim state and logs out of the test.
     let state = tempfile::tempdir().expect("state dir");
     let output = Command::new("nvim")
+        .envs(user_dir_env())
         .args(["--headless", "-u", "NONE", "-l"])
         .arg(&script)
         .arg(env!("CARGO_BIN_EXE_vulcan"))
