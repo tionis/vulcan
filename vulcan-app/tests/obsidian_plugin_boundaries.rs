@@ -1,5 +1,5 @@
 //! The Obsidian plugin boundaries OBS.1 confirms, each pinned by its fixture
-//! vault in `tests/fixtures/vaults/` (`docs/design/obsidian-plugins.md`).
+//! vault in `tests/fixtures/vaults/obsidian-plugins/` (`docs/design/obsidian-plugins.md`).
 //!
 //! `QuickAdd` (the `quickadd` fixture): capture and template choices import and run
 //! headlessly; Macro and Multi choices map to `vulcan run` or shell
@@ -44,7 +44,7 @@ fn fixture(name: &str) -> (TempDir, VaultPaths) {
     let root = dir.path().join("vault");
     copy_dir(
         &Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../tests/fixtures/vaults")
+            .join("../tests/fixtures/vaults/obsidian-plugins")
             .join(name),
         &root,
     );

@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "syncMainSettings": true,
+  "syncAppearance": true,
+  "syncHotkeys": true,
+  "syncCorePluginSettings": true,
+  "syncCommunityPluginList": true,
+  "syncCommunityPluginInstallations": true,
+  "syncCommunityPluginSettings": true,
+  "syncAdditionalPluginData": false,
+  "pluginSyncOverrides": {}
+}

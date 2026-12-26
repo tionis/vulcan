@@ -1,0 +1,12 @@
+{
+  "host": "https://seafile.example.com",
+  "account": "eric@example.com",
+  "authToken": "",
+  "repoName": "Vault",
+  "repoId": "7f9c2ba4-e88f-4c2a-9d3c-5e6f7a8b9c0d",
+  "repoToken": "",
+  "deviceName": "obsidian-seafile",
+  "interval": 30000,
+  "enableSync": true,
+  "conflictResolution": "smart-merge"
+}

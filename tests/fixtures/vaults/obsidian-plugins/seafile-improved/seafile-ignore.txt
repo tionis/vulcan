@@ -1,0 +1,8 @@
+# BEGIN Obsidian Seafile Sync managed defaults
+.git/
+.idea/
+.vscode/
+.obsidian/workspace*.json
+.obsidian/plugins/seafile-improved/
+# END Obsidian Seafile Sync managed defaults
+Private/

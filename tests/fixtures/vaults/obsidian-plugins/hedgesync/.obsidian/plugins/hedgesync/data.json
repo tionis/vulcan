@@ -1,0 +1,15 @@
+{
+  "defaultServerUrl": "https://md.example.com",
+  "sessions": {
+    "md.example.com": { "cookie": "connect.sid=fixture-not-a-cookie", "source": "manual", "savedAt": 1766700000000 }
+  },
+  "frontmatterLinkProperty": "hedgedoc",
+  "autoPushOnSave": false,
+  "autoPushDebounceMs": 1500,
+  "requestTimeoutMs": 15000,
+  "warnBeforeOverwrite": true,
+  "liveSyncAutoStart": false,
+  "translateLinks": false,
+  "linkPairs": { "Shared/Full URL.md": "opaque-pair-state" },
+  "sessionCookie": "legacy-0.1-cookie"
+}

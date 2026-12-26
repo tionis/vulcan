@@ -1,0 +1,321 @@
+//! What the Obsidian plugins OBS covers leave in a vault, read without the
+//! plugins: one fixture vault per persisted format in
+//! `tests/fixtures/vaults/obsidian-plugins/` (`docs/design/obsidian-plugins.md`).
+//! Every vault scans and passes doctor, plugin markup stays ordinary
+//! Markdown, and settings holding credentials never reach the cache.
+
+use rusqlite::Connection;
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+use tempfile::TempDir;
+use vulcan_app::hedgedoc::read_binding;
+use vulcan_app::navigation::navigation_doctor_issues;
+use vulcan_core::config::{import_quickadd_plugin_config, import_waypoint_plugin_config};
+use vulcan_core::{doctor_vault, query_links, scan_vault, DoctorReport, ScanMode, VaultPaths};
+
+fn copy_dir(source: &Path, destination: &Path) {
+    fs::create_dir_all(destination).unwrap();
+    for entry in fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap();
+        let target = destination.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+/// A scanned copy of the fixture vault `name`.
+fn fixture(name: &str) -> (TempDir, VaultPaths) {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("vault");
+    copy_dir(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/fixtures/vaults/obsidian-plugins")
+            .join(name),
+        &root,
+    );
+    fs::create_dir_all(root.join(".vulcan")).unwrap();
+    let paths = VaultPaths::new(&root);
+    scan_vault(&paths, ScanMode::Full).unwrap();
+    (dir, paths)
+}
+
+/// Doctor finds no broken links or embeds, parse failures, or unsupported
+/// syntax.
+fn assert_links_and_parse_clean(report: &DoctorReport) {
+    assert!(report.unresolved_links.is_empty(), "{report:?}");
+    assert!(report.ambiguous_links.is_empty(), "{report:?}");
+    assert!(report.broken_embeds.is_empty(), "{report:?}");
+    assert!(report.parse_failures.is_empty(), "{report:?}");
+    assert!(report.unsupported_syntax.is_empty(), "{report:?}");
+}
+
+/// `(raw text, display text, resolved path)` for each link in `note`.
+fn links_of(paths: &VaultPaths, note: &str) -> Vec<(String, Option<String>, Option<String>)> {
+    query_links(paths, note)
+        .unwrap()
+        .links
+        .into_iter()
+        .map(|link| (link.raw_text, link.display_text, link.resolved_target_path))
+        .collect()
+}
+
+/// The indexed property keys of `note`.
+fn property_keys(paths: &VaultPaths, note: &str) -> BTreeSet<String> {
+    let connection = Connection::open(paths.cache_db()).unwrap();
+    let mut statement = connection
+        .prepare(
+            "SELECT p.key FROM property_values p
+             JOIN documents d ON d.id = p.document_id WHERE d.path = ?1",
+        )
+        .unwrap();
+    statement
+        .query_map([note], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+/// Indexed document paths.
+fn documents(paths: &VaultPaths) -> BTreeSet<String> {
+    let connection = Connection::open(paths.cache_db()).unwrap();
+    let mut statement = connection.prepare("SELECT path FROM documents").unwrap();
+    statement
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+fn assert_cache_lacks(paths: &VaultPaths, secrets: &[&str]) {
+    let cache = String::from_utf8_lossy(&fs::read(paths.cache_db()).unwrap()).into_owned();
+    for secret in secrets {
+        assert!(!cache.contains(secret), "the cache holds `{secret}`");
+    }
+}
+
+#[test]
+fn waypoint_regions_are_current_once_its_settings_are_imported() {
+    let (_dir, paths) = fixture("waypoint");
+    // Vulcan's defaults list `_attachments`, which Waypoint's settings
+    // exclude: the generated regions differ until those are imported.
+    let before = navigation_doctor_issues(&paths).unwrap();
+    assert!(!before.is_empty(), "{before:?}");
+
+    import_waypoint_plugin_config(&paths).unwrap();
+    let after = navigation_doctor_issues(&paths).unwrap();
+    assert!(after.is_empty(), "{after:?}");
+    assert_links_and_parse_clean(&doctor_vault(&paths).unwrap());
+}
+
+#[test]
+fn wikilink_types_annotations_stay_alias_text_and_link_properties() {
+    let (_dir, paths) = fixture("wikilink-types");
+    let links = links_of(&paths, "Decisions/ADR 2.md");
+    let display = |raw: &str| {
+        links
+            .iter()
+            .find(|(text, _, _)| text == raw)
+            .unwrap_or_else(|| panic!("no link {raw}: {links:?}"))
+            .1
+            .clone()
+    };
+    assert_eq!(
+        display("[[ADR 1|@supersedes the first decision]]").as_deref(),
+        Some("@supersedes the first decision")
+    );
+    assert_eq!(
+        display("[[Library|@depends_on @references]]").as_deref(),
+        Some("@depends_on @references")
+    );
+    assert_eq!(
+        display("[[Café|mail ops@example.com]]").as_deref(),
+        Some("mail ops@example.com")
+    );
+    assert!(
+        links.iter().all(|(_, _, resolved)| resolved.is_some()),
+        "{links:?}"
+    );
+    assert!(
+        links
+            .iter()
+            .all(|(raw, _, _)| raw != "[[ADR 1|@supersedes]]"),
+        "links in code are not links: {links:?}"
+    );
+    // The frontmatter lists the plugin keeps in sync are link properties.
+    for property in ["[[ADR 1]]", "[[Library]]", "[[Café]]"] {
+        assert!(
+            links.iter().any(|(raw, _, _)| raw == property),
+            "{property}: {links:?}"
+        );
+    }
+    let keys = property_keys(&paths, "Decisions/ADR 2.md");
+    assert!(["supersedes", "depends_on", "references"]
+        .iter()
+        .all(|key| keys.contains(*key)));
+    assert_links_and_parse_clean(&doctor_vault(&paths).unwrap());
+}
+
+#[test]
+fn vcf_contacts_keep_their_vcard_keys_as_written() {
+    let (_dir, paths) = fixture("vcf-contacts");
+    let keys = property_keys(&paths, "Contacts/Ada Lovelace.md");
+    for key in [
+        "N.GN",
+        "N.FN",
+        "FN",
+        "EMAIL[HOME]",
+        "EMAIL[1:WORK,PREF]",
+        "TEL[CELL]",
+        "ADR[HOME].STREET",
+        "BDAY",
+        "UID",
+        "X-CUSTOM-FIELD",
+        "PHOTO",
+    ] {
+        assert!(keys.contains(key), "{key}: {keys:?}");
+    }
+    assert!(property_keys(&paths, "Contacts/Organizations/Zürich Instruments.md").contains("KIND"));
+    assert_links_and_parse_clean(&doctor_vault(&paths).unwrap());
+    assert_cache_lacks(&paths, &["fixture-secret-not-a-key"]);
+}
+
+#[test]
+fn hedgesync_bindings_read_in_every_form() {
+    let (_dir, paths) = fixture("hedgesync");
+    let binding = |note: &str| {
+        let markdown = fs::read_to_string(paths.vault_root().join(note)).unwrap();
+        read_binding(&markdown, "hedgedoc", "https://md.example.com")
+            .unwrap()
+            .map(|note| (note.server_url, note.note_id))
+    };
+    let pair = |server: &str, id: &str| Some((server.to_string(), id.to_string()));
+    assert_eq!(
+        binding("Shared/Full URL.md"),
+        pair("https://md.example.com", "abc123")
+    );
+    assert_eq!(
+        binding("Shared/Bare ID.md"),
+        pair("https://md.example.com", "def456")
+    );
+    assert_eq!(
+        binding("Shared/Published.md"),
+        pair("https://md.example.com", "pub789")
+    );
+    assert_eq!(
+        binding("Shared/Object.md"),
+        pair("https://pad.example.org", "ghi012")
+    );
+    assert_eq!(binding("Shared/Unbound.md"), None);
+    assert_links_and_parse_clean(&doctor_vault(&paths).unwrap());
+    assert_cache_lacks(&paths, &["fixture-not-a-cookie", "legacy-0.1-cookie"]);
+}
+
+#[test]
+fn localized_images_are_ordinary_attachments() {
+    let (_dir, paths) = fixture("local-images-plus");
+    let image = "_resources/Field Notes/5d41402abc4b2a76_MD5.png";
+    let links = links_of(&paths, "Field Notes.md");
+    let local = links
+        .iter()
+        .filter(|(_, _, resolved)| resolved.as_deref() == Some(image))
+        .count();
+    // Two embeds and the frontmatter link.
+    assert_eq!(local, 3, "{links:?}");
+    assert!(documents(&paths).contains(image));
+    assert_links_and_parse_clean(&doctor_vault(&paths).unwrap());
+}
+
+#[test]
+fn languagetool_properties_are_ordinary_properties() {
+    let (_dir, paths) = fixture("languagetool");
+    let keys = property_keys(&paths, "Notes/Deutsch.md");
+    for key in [
+        "lt-language",
+        "lt-picky",
+        "lt-dictionary",
+        "lt-disabledRules",
+    ] {
+        assert!(keys.contains(key), "{key}: {keys:?}");
+    }
+    assert!(property_keys(&paths, "Notes/Legacy.md").contains("lt_language"));
+    assert_links_and_parse_clean(&doctor_vault(&paths).unwrap());
+    assert_cache_lacks(&paths, &["legacy-fixture-key"]);
+}
+
+#[test]
+fn seafile_conflict_copies_and_policy_files_are_not_notes() {
+    let (_dir, paths) = fixture("seafile-improved");
+    let documents = documents(&paths);
+    assert!(documents.contains("Notes/Plan.md"));
+    assert!(
+        documents
+            .iter()
+            .filter(|path| path.contains("SFConflict"))
+            .all(|path| Path::new(path)
+                .extension()
+                .is_none_or(|extension| !extension.eq_ignore_ascii_case("md"))),
+        "{documents:?}"
+    );
+    assert_eq!(
+        links_of(&paths, "Index.md")[0].2.as_deref(),
+        Some("Notes/Plan.md")
+    );
+    assert_links_and_parse_clean(&doctor_vault(&paths).unwrap());
+}
+
+#[test]
+fn malformed_and_legacy_plugin_settings_never_break_the_vault() {
+    let (_dir, paths) = fixture("mixed");
+    assert!(import_waypoint_plugin_config(&paths).is_err());
+    assert!(import_quickadd_plugin_config(&paths).is_err());
+
+    let links = links_of(&paths, "Projects/Alpha/Alpha.md");
+    let resolved = |raw: &str| {
+        links
+            .iter()
+            .find(|(text, _, _)| text == raw)
+            .and_then(|(_, _, resolved)| resolved.clone())
+    };
+    assert_eq!(
+        resolved("[[Evan|@Evan]]").as_deref(),
+        Some("People/Evan.md")
+    );
+    assert_eq!(
+        resolved("[[PEOPLE/EVAN|@Evan]]").as_deref(),
+        Some("People/Evan.md")
+    );
+    assert_eq!(
+        resolved("[[projects/alpha/spec]]").as_deref(),
+        Some("Projects/Alpha/Spec.md")
+    );
+    assert_eq!(
+        resolved("[[Projects|@part_of]]").as_deref(),
+        Some("Projects/Projects.md")
+    );
+
+    let doctor = doctor_vault(&paths).unwrap();
+    assert_links_and_parse_clean(&doctor);
+    // QuickAdd settings seed the configuration, so doctor reports them;
+    // Waypoint's are read only by an explicit import, which fails above.
+    assert!(
+        doctor
+            .config
+            .iter()
+            .any(|issue| issue.document_path.as_deref()
+                == Some(".obsidian/plugins/quickadd/data.json")),
+        "{doctor:?}"
+    );
+    // The trigger in `Projects/Projects.md` has not been expanded yet.
+    let navigation = navigation_doctor_issues(&paths).unwrap();
+    assert!(
+        navigation
+            .iter()
+            .any(|issue| issue.document_path.as_deref() == Some("Projects/Projects.md")),
+        "{navigation:?}"
+    );
+    assert_cache_lacks(&paths, &["0123456789abcdef0123456789abcdef"]);
+}

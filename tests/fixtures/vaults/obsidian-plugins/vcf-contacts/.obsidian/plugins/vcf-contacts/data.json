@@ -1,0 +1,14 @@
+{
+  "contactsFolder": "Contacts",
+  "defaultHashtag": "#Contact",
+  "processors": { "UidProcessor": true, "SyncUnknownProcessor": true },
+  "syncSelected": "CardDAV",
+  "syncEnabled": false,
+  "groupInsights": true,
+  "CardDAV": {
+    "addressBookUrl": "https://dav.example.com/addressbooks/eric/contacts/",
+    "syncInterval": 900,
+    "authKey": "fixture-secret-not-a-key",
+    "authType": "apikey"
+  }
+}

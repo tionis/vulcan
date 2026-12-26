@@ -1,0 +1,1 @@
+{ "groupBy": "folder", "folderSort": "nameAsc", "fileSort": "countDesc", "linkSort": "countDesc", "ignoredFolders": ["Archive"] }

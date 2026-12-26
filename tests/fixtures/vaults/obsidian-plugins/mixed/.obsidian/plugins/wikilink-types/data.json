@@ -1,0 +1,1 @@
+{ "relationshipTypes": [ { "key": "part_of", "label": "Part of" }, { "key": "part_of", "label": "Duplicate" }, { "label": "No key" } ] }

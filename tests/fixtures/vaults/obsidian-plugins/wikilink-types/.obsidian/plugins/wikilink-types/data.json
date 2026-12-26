@@ -1,0 +1,7 @@
+{
+  "relationshipTypes": [
+    { "key": "supersedes", "label": "Supersedes", "description": "Replaces an earlier note" },
+    { "key": "depends_on", "label": "Depends on", "description": "Needs the target first" },
+    { "key": "references", "label": "References", "description": "Cites the target" }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "serverUrl": "https://api.languagetool.org",
+  "apikey": "legacy-fixture-key",
+  "username": "eric@example.com",
+  "shouldAutoCheck": false,
+  "pickyMode": false,
+  "staticLanguage": "",
+  "motherTongue": "de-DE",
+  "disabledRules": "WHITESPACE_RULE,EN_QUOTES",
+  "dictionary": ["Vulcan", "Grimoire"],
+  "remoteDictionary": ["Vulcan"]
+}

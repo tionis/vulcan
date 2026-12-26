@@ -1,0 +1,15 @@
+{
+  "processCreated": true,
+  "processAll": true,
+  "processFrontmatter": true,
+  "realTimeUpdate": true,
+  "realTimeUpdateInterval": 5,
+  "saveAttE": "obsFolder",
+  "mediaRootDir": "_resources/${notename}",
+  "FileNameTemplate": "${md5}_MD5",
+  "useCaptions": true,
+  "saveSourceUrl": "link",
+  "removeMediaFolder": true,
+  "removeOrphansCompl": false,
+  "PngToJpeg": false
+}
