@@ -163,3 +163,31 @@ pub fn bound_note_count(paths: &VaultPaths, route: &str) -> Result<usize, AppErr
 pub(super) fn local_hash(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
 }
+
+/// The route's mappings as binding projection entries
+/// (`crate::binding_graph`): each HedgeDoc note URL with the vault note it
+/// is synced with, `relation` taken from the route's direction.
+pub(crate) fn route_bindings(
+    paths: &VaultPaths,
+    route: &str,
+    relation: vulcan_core::bindings::BindingRelation,
+) -> Result<Vec<crate::binding_graph::RouteBinding>, AppError> {
+    let Some(state) = load_state(paths, route)? else {
+        return Ok(Vec::new());
+    };
+    Ok(state
+        .notes
+        .into_iter()
+        .map(|(url, mapping)| crate::binding_graph::RouteBinding {
+            local_path: mapping.local_path,
+            remote_id: url,
+            remote_type: "note",
+            relation,
+            resolved: serde_json::json!({
+                "public_id": mapping.public_id,
+                "created": mapping.created,
+            }),
+            issues: Vec::new(),
+        })
+        .collect())
+}

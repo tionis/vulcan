@@ -59,7 +59,26 @@ pub fn validate_bindings(
         .flat_map(|note| note.diagnostics.iter().cloned())
         .collect();
     diagnostics.extend(validate_vault_bindings(config, &notes));
-    for note in &notes {
+    diagnostics.extend(vanished_item_diagnostics(paths, config, &notes));
+    Ok(BindingsValidation {
+        valid: diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.severity != BindingSeverity::Error),
+        note_count: notes.len(),
+        binding_count: notes.iter().map(|note| note.bindings.len()).sum(),
+        diagnostics,
+    })
+}
+
+/// `stale-binding` warnings for the references in `notes` to calendar or
+/// contact items their source's replica no longer has.
+pub(crate) fn vanished_item_diagnostics(
+    paths: &VaultPaths,
+    config: &VaultConfig,
+    notes: &[NoteBindings],
+) -> Vec<BindingDiagnostic> {
+    let mut diagnostics = Vec::new();
+    for note in notes {
         for (position, binding) in note.bindings.iter().enumerate() {
             if let Some(message) = vanished_item(paths, config, binding) {
                 diagnostics.push(BindingDiagnostic {
@@ -72,14 +91,7 @@ pub fn validate_bindings(
             }
         }
     }
-    Ok(BindingsValidation {
-        valid: diagnostics
-            .iter()
-            .all(|diagnostic| diagnostic.severity != BindingSeverity::Error),
-        note_count: notes.len(),
-        binding_count: notes.iter().map(|note| note.bindings.len()).sum(),
-        diagnostics,
-    })
+    diagnostics
 }
 
 /// A diagnostic when `binding` refers to a calendar or contact item its

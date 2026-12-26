@@ -232,3 +232,41 @@ pub(super) fn read_local(paths: &VaultPaths, path: &str) -> Result<Option<Vec<u8
         ))),
     }
 }
+
+/// The route's mappings as binding projection entries
+/// (`crate::binding_graph`): each remote path with the vault path it is
+/// synced with, `relation` taken from the route's direction.
+pub(crate) fn route_bindings(
+    paths: &VaultPaths,
+    kind: SpaceKind,
+    route: &str,
+    relation: vulcan_core::bindings::BindingRelation,
+) -> Result<Vec<crate::binding_graph::RouteBinding>, AppError> {
+    let Some(state) = load_state(paths, kind, route)? else {
+        return Ok(Vec::new());
+    };
+    Ok(state
+        .files
+        .into_iter()
+        .map(|(remote, mapping)| crate::binding_graph::RouteBinding {
+            // Only pages keep a diff3 base.
+            remote_type: if mapping.base.is_some() {
+                "page"
+            } else {
+                "file"
+            },
+            local_path: mapping.local_path,
+            relation,
+            resolved: serde_json::json!({
+                "revision": mapping.revision,
+                "last_modified": mapping.last_modified,
+            }),
+            issues: mapping
+                .pending
+                .map(|_| vulcan_core::bindings::BindingIssue::PendingConflict)
+                .into_iter()
+                .collect(),
+            remote_id: remote,
+        })
+        .collect())
+}

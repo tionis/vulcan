@@ -44,6 +44,7 @@ use vulcan_core::paths::{secure_read, secure_write};
 use vulcan_core::VaultPaths;
 
 pub use state::bound_note_count;
+pub(crate) use state::route_bindings;
 
 /// The frontmatter property HedgeSync binds notes with.
 pub const DEFAULT_PROPERTY: &str = "hedgedoc";

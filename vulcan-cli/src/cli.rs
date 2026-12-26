@@ -1985,6 +1985,41 @@ pub enum GraphCommand {
         #[command(flatten)]
         export: ExportArgs,
     },
+    #[command(
+        about = "List typed edges between notes and remote objects (bindings and route state)",
+        long_about = "List the binding projection: every relationship between a note and a remote object, \
+from `vulcan.bindings` frontmatter, connector properties such as HedgeSync's, and the routes' \
+durable state (Outline mappings, pulled and pushed pages). Each edge is typed (published_to, \
+imported_from, mirrors, references, proxies) and carries the authored value beside its parsed and \
+resolved forms and any issue codes (multiply-bound, conflicting-binding, unbound-remote, \
+stale-binding, pending-conflict, ...). Running it refreshes the stored projection that \
+`file.bindings` reads."
+    )]
+    Bindings {
+        #[arg(
+            value_name = "ROUTE",
+            help = "Only edges on this integration route (or Outline publish profile)"
+        )]
+        binding_route: Option<String>,
+        #[arg(long, help = "Only edges of this note (path, filename, or alias)")]
+        note: Option<String>,
+        #[arg(
+            long,
+            help = "Only edges of this kind: published_to, imported_from, mirrors, references, proxies (or the relation name)"
+        )]
+        edge: Option<String>,
+        #[arg(
+            long,
+            help = "Only edges from this origin: frontmatter, property, route_state"
+        )]
+        origin: Option<String>,
+        #[arg(long, help = "Only edges with this issue code, such as multiply-bound")]
+        issue: Option<String>,
+        #[arg(long, help = "Only edges with any issue")]
+        issues: bool,
+        #[command(flatten)]
+        export: ExportArgs,
+    },
     #[command(about = "Export the resolved link graph for visualization in external tools")]
     Export {
         #[arg(

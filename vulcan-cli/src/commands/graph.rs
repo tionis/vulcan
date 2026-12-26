@@ -7,6 +7,8 @@ use crate::{
     GraphExportFormat, OutputFormat, ResolvedExport,
 };
 use serde_json::Value;
+use vulcan_core::binding_graph::{BindingEdgeKind, BindingOrigin};
+use vulcan_core::bindings::BindingIssue;
 use vulcan_core::{
     export_graph_with_filter, query_graph_analytics_with_filter,
     query_graph_communities_with_filter, query_graph_components_with_filter,
@@ -16,6 +18,100 @@ use vulcan_core::{
     GraphHubsReport, GraphMocCandidate, GraphMocReport, GraphPathReport, GraphTrendsReport,
     NamedCount, VaultPaths,
 };
+
+fn parse_binding_edge(value: &str) -> Result<BindingEdgeKind, CliError> {
+    BindingEdgeKind::parse(value).ok_or_else(|| {
+        CliError::operation(format!(
+            "unknown edge `{value}` (published_to, imported_from, mirrors, references, proxies)"
+        ))
+    })
+}
+
+fn parse_binding_origin(value: &str) -> Result<BindingOrigin, CliError> {
+    [
+        BindingOrigin::Frontmatter,
+        BindingOrigin::Property,
+        BindingOrigin::RouteState,
+    ]
+    .into_iter()
+    .find(|origin| origin.as_str() == value)
+    .ok_or_else(|| {
+        CliError::operation(format!(
+            "unknown origin `{value}` (frontmatter, property, route_state)"
+        ))
+    })
+}
+
+fn parse_binding_issue(value: &str) -> Result<BindingIssue, CliError> {
+    BindingIssue::parse(value).ok_or_else(|| {
+        CliError::operation(format!(
+            "unknown issue `{value}` ({})",
+            BindingIssue::ALL
+                .iter()
+                .map(|issue| issue.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))
+    })
+}
+
+fn print_binding_graph_report(
+    output: OutputFormat,
+    report: &vulcan_app::binding_graph::BindingGraphReport,
+    list_controls: &ListOutputControls,
+    export: Option<&ResolvedExport>,
+) -> Result<(), CliError> {
+    let visible = paginated_items(&report.edges, list_controls);
+    let rows: Vec<Value> = visible
+        .iter()
+        .map(|edge| serde_json::to_value(edge).unwrap_or(Value::Null))
+        .collect();
+    match output {
+        OutputFormat::Human | OutputFormat::Markdown => {
+            for error in &report.route_errors {
+                eprintln!("route `{}`: {}", error.route, error.message);
+            }
+            if visible.is_empty() {
+                println!("No bindings.");
+                return Ok(());
+            }
+            if let Some(fields) = list_controls.fields.as_deref() {
+                for row in &rows {
+                    print_selected_human_fields(row, fields);
+                }
+            } else {
+                for edge in visible {
+                    let issues = if edge.issues.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            " [{}]",
+                            edge.issues
+                                .iter()
+                                .map(|issue| issue.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    };
+                    println!(
+                        "- {} --{}--> {}:{} ({}){issues}",
+                        edge.path.as_deref().unwrap_or("(no note)"),
+                        edge.edge.as_str(),
+                        edge.route,
+                        edge.remote_id,
+                        edge.origin.as_str(),
+                    );
+                }
+            }
+            export_rows(&rows, list_controls.fields.as_deref(), export)?;
+            Ok(())
+        }
+        OutputFormat::Json => {
+            export_rows(&rows, list_controls.fields.as_deref(), export)?;
+            print_json_lines(rows, list_controls.fields.as_deref())
+        }
+    }
+}
 
 fn print_graph_path_report(output: OutputFormat, report: &GraphPathReport) -> Result<(), CliError> {
     match output {
@@ -765,6 +861,46 @@ pub(crate) fn handle_graph_command(
             let report = query_graph_trends(paths, *limit).map_err(CliError::operation)?;
             let export = crate::resolve_cli_export(export)?;
             print_graph_trends_report(cli.output, &report, list_controls, export.as_ref())
+        }
+        GraphCommand::Bindings {
+            note,
+            binding_route,
+            edge,
+            origin,
+            issue,
+            issues,
+            export,
+        } => {
+            let read_filter = selected_read_permission_filter(cli, paths)?;
+            let note = note
+                .as_deref()
+                .map(|note| {
+                    vulcan_core::resolve_note_reference_with_filter(
+                        paths,
+                        note,
+                        read_filter.as_ref(),
+                    )
+                    .map(|reference| reference.path)
+                    .map_err(CliError::operation)
+                })
+                .transpose()?;
+            let query = vulcan_app::binding_graph::BindingGraphQuery {
+                note,
+                route: binding_route.clone(),
+                edge: edge.as_deref().map(parse_binding_edge).transpose()?,
+                origin: origin.as_deref().map(parse_binding_origin).transpose()?,
+                issue: issue.as_deref().map(parse_binding_issue).transpose()?,
+                issues_only: *issues,
+            };
+            let report = vulcan_app::binding_graph::binding_graph_report(
+                paths,
+                &crate::load_vault_config(paths).config,
+                read_filter.as_ref(),
+                &query,
+            )
+            .map_err(CliError::operation)?;
+            let export = crate::resolve_cli_export(export)?;
+            print_binding_graph_report(cli.output, &report, list_controls, export.as_ref())
         }
         GraphCommand::Export { format } => {
             let read_filter = selected_read_permission_filter(cli, paths)?;
