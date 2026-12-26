@@ -1006,3 +1006,34 @@ fn an_editor_s_own_rename_carries_open_co_editors_along() {
     });
     assert_eq!(alice.client.path.as_deref(), Some("Notes/Renamed.md"));
 }
+
+#[test]
+fn a_note_removed_from_outside_orphans_its_document_and_keeps_the_text() {
+    // Git sync, Syncthing or a shell: no workflow to ask the editors first.
+    let (_dir, paths) = vault("");
+    let service = CollabService::new("app", 16);
+    let mut alice = Tab::join(&service, &paths, "Notes/Plan.md", anyone("alice"), 1).unwrap();
+    alice.type_text("typed before it went\n");
+    wait_for("the flush", || {
+        file(&paths, "Notes/Plan.md").as_deref() == Some("# Plan\ntyped before it went\n")
+    });
+    let epoch = alice.client.epoch.clone().unwrap();
+    fs::remove_file(paths.vault_root().join("Notes/Plan.md")).unwrap();
+    alice.pump_until("the orphan", |alice| {
+        alice.client.reason.as_deref() == Some("orphaned")
+    });
+    assert_eq!(alice.client.mode, Some(Mode::Read));
+    assert!(alice.closed.is_none(), "the editors stay, reading");
+    assert!(alice.client.statuses.last().is_some_and(
+        |(_, error)| error.as_deref() == Some("the note was moved or deleted outside Vulcan")
+    ));
+    // Nothing recreates the file; the epoch stays live with its log.
+    alice.pump(Duration::from_millis(600));
+    assert!(file(&paths, "Notes/Plan.md").is_none());
+    let store = CollabStore::open(&paths).unwrap();
+    let index = store.index().unwrap();
+    assert_eq!(index.paths["Notes/Plan.md"].epoch, epoch);
+    assert_eq!(index.paths["Notes/Plan.md"].state, EpochState::Live);
+    assert!(store.log_path(&epoch).exists());
+    assert!(recovery::list_recoveries(&store).unwrap().is_empty());
+}
