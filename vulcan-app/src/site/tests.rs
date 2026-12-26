@@ -2516,3 +2516,148 @@ rss = false
     assert!(task_html.contains("Write docs"));
     assert!(task_html.contains("Write the docs body."));
 }
+
+/// A vault that is the `docs_dir` of a MkDocs project with a `nav`.
+fn mkdocs_docs_vault(temp_dir: &TempDir) -> PathBuf {
+    let project = temp_dir.path().join("project");
+    let vault_root = project.join("docs");
+    fs::create_dir_all(vault_root.join("guide")).expect("guide dir");
+    fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir");
+    fs::write(
+        project.join("mkdocs.yml"),
+        "site_name: Demo\nnav:\n  - Start: index.md\n  - Guide:\n      - Zed first: guide/zed.md\n      - guide/alpha.md\n      - Missing: guide/missing.md\n  - Empty:\n      - gone.md\n  - Source: https://example.com/source\n",
+    )
+    .expect("mkdocs config");
+    for (path, title) in [
+        ("index.md", "Index"),
+        ("guide/zed.md", "Zed"),
+        ("guide/alpha.md", "Alpha"),
+        ("extra.md", "Extra"),
+    ] {
+        fs::write(vault_root.join(path), format!("# {title}\n\nBody.\n")).expect("page");
+    }
+    scan_fixture(&vault_root);
+    vault_root
+}
+
+fn build_default_site(vault_root: &Path) -> SiteBuildReport {
+    build_site(
+        &VaultPaths::new(vault_root),
+        &SiteBuildRequest {
+            profile: None,
+            output_dir: None,
+            clean: true,
+            dry_run: false,
+        },
+    )
+    .expect("site build should succeed")
+}
+
+fn pagination(output_root: &Path, report: &SiteBuildReport, source_path: &str) -> String {
+    let html = read_site_text(output_root, &note_output_path(report, source_path));
+    html.split_once("aria-label=\"Pagination\">")
+        .and_then(|(_, rest)| rest.split_once("</nav>"))
+        .map_or_else(String::new, |(pagination, _)| pagination.to_string())
+}
+
+#[test]
+fn site_build_follows_the_mkdocs_nav_of_a_docs_dir_vault() {
+    let temp_dir = TempDir::new().expect("temp dir should exist");
+    let vault_root = mkdocs_docs_vault(&temp_dir);
+    let report = build_default_site(&vault_root);
+    let output_root = vault_root.join(".vulcan/site/default");
+
+    let tree = read_site_json(&output_root, "assets/navigation-tree.json");
+    let summary = |node: &Value| {
+        (
+            node["kind"].as_str().unwrap_or_default().to_string(),
+            node["title"].as_str().unwrap_or_default().to_string(),
+        )
+    };
+    let top = tree
+        .as_array()
+        .expect("tree is a list")
+        .iter()
+        .map(summary)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        top,
+        [
+            ("note".to_string(), "Start".to_string()),
+            ("folder".to_string(), "Guide".to_string()),
+            ("link".to_string(), "Source".to_string()),
+        ],
+        "nav order and titles, the empty section dropped, Extra left out: {tree:#}"
+    );
+    let guide = tree[1]["children"]
+        .as_array()
+        .expect("section children")
+        .iter()
+        .map(summary)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        guide,
+        [
+            ("note".to_string(), "Zed first".to_string()),
+            ("note".to_string(), "Alpha".to_string()),
+        ]
+    );
+    assert_eq!(tree[1]["url"], tree[1]["children"][0]["url"]);
+    assert_eq!(tree[2]["url"], "https://example.com/source");
+
+    let start = pagination(&output_root, &report, "index.md");
+    assert!(!start.contains('←') && start.contains("Zed →"), "{start}");
+    let zed = pagination(&output_root, &report, "guide/zed.md");
+    assert!(zed.contains("← Index") && zed.contains("Alpha →"), "{zed}");
+    let alpha = pagination(&output_root, &report, "guide/alpha.md");
+    assert!(alpha.contains("← Zed") && !alpha.contains('→'), "{alpha}");
+    assert_eq!(pagination(&output_root, &report, "extra.md"), "");
+}
+
+#[test]
+fn site_build_mkdocs_nav_can_be_turned_off_and_requires_a_project_when_on() {
+    let temp_dir = TempDir::new().expect("temp dir should exist");
+    let vault_root = mkdocs_docs_vault(&temp_dir);
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        "[site.profiles.public.navigation]\nmkdocs_nav = false\n",
+    )
+    .expect("config");
+    let report = build_default_site(&vault_root);
+    let output_root = vault_root.join(".vulcan/site/public");
+    let tree = read_site_json(&output_root, "assets/navigation-tree.json");
+    let titles = tree
+        .as_array()
+        .expect("tree is a list")
+        .iter()
+        .map(|node| node["title"].as_str().unwrap_or_default())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        titles,
+        ["guide", "Extra", "Index"],
+        "folder order: {tree:#}"
+    );
+    assert!(pagination(&output_root, &report, "extra.md").contains('→'));
+
+    let plain = TempDir::new().expect("temp dir should exist");
+    let plain_root = plain.path().join("vault");
+    fs::create_dir_all(plain_root.join(".vulcan")).expect(".vulcan dir");
+    fs::write(plain_root.join("Home.md"), "# Home\n").expect("note");
+    fs::write(
+        plain_root.join(".vulcan/config.toml"),
+        "[site.profiles.public.navigation]\nmkdocs_nav = true\n",
+    )
+    .expect("config");
+    scan_fixture(&plain_root);
+    let error = build_site(
+        &VaultPaths::new(&plain_root),
+        &SiteBuildRequest {
+            profile: None,
+            output_dir: None,
+            clean: true,
+            dry_run: false,
+        },
+    )
+    .expect_err("no MkDocs project publishes the vault");
+    assert!(error.to_string().contains("no MkDocs project"), "{error}");
+}

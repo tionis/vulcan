@@ -249,6 +249,8 @@ spec is a draft; spec changes are Eric's.
 - MkDocs publish-awareness diagnostic, links to files outside `docs_dir` (S–M; 9.39; scope `nav` first).
   **Done 2026-12-26:** `vulcan doctor`'s `mkdocs` section (nav entries and links leaving
   `docs_dir`); `nav` awareness in navigation commands and publication stays open in 9.39.
+  **Done 2026-12-26 as well:** `vulcan site build` orders its explorer and previous/next links by
+  `nav` (see 9.39 in `docs/ROADMAP.md`, which lists the surfaces considered and declined).
 - Passive backend: report the status of `--no-sync` vaults as external (S; 12.9, the rest is done).
   **Done 2026-12-26:** see 12.9 in `docs/ROADMAP.md`.
 - Typed graph and query projection of bindings (M; 15.2), proxy notes for opaque remote objects

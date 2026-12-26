@@ -141,6 +141,10 @@ struct ResolvedSiteNavigation {
     show_folders: bool,
     show_tags: bool,
     show_graph: bool,
+    /// The MkDocs `nav` the explorer and previous/next links follow, when
+    /// one applies (`navigation.mkdocs_nav`).
+    #[serde(skip)]
+    mkdocs_nav: Option<vulcan_core::mkdocs::VaultMkDocsNav>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -448,8 +452,13 @@ where
     let tag_index = build_tag_index(&rendered_notes);
     let folder_index = build_folder_index(&rendered_notes);
     let home_note = resolve_home_note(&plan.profile, &rendered_notes);
-    let navigation_tree =
-        build_navigation_tree(&context.deploy_path, &rendered_notes, &plan.folder_notes);
+    let navigation_tree = site_navigation_tree(
+        &context.deploy_path,
+        &rendered_notes,
+        &plan.folder_notes,
+        &plan.profile.navigation,
+    );
+    let neighbors = site_page_neighbors(&rendered_notes, &plan.profile.navigation);
     let next_state_note_indices = next_state.as_ref().map(|state| {
         state
             .notes
@@ -461,10 +470,9 @@ where
     let can_reuse_note_page_outputs = rendered_count == 0 && !request.dry_run;
 
     for (index, note) in rendered_notes.iter().enumerate() {
-        let previous = index
-            .checked_sub(1)
-            .and_then(|value| rendered_notes.get(value));
-        let next = rendered_notes.get(index + 1);
+        let (previous, next) = neighbors[index];
+        let previous = previous.and_then(|value| rendered_notes.get(value));
+        let next = next.and_then(|value| rendered_notes.get(value));
         let state_note_index = next_state_note_indices
             .as_ref()
             .and_then(|indices| indices.get(&note.source_path))
@@ -846,8 +854,12 @@ pub fn build_frontend_bundle(
         deploy_path: plan.profile.deploy_path.clone(),
     };
     let tag_index = build_tag_index(&rendered_notes);
-    let navigation_tree =
-        build_navigation_tree(&context.deploy_path, &rendered_notes, &plan.folder_notes);
+    let navigation_tree = site_navigation_tree(
+        &context.deploy_path,
+        &rendered_notes,
+        &plan.folder_notes,
+        &plan.profile.navigation,
+    );
     let note_documents = rendered_notes
         .iter()
         .map(|note| FrontendBundleNoteDocument {
@@ -1304,6 +1316,7 @@ fn resolve_site_profile(
         show_folders: raw.navigation.show_folders.unwrap_or(true),
         show_tags: raw.navigation.show_tags.unwrap_or(true),
         show_graph: raw.navigation.show_graph.unwrap_or(graph),
+        mkdocs_nav: resolve_site_mkdocs_nav(paths, raw.navigation.mkdocs_nav)?,
     };
     let modules = ResolvedSiteModules {
         toc: raw.modules.toc.unwrap_or(true),
@@ -1354,6 +1367,37 @@ fn resolve_site_profile(
         content_transform_rules: raw.content_transform_rules.clone(),
         implicit,
     })
+}
+
+/// The MkDocs `nav` a profile follows: with `mkdocs_nav` unset, the nav of
+/// the project whose `docs_dir` the vault is, skipped when its configuration
+/// does not parse (`vulcan doctor` reports that); with `true`, the nav of the
+/// project publishing the vault, which must exist and parse. A project
+/// without `nav` orders pages by file, as MkDocs does.
+fn resolve_site_mkdocs_nav(
+    paths: &VaultPaths,
+    setting: Option<bool>,
+) -> Result<Option<vulcan_core::mkdocs::VaultMkDocsNav>, AppError> {
+    use vulcan_core::mkdocs::{load_vault_mkdocs_nav, publishing_mkdocs_project};
+    match setting {
+        Some(false) => Ok(None),
+        None => Ok(match publishing_mkdocs_project(paths.vault_root()) {
+            Some((_, prefix)) if prefix.is_empty() => {
+                load_vault_mkdocs_nav(paths.vault_root()).ok().flatten()
+            }
+            _ => None,
+        }),
+        Some(true) => {
+            if publishing_mkdocs_project(paths.vault_root()).is_none() {
+                return Err(AppError::operation(
+                    "navigation.mkdocs_nav is on, but no MkDocs project publishes this vault",
+                ));
+            }
+            load_vault_mkdocs_nav(paths.vault_root()).map_err(|error| {
+                AppError::operation(format!("cannot read the MkDocs nav: {error}"))
+            })
+        }
+    }
 }
 
 fn plan_site(
@@ -2551,6 +2595,134 @@ fn site_folder_state_name(mode: SiteExplorerFolderStateConfig) -> &'static str {
         SiteExplorerFolderStateConfig::Collapsed => "collapsed",
         SiteExplorerFolderStateConfig::Open => "open",
     }
+}
+
+/// The explorer tree: the MkDocs `nav` when the profile follows one, else
+/// the folder tree.
+fn site_navigation_tree(
+    deploy_path: &str,
+    notes: &[RenderedNote],
+    folder_notes: &FolderNotesConfig,
+    navigation: &ResolvedSiteNavigation,
+) -> Vec<SiteNavigationNode> {
+    navigation.mkdocs_nav.as_ref().map_or_else(
+        || build_navigation_tree(deploy_path, notes, folder_notes),
+        |nav| build_mkdocs_navigation_tree(nav, notes),
+    )
+}
+
+/// The explorer tree of a MkDocs `nav`, as MkDocs shows it: sections become
+/// folders, entries keep their nav titles, links stay links, and published
+/// notes the nav does not name are left out (they are still built and reached
+/// through links, folder and tag pages, and search). Entries naming
+/// unpublished or missing pages and sections left empty are dropped.
+fn build_mkdocs_navigation_tree(
+    nav: &vulcan_core::mkdocs::VaultMkDocsNav,
+    notes: &[RenderedNote],
+) -> Vec<SiteNavigationNode> {
+    use vulcan_core::mkdocs::{classify_nav_target, MkDocsNavItem, MkDocsNavTarget};
+
+    fn walk(
+        items: &[MkDocsNavItem],
+        nav: &vulcan_core::mkdocs::VaultMkDocsNav,
+        by_path: &HashMap<&str, &RenderedNote>,
+        id_prefix: &str,
+    ) -> Vec<SiteNavigationNode> {
+        let mut nodes = Vec::new();
+        for (index, item) in items.iter().enumerate() {
+            match item {
+                MkDocsNavItem::Entry { title, target } => {
+                    if let Some(path) = nav.vault_path(target) {
+                        let Some(note) = by_path.get(path.as_str()) else {
+                            continue;
+                        };
+                        nodes.push(SiteNavigationNode {
+                            kind: "note".to_string(),
+                            title: title.clone().unwrap_or_else(|| note.title.clone()),
+                            id: display_path(&normalize_relative_path(&note.source_path)),
+                            url: note.route.url_path.clone(),
+                            children: Vec::new(),
+                            source_path: Some(note.source_path.clone()),
+                            folder_path: None,
+                        });
+                    } else if classify_nav_target(target) == MkDocsNavTarget::External {
+                        nodes.push(SiteNavigationNode {
+                            kind: "link".to_string(),
+                            title: title.clone().unwrap_or_else(|| target.clone()),
+                            id: format!("link:{target}"),
+                            url: target.clone(),
+                            children: Vec::new(),
+                            source_path: None,
+                            folder_path: None,
+                        });
+                    }
+                }
+                MkDocsNavItem::Section { title, children } => {
+                    let folder_path = format!("{id_prefix}{index}");
+                    let children = walk(children, nav, by_path, &format!("{folder_path}/"));
+                    let Some(url) = first_page_url(&children) else {
+                        continue;
+                    };
+                    nodes.push(SiteNavigationNode {
+                        kind: "folder".to_string(),
+                        title: title.clone(),
+                        id: format!("folder:{folder_path}"),
+                        url,
+                        children,
+                        source_path: None,
+                        folder_path: Some(folder_path),
+                    });
+                }
+            }
+        }
+        nodes
+    }
+
+    fn first_page_url(nodes: &[SiteNavigationNode]) -> Option<String> {
+        nodes.iter().find_map(|node| match node.kind.as_str() {
+            "note" => Some(node.url.clone()),
+            "folder" => first_page_url(&node.children),
+            _ => None,
+        })
+    }
+
+    let by_path = notes
+        .iter()
+        .map(|note| (note.source_path.as_str(), note))
+        .collect::<HashMap<_, _>>();
+    walk(&nav.items, nav, &by_path, "mkdocs-nav/")
+}
+
+/// The previous and next page of every note, by index into `notes`: the
+/// published pages of the MkDocs `nav` in nav order when the profile follows
+/// one, as MkDocs links them (notes outside the nav get neither), else every
+/// note in route order.
+fn site_page_neighbors(
+    notes: &[RenderedNote],
+    navigation: &ResolvedSiteNavigation,
+) -> Vec<(Option<usize>, Option<usize>)> {
+    let order = navigation.mkdocs_nav.as_ref().map_or_else(
+        || (0..notes.len()).collect::<Vec<_>>(),
+        |nav| {
+            let index_by_path = notes
+                .iter()
+                .enumerate()
+                .map(|(index, note)| (note.source_path.as_str(), index))
+                .collect::<HashMap<_, _>>();
+            nav.pages()
+                .iter()
+                .filter_map(|(path, _)| index_by_path.get(path.as_str()).copied())
+                .collect()
+        },
+    );
+    let mut neighbors = vec![(None, None); notes.len()];
+    for (position, &index) in order.iter().enumerate() {
+        neighbors[index] = (
+            position.checked_sub(1).map(|previous| order[previous]),
+            order.get(position + 1).copied(),
+        );
+    }
+    neighbors
 }
 
 // Build a published-only explorer tree. Nested index notes become folder landing pages so the

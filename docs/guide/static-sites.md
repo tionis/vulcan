@@ -265,6 +265,7 @@ show_recent = true
 show_folders = true
 show_tags = true
 show_graph = true
+# mkdocs_nav = true  # default: on when the vault is an MkDocs docs_dir
 
 [site.profiles.public.modules]
 toc = true
@@ -289,6 +290,18 @@ Current defaults and semantics:
 - `navigation.default_folder_state` seeds the explorer's initial collapse state; the built-in shell
   restores saved folder open/closed state plus explorer scroll position when
   `use_saved_state = true`
+- `navigation.mkdocs_nav` follows the `nav` of the MkDocs project publishing the vault
+  (`mkdocs.yml` beside the vault's directory, or the project root holding it): the explorer shows
+  the nav's order, titles, sections (as folders opening onto their first page), and links, and
+  previous/next links run through the nav's pages in order, as MkDocs links them. Published notes
+  the nav leaves out are still built and reachable through links, folder and tag pages, and search,
+  but appear in neither the explorer nor previous/next. Entries for missing or unpublished pages
+  and sections left empty are dropped. Unset, it is on when the vault is the project's `docs_dir`
+  and its `mkdocs.yml` has a `nav` (an unparsable configuration falls back to the folder tree;
+  `vulcan doctor` reports it); `true` also applies it to a vault at the project root, and fails
+  when no MkDocs project publishes the vault; `false` keeps the folder tree. Without a `nav`, the
+  folder tree applies, as MkDocs then orders pages by file. `vulcan doctor`'s `mkdocs` section
+  reports nav entries naming missing files or files outside `docs_dir`.
 - `modules.*` control which right-rail panels are available in the built-in shell; the shell still
   only renders modules whose source data exists on the current page, so TOC stays hidden when a page
   has no headings and local graph stays hidden when graph export is disabled
