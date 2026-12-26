@@ -14,6 +14,7 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tempfile::TempDir;
+use vulcan_test_support::vulcan_command;
 use zip::ZipArchive;
 
 /// Text from GM-only, private, and explicit notes, and from aliases of
@@ -51,7 +52,7 @@ fn copy_dir(source: &Path, destination: &Path) {
 }
 
 fn vulcan(vault: &Path) -> Command {
-    let mut command = Command::cargo_bin("vulcan").expect("binary should build");
+    let mut command = vulcan_command();
     command
         .env("XDG_CONFIG_HOME", vault.join("../config-home"))
         .env("VULCAN_TEST_OUTLINE_TOKEN", "test-outline-token")

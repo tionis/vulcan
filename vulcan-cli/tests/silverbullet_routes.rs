@@ -15,6 +15,7 @@ use std::process::{Command, Output};
 use std::sync::Arc;
 use support::silverbullet::{spawn_silverbullet_space, SpaceFiles};
 use tempfile::TempDir;
+use vulcan_test_support::user_dir_env;
 
 const SB_TOKEN_ENV: &str = "VULCAN_TEST_SB_TOKEN";
 
@@ -68,6 +69,7 @@ impl Vault {
 
     fn vulcan_with_token(&self, token: &str, args: &[&str]) -> Output {
         Command::new(assert_cmd::cargo::cargo_bin("vulcan"))
+            .envs(user_dir_env())
             .env(SB_TOKEN_ENV, token)
             .env("XDG_CONFIG_HOME", &self.config_home)
             .env_remove("VULCAN_RUNNER")

@@ -7,9 +7,10 @@ use serde_json::Value;
 use tempfile::TempDir;
 use vulcan_app::collab::log::{CollabStore, EpochState, Unflushed};
 use vulcan_app::collab::recovery::RecoveryRecord;
+use vulcan_test_support::vulcan_command;
 
 fn vulcan() -> Command {
-    Command::cargo_bin("vulcan").expect("binary should build")
+    vulcan_command()
 }
 
 fn json(assert: &assert_cmd::assert::Assert) -> Value {

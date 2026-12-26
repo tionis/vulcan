@@ -1,4 +1,3 @@
-use assert_cmd::Command;
 use serde_json::Value;
 use std::fs;
 use std::io::{Read, Write};
@@ -9,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tempfile::TempDir;
+use vulcan_test_support::vulcan_command;
 
 const TOKEN: &str = "super-secret-forge-token";
 
@@ -178,7 +178,7 @@ fn run_with(
 ) -> std::process::Output {
     let home = root.join("home");
     fs::create_dir_all(&home).expect("home");
-    let mut command = Command::cargo_bin("vulcan").expect("vulcan binary");
+    let mut command = vulcan_command();
     command
         .current_dir(root)
         .env("HOME", &home)

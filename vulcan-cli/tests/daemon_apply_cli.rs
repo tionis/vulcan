@@ -3,12 +3,12 @@
 //! Every test passes `--no-service` so the real per-user service manager is
 //! never touched.
 
-use assert_cmd::Command;
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command as ProcessCommand;
 use tempfile::TempDir;
+use vulcan_test_support::vulcan_command;
 
 struct Device {
     _temporary: TempDir,
@@ -63,8 +63,7 @@ impl Device {
     }
 
     fn run(&self, args: &[&str]) -> Run {
-        let output = Command::cargo_bin("vulcan")
-            .expect("vulcan binary")
+        let output = vulcan_command()
             .current_dir(&self.root)
             .env("HOME", self.path("home"))
             .env("XDG_CONFIG_HOME", self.path("config"))

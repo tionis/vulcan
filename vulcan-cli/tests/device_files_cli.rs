@@ -1,12 +1,12 @@
 //! Per-device Obsidian files: sync only hints, `sync doctor --fix` repairs,
 //! and setting a vault up for sync ignores them unless asked not to.
 
-use assert_cmd::Command;
 use serde_json::Value;
 use std::fs;
 use std::path::Path;
 use std::process::Command as ProcessCommand;
 use tempfile::TempDir;
+use vulcan_test_support::vulcan_command;
 
 const LAYOUT: &str = ".obsidian/workspace.json";
 
@@ -24,8 +24,7 @@ fn git(directory: &Path, args: &[&str]) {
 fn vulcan(root: &Path, args: &[&str]) -> std::process::Output {
     let home = root.join("home");
     fs::create_dir_all(&home).expect("home directory");
-    Command::cargo_bin("vulcan")
-        .expect("vulcan binary")
+    vulcan_command()
         .current_dir(root)
         .env("HOME", &home)
         .env("XDG_CONFIG_HOME", root.join("config"))

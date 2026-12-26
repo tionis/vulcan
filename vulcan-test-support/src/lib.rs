@@ -1,6 +1,8 @@
 //! Helpers shared by the tests of every Vulcan crate. Only ever a
 //! dev-dependency.
 
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -24,6 +26,104 @@ pub fn patient(duration: Duration) -> Duration {
     duration.mul_f64(time_scale())
 }
 
+/// A directory standing in for the user's home and XDG base directories,
+/// created once per test process under the system temporary directory and
+/// shared by every test in it. Nothing removes it when the process exits, so
+/// the first call removes those a day old or older. See [`user_dir_env`].
+#[must_use]
+pub fn isolated_user_dirs() -> &'static Path {
+    const PREFIX: &str = "vulcan-test-home-";
+    static ROOT: OnceLock<PathBuf> = OnceLock::new();
+    ROOT.get_or_init(|| {
+        let temp = std::env::temp_dir();
+        for entry in std::fs::read_dir(&temp).into_iter().flatten().flatten() {
+            let stale = entry
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .ok()
+                .and_then(|modified| modified.elapsed().ok())
+                .is_some_and(|age| age >= Duration::from_hours(24));
+            if stale && entry.file_name().to_string_lossy().starts_with(PREFIX) {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+        let root = temp.join(format!(
+            "{PREFIX}{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_nanos())
+        ));
+        for (_, path) in user_dir_env_at(&root) {
+            std::fs::create_dir_all(path).expect("isolated user directory should be created");
+        }
+        root
+    })
+}
+
+/// The environment that points a spawned `vulcan` at
+/// [`isolated_user_dirs`] instead of the real user's: `HOME` and the XDG base
+/// directories (which Vulcan prefers on every system), and on Windows the
+/// profile directories editor integrations fall back to. Pass it to
+/// `Command::envs` before a test's own `env` calls, which override it.
+/// Without it a test writes the real `~/.local/state/vulcan` (the MCP request
+/// log, device state) and reads the real `~/.config/vulcan`.
+#[must_use]
+pub fn user_dir_env() -> Vec<(&'static str, OsString)> {
+    user_dir_env_at(isolated_user_dirs())
+}
+
+/// Points this test process's own `HOME` and XDG base directories at
+/// [`isolated_user_dirs`], once, for tests that run Vulcan's device-level
+/// code in process (an MCP server recording to the device request log,
+/// device identity) rather than spawning `vulcan`. Call it at the start of
+/// such a test; children the process spawns inherit it.
+pub fn isolate_process_user_dirs() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        for (name, value) in user_dir_env() {
+            std::env::set_var(name, value);
+        }
+    });
+}
+
+/// The `HOME` that [`user_dir_env`] sets.
+#[must_use]
+pub fn isolated_home() -> PathBuf {
+    isolated_user_dirs().join("home")
+}
+
+/// The built `vulcan` binary as an `assert_cmd` command, with
+/// [`user_dir_env`] applied.
+#[must_use]
+pub fn vulcan_command() -> assert_cmd::Command {
+    let mut command =
+        assert_cmd::Command::cargo_bin("vulcan").expect("the vulcan binary should build");
+    command.envs(user_dir_env());
+    command
+}
+
+fn user_dir_env_at(root: &Path) -> Vec<(&'static str, OsString)> {
+    let mut names = vec![
+        ("HOME", "home"),
+        ("XDG_CONFIG_HOME", "config"),
+        ("XDG_DATA_HOME", "data"),
+        ("XDG_STATE_HOME", "state"),
+        ("XDG_CACHE_HOME", "cache"),
+    ];
+    if cfg!(windows) {
+        names.extend([
+            ("USERPROFILE", "home"),
+            ("APPDATA", "appdata"),
+            ("LOCALAPPDATA", "localappdata"),
+        ]);
+    }
+    names
+        .into_iter()
+        .map(|(name, child)| (name, root.join(child).into_os_string()))
+        .collect()
+}
+
 fn parse_scale(value: Option<&str>) -> f64 {
     value
         .and_then(|value| value.trim().parse::<f64>().ok())
@@ -33,7 +133,7 @@ fn parse_scale(value: Option<&str>) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_scale;
+    use super::{parse_scale, user_dir_env};
 
     #[test]
     fn the_scale_defaults_to_one_and_never_shrinks() {
@@ -45,6 +145,17 @@ mod tests {
                 (parse_scale(Some(ignored)) - 1.0).abs() < f64::EPSILON,
                 "{ignored}"
             );
+        }
+    }
+
+    #[test]
+    fn user_dirs_are_isolated_existing_directories() {
+        let env = user_dir_env();
+        assert!(env.iter().any(|(name, _)| *name == "XDG_STATE_HOME"));
+        for (name, path) in env {
+            let path = std::path::Path::new(&path);
+            assert!(path.is_dir(), "{name}");
+            assert!(path.starts_with(std::env::temp_dir()), "{name}");
         }
     }
 }

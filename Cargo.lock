@@ -5921,6 +5921,9 @@ dependencies = [
 [[package]]
 name = "vulcan-test-support"
 version = "0.6.1"
+dependencies = [
+ "assert_cmd",
+]
 
 [[package]]
 name = "vulcan-winacl"

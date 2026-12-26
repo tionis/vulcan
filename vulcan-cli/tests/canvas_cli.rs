@@ -6,6 +6,7 @@ use serde_json::Value;
 use std::fs;
 use std::path::Path;
 use tempfile::TempDir;
+use vulcan_test_support::vulcan_command;
 
 fn copy_dir(from: &Path, to: &Path) {
     fs::create_dir_all(to).expect("create dir");
@@ -35,7 +36,7 @@ fn vault() -> (TempDir, String) {
 }
 
 fn vulcan(root: &str) -> Command {
-    let mut command = Command::cargo_bin("vulcan").expect("binary should build");
+    let mut command = vulcan_command();
     command.args(["--root", root]);
     command
 }

@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command as StdCommand, Stdio};
 use std::time::{Duration, Instant};
 
-use assert_cmd::Command;
 use tempfile::TempDir;
+use vulcan_test_support::vulcan_command;
 
 const ADMIN: &str = "admin";
 const PASSWORD: &str = "conformance-pass-123";
@@ -158,8 +158,7 @@ max_retries = 0
 }
 
 fn run(vault: &Path, token: &str, route: &str) -> String {
-    let output = Command::cargo_bin("vulcan")
-        .unwrap()
+    let output = vulcan_command()
         .env("VULCAN_CONFORMANCE_SB_TOKEN", token)
         .args([
             "--root",
@@ -186,8 +185,7 @@ fn run_json(vault: &Path, token: &str, route: &str) -> (bool, serde_json::Value)
 
 /// A `vulcan --output json` command's document, and whether it succeeded.
 fn vulcan_json(vault: &Path, token: &str, args: &[&str]) -> (bool, serde_json::Value) {
-    let output = Command::cargo_bin("vulcan")
-        .unwrap()
+    let output = vulcan_command()
         .env("VULCAN_CONFORMANCE_SB_TOKEN", token)
         .args(["--root", vault.to_str().unwrap(), "--output", "json"])
         .args(args)

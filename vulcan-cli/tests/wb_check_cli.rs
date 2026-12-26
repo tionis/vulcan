@@ -5,6 +5,7 @@ use serde_json::Value;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use vulcan_test_support::user_dir_env;
 
 fn fixture() -> &'static Path {
     Path::new(concat!(
@@ -42,6 +43,7 @@ fn vault() -> tempfile::TempDir {
 
 fn check(root: &Path, args: &[&str]) -> (Option<i32>, Value) {
     let output = Command::new(env!("CARGO_BIN_EXE_vulcan"))
+        .envs(user_dir_env())
         .arg("--root")
         .arg(root)
         .args(["--output", "json", "wb", "check"])
@@ -85,6 +87,7 @@ fn a_collection_without_the_pack_is_refused() {
     let vault = vault();
     fs::remove_dir_all(vault.path().join("_worldbuilding")).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_vulcan"))
+        .envs(user_dir_env())
         .arg("--root")
         .arg(vault.path())
         .args(["wb", "check"])
@@ -100,6 +103,7 @@ fn a_collection_without_the_pack_is_refused() {
 
 fn vulcan(root: &Path, args: &[&str]) -> (Option<i32>, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_vulcan"))
+        .envs(user_dir_env())
         .arg("--root")
         .arg(root)
         .args(args)

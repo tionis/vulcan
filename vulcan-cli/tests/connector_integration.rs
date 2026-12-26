@@ -16,6 +16,7 @@ use support::outline::{
 };
 use support::silverbullet::{spawn_silverbullet_space, SpaceFiles};
 use tempfile::TempDir;
+use vulcan_test_support::user_dir_env;
 
 const SB_TOKEN_ENV: &str = "VULCAN_TEST_SB_TOKEN";
 const OUTLINE_TOKEN_ENV: &str = "VULCAN_TEST_OUTLINE_TOKEN";
@@ -55,6 +56,7 @@ impl Vault {
 
     fn vulcan(&self, args: &[&str]) -> Output {
         Command::new(assert_cmd::cargo::cargo_bin("vulcan"))
+            .envs(user_dir_env())
             .env(SB_TOKEN_ENV, "sb-test-token")
             .env(OUTLINE_TOKEN_ENV, OUTLINE_TOKEN)
             .env("XDG_CONFIG_HOME", &self.config_home)
