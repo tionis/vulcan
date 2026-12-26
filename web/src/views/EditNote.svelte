@@ -4,12 +4,16 @@
   // this listener. The status line says whether the text reached the file;
   // editing goes on through disconnects and merges on reconnect; a copy the
   // server can no longer merge (stale, orphaned, over the size limit) is
-  // kept and can be saved as a new note.
+  // kept and can be saved as a new note. Completion, a live preview of
+  // the text and a properties form assist it (roadmap 14.1); the form's
+  // edits go through the shared document like typing.
   import { onDestroy, onMount, untrack } from "svelte";
   import * as awarenessProtocol from "y-protocols/awareness";
   import * as Y from "yjs";
-  import { api, appBase, type NoteView } from "../lib/api";
+  import { api, appBase, type EditorPreview, type NoteView, type PropertyField } from "../lib/api";
+  import { assistCompletion } from "../lib/collab/assist";
   import { createEditor, peerClass, type Editor } from "../lib/collab/editor";
+  import { parseFrontmatter, type TextChange } from "../lib/collab/frontmatter";
   import { staleDecision, VulcanProvider, type ProviderState } from "../lib/collab/provider";
   import { collabUrl, copyPath, probeUrl, readOnlyReason, readRefusal, statusLine } from "../lib/collab/session";
   import { settle } from "../lib/navigation";
@@ -20,6 +24,7 @@
   import { noteTitle } from "../lib/tree";
   import Article from "../components/Article.svelte";
   import NotFound from "../components/NotFound.svelte";
+  import PropertiesForm from "../components/PropertiesForm.svelte";
 
   let { vaultId, path }: { vaultId: string; path: string } = $props();
 
@@ -32,10 +37,36 @@
   let notice = $state<string | null>(null);
   let busy = $state(false);
 
+  /** The shared text, as of the last change (for the preview and the form). */
+  let buffer = $state("");
+  let showPreview = $state(readToggle("vulcan.edit.preview", false));
+  let showProperties = $state(readToggle("vulcan.edit.properties", true));
+  let preview = $state<EditorPreview | null>(null);
+  let previewError = $state<string | null>(null);
+  let fields = $state<PropertyField[]>([]);
+
   let doc: Y.Doc | null = null;
   let provider: VulcanProvider | null = null;
   let editor: Editor | null = null;
   let heldTimer = 0;
+  let bufferFrame = 0;
+
+  function readToggle(key: string, fallback: boolean): boolean {
+    try {
+      const stored = localStorage.getItem(key);
+      return stored === null ? fallback : stored === "1";
+    } catch {
+      return fallback;
+    }
+  }
+
+  function writeToggle(key: string, value: boolean): void {
+    try {
+      localStorage.setItem(key, value ? "1" : "0");
+    } catch {
+      // A browser that keeps nothing keeps the default.
+    }
+  }
 
   const me = $derived(
     session.me?.vaults.find((each) => each.id === vaultId)?.human ?? session.me?.subject ?? "me",
@@ -79,16 +110,31 @@
       live = next;
       if (next.connection === "synced") synced = true;
     });
+    const ytext = doc.getText("content");
+    buffer = ytext.toString();
+    ytext.observe(() => {
+      // One read of the text per frame, however many updates arrive.
+      if (bufferFrame) return;
+      bufferFrame = requestAnimationFrame(() => {
+        bufferFrame = 0;
+        if (doc) buffer = doc.getText("content").toString();
+      });
+    });
     if (host) {
-      editor = createEditor(host, doc.getText("content"), awareness, {
+      editor = createEditor(host, ytext, awareness, {
         readOnly: true,
         label: t("edit.editor", { title }),
+        extensions: [
+          assistCompletion((request) => api.editorComplete(vaultId, { path: live?.path ?? path, ...request })),
+        ],
       });
     }
     provider.connect();
   }
 
   function stop(): void {
+    cancelAnimationFrame(bufferFrame);
+    bufferFrame = 0;
     editor?.destroy();
     editor = null;
     provider?.destroy();
@@ -188,6 +234,68 @@
     }
   });
 
+  /** Applies a properties-form edit to the shared text, as one undoable change. */
+  function applyChange(change: TextChange): void {
+    if (!doc || !editable) return;
+    const ytext = doc.getText("content");
+    doc.transact(() => {
+      if (change.to > change.from) ytext.delete(change.from, change.to - change.from);
+      if (change.insert) ytext.insert(change.from, change.insert);
+    });
+  }
+
+  // The preview follows the text, a moment after typing pauses.
+  $effect(() => {
+    const text = buffer;
+    const target = shownPath;
+    // The preview renders the editor's own text, which needs write access (wiki-shell.md §3.5).
+    if (!showPreview || !synced || live?.mode !== "edit") return;
+    const timer = window.setTimeout(() => {
+      api.editorPreview(vaultId, { path: target, text }).then(
+        (rendered) => {
+          if (text === buffer) {
+            preview = rendered;
+            previewError = null;
+          }
+        },
+        (caught: unknown) => {
+          previewError = message(caught);
+        },
+      );
+    }, 350);
+    return () => clearTimeout(timer);
+  });
+
+  // The form's types follow the frontmatter, which changes far less often.
+  const frontmatterText = $derived.by(() => {
+    const parsed = parseFrontmatter(buffer);
+    return parsed ? buffer.slice(0, parsed.end) : "";
+  });
+  $effect(() => {
+    const text = frontmatterText;
+    const target = shownPath;
+    if (!showProperties || !synced || !editable) return;
+    const timer = window.setTimeout(() => {
+      api.editorProperties(vaultId, { path: target, text }).then(
+        (known) => {
+          fields = known;
+        },
+        () => {},
+      );
+    }, 300);
+    return () => clearTimeout(timer);
+  });
+
+  function togglePreview(): void {
+    showPreview = !showPreview;
+    writeToggle("vulcan.edit.preview", showPreview);
+  }
+
+  function toggleProperties(): void {
+    showProperties = !showProperties;
+    writeToggle("vulcan.edit.properties", showProperties);
+  }
+
   const message = (caught: unknown): string => (caught instanceof Error ? caught.message : String(caught));
 
   async function saveCopy(kind: "offline" | "orphan"): Promise<void> {
@@ -229,6 +337,10 @@
       <h1 id="edit-title" tabindex="-1" bind:this={heading}>{t("edit.title", { title })}</h1>
       <div class="bar">
         <p class="status {status?.kind ?? 'busy'}" role="status">{status?.text ?? t("edit.connecting")}</p>
+        <div class="toggles">
+          <button type="button" aria-pressed={showProperties} onclick={toggleProperties}>{t("edit.properties")}</button>
+          <button type="button" aria-pressed={showPreview} onclick={togglePreview}>{t("edit.preview")}</button>
+        </div>
         <a class="done" href={href({ view: "note", vault: vaultId, path: shownPath })}>{t("edit.done")}</a>
       </div>
       <section class="people" aria-label={t("edit.people")}>
@@ -300,13 +412,61 @@
         <Article html={rendered.html} title={rendered.title} h1IsTitle={rendered.h1_is_title} />
       {/if}
     {/if}
-    <div class="editor" class:hidden={live?.connection === "detached"} bind:this={host}></div>
+    {#if showProperties && synced && live?.connection !== "detached"}
+      <PropertiesForm text={buffer} {fields} disabled={!editable} onchange={applyChange} />
+    {/if}
+    <div class="workspace" class:split={showPreview}>
+      <div class="editor" class:hidden={live?.connection === "detached"} bind:this={host}></div>
+      {#if showPreview && live?.connection !== "detached"}
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex (a scrolling region is reachable by keyboard) -->
+        <section class="preview" aria-labelledby="preview-title" tabindex="0">
+          <h2 id="preview-title" class="sr-only">{t("edit.previewTitle", { title })}</h2>
+          {#if previewError}
+            <p class="error" role="alert">{t("edit.previewFailed", { message: previewError })}</p>
+          {/if}
+          {#if preview}
+            <Article html={preview.html} {title} h1IsTitle={false} />
+          {:else if !previewError}
+            <p class="muted">{t("edit.previewEmpty")}</p>
+          {/if}
+        </section>
+      {/if}
+    </div>
   </article>
 {/if}
 
 <style>
   .edit {
     max-width: 56rem;
+  }
+  .edit:has(.split) {
+    max-width: none;
+  }
+  .toggles {
+    display: flex;
+    gap: 6px;
+  }
+  .toggles button[aria-pressed="true"] {
+    background: var(--selected);
+  }
+  .workspace.split {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 16px;
+    align-items: start;
+  }
+  @media (max-width: 60rem) {
+    .workspace.split {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  .preview {
+    min-width: 0;
+    padding: 0 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    max-height: 80vh;
+    overflow: auto;
   }
   header h1 {
     margin: 0 0 8px;

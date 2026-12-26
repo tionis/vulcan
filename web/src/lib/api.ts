@@ -1,5 +1,6 @@
 // The wiki API (`<endpoint>/app/api/…`, docs/specs/web-app.md §8).
 
+import type { CompletionAnswer, CompletionRequest } from "./collab/assist";
 import type { GraphData } from "./graph";
 import type { SiteInfo } from "./sites";
 import type { WorkItem, WorkList } from "./work";
@@ -314,6 +315,22 @@ export interface NotePreview {
   heading: string | null;
   html: string;
   truncated: boolean;
+}
+
+/** The editor's live preview of its own text (`editor/preview`). */
+export interface EditorPreview {
+  html: string;
+  headings: RenderedHeading[];
+}
+
+/** A property's type for the properties form (`editor/properties`). */
+export interface PropertyField {
+  key: string;
+  type: "text" | "list" | "number" | "checkbox" | "date" | "datetime" | "object";
+  source: "schema" | "vault" | "observed";
+  values: unknown[];
+  declared: boolean;
+  required: boolean;
 }
 
 /** One matching section of a note in search results. */
@@ -667,6 +684,17 @@ export const api = {
     vault: string,
     request: { path: string; commit: string; dry_run?: boolean; expected_hash?: string },
   ) => post<RestoreAnswer>(`${segment(vault)}/notes/restore`, request),
+  /** Completion at the cursor in the editor's text (roadmap 14.1). */
+  editorComplete: (vault: string, request: { path: string } & CompletionRequest) =>
+    post<CompletionAnswer>(`${segment(vault)}/editor/complete`, request),
+  /** The editor's text rendered as the note's page renders it. */
+  editorPreview: (vault: string, request: { path: string; text: string }) =>
+    post<EditorPreview>(`${segment(vault)}/editor/preview`, request),
+  /** The properties form's types for the editor's text. */
+  editorProperties: (vault: string, request: { path: string; text: string }) =>
+    post<{ properties: PropertyField[] }>(`${segment(vault)}/editor/properties`, request).then(
+      (body) => body.properties,
+    ),
   capture: (vault: string, request: { text: string; dry_run?: boolean }) =>
     post<CaptureAnswer>(`${segment(vault)}/inbox`, request),
   tagNotes: (vault: string, site: string, tag: string) =>
