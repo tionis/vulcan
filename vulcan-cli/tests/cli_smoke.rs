@@ -35483,7 +35483,7 @@ fn mcp_http_transport_serves_modern_requests_without_a_session() {
     );
     assert_eq!(note.status_line, "HTTP/1.1 200 OK");
     let note = note.json_body();
-    assert_eq!(note["result"]["resultType"], "complete");
+    assert_eq!(note["result"]["resultType"], "complete", "{note}");
     assert_eq!(note["result"]["isError"], false, "{note}");
 
     // A legacy request still needs its session.
