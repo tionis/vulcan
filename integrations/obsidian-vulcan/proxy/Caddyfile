@@ -1,0 +1,26 @@
+# A path-limited HTTPS proxy for the Vulcan companion's remote calendar
+# views (integrations/obsidian-vulcan/README.md, "Remote calendar views").
+#
+# Replace `vulcan.example.com` with the proxy's host name and `notes` with
+# the registered wiki ID. The daemon stays on loopback; this proxy forwards
+# only the reads the agenda and person views make, and only as GET, so the
+# daemon's sync, job, event, write and administration routes stay
+# unreachable from the network. Clients authenticate with a read-only API
+# token (`vulcan vault token create notes --read-only`), never the companion
+# credential.
+#
+# Vulcan's tests read this file and send requests through its allowlist, so
+# keep the `@views` matcher in this form.
+
+vulcan.example.com {
+	@views {
+		method GET
+		path /capabilities /notes/calendar/agenda /notes/calendar/generations /notes/contacts/person
+	}
+	handle @views {
+		reverse_proxy 127.0.0.1:3210
+	}
+	handle {
+		respond "Not found" 404
+	}
+}

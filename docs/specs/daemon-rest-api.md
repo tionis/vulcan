@@ -33,6 +33,7 @@ A bearer credential resolves to exactly one principal:
 | --- | --- | --- | --- |
 | Companion credential (`vulcan daemon companion`) | Device | Every route and every registered vault | The registration's `permissions_profile` (default `unrestricted`) |
 | API token (`vulcan vault token create`) | Vault | The REST routes of its own vault, `GET /capabilities`, `GET /health`, and `GET /vaults` (listing only its vault) | The registration's `permissions_profile` |
+| Read-only API token (`vulcan vault token create --read-only`) | Vault, read-only | As an API token, but only `GET` (and `HEAD`): any other method is refused with 403 before the route runs | The registration's `permissions_profile` |
 | Feed token (`vulcan vault token create --feed`) | Feed | Only `GET /{id}/tasks.ics` and `GET /{id}/agenda.ics` of its own vault | The registration's `permissions_profile` |
 
 The registration's `permissions_profile` is the device's limit for the vault, so it resolves from
@@ -78,10 +79,11 @@ configuration checks fail with 403 and the guard's message. The daemon adds no p
   and adding another with the same ID does not revive old tokens. Removing a registration makes
   its tokens fail; `vault token list` reports them as orphaned and `vault token revoke` deletes
   them.
-- **Scope.** A token's `scope` is `vault` (the default) or `feed`. The store keeps version 1 while
-  every token has the `vault` scope and writes version 2 once a feed token exists, so a daemon that
-  predates scopes refuses the store instead of treating a feed token as a vault token.
-- **Commands.** `vulcan vault token create <wiki> [--label <text>] [--feed] [--dry-run]`,
+- **Scope.** A token's `scope` is `vault` (the default), `read`, or `feed`. The store keeps version
+  1 while every token has the `vault` scope and writes version 2 once a feed or read token exists,
+  so a daemon that predates scopes refuses the store instead of treating either as a vault token (a
+  daemon that knows only `feed` fails to parse `read` and refuses the store the same way).
+- **Commands.** `vulcan vault token create <wiki> [--label <text>] [--feed | --read-only] [--dry-run]`,
   `vulcan vault token list [<wiki>]`, and `vulcan vault token revoke <token-id> [--dry-run]`, all
   with JSON output. Listings never include secrets or hashes.
 
@@ -96,7 +98,11 @@ configuration checks fail with 403 and the guard's message. The daemon adds no p
   routes (`daemon_routes`), the first path segment of every per-vault route group
   (`vault_route_groups`, such as `doctor` or `graph`), and the `openapi` document's path. A client
   checks a group there before calling it. REST responses are the CLI's JSON reports; reports that
-  carry their own `version` field keep it, and the protocol version covers the rest.
+  carry their own `version` field keep it, and the protocol version covers the rest. `credential`
+  says what the presenting credential is: `{"scope": "device"}` for the companion credential, or
+  `{"scope": "vault" | "read", "wiki_id": ...}` for an API token, so a client that reaches the
+  daemon from elsewhere (the companion's remote calendar views) can refuse a credential broader
+  than it needs.
 - `GET /health`: per visible vault, whether it is served, its cache freshness and last scan error,
   and each observer and consumer (`observer`, `index`, `sync`, `auto-commit`) with whether it runs,
   its restart count, and its last exit error. `healthy` is true when every wanted component runs and

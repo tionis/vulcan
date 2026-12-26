@@ -78,6 +78,20 @@ pub struct CompanionCapabilities {
     /// The REST routes this listener serves, when it serves them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rest: Option<RestCapabilities>,
+    /// The credential the request presented, when the listener resolved one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential: Option<CredentialCapabilities>,
+}
+
+/// What the presenting credential is: `device` for the companion credential,
+/// `vault`, `read` or `feed` for an API token of the vault `wiki_id`. A client
+/// reaching the daemon from elsewhere checks it, so a credential broader than
+/// it needs is refused rather than used.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CredentialCapabilities {
+    pub scope: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wiki_id: Option<String>,
 }
 
 /// The REST surface a listener serves (`docs/specs/daemon-rest-api.md`):
@@ -302,6 +316,7 @@ impl<'a> CompanionService<'a> {
                 maximum_path_page_size: 256,
             },
             rest: None,
+            credential: None,
         }
     }
 

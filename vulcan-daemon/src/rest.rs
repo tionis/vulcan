@@ -25,11 +25,13 @@ use vulcan_core::{PermissionGuard, ProfilePermissionGuard};
 pub enum Principal {
     /// The companion credential: every route and registered vault.
     Device,
-    /// An API token: the REST routes of one registration.
+    /// An API token: the REST routes of one registration, or with
+    /// `read_only` (a `read` token) only their reads.
     Vault {
         wiki_id: String,
         registration_id: Ulid,
         token_id: Ulid,
+        read_only: bool,
     },
     /// A feed token: only the task calendar feed of one registration.
     Feed {
@@ -46,6 +48,23 @@ impl Principal {
         match self {
             Self::Device => true,
             Self::Vault { wiki_id: own, .. } | Self::Feed { wiki_id: own, .. } => own == wiki_id,
+        }
+    }
+
+    /// What the credential is, for `GET /capabilities`, so a client can
+    /// refuse a credential broader than it needs.
+    #[must_use]
+    pub fn credential(&self) -> crate::companion::CredentialCapabilities {
+        let (scope, wiki_id) = match self {
+            Self::Device => ("device", None),
+            Self::Vault {
+                wiki_id, read_only, ..
+            } => (if *read_only { "read" } else { "vault" }, Some(wiki_id)),
+            Self::Feed { wiki_id, .. } => ("feed", Some(wiki_id)),
+        };
+        crate::companion::CredentialCapabilities {
+            scope: scope.to_string(),
+            wiki_id: wiki_id.cloned(),
         }
     }
 
@@ -3237,10 +3256,10 @@ mod tests {
         assert_eq!(status, StatusCode::UPGRADE_REQUIRED);
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn calendar_routes_serve_sources_under_the_profile() {
+    /// A webcal source `team` with a design review on 2026-12-03 attended by
+    /// Kim, and a `carddav` source `people` with Kim's card, in both vaults.
+    fn write_calendar_sources(served: &Served) {
         use vulcan_app::pim::replica::{replica_path, Replica, Resource};
-        let served = served();
         for id in ["notes", "projects"] {
             let root = served.temporary.path().join(id);
             std::fs::write(
@@ -3273,6 +3292,12 @@ mod tests {
             }
             vulcan_core::scan_vault(&paths, vulcan_core::ScanMode::Full).unwrap();
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn calendar_routes_serve_sources_under_the_profile() {
+        let served = served();
+        write_calendar_sources(&served);
         let token = device(&served);
 
         let (status, agenda) = get(
@@ -3324,6 +3349,205 @@ mod tests {
         assert_eq!(status, StatusCode::BAD_REQUEST);
         let (status, _) = get(&served, &token, "/notes/contacts/person?path=../x.md").await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    /// The documented proxy for the companion's remote views.
+    const REMOTE_VIEWS_CADDYFILE: &str =
+        include_str!("../../integrations/obsidian-vulcan/proxy/Caddyfile");
+
+    /// Whether the documented proxy forwards `method path`: its `@views`
+    /// matcher names the methods and exact paths it lets through.
+    fn proxy_forwards(method: &Method, path_and_query: &str) -> bool {
+        let block = REMOTE_VIEWS_CADDYFILE
+            .split("@views {")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .expect("the Caddyfile has an @views matcher");
+        let words = |directive: &str| -> Vec<String> {
+            block
+                .lines()
+                .map(str::trim)
+                .filter_map(|line| line.strip_prefix(directive))
+                .flat_map(str::split_whitespace)
+                .map(str::to_string)
+                .collect()
+        };
+        let path = path_and_query.split('?').next().unwrap_or_default();
+        words("method ")
+            .iter()
+            .any(|allowed| allowed == method.as_str())
+            && words("path ").iter().any(|allowed| allowed == path)
+    }
+
+    /// A request through the documented proxy: what it does not forward
+    /// answers 404 without reaching the daemon.
+    async fn through_proxy(
+        served: &Served,
+        method: Method,
+        bearer: &str,
+        uri: &str,
+    ) -> (StatusCode, Value) {
+        if !proxy_forwards(&method, uri) {
+            return (StatusCode::NOT_FOUND, Value::Null);
+        }
+        call(served, method, bearer, uri).await
+    }
+
+    /// `method uri` with a write body and a fresh idempotency key.
+    async fn call(served: &Served, method: Method, bearer: &str, uri: &str) -> (StatusCode, Value) {
+        let key = Ulid::new().to_string();
+        let body = serde_json::json!({ "path": "Inbox/Remote", "body": "x", "text": "x" });
+        send(served, bearer, method, uri, Some(&key), body).await
+    }
+
+    #[test]
+    fn the_documented_proxy_forwards_only_the_view_reads() {
+        for path in [
+            "/capabilities",
+            "/notes/calendar/agenda?from=2026-12-01&to=2026-12-08",
+            "/notes/calendar/generations",
+            "/notes/contacts/person?path=People/Kim.md",
+        ] {
+            assert!(proxy_forwards(&Method::GET, path), "{path}");
+            assert!(!proxy_forwards(&Method::POST, path), "{path}");
+        }
+        for path in [
+            "/events",
+            "/vaults",
+            "/jobs",
+            "/notes/sync",
+            "/notes/sync/status",
+            "/notes/notes",
+            "/notes/notes/Secret.md",
+            "/notes/search?q=x",
+            "/notes/agenda.ics",
+            "/notes/calendar/agenda/extra",
+            "/projects/calendar/agenda",
+        ] {
+            assert!(!proxy_forwards(&Method::GET, path), "{path}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[allow(clippy::too_many_lines)] // One token walked through the proxy and every refusal.
+    async fn read_tokens_serve_the_remote_views_through_the_documented_proxy() {
+        let served = served();
+        write_calendar_sources(&served);
+        let notes = served
+            .state
+            .registry
+            .show(&WikiId::parse("notes").unwrap())
+            .unwrap();
+        let read = served
+            .state
+            .api_tokens
+            .as_ref()
+            .unwrap()
+            .create(
+                notes.registration.registration_id,
+                "notes",
+                Some("remote agenda"),
+                crate::api_tokens::ApiTokenScope::Read,
+                false,
+            )
+            .unwrap()
+            .token
+            .unwrap();
+
+        // The companion first asks what its credential is.
+        let (status, capabilities) =
+            through_proxy(&served, Method::GET, &read, "/capabilities").await;
+        assert_eq!(status, StatusCode::OK, "{capabilities}");
+        assert_eq!(
+            capabilities["credential"],
+            serde_json::json!({ "scope": "read", "wiki_id": "notes" })
+        );
+        let (_, capabilities) = call(&served, Method::GET, &served.token, "/capabilities").await;
+        assert_eq!(
+            capabilities["credential"],
+            serde_json::json!({ "scope": "vault", "wiki_id": "projects" })
+        );
+        let (_, capabilities) = call(&served, Method::GET, &device(&served), "/capabilities").await;
+        assert_eq!(
+            capabilities["credential"],
+            serde_json::json!({ "scope": "device" })
+        );
+
+        // The views' reads pass the proxy and answer as on loopback.
+        let (status, agenda) = through_proxy(
+            &served,
+            Method::GET,
+            &read,
+            "/notes/calendar/agenda?from=2026-12-01&to=2026-12-31",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{agenda}");
+        assert_eq!(agenda["occurrences"][0]["summary"], "Design review");
+        let (status, generations) =
+            through_proxy(&served, Method::GET, &read, "/notes/calendar/generations").await;
+        assert_eq!(status, StatusCode::OK, "{generations}");
+        assert_eq!(generations["sources"].as_array().unwrap().len(), 2);
+        let (status, person) = through_proxy(
+            &served,
+            Method::GET,
+            &read,
+            "/notes/contacts/person?path=Projects/Kim.md&from=2026-12-01&to=2026-12-31",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{person}");
+        assert_eq!(person["contacts"][0]["uid"], "kim");
+        assert_eq!(person["events"][0]["summary"], "Design review");
+
+        // Nothing else passes the proxy, whatever the credential.
+        for (method, uri) in [
+            (Method::POST, "/notes/notes"),
+            (Method::POST, "/notes/sync"),
+            (Method::GET, "/notes/sync/status"),
+            (Method::GET, "/notes/search?q=Kim"),
+            (Method::GET, "/vaults"),
+        ] {
+            for credential in [read.clone(), device(&served)] {
+                let (status, _) = through_proxy(&served, method.clone(), &credential, uri).await;
+                assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}");
+            }
+        }
+
+        // Behind the proxy, the token itself refuses every write, even under
+        // a profile that allows them.
+        for (method, uri) in [
+            (Method::POST, "/notes/notes"),
+            (Method::POST, "/notes/inbox"),
+            (Method::POST, "/notes/scan"),
+            (Method::PUT, "/notes/notes/Projects/Kim.md"),
+            (Method::PATCH, "/notes/notes/Projects/Kim.md"),
+            (Method::DELETE, "/notes/notes/Projects/Kim.md"),
+        ] {
+            let (status, error) = call(&served, method.clone(), &read, uri).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}: {error}");
+            assert_eq!(
+                error["detail"], "this API token is read-only",
+                "{method} {uri}"
+            );
+        }
+        assert!(!served
+            .temporary
+            .path()
+            .join("notes/Inbox/Remote.md")
+            .exists());
+        // Its reads reach the rest of its vault's REST routes, and nothing of
+        // other vaults or the device's sync administration.
+        let (status, _) = call(&served, Method::GET, &read, "/notes/search?q=Kim").await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = call(
+            &served,
+            Method::GET,
+            &read,
+            "/projects/calendar/generations",
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = call(&served, Method::GET, &read, "/notes/sync/status").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
     #[test]
@@ -3383,6 +3607,7 @@ mod tests {
             wiki_id: "notes".to_string(),
             registration_id: Ulid::new(),
             token_id: Ulid::new(),
+            read_only: false,
         };
         assert!(vault.sees_wiki("notes"));
         assert!(!vault.sees_wiki("other"));

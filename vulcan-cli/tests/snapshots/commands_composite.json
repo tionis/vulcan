@@ -17124,6 +17124,20 @@
                     ]
                   },
                   {
+                    "help": "Create a read-only token, which reaches only the vault's REST reads (`GET`), such as the companion's remote calendar views",
+                    "id": "read_only",
+                    "long": "read-only",
+                    "possible_values": [
+                      "true",
+                      "false"
+                    ],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "READ_ONLY"
+                    ]
+                  },
+                  {
                     "help": "Validate without creating or revealing a token",
                     "id": "dry_run",
                     "long": "dry-run",

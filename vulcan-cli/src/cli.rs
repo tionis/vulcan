@@ -7331,6 +7331,12 @@ pub enum VaultTokenCommand {
             help = "Create a feed token, which can only read the vault's task calendar feed (`GET /{id}/tasks.ics`) and may be put in a subscription URL"
         )]
         feed: bool,
+        #[arg(
+            long,
+            conflicts_with = "feed",
+            help = "Create a read-only token, which reaches only the vault's REST reads (`GET`), such as the companion's remote calendar views"
+        )]
+        read_only: bool,
         #[arg(long, help = "Validate without creating or revealing a token")]
         dry_run: bool,
     },

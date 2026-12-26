@@ -287,6 +287,20 @@ async fn authorize_request_inner(
                 "no such route for this API token",
             );
         }
+        if matches!(
+            principal,
+            Principal::Vault {
+                read_only: true,
+                ..
+            }
+        ) && !matches!(*request.method(), Method::GET | Method::HEAD)
+        {
+            return api_error(
+                StatusCode::FORBIDDEN,
+                CompanionErrorKind::PermissionDenied,
+                "this API token is read-only",
+            );
+        }
         request.extensions_mut().insert(principal);
     }
 
@@ -422,11 +436,18 @@ async fn resolve_principal(
                     token_id: record.id,
                 }),
                 // A vault token never rides in a URL.
-                crate::api_tokens::ApiTokenScope::Vault if feed_only => None,
-                crate::api_tokens::ApiTokenScope::Vault => Some(Principal::Vault {
+                crate::api_tokens::ApiTokenScope::Vault
+                | crate::api_tokens::ApiTokenScope::Read
+                    if feed_only =>
+                {
+                    None
+                }
+                scope @ (crate::api_tokens::ApiTokenScope::Vault
+                | crate::api_tokens::ApiTokenScope::Read) => Some(Principal::Vault {
                     wiki_id,
                     registration_id: wiki.registration_id,
                     token_id: record.id,
+                    read_only: scope == crate::api_tokens::ApiTokenScope::Read,
                 }),
             }
         }))
@@ -485,10 +506,14 @@ where
         .map_err(ApiError)
 }
 
-async fn capabilities(State(state): State<CompanionHttpState>) -> Json<CompanionCapabilities> {
+async fn capabilities(
+    State(state): State<CompanionHttpState>,
+    principal: Option<Extension<Principal>>,
+) -> Json<CompanionCapabilities> {
     let mut capabilities = state.service().capabilities();
     capabilities.transports = vec!["http_json".to_string(), "websocket".to_string()];
     capabilities.rest = Some(crate::rest::capabilities());
+    capabilities.credential = principal.map(|Extension(principal)| principal.credential());
     capabilities
         .operations
         .push(CompanionOperation::EventSubscribe);

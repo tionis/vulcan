@@ -27,6 +27,12 @@ profile (`vulcan vault set notes --permissions-profile <profile>`): reads return
 profile may read, and operations it does not allow fail with 403. A token cannot reach Git sync
 administration, the job and event streams, or other vaults; those answer 404.
 
+`vulcan vault token create notes --read-only` creates a read-only token: it reaches the same reads
+but every write route answers 403 `this API token is read-only`, whatever the profile allows. Give
+one to a client that only reads, especially one outside this device, such as the Obsidian
+companion's remote calendar views. `GET /capabilities` names the presenting credential's scope
+(`credential.scope` is `vault`, `read`, or `device`) so such a client can check it.
+
 That profile is this device's limit for the vault, so it must be a built-in profile or one defined
 in this device's `daemon.toml` or the vault's `.vulcan/config.local.toml`, neither of which is synced
 (`vulcan config permissions profile create <name> --target device`). A profile defined only in the

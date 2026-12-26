@@ -8,8 +8,11 @@
 //! not revive them.
 //!
 //! A token's scope says what it may do: a `vault` token calls the vault's REST
-//! routes, a `feed` token only reads its task calendar feed, so it can sit in
-//! a calendar subscription URL without exposing anything else.
+//! routes, a `read` token only their reads (`GET`), so a client outside this
+//! device, such as the companion's remote calendar views behind a
+//! path-limited proxy, cannot write, and a `feed` token only reads its task
+//! calendar feed, so it can sit in a calendar subscription URL without
+//! exposing anything else.
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -26,9 +29,10 @@ use ulid::Ulid;
 /// The store version written while every token has the `vault` scope, which
 /// older daemons understand.
 pub const API_TOKEN_STORE_VERSION: u32 = 1;
-/// The store version written once a `feed` token exists, so a daemon that
-/// predates scopes refuses the store instead of treating a feed token as a
-/// full vault token.
+/// The store version written once a `feed` or `read` token exists, so a
+/// daemon that predates scopes refuses the store instead of treating either
+/// as a full vault token. (A daemon that knows only the `feed` scope refuses
+/// a `read` token's unknown scope the same way.)
 pub const SCOPED_API_TOKEN_STORE_VERSION: u32 = 2;
 pub const API_TOKEN_PREFIX: &str = "vat_";
 const STORE_FILE: &str = "api-tokens.json";
@@ -51,6 +55,9 @@ pub enum ApiTokenScope {
     /// The vault's REST routes, under its permission profile.
     #[default]
     Vault,
+    /// The vault's REST reads (`GET`), under its permission profile: every
+    /// write route is refused, whatever the profile allows.
+    Read,
     /// Only the vault's calendar feeds: `GET /{id}/tasks.ics` and
     /// `GET /{id}/agenda.ics`.
     Feed,
@@ -61,6 +68,7 @@ impl ApiTokenScope {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Vault => "vault",
+            Self::Read => "read",
             Self::Feed => "feed",
         }
     }
@@ -507,6 +515,28 @@ mod tests {
 
         store.revoke(feed.summary.id, false).unwrap();
         assert_eq!(version(), API_TOKEN_STORE_VERSION);
+    }
+
+    #[test]
+    fn read_tokens_keep_their_scope_and_mark_the_store() {
+        let temporary = tempfile::tempdir().unwrap();
+        let store = ApiTokenStore::at(temporary.path());
+        let read = store
+            .create(
+                Ulid::new(),
+                "notes",
+                Some("laptop agenda"),
+                ApiTokenScope::Read,
+                false,
+            )
+            .unwrap();
+        assert_eq!(read.summary.scope, ApiTokenScope::Read);
+        let stored: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(store.path()).unwrap()).unwrap();
+        assert_eq!(stored["version"], SCOPED_API_TOKEN_STORE_VERSION);
+        assert_eq!(stored["tokens"][0]["scope"], "read");
+        let record = store.authenticate(&read.token.unwrap()).unwrap().unwrap();
+        assert_eq!(record.scope, ApiTokenScope::Read);
     }
 
     #[test]

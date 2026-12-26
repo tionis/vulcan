@@ -43528,6 +43528,15 @@ fn vault_tokens_are_created_once_listed_without_secrets_and_revoked() {
     assert_eq!(feed_row.last(), Some(&"calendar"), "{human}");
     assert!(human.starts_with("ID "), "{human}");
     json(&["revoke", &feed_id]);
+    let read = json(&["create", "notes", "--read-only", "--label", "laptop agenda"]);
+    assert_eq!(read["scope"], "read");
+    let read_id = read["id"].as_str().expect("read token id").to_string();
+    assert_eq!(json(&["list", "notes"])[1]["scope"], "read");
+    cargo_vulcan_with_xdg_config(&config_home)
+        .args(["vault", "token", "create", "notes", "--read-only", "--feed"])
+        .assert()
+        .failure();
+    json(&["revoke", &read_id]);
     let listed = json(&["list"]);
     let listing_text = listed.to_string();
     // `vat_<ulid>_<secret>`: the secret is URL-safe base64 and may itself

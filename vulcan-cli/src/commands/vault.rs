@@ -383,10 +383,13 @@ fn handle_token_command(
             id,
             label,
             feed,
+            read_only,
             dry_run,
         } => {
             let scope = if *feed {
                 ApiTokenScope::Feed
+            } else if *read_only {
+                ApiTokenScope::Read
             } else {
                 ApiTokenScope::Vault
             };
@@ -424,10 +427,10 @@ fn handle_token_command(
                 }
                 None => println!(
                     "Would create {} token for `{}`.",
-                    if scope == ApiTokenScope::Feed {
-                        "a feed"
-                    } else {
-                        "an API"
+                    match scope {
+                        ApiTokenScope::Feed => "a feed",
+                        ApiTokenScope::Read => "a read-only",
+                        ApiTokenScope::Vault => "an API",
                     },
                     wiki.registration.id
                 ),
@@ -530,6 +533,7 @@ fn list_tokens(
                 },
                 Cell::plain(match listing.token.scope {
                     vulcan_daemon::api_tokens::ApiTokenScope::Vault => "api",
+                    vulcan_daemon::api_tokens::ApiTokenScope::Read => "read",
                     vulcan_daemon::api_tokens::ApiTokenScope::Feed => "feed",
                 }),
                 Cell::plain(crate::commands::daemon::format_age(
@@ -565,6 +569,7 @@ fn list_tokens(
 fn scope_noun(scope: vulcan_daemon::api_tokens::ApiTokenScope) -> &'static str {
     match scope {
         vulcan_daemon::api_tokens::ApiTokenScope::Vault => "API",
+        vulcan_daemon::api_tokens::ApiTokenScope::Read => "read-only API",
         vulcan_daemon::api_tokens::ApiTokenScope::Feed => "feed",
     }
 }
