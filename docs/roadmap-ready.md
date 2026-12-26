@@ -58,7 +58,15 @@ too and ticks 16.5's endpoint, per-note documents, sync protocol, presence and m
 actor threads went to `vulcan-app::collab::service` rather than the daemon crate, the open
 question Q5 numbers became `[web] collab_*` keys, and moves and deletes reach open editors through
 `flush_rekey` (design §18), since 2026-12-26 also those of the Outline, SilverBullet and
-rpg-engine pulls. Next: step 4, the client editor; outside rename detection remains open.
+rpg-engine pulls. Steps 4 and 5 (2026-12-26) add the editor at `/app/<vault>/e/…`
+with Vulcan's provider, CodeMirror 6 and Yjs undo, its offline, read-only, held, stale-copy,
+orphan and over-size states, Vitest and the Playwright `coedit.spec.ts`, and tick 14.1's editor
+component and 16.5's graceful degradation; the spec's §6 and §10, the guide
+`docs/guide/web-editing.md` and the note-operations skill carry the settled contract. Three small
+server changes came with it (a plain GET answers the join's refusal, `status` on join, and orphan
+revival for "Recreate here"; design §18). **R2 is done** except outside-rename detection by hash,
+a candidate for a follow-up (such a rename still ends as an orphan, which "Recreate here" or a
+copy recovers).
 
 1. **Server core, no transport (M).** `vulcan-app::collab`: `CollabDoc` (UTF-16 offsets,
    normalization, epoch, per-run client ids, `LiveDocument`), the v1 update pre-parser with the

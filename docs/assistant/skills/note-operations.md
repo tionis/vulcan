@@ -1,7 +1,7 @@
 ---
 name: note-operations
 description: Read, create, append, and patch notes safely through Vulcan instead of raw filesystem edits.
-version: 12
+version: 13
 tools:
   - note_outline
   - note_get
@@ -54,6 +54,7 @@ Use this skill when the task is centered on one note or a small set of notes and
 - MCP `note_append.text` is literal, including `"-"`. The local CLI alone treats a `-` text argument as a request to read stdin.
 - MCP `note_info` backlink and link-confidence counts include only readable source notes under the connection's permission profile; do not treat scoped counts as vault-wide totals.
 - MCP `note_delete` previews list only backlinks from source notes the connection can currently read. A scoped preview is not proof that deleting the note leaves no other backlinks; inspect with broader authorized access when that matters.
+- People may have a note open in the web app's editor while you write it. Your `note_patch`, `note_append` or `note_set` still writes the file and reaches their editors within a quarter second, merged with their typing line by line, so prefer a targeted patch or append over rewriting the whole note, which merges less predictably with what they are typing. Your `note_get` and `expected_hash` see the file, which can lag what they see by 2 to 30 seconds; a `stale_content` refusal on such a note usually means their text just reached the file, so reread and rebuild the edit.
 - A `live_editors` count in a `note_delete` or `note_move` result means people have the note open in the web app. A move takes their editors along to the new path; a delete closes them and keeps their unsaved text as a recovery record (`vulcan web collab recoveries`), so mention it before deleting. `live_session_busy` means their editors could not save in time: retry shortly rather than writing around it.
 - Prefer section, heading, block-ref, or `--match`-based targeting over whole-note rewrites.
 - Keep frontmatter changes structured. If the task is really metadata work, use `update` or `unset` instead of editing YAML by hand.
