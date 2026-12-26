@@ -880,7 +880,10 @@ fn hub_web_api<C: McpRequestCore>(
         Err(response) => return response,
     };
     // A connection is no person, so never an operator.
-    if path == "admin" || path.starts_with("admin/") {
+    if ["admin", "grants"]
+        .iter()
+        .any(|route| path == *route || path.starts_with(&format!("{route}/")))
+    {
         return json_error(
             403,
             "permission_denied",
