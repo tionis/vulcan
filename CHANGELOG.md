@@ -193,9 +193,13 @@ Vulcan is still pre-alpha: keep independent backups and review mutations with `-
   `sync_conflict_copies`, beside Syncthing's, and reports leftover Auto Link Title placeholders
   (`[Fetching Title#…](url)`) in a new `link_title_placeholders` section (code
   `link-title-placeholder`).
-- **MkDocs checks.** `vulcan doctor` reports what breaks only on an MkDocs site in a new `mkdocs`
+- **MkDocs.** `vulcan doctor` reports what breaks only on an MkDocs site in a new `mkdocs`
   section: nav entries naming missing files or files outside `docs_dir`, links from pages to
-  vault files outside `docs_dir`, and an unparsable `mkdocs.yml`.
+  vault files outside `docs_dir`, and an unparsable `mkdocs.yml`. `vulcan site build` follows the
+  MkDocs `nav` for a vault that is the `docs_dir`: the explorer shows the nav's order, titles,
+  sections and links, and previous/next links run through its pages.
+  `[site.profiles.<name>.navigation] mkdocs_nav` turns it off, or on for a vault at the project
+  root.
 - **Externally synced vaults.** Vaults registered with `--no-sync` report their sync as
   `external` in `vault list` and `show`, the daemon's sync status, `health.sync_state` and the
   web operator view. `sync status <id>` lists them instead of failing, and `sync doctor` gives a
@@ -207,7 +211,9 @@ Vulcan is still pre-alpha: keep independent backups and review mutations with `-
   where the server offers `properties`: player pages carry only public tags and the pack's
   public tag prefixes, typed worldbuilding notes travel whole and are written against their
   `props_hash`, note renames reach rpg-engine, and entity ids rpg-engine mints are written back
-  into the notes.
+  into the notes. Pushes keep body tags as literal text and hold back player pages with private
+  body tags. Pulls over v2 write page props as note frontmatter; references the vault cannot
+  name are held back and restored on push after `integration adopt`.
 - **Binding graph.** `vulcan graph bindings` lists every relationship between a note and a
   remote object as a typed edge (`published_to`, `imported_from`, `mirrors`, `references`,
   `proxies`). It draws on `vulcan.bindings`, HedgeSync properties and the route state of Outline,
