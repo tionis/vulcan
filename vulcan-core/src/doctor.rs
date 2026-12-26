@@ -91,6 +91,11 @@ pub struct DoctorReport {
     /// does not exist. Their unresolved links are reported here only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub broken_canvas_refs: Vec<DoctorLinkIssue>,
+    /// Auto Link Title placeholders (`[Fetching Title#a1b2](url)`) left
+    /// when Obsidian closed before the title arrived (code
+    /// `link-title-placeholder`). The link works; its text needs a title.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub link_title_placeholders: Vec<DoctorLinkIssue>,
     pub parse_failures: Vec<DoctorDiagnosticIssue>,
     pub type_mismatches: Vec<DoctorDiagnosticIssue>,
     pub unsupported_syntax: Vec<DoctorDiagnosticIssue>,
@@ -209,6 +214,8 @@ pub struct DoctorSummary {
     pub broken_embeds: usize,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub broken_canvas_refs: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub link_title_placeholders: usize,
     pub parse_failures: usize,
     pub type_mismatches: usize,
     pub unsupported_syntax: usize,
@@ -394,6 +401,7 @@ pub fn doctor_vault(paths: &VaultPaths) -> Result<DoctorReport, DoctorError> {
     .with_config_diagnostics(paths)
     .with_site_diagnostics(paths)
     .with_broken_canvas_refs(&connection)?
+    .with_link_title_placeholders(&connection)?
     .with_task_identity(paths, &connection)?
     .with_link_checks(paths, &connection)?;
     report.silverbullet_links = silverbullet_links;
@@ -561,6 +569,12 @@ fn fix_suggestions(summary: &DoctorSummary) -> Vec<String> {
     if summary.html_links > 0 {
         suggestions.push("Convert raw HTML links to Markdown or wikilinks if they should participate in the graph.".to_string());
     }
+    if summary.link_title_placeholders > 0 {
+        suggestions.push(
+            "Replace leftover `Fetching Title#…` link text with the page title, or with the URL."
+                .to_string(),
+        );
+    }
     suggestions
 }
 
@@ -628,6 +642,15 @@ pub fn is_seafile_conflict_copy(path: &str) -> bool {
             .strip_prefix('.')
             .is_some_and(|extension| !extension.is_empty() && !extension.contains(' '));
     !stem.is_empty() && !account.trim().is_empty() && stamp_ok && tail_ok
+}
+
+/// Whether a link's text is the placeholder Auto Link Title writes while it
+/// fetches a title: `Fetching Title#` and a short id of letters and digits.
+#[must_use]
+pub fn is_link_title_placeholder(text: &str) -> bool {
+    text.strip_prefix("Fetching Title#").is_some_and(|id| {
+        !id.is_empty() && id.len() <= 16 && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
+    })
 }
 
 impl DoctorReport {
@@ -1021,6 +1044,54 @@ impl DoctorReport {
         Ok(self)
     }
 
+    /// Links whose text is still an Auto Link Title placeholder.
+    fn with_link_title_placeholders(
+        mut self,
+        connection: &Connection,
+    ) -> Result<Self, DoctorError> {
+        let mut statement = connection.prepare(
+            "SELECT source.path, links.raw_text, links.display_text, links.byte_offset
+             FROM links
+             JOIN documents AS source ON source.id = links.source_document_id
+             WHERE links.link_kind = 'external'
+               AND links.display_text LIKE 'Fetching Title#%'
+             ORDER BY source.path, links.byte_offset",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+            ))
+        })?;
+        self.link_title_placeholders = Vec::new();
+        for row in rows {
+            let (path, raw_text, display_text, offset) = row?;
+            if !is_link_title_placeholder(&display_text) {
+                continue;
+            }
+            let url = raw_text
+                .strip_suffix(')')
+                .and_then(|rest| rest.rsplit_once("]("))
+                .map(|(_, url)| url.trim().to_string());
+            self.link_title_placeholders.push(DoctorLinkIssue {
+                document_path: Some(path),
+                message: format!(
+                    "Auto Link Title placeholder instead of a title: {}",
+                    url.as_deref().unwrap_or(&raw_text)
+                ),
+                target: url,
+                byte_offset: usize::try_from(offset).ok(),
+                code: Some("link-title-placeholder".to_string()),
+                raw_text: Some(raw_text),
+                ..DoctorLinkIssue::default()
+            });
+        }
+        self.summary.link_title_placeholders = self.link_title_placeholders.len();
+        Ok(self)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn new(
         unresolved_links: Vec<DoctorLinkIssue>,
@@ -1042,6 +1113,7 @@ impl DoctorReport {
                 broken_subpaths: 0,
                 broken_embeds: broken_embeds.len(),
                 broken_canvas_refs: 0,
+                link_title_placeholders: 0,
                 parse_failures: parse_failures.len(),
                 type_mismatches: type_mismatches.len(),
                 unsupported_syntax: unsupported_syntax.len(),
@@ -1064,6 +1136,7 @@ impl DoctorReport {
             broken_subpaths: Vec::new(),
             broken_embeds,
             broken_canvas_refs: Vec::new(),
+            link_title_placeholders: Vec::new(),
             parse_failures,
             type_mismatches,
             unsupported_syntax,
@@ -1534,6 +1607,7 @@ fn fill_issue_lines(paths: &VaultPaths, report: &mut DoctorReport) {
         .chain(report.broken_subpaths.iter_mut())
         .chain(report.broken_embeds.iter_mut())
         .chain(report.broken_canvas_refs.iter_mut())
+        .chain(report.link_title_placeholders.iter_mut())
     {
         issue.line = line_of(issue.document_path.as_ref(), issue.byte_offset).or(issue.line);
     }
@@ -1854,6 +1928,16 @@ mod tests {
     }
 
     #[test]
+    fn link_title_placeholders_are_recognized_by_text() {
+        assert!(is_link_title_placeholder("Fetching Title#a1b2"));
+        assert!(is_link_title_placeholder("Fetching Title#Z9"));
+        assert!(!is_link_title_placeholder("Fetching Title#"));
+        assert!(!is_link_title_placeholder("Fetching Title#a1 b2"));
+        assert!(!is_link_title_placeholder("Fetching Title"));
+        assert!(!is_link_title_placeholder("Example Domain"));
+    }
+
+    #[test]
     fn seafile_conflict_copies_are_recognized_by_name() {
         for copy in [
             "Notes/Plan.md (SFConflict eric@example.com 2026-12-20-10-00-00)",
@@ -1926,6 +2010,7 @@ mod tests {
                 broken_subpaths: 0,
                 broken_embeds: 0,
                 broken_canvas_refs: 0,
+                link_title_placeholders: 0,
                 parse_failures: 0,
                 type_mismatches: 0,
                 unsupported_syntax: 0,
@@ -1965,6 +2050,7 @@ mod tests {
                     broken_subpaths: 0,
                     broken_embeds: 0,
                     broken_canvas_refs: 0,
+                    link_title_placeholders: 0,
                     parse_failures: 0,
                     type_mismatches: 0,
                     unsupported_syntax: 0,

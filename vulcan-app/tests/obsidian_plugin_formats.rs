@@ -315,6 +315,28 @@ fn malformed_and_legacy_plugin_settings_never_break_the_vault() {
                 == Some(".obsidian/plugins/quickadd/data.json")),
         "{doctor:?}"
     );
+    // Auto Link Title's placeholder is reported; finished titles are not.
+    let placeholders = doctor
+        .link_title_placeholders
+        .iter()
+        .map(|issue| {
+            (
+                issue.document_path.as_deref(),
+                issue.target.as_deref(),
+                issue.code.as_deref(),
+                issue.line,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        placeholders,
+        vec![(
+            Some("Projects/Alpha/Alpha.md"),
+            Some("https://example.org/"),
+            Some("link-title-placeholder"),
+            Some(8),
+        )]
+    );
     // The trigger in `Projects/Projects.md` has not been expanded yet.
     let navigation = navigation_doctor_issues(&paths).unwrap();
     assert!(

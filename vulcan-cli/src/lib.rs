@@ -4681,6 +4681,7 @@ fn doctor_summary_has_issues(summary: &vulcan_core::DoctorSummary) -> bool {
         || summary.broken_subpaths > 0
         || summary.broken_embeds > 0
         || summary.broken_canvas_refs > 0
+        || summary.link_title_placeholders > 0
         || summary.parse_failures > 0
         || summary.type_mismatches > 0
         || summary.unsupported_syntax > 0
@@ -9334,6 +9335,12 @@ fn print_doctor_report(
                     report.summary.broken_canvas_refs
                 );
             }
+            if report.summary.link_title_placeholders > 0 {
+                println!(
+                    "- link title placeholders: {}",
+                    report.summary.link_title_placeholders
+                );
+            }
             println!("- parse failures: {}", report.summary.parse_failures);
             println!("- type mismatches: {}", report.summary.type_mismatches);
             println!(
@@ -9370,6 +9377,7 @@ fn print_doctor_report(
                 print_link_section("Broken heading and block links", &report.broken_subpaths);
                 print_link_section("Broken embeds", &report.broken_embeds);
                 print_link_section("Broken canvas references", &report.broken_canvas_refs);
+                print_link_section("Link title placeholders", &report.link_title_placeholders);
             }
             print_diagnostic_section("Parse failures", &report.parse_failures);
             print_diagnostic_section("Type mismatches", &report.type_mismatches);
@@ -11943,6 +11951,7 @@ fn zero_summary() -> vulcan_core::DoctorSummary {
         broken_subpaths: 0,
         broken_embeds: 0,
         broken_canvas_refs: 0,
+        link_title_placeholders: 0,
         parse_failures: 0,
         type_mismatches: 0,
         unsupported_syntax: 0,

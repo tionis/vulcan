@@ -198,7 +198,8 @@ Vulcan's shared configuration, notes, cache, or logs.
 - **Secrets:** `linkPreviewApiKey`.
 - **In notes:** standard `[Title](url)` with `|` escaped; while fetching, a placeholder
   `[Fetching Title#abcd](url)` that stays if Obsidian closes mid-fetch.
-- **Without the plugin:** ordinary links (fixture `mixed`).
+- **Without the plugin:** ordinary links (fixture `mixed`). `doctor` lists leftover placeholders in
+  `link_title_placeholders` (code `link-title-placeholder`, 2026-12-26).
 
 ### @ Symbol Linking
 
@@ -360,5 +361,6 @@ from plugin settings reaches the cache.
    2026-12-26.
 2. ~~List Seafile `(SFConflict ...)` copies in `doctor`'s `sync_conflict_copies`, beside
    Syncthing's.~~ Done 2026-12-26.
-3. Report leftover Auto Link Title placeholders (`[Fetching Title#....](url)`) in `doctor`.
+3. ~~Report leftover Auto Link Title placeholders (`[Fetching Title#....](url)`) in `doctor`.~~
+   Done 2026-12-26.
 4. The renames marked "question" in §4.

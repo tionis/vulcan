@@ -126,7 +126,7 @@ pub struct DoctorLinkGroup {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DoctorGroupedLinkIssue {
     /// `unresolved_links`, `ambiguous_links`, `broken_subpaths`,
-    /// `broken_embeds`, or `broken_canvas_refs`.
+    /// `broken_embeds`, `broken_canvas_refs`, or `link_title_placeholders`.
     pub section: &'static str,
     #[serde(flatten)]
     pub issue: DoctorLinkIssue,
@@ -154,13 +154,14 @@ fn folder_key(path: Option<&str>) -> String {
 
 impl DoctorReport {
     /// The link sections with their names, in report order.
-    fn link_sections(&self) -> [(&'static str, &Vec<DoctorLinkIssue>); 5] {
+    fn link_sections(&self) -> [(&'static str, &Vec<DoctorLinkIssue>); 6] {
         [
             ("unresolved_links", &self.unresolved_links),
             ("ambiguous_links", &self.ambiguous_links),
             ("broken_subpaths", &self.broken_subpaths),
             ("broken_embeds", &self.broken_embeds),
             ("broken_canvas_refs", &self.broken_canvas_refs),
+            ("link_title_placeholders", &self.link_title_placeholders),
         ]
     }
 
@@ -177,6 +178,7 @@ impl DoctorReport {
             &mut self.broken_subpaths,
             &mut self.broken_embeds,
             &mut self.broken_canvas_refs,
+            &mut self.link_title_placeholders,
         ] {
             section.retain(|issue| filter.keeps_link(issue));
         }
@@ -288,6 +290,7 @@ impl DoctorReport {
         summary.broken_subpaths = self.broken_subpaths.len();
         summary.broken_embeds = self.broken_embeds.len();
         summary.broken_canvas_refs = self.broken_canvas_refs.len();
+        summary.link_title_placeholders = self.link_title_placeholders.len();
         summary.parse_failures = self.parse_failures.len();
         summary.type_mismatches = self.type_mismatches.len();
         summary.unsupported_syntax = self.unsupported_syntax.len();
