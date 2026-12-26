@@ -480,7 +480,12 @@ fn a_drain_flushes_and_parks_and_what_it_cuts_off_is_recovered_at_the_next_start
         store.index().unwrap().paths["Notes/Other.md"].state,
         EpochState::Live
     );
-    assert!(!sessions::is_held(&paths, "Notes/Other.md"));
+    // A drain gives up on actors a few ticks past its deadline; a stalled
+    // one releases its claim when it gets to run, and the next listener's
+    // recovery skips a note that is still held.
+    wait_for("the released claim", || {
+        !sessions::is_held(&paths, "Notes/Other.md")
+    });
     fs::write(&config, writable).unwrap();
     let next = CollabService::new("app", 16);
     next.serve_vault(&paths);
