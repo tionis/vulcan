@@ -1457,6 +1457,7 @@ fn evaluate_base_view(
     // synthesized outside the universe change lookup keys, so they take an
     // eager, fully hydrated map.
     let eager;
+    let spaced;
     let overlay;
     let note_index: &dyn NoteLookup = match universe {
         Some(universe)
@@ -1485,7 +1486,16 @@ fn evaluate_base_view(
                     .into_iter()
                     .chain(notes.iter().map(|note| (**note).clone())),
             );
-            &eager
+            // The eager map has no configuration: links written in
+            // SilverBullet space folders resolve through an adapter that has.
+            spaced = crate::note_lookup::SpaceAwareLookup::wrap(
+                &eager,
+                &load_vault_config(paths).config,
+                paths,
+            );
+            spaced.as_ref().map_or(&eager as &dyn NoteLookup, |spaced| {
+                spaced as &dyn NoteLookup
+            })
         }
     };
     if let Some(error) = universe.and_then(IndexedNoteLookup::take_error) {
@@ -5314,5 +5324,48 @@ SORT file.path ASC"#,
         for refused in ["name=x", "order=[a]", "type=table", "=1", "x"] {
             assert!(parse_view_option(refused).is_err(), "{refused}");
         }
+    }
+
+    #[test]
+    fn synthesized_rows_in_silverbullet_spaces_resolve_links_by_silverbullet_rules() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let vault_root = temp_dir.path().join("vault");
+        copy_fixture_vault("silverbullet", &vault_root);
+        fs::write(
+            vault_root.join(".vulcan/config.toml"),
+            "[silverbullet]\nspaces = [\"Space\"]\n",
+        )
+        .expect("config should be written");
+        fs::write(
+            vault_root.join("synthetic.base"),
+            "source:\n  type: synthetic\nviews:\n  - type: table\n    order:\n      - up.file.path\n",
+        )
+        .expect("base file should be written");
+        let paths = VaultPaths::new(&vault_root);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+
+        // A row outside the indexed notes, as a custom source synthesizes
+        // it: its `[[Notes]]` is written in Space/Projects/Alpha, where
+        // SilverBullet takes the exact path from the space root and
+        // Obsidian the nearer namesake.
+        let mut evaluator = BasesEvaluator::new();
+        evaluator.register_source(
+            "synthetic",
+            CapturingSource {
+                requests: Arc::new(Mutex::new(Vec::new())),
+                rows: vec![source_note(
+                    "Space/Projects/Alpha/Synthetic.md",
+                    serde_json::json!({ "up": "[[Notes]]" }),
+                )],
+            },
+        );
+        let report = evaluator
+            .evaluate_file(&paths, "synthetic.base")
+            .expect("base should evaluate");
+        assert_eq!(
+            report.views[0].rows[0].cells.get("up.file.path"),
+            Some(&Value::String("Space/Notes.md".to_string())),
+            "{report:?}"
+        );
     }
 }
