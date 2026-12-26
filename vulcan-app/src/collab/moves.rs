@@ -16,7 +16,7 @@ use vulcan_core::VaultPaths;
 /// longer than that process waits for its flush, so the answer it gives
 /// when the flush does not come (a delete's recovery record, a move's
 /// error) arrives instead of a timeout.
-const READY_WAIT: Duration = Duration::from_secs(15);
+pub(super) const READY_WAIT: Duration = Duration::from_secs(15);
 const _: () = assert!(READY_WAIT.as_millis() > super::service::REKEY_FLUSH_WAIT.as_millis());
 
 /// A move made ready for: report how it went with [`Self::finish`].

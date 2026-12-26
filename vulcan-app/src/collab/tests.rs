@@ -815,6 +815,41 @@ fn a_move_or_delete_retries_a_refused_flush_at_once() {
 }
 
 #[test]
+fn winding_down_retries_a_refused_flush_from_a_second_up_to_a_minute() {
+    let mut harness = Harness::new("a\n");
+    harness.file.state().refuse = Some("Access is denied. (os error 5)".into());
+    let alice = harness.join("alice", 101);
+    harness.type_text(alice, "b\n");
+    harness.advance(2250);
+    assert_eq!(harness.writes(), 1);
+    // A stop winds the document down while the file is still refused: the
+    // retry comes after a second, then two, four..., not after a minute.
+    let outputs = harness
+        .host
+        .wind_down(CloseReason::Revoked, false, harness.now);
+    harness.take(outputs);
+    harness.pump();
+    assert_eq!(harness.writes(), 2, "retried at once");
+    for (wait, writes) in [(1000, 3), (2000, 4), (4000, 5), (8000, 6)] {
+        harness.advance_by(wait - 50, 50);
+        assert_eq!(harness.writes(), writes - 1, "not before {wait} ms");
+        harness.advance_by(50, 50);
+        assert_eq!(harness.writes(), writes, "after {wait} ms");
+    }
+    harness.advance(16_000 + 32_000);
+    assert_eq!(harness.writes(), 8);
+    harness.advance(59_000);
+    assert_eq!(harness.writes(), 8, "at most a minute apart");
+    harness.advance(1000);
+    assert_eq!(harness.writes(), 9);
+    // What refused it went away: the next retry writes.
+    harness.file.state().refuse = None;
+    harness.advance(60_000);
+    assert_eq!(harness.file.text(), "a\nb\n");
+    assert!(harness.host.settled());
+}
+
+#[test]
 fn a_failed_commit_after_the_write_keeps_the_base_at_what_was_written() {
     // Review A2: the write is the commit point.
     let mut harness = Harness::new("a\n");

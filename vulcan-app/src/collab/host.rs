@@ -375,6 +375,8 @@ pub struct CollabHost {
     edit_left_at: Option<Instant>,
     flush: FlushState,
     stale_attempts: u32,
+    /// Flushes refused since the document started winding down.
+    refused_winding_down: u32,
     retry_at: Option<Instant>,
     retry_now: bool,
     refused: Option<String>,
@@ -523,6 +525,7 @@ impl CollabHost {
             edit_left_at: None,
             flush: FlushState::Idle,
             stale_attempts: 0,
+            refused_winding_down: 0,
             retry_at: None,
             retry_now: false,
             refused: None,
@@ -2050,8 +2053,22 @@ impl CollabHost {
         self.unflushed_since.get_or_insert(now);
         self.note_unflushed(Some(&reason));
         self.refused = Some(reason);
-        self.retry_at = Some(now + self.settings.refused_retry);
+        self.retry_at = Some(now + self.refused_wait());
         self.retry_now = true;
+    }
+
+    /// How long a refused flush waits before it is tried again: a minute,
+    /// but while the document winds down (a stop or delete waits for it to
+    /// let go) from a second, doubling up to that minute, so that what
+    /// refused it for a moment (a file another program held open) does
+    /// not keep the note past the requester's wait.
+    fn refused_wait(&mut self) -> Duration {
+        if !self.winding_down {
+            return self.settings.refused_retry;
+        }
+        let exponent = self.refused_winding_down.min(16);
+        self.refused_winding_down += 1;
+        (self.settings.backoff_start * (1_u32 << exponent)).min(self.settings.refused_retry)
     }
 
     /// A flush finished (design §6.2 steps 3–4 and its outcomes).
