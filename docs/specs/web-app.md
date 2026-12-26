@@ -207,8 +207,10 @@ section is the contract that settled.
   `LiveDocument` (`vulcan-app::integrations::live`), and the note is claimed in
   `integrations::sessions` like a HedgeDoc share, so a note shared to HedgeDoc is read-only in
   the app while that share lasts, and vice versa. A Vulcan move or delete asks the holder to
-  flush first (`flush_rekey`), and open editors follow the note to its new path. A file that
-  disappears otherwise makes the document an **orphan**: read-only, still holding its text,
+  flush first (`flush_rekey`), and open editors follow the note to its new path. A rename made
+  outside Vulcan is followed the same way when, within a 10 s grace, exactly one note holds the
+  document's last flushed text (matched by size and hash). A file that disappears otherwise
+  makes the document an **orphan**: read-only, still holding its text,
   until someone recreates the note at its path with exactly that text ("Recreate here"), which
   makes it the note again, or it becomes a recovery record.
 - **Agents in the room:** an agent's note write to an open note is an outside change; reads and

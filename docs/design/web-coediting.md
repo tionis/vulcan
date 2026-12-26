@@ -527,9 +527,12 @@ insert inside a replaced range survives in Yjs, so the fallback can misplace tex
   `flush_rekey` with no destination, which makes the holder flush, close everyone with
   `closing {deleted, retry: false}`, and turn the log into a recovery record. The epoch ends with
   `flushed: true`.
-- **Outside rename or delete** (Obsidian, Git, a shell): the file disappears. If, within the next
-  scan, a new note appeared whose hash equals `base_hash`, it is taken as the rename and handled as
-  a Vulcan move. Otherwise the document becomes an **orphan**: flushing stops, editors get
+- **Outside rename or delete** (Obsidian, Git, a shell): the file disappears. Flushing stops and,
+  for a rename grace of 10 s, the actor looks once a second for a note (one a scan would index)
+  whose size and hash equal the base's. Exactly one is taken as the rename and handled as a Vulcan
+  move; several (a copy, a duplicate), or one another document holds, end the search at once; a
+  file back at the old path within the grace is the note again. An empty base is never searched
+  for. Otherwise the document becomes an **orphan**: editors get
   `hello {mode: "read", reason: "orphaned"}` with "Recreate here" (creates the note at the old path
   with the document text, through the create route) and "Save as copy"; the log stays as a recovery
   record.
@@ -1029,11 +1032,12 @@ What the implementation settled or changed:
   transaction without a committer writes as it goes, so a delete in it is already done; no
   application host runs one.
 - **Moves and deletes from outside** (Git sync, Syncthing, a shell) cannot be intercepted: the
-  actor sees its file disappear and blocks the document as `orphaned` (§9.4): editors become
+  actor sees its file disappear and, unless it finds the note it was renamed to (§18 "Outside
+  renames"), blocks the document as `orphaned` (§9.4): editors become
   readers with the status "the note was moved or deleted outside Vulcan", nothing is flushed, and
   the epoch stays live with its log until the note is recreated with its text ("Recreate here",
   step 4) or the document is discarded or recovered, which keeps the text as a recovery record.
-  Telling a rename from a delete by hash is outside-rename detection (below).
+  Telling a rename from a delete by hash is outside-rename detection (§18 "Outside renames").
 - **Previews.** The holder writes the number of open connections beside its claim;
   `sessions::editors` reads it from any process, and `note_delete`, `note_move` and `vulcan note
   delete` report `live_editors` when it is not zero.
@@ -1045,7 +1049,8 @@ What the implementation settled or changed:
 - **`vulcan hedgedoc stop` on an app claim** winds the document down with `closing {revoked, retry:
   false}` and parks it once flushed; an unflushed document stays, as §6.4 says.
 - **Not yet:** outside-rename detection by hash and "Recreate here" (§9.4) wait for the client
-  (step 4).
+  (step 4). (Both landed since: "Recreate here" in step 4, outside renames in "Outside renames"
+  below.)
 
 Tests: `mcp_transport` (an upgrade served by a task, the message limit, a non-upgrading handler,
 the drain running while sockets live); `collab::service` over a real vault (joins, hidden and
@@ -1135,6 +1140,43 @@ the listener killed mid-typing and restarted, a read-only profile on the sign-in
 service tokens, a HedgeDoc-held note through hedgesync's test server, axe with a peer present,
 and the console and CSP check on every case; plus an over-size note and an orphan recreated).
 
-**Not yet:** outside-rename detection by hash (§9.4: a file that disappears is an orphan even when
-it was renamed; "Recreate here" or "Save as copy" recover it) and moves made by connector routes
-themselves (step 3's note) remain. Both are server work in `vulcan-app::collab`.
+**Not yet** at step 4: outside-rename detection by hash and moves made by connector routes
+themselves (step 3's note). Both have landed since (connector moves on 2026-12-26, outside renames
+below).
+
+### Outside renames (2026-12-26)
+
+A rename made outside Vulcan (Git sync, Syncthing, a file manager, `mv`) is followed as §9.4 says,
+which closes R2.
+
+- **The grace lives in the host.** `CollabHost` no longer orphans on the first missing stat: it
+  records `missing_since`, stops flushing and parking, and only after `rename_grace` (10 s, a
+  `CollabSettings` field beside `rename_search_every`, 1 s; neither is a `[web]` key) blocks as
+  `orphaned`. Editors keep typing meanwhile; their text is flushed wherever the note turns up. A
+  file back at the old path inside the grace clears it and is the note again, merged as an
+  outside write if it changed (an editor's delete-and-rewrite save).
+- **The search lives in the actor.** `CollabHost::rename_probe` gives the base's hash and its size
+  as written (the base denormalized in the file's style; `None` for an empty base, which any empty
+  note would match, and for a base whose file did not round-trip, whose size is unknown).
+  `collab::renames::find_rename` lists notes of that size with `vulcan_core::scan::notes_with_len`
+  (the scanner's own walker, so hidden folders such as Obsidian's `.trash` and ignored paths never
+  count) and hashes only those. The design's "within the next scan" became this direct walk: the
+  index lags the disk, and a listener need not own the index at all.
+- **Exactly one match is followed like a move:** the actor claims the destination and runs the
+  same `follow` as `flush_rekey` (index re-key, per-connection recheck, `hello {path}`). Several
+  matches, or a match another document of this listener or another session holds, orphan the
+  document at once (`give_up_rename`) rather than guess or wait out the grace. A note that
+  already held identical text before the original was deleted is indistinguishable from a rename
+  target; the document then follows it and saves its unflushed text there. That is accepted as
+  rare: empty notes, the common duplicates, are excluded.
+- **Joins follow before the index does.** The editor reopens at the new path as soon as `hello`
+  names it, usually before the index watcher has scanned the new file, and joins resolved paths
+  only through the index. `CollabService::resolve` also accepts the path of a live document of
+  this listener; access is still checked per connection.
+
+Tests: the matcher (unique, ambiguous, edited after the rename, the old path and unreadable files,
+the hidden trash) in `collab::renames`; the grace, a file back within it, the probe, an empty
+note, giving up and following with unflushed text in `collab::tests`; a rename on disk under an
+open document (followed, the new path joinable before a scan, typing flushed there) and a rename
+plus copy (orphaned before the grace ends) in `collab::service_tests`; and Playwright
+`coedit.spec.ts` (the editor's address follows and typing lands in the new file).

@@ -64,9 +64,9 @@ orphan and over-size states, Vitest and the Playwright `coedit.spec.ts`, and tic
 component and 16.5's graceful degradation; the spec's §6 and §10, the guide
 `docs/guide/web-editing.md` and the note-operations skill carry the settled contract. Three small
 server changes came with it (a plain GET answers the join's refusal, `status` on join, and orphan
-revival for "Recreate here"; design §18). **R2 is done** except outside-rename detection by hash,
-a candidate for a follow-up (such a rename still ends as an orphan, which "Recreate here" or a
-copy recovers).
+revival for "Recreate here"; design §18). Outside renames (2026-12-26) close it: a note renamed by
+Git sync, Syncthing or `mv` while open is found by size and hash within a 10 s grace and followed
+like a Vulcan move (design §9.4 and §18 "Outside renames"). **R2 is done.**
 
 1. **Server core, no transport (M).** `vulcan-app::collab`: `CollabDoc` (UTF-16 offsets,
    normalization, epoch, per-run client ids, `LiveDocument`), the v1 update pre-parser with the

@@ -59,6 +59,12 @@ Moving or renaming a note in Vulcan (the app's Move, `vulcan note move`, an agen
 flushes the open document first, and open editors follow the note to its new path. Deleting it
 closes the editors after the text is flushed.
 
+When a note is renamed or moved outside Vulcan (by Git sync, Syncthing, a file manager, `mv`),
+the editors follow it too: for ten seconds after the file disappears Vulcan looks for a note
+holding exactly the text last saved, and if there is exactly one, the editor moves to it with
+everything typed meanwhile. Saving pauses during those seconds. A note edited in the same moment
+as it was renamed, or copied as well as renamed, cannot be told apart and is not followed.
+
 When the file disappears any other way (deleted in Obsidian, by Git, by a shell), the editors turn
 read-only and keep the text. **Recreate here** writes it back as the note at its old path and
 editing goes on; **Save my version as a copy** keeps it under a new name instead. Text that is
