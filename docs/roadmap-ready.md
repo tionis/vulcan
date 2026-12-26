@@ -58,7 +58,7 @@ too and ticks 16.5's endpoint, per-note documents, sync protocol, presence and m
 actor threads went to `vulcan-app::collab::service` rather than the daemon crate, the open
 question Q5 numbers became `[web] collab_*` keys, and moves and deletes reach open editors through
 `flush_rekey` (design §18), since 2026-12-26 also those of the Outline, SilverBullet and
-rpg-engine pulls. Steps 4 and 5 (2026-12-26) add the editor at `/app/<vault>/e/…`
+rpg-engine pulls, LSP renames and moves, and scripts. Steps 4 and 5 (2026-12-26) add the editor at `/app/<vault>/e/…`
 with Vulcan's provider, CodeMirror 6 and Yjs undo, its offline, read-only, held, stale-copy,
 orphan and over-size states, Vitest and the Playwright `coedit.spec.ts`, and tick 14.1's editor
 component and 16.5's graceful degradation; the spec's §6 and §10, the guide

@@ -1004,11 +1004,36 @@ What the implementation settled or changed:
   prepared move whose run takes longer than the holder's 30 s wait finds the editors resumed at
   the old path; they then see the move as their file disappearing, as before. Dry-run reports of
   the three pulls carry `live_editors` (note path → count) for the notes they move or delete.
-- **Other moves and deletes outside the workflows**, still uncovered: the editor's own file
-  renames over LSP (`workspace/willRenameFiles`; the client renames on disk), DataviewJS
-  `vault.refactor.move()` without an app committer (a core-only host) and vault transactions that
-  delete notes, and Git sync, Syncthing or anything else that renames or removes files from
-  outside, which the actor sees as its file disappearing (outside-rename detection, below).
+- **LSP renames and moves (2026-12-26).** The server's own moves (`textDocument/rename` on a note
+  link, `vulcan.note.move`) take the move guard before applying their plan and finish it with the
+  outcome, so text the editors had not saved makes the planned preimage stale and the move fails
+  as a conflict, to be retried; `vulcan.note.move` reports `liveEditors`, counted before the move.
+  The editor's own renames (`workspace/willRenameFiles`, after which the client renames the file)
+  make the note ready when the request arrives, *before* the rewrites are planned from disk
+  (`EditorSession::prepare_client_renames`), keep the guard with the held plan, and finish it when
+  `didRenameFiles` reports the rename. A rename the client never reports is settled from disk
+  after 30 s, the holder's own wait (`MoveGuard::finish_as_found`: moved when the new path exists
+  and the old one does not), checked when the next client rename arrives; until then a parked
+  epoch stays locked. Editors that do not get ready in 10 s make `willRenameFiles` fail with
+  `live_session_busy`; a client may rename regardless, which the editors see as their file
+  disappearing.
+- **Script moves and transaction deletes (2026-12-26).** `vulcan-core` cannot reach the service,
+  so the application registers a `DataviewJsCoeditHost` once per process
+  (`collab::moves::install_js_host`, from the CLI entry point, like the calendar host).
+  `vault.refactor.move()` without an app committer goes through its `before_move` (with one, the
+  committer's `move_note_with_profile` already does), and its report carries `live_editors`
+  either way. A transaction commit restores the originals first, so each note its change set
+  deletes is back on disk when its editors flush, close as `deleted` and keep their text as a
+  recovery record; then the change set is written. The script API has no delete of its own: a
+  transaction meets one when something else (a granted host command) removed a note it wrote. A
+  transaction without a committer writes as it goes, so a delete in it is already done; no
+  application host runs one.
+- **Moves and deletes from outside** (Git sync, Syncthing, a shell) cannot be intercepted: the
+  actor sees its file disappear and blocks the document as `orphaned` (§9.4): editors become
+  readers with the status "the note was moved or deleted outside Vulcan", nothing is flushed, and
+  the epoch stays live with its log until the note is recreated with its text ("Recreate here",
+  step 4) or the document is discarded or recovered, which keeps the text as a recovery record.
+  Telling a rename from a delete by hash is outside-rename detection (below).
 - **Previews.** The holder writes the number of open connections beside its claim;
   `sessions::editors` reads it from any process, and `note_delete`, `note_move` and `vulcan note
   delete` report `live_editors` when it is not zero.
@@ -1028,7 +1053,9 @@ missing notes, another spelling, readers detached and attached, held notes namin
 connector, the document and connection limits, a slow consumer, a drain that parks and one that is
 cut off and recovered by the next listener, a move and a delete through `flush_rekey` and through
 the real move and delete workflows with `live_editors`, a SilverBullet, an rpg-engine and an
-Outline pull that move or delete open notes, a stop request); `collab::moves` (prepared connector
+Outline pull that move or delete open notes, a script move without a committer and a transaction
+delete, an editor session's client renames, a note removed from outside, a stop request); the
+`vulcan-lsp` protocol tests (a client rename and a move command over a parked epoch); `collab::moves` (prepared connector
 guards handed out and released); `collab::tests` (winding
 down, pausing, re-keying, and fault injection that drops, duplicates and reorders frames: acks never
 cover an unapplied update and every line lands once; 30 seeds by default, 300 passed);
