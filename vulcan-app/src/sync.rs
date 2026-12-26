@@ -1355,6 +1355,33 @@ fn doctor_check(
     });
 }
 
+/// The code of the check that says something other than Vulcan replicates
+/// the vault.
+pub const SYNC_DOCTOR_EXTERNAL: &str = "sync.external";
+
+/// What sync status and `sync doctor` say about a vault registered with
+/// `--no-sync`.
+pub const EXTERNAL_SYNC_DETAIL: &str = "not synchronized by Vulcan (registered with --no-sync): another tool may replicate it; Vulcan watches and scans the tree but claims no conflict or snapshot guarantees";
+
+/// The sync doctor report of a vault registered with `--no-sync`: one
+/// `sync.external` note instead of Git checks, which say nothing about a
+/// tree Syncthing, Dropbox, iCloud, or a native client replicates.
+#[must_use]
+pub fn doctor_external_vault(
+    paths: &VaultPaths,
+    options: &GitSyncOptions,
+    platform: GitPlatformProfile,
+) -> SyncDoctorReport {
+    let mut report = initial_doctor_report(paths, options, platform);
+    doctor_check(
+        &mut report,
+        SYNC_DOCTOR_EXTERNAL,
+        SyncDoctorSeverity::Info,
+        EXTERNAL_SYNC_DETAIL,
+    );
+    finish_doctor_report(report)
+}
+
 fn finish_doctor_report(mut report: SyncDoctorReport) -> SyncDoctorReport {
     report.healthy = report
         .checks

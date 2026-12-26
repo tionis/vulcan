@@ -1505,6 +1505,7 @@ fn sync_state_name(state: SyncState) -> &'static str {
         SyncState::Paused => "paused",
         SyncState::Offline => "offline",
         SyncState::Error => "error",
+        SyncState::External => "external",
     }
 }
 

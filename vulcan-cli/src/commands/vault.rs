@@ -1232,7 +1232,8 @@ fn kind_label(wiki: &WikiRegistrationStatus) -> &'static str {
 
 fn sync_label(wiki: &WikiRegistrationStatus) -> String {
     let backend = match wiki.registration.sync_backend.as_deref() {
-        Some("none") => return "off".to_string(),
+        // Registered with --no-sync: another tool replicates it, if any.
+        Some("none") => return "external".to_string(),
         Some(backend) => backend,
         None => "-",
     };
@@ -1519,6 +1520,36 @@ fn api_token_count(wiki: &WikiRegistrationStatus) -> usize {
         })
 }
 
+/// The Sync line of `vault show`: the backend, the engine's state (left out
+/// when external, which the label already says), the last attempt, and
+/// whether the daemon runs.
+fn sync_field(wiki: &WikiRegistrationStatus, health: &VaultHealth, daemon_running: bool) -> String {
+    use std::fmt::Write as _;
+    let mut sync = sync_label(wiki);
+    if let Some(state) = health
+        .sync_state
+        .filter(|state| *state != vulcan_daemon::status::SyncState::External)
+    {
+        if let Some(state) = serde_json::to_value(state)
+            .ok()
+            .and_then(|value| value.as_str().map(|state| state.replace('_', " ")))
+        {
+            let _ = write!(sync, ", {state}");
+        }
+    }
+    if let Some(at) = health.last_sync_attempt_unix_ms {
+        let _ = write!(
+            sync,
+            ", last attempt {}",
+            crate::commands::daemon::format_age(at)
+        );
+    }
+    if !daemon_running && wiki.registration.sync_backend.as_deref() != Some("none") {
+        sync.push_str(" (daemon not running)");
+    }
+    sync
+}
+
 fn render_vault_show(
     wiki: &WikiRegistrationStatus,
     health: &VaultHealth,
@@ -1572,26 +1603,7 @@ fn render_vault_show(
             registration.groups.join(", ")
         },
     ));
-    let mut sync = sync_label(wiki);
-    if let Some(state) = health.sync_state {
-        if let Some(state) = serde_json::to_value(state)
-            .ok()
-            .and_then(|value| value.as_str().map(|state| state.replace('_', " ")))
-        {
-            let _ = write!(sync, ", {state}");
-        }
-    }
-    if let Some(at) = health.last_sync_attempt_unix_ms {
-        let _ = write!(
-            sync,
-            ", last attempt {}",
-            crate::commands::daemon::format_age(at)
-        );
-    }
-    if !daemon_running && registration.sync_backend.as_deref() != Some("none") {
-        sync.push_str(" (daemon not running)");
-    }
-    fields.push(("Sync", sync));
+    fields.push(("Sync", sync_field(wiki, health, daemon_running)));
     if let Some(source) = &registration.source {
         fields.push(("Remote", source.clone()));
     }

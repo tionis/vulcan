@@ -7991,6 +7991,68 @@ fn a_vault_moves_renames_and_comes_back_with_its_identity() {
 }
 
 #[test]
+fn sync_status_and_doctor_report_a_no_sync_vault_as_external() {
+    let temporary = TempDir::new().expect("temp dir");
+    let config_home = temporary.path().join("config");
+    fs::create_dir_all(&config_home).expect("config home");
+    let config_home = config_home.to_str().expect("utf-8").to_string();
+    let vulcan = |arguments: &[&str]| {
+        let mut command = cargo_vulcan_with_xdg_config(&config_home);
+        command
+            .env("XDG_DATA_HOME", temporary.path().join("data"))
+            .args(arguments);
+        command
+    };
+    let root = temporary.path().join("synced-elsewhere");
+    initialize_vulcan_dir(&root);
+    fs::write(root.join("Home.md"), "home\n").expect("note");
+    vulcan(&["vault", "add", "elsewhere"])
+        .arg(&root)
+        .arg("--no-sync")
+        .assert()
+        .success();
+
+    let status = parse_stdout_json(
+        &vulcan(&["--output", "json", "sync", "status", "elsewhere"])
+            .assert()
+            .success(),
+    );
+    assert_eq!(status["external"], 1, "{status}");
+    assert_eq!(status["failed"], 0, "{status}");
+    assert_eq!(status["succeeded"], 0, "{status}");
+    assert!(status["items"][0]["external"]
+        .as_str()
+        .is_some_and(|detail| detail.contains("--no-sync")));
+    assert!(status["items"][0].get("error").is_none(), "{status}");
+
+    let human = vulcan(&["sync", "status", "elsewhere"]).assert().success();
+    let human = String::from_utf8_lossy(&human.get_output().stdout).to_string();
+    assert!(human.contains("elsewhere\texternal\t"), "{human}");
+
+    for arguments in [
+        &["--output", "json", "sync", "doctor", "elsewhere"][..],
+        &[
+            "--output",
+            "json",
+            "--root",
+            root.to_str().expect("utf-8"),
+            "sync",
+            "doctor",
+        ][..],
+    ] {
+        let doctor = parse_stdout_json(&vulcan(arguments).assert().success());
+        assert_eq!(doctor["healthy"], true, "{doctor}");
+        let checks = doctor["checks"].as_array().expect("checks");
+        assert_eq!(checks.len(), 1, "{doctor}");
+        assert_eq!(checks[0]["code"], "sync.external");
+        assert_eq!(checks[0]["severity"], "info");
+    }
+    vulcan(&["sync", "doctor", "elsewhere", "--fix"])
+        .assert()
+        .failure();
+}
+
+#[test]
 fn vault_list_and_show_report_each_registrations_health_without_a_daemon() {
     let temporary = TempDir::new().expect("temp dir");
     let config_home = temporary.path().join("config");
@@ -8058,6 +8120,17 @@ fn vault_list_and_show_report_each_registrations_health_without_a_daemon() {
     assert_eq!(state("unindexed"), "unindexed", "{list}");
     assert_eq!(state("gone"), "missing", "{list}");
     assert_eq!(state("paused"), "paused", "{list}");
+    // A --no-sync vault is replicated outside Vulcan, if at all.
+    let sync_state = |id: &str| {
+        list["wikis"]
+            .as_array()
+            .expect("wikis")
+            .iter()
+            .find(|wiki| wiki["id"] == id)
+            .unwrap_or_else(|| panic!("{id} listed: {list}"))["health"]["sync_state"]
+            .clone()
+    };
+    assert_eq!(sync_state("healthy"), "external", "{list}");
 
     let human = vulcan(&["vault", "list"]).assert().success();
     let human = String::from_utf8_lossy(&human.get_output().stdout).to_string();
@@ -8077,7 +8150,7 @@ fn vault_list_and_show_report_each_registrations_health_without_a_daemon() {
     };
     assert_eq!(
         row("unindexed")[..4],
-        ["unindexed", "notes", "off", "unindexed"]
+        ["unindexed", "notes", "external", "unindexed"]
     );
     assert_eq!(
         row("paused")[..5],

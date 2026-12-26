@@ -80,6 +80,11 @@ pub enum SyncState {
     Paused,
     Offline,
     Error,
+    /// Something other than Vulcan replicates the tree (a vault registered
+    /// with `--no-sync`: Syncthing, Dropbox, iCloud, a native client).
+    /// Vulcan watches and scans it but claims no conflict or snapshot
+    /// guarantees.
+    External,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -125,7 +125,14 @@ pub fn vault_health(
     let mut health = VaultHealth {
         state: VaultHealthState::Healthy,
         detail: None,
-        sync_state: sync.map(|sync| sync.status.state),
+        // A vault registered with `--no-sync` is replicated, if at all, by
+        // something else: its sync state is external whether or not the
+        // daemon reported on it.
+        sync_state: if syncs {
+            sync.map(|sync| sync.status.state)
+        } else {
+            Some(SyncState::External)
+        },
         unresolved_conflicts: sync.map_or(0, |sync| sync.status.unresolved_conflicts),
         last_sync_attempt_unix_ms: sync.and_then(|sync| sync.last_attempt_unix_ms),
         cache,
@@ -154,6 +161,7 @@ pub fn vault_health(
             | SyncState::Pushing
             | SyncState::Applying => (VaultHealthState::Syncing, detail),
             SyncState::Clean
+            | SyncState::External
             | SyncState::Dirty
             | SyncState::CapturedUnpushed
             | SyncState::Fetched => scan_failure(status),
@@ -296,6 +304,19 @@ mod tests {
     }
 
     #[test]
+    fn a_vault_registered_without_sync_reports_external_sync() {
+        let temporary = tempfile::tempdir().unwrap();
+        let mut unsynced = wiki(temporary.path(), ManagedDirectoryProfile::Knowledge);
+        unsynced.registration.sync_backend = Some("none".to_string());
+        let health = vault_health(&unsynced, None);
+        assert_eq!(health.sync_state, Some(SyncState::External));
+        assert_eq!(
+            serde_json::to_value(&health).unwrap()["sync_state"],
+            "external"
+        );
+    }
+
+    #[test]
     fn health_names_what_most_needs_attention() {
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path();
@@ -378,6 +399,10 @@ mod tests {
                     VaultHealthState::Healthy
                 },
                 "a registration without sync ignores retained sync state"
+            );
+            assert_eq!(
+                vault_health(&unsynced, Some(&status)).sync_state,
+                Some(SyncState::External)
             );
             let health = vault_health(&indexed, Some(&status));
             assert_eq!(health.state, expected, "{status:?}");

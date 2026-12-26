@@ -250,6 +250,7 @@ spec is a draft; spec changes are Eric's.
   **Done 2026-12-26:** `vulcan doctor`'s `mkdocs` section (nav entries and links leaving
   `docs_dir`); `nav` awareness in navigation commands and publication stays open in 9.39.
 - Passive backend: report the status of `--no-sync` vaults as external (S; 12.9, the rest is done).
+  **Done 2026-12-26:** see 12.9 in `docs/ROADMAP.md`.
 - Typed graph and query projection of bindings (M; 15.2), proxy notes for opaque remote objects
   (M; 15.5, no connector needs them yet).
 - OBS.1 boundary confirmations for QuickAdd and @ Symbol Linking (S, docs and a fixture).

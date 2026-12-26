@@ -59,6 +59,17 @@ describe("AdminView", () => {
     expect(document.body.textContent).not.toContain("No daemon answers");
   });
 
+  it("names a --no-sync vault's sync external", async () => {
+    const elsewhere = { ...vault("elsewhere", "healthy"), health: { state: "healthy", sync_state: "external", unresolved_conflicts: 0 } };
+    stubHub({ "admin/vaults": [200, { daemon_running: true, checked_unix_ms: Date.now(), vaults: [elsewhere, vault("plain", "healthy")] }] });
+    mounted = mount(AdminView, { target: document.body, props: { vaultId: "elsewhere", section: "vaults" } });
+    await settled();
+    const external = document.querySelector("tbody span[title]");
+    expect(external?.textContent).toBe("external");
+    expect(external?.getAttribute("title")).toContain("--no-sync");
+    expect(document.body.textContent).toContain("no sync");
+  });
+
   it("says when no daemon answers", async () => {
     stubHub({ "admin/vaults": [200, { daemon_running: false, checked_unix_ms: 0, vaults: [vault("notes", "unindexed")] }] });
     mounted = mount(AdminView, { target: document.body, props: { vaultId: "notes", section: "vaults" } });

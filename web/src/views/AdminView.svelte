@@ -111,7 +111,11 @@
                   {/if}
                 </td>
                 <td>
-                  {entry.health?.sync_state?.replace(/_/g, " ") ?? t("admin.noSync")}
+                  {#if entry.health?.sync_state === "external"}
+                    <span title={t("admin.externalSyncHint")}>{t("admin.externalSync")}</span>
+                  {:else}
+                    {entry.health?.sync_state?.replace(/_/g, " ") ?? t("admin.noSync")}
+                  {/if}
                   {#if entry.health?.unresolved_conflicts}
                     <div class="error small">{t("admin.conflicts", { count: entry.health.unresolved_conflicts })}</div>
                   {/if}

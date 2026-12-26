@@ -35,6 +35,10 @@ of this listener whose configuration makes them an operator, and only those vaul
 | paused, offline, unindexed | Automatic sync is paused, the remote could not be reached, or the vault has no cache yet (`vulcan scan`). |
 | not registered | The listener serves the directory, but this device's registry does not list it. |
 
+The Sync column shows the sync engine's state, `external` for a vault registered with
+`--no-sync` (another tool such as Syncthing may replicate it; Vulcan watches and scans it without
+conflict or snapshot guarantees), or `no sync` when nothing is known.
+
 These are the states `vulcan vault list` shows, from the same sources: the registry and the
 daemon's durable state, and a running daemon for what it keeps in memory (job progress, watchers,
 cache freshness). When no daemon answers, for example for a remote run on its own with `vulcan mcp

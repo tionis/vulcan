@@ -159,9 +159,9 @@ fn reconstruct_sync_status(
         let mut report = base_report(
             registration,
             DaemonSyncStatusSource::Registration,
-            SyncState::Clean,
+            SyncState::External,
             0,
-            Some("not synchronized by Vulcan (registered with --no-sync)".to_string()),
+            Some(vulcan_app::sync::EXTERNAL_SYNC_DETAIL.to_string()),
         );
         report.status.backend = "none".to_string();
         return Ok(report);
@@ -796,7 +796,7 @@ mod tests {
         let report = SyncStatusInputs::new(&[])
             .status(&registration, &state_store)
             .expect("sync status");
-        assert_eq!(report.status.state, SyncState::Clean);
+        assert_eq!(report.status.state, SyncState::External);
         assert_eq!(report.source, DaemonSyncStatusSource::Registration);
         assert_eq!(report.status.backend, "none");
         assert!(!report.recovery_required);

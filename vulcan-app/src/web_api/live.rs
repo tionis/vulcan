@@ -392,7 +392,8 @@ impl LiveSyncStatus {
     pub fn new(status: &vulcan_sync::SyncStatus, detailed: bool) -> Self {
         use vulcan_sync::SyncState;
         let state = match status.state {
-            SyncState::Clean => "idle",
+            // No live status is sent for vaults Vulcan does not sync.
+            SyncState::Clean | SyncState::External => "idle",
             SyncState::Paused => "paused",
             SyncState::Conflicted | SyncState::Offline | SyncState::Error => "error",
             SyncState::Dirty

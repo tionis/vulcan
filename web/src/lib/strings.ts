@@ -149,6 +149,8 @@ const en = {
   "admin.status": "Status",
   "admin.sync": "Sync",
   "admin.noSync": "no sync",
+  "admin.externalSync": "external",
+  "admin.externalSyncHint": "Registered with --no-sync: another tool such as Syncthing may replicate it; Vulcan watches and scans it without conflict or snapshot guarantees.",
   "admin.conflicts": "{count} unresolved conflicts",
   "admin.cache": "Index",
   "admin.lastSync": "Last sync",

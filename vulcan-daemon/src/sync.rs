@@ -614,6 +614,10 @@ pub struct RegisteredSyncItemReport {
     pub retained_conflicts: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retained_conflicts_error: Option<String>,
+    /// Set for a wiki registered with `--no-sync`: something other than
+    /// Vulcan replicates it, so there is nothing to sync or inspect.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -625,7 +629,15 @@ pub struct RegisteredSyncReport {
     pub conflicted: usize,
     pub incomplete: usize,
     pub failed: usize,
+    /// Wikis registered with `--no-sync`, neither succeeded nor failed.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub external: usize,
     pub items: Vec<RegisteredSyncItemReport>,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(value: &usize) -> bool {
+    *value == 0
 }
 
 #[derive(Debug)]
@@ -719,11 +731,13 @@ fn registered_sync_report(
         .filter(|item| item.retained_conflicts_error.is_some())
         .count();
     let failed = items.iter().filter(|item| item.error.is_some()).count();
+    let external = items.iter().filter(|item| item.external.is_some()).count();
     let total = items.len();
     let succeeded = items
         .iter()
         .filter(|item| {
-            item.error.is_none()
+            item.external.is_none()
+                && item.error.is_none()
                 && item.retained_conflicts_error.is_none()
                 && item.retained_conflicts.is_none_or(|count| count == 0)
         })
@@ -736,6 +750,7 @@ fn registered_sync_report(
         conflicted,
         incomplete,
         failed,
+        external,
         items,
     }
 }
@@ -814,6 +829,19 @@ fn sync_registration_observed(
     observer: &mut dyn vulcan_sync::GitSyncObserver,
     cancellation: &vulcan_sync::SyncCancellationToken,
 ) -> RegisteredSyncItemReport {
+    if !opted_into_sync(wiki) {
+        return RegisteredSyncItemReport {
+            wiki_id: wiki.id.clone(),
+            path: wiki.path.clone(),
+            report: None,
+            error: None,
+            error_category: None,
+            error_retryable: false,
+            retained_conflicts: None,
+            retained_conflicts_error: None,
+            external: Some(vulcan_app::sync::EXTERNAL_SYNC_DETAIL.to_string()),
+        };
+    }
     let paths = VaultPaths::new(&wiki.path);
     let result = resolve_permission_profile(&paths, permission_profile)
         .map_err(vulcan_app::AppError::operation)
@@ -864,6 +892,7 @@ fn sync_registration_observed(
                 error_retryable: false,
                 retained_conflicts,
                 retained_conflicts_error,
+                external: None,
             }
         }
         Err(error) => failed_registered_sync_item(wiki, &error),
@@ -883,6 +912,7 @@ fn failed_registered_sync_item(
         error: Some(error.to_string()),
         retained_conflicts: None,
         retained_conflicts_error: None,
+        external: None,
     }
 }
 

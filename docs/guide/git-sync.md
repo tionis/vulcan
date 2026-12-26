@@ -180,7 +180,13 @@ one device running Git sync for it: Syncthing then carries the working files to 
 which register the folder with `--no-sync`, and Git sync carries the history from that one device.
 For such a folder the warning becomes a note (`info`). A folder that
 only Syncthing replicates can still be a Vulcan vault: register it with `--no-sync` (the default
-for a directory that is not a Git repository). `vulcan doctor` lists Syncthing's
+for a directory that is not a Git repository). Vulcan reports such a vault's sync as
+external: `vulcan vault list` and `vault show` show `external` in the sync column and
+`health.sync_state: "external"`, as does the web app's operator view; the daemon's sync status
+has state `external`; `vulcan sync status <id>` lists it as external (counted under `external`, neither
+succeeded nor failed); and `vulcan sync doctor` reports one `sync.external` note instead of Git
+checks. The daemon watches and scans the tree, but makes no conflict or snapshot guarantees for
+it. `vulcan doctor` lists Syncthing's
 `*.sync-conflict-*` copies under `sync_conflict_copies`, beside Seafile's
 `<name> (SFConflict <account> <date>)` copies; merge each into its original and delete it.
 

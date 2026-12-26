@@ -158,7 +158,10 @@ Pass `--id`, `--git-dir`, or `--platform` only when those defaults are not appro
   `vault add --no-sync` registers a directory without a file-tree sync backend, which is also the
   default for a directory that is not a Git repository (for example a Syncthing folder). `vault set <id>
   --sync-backend git` or `--no-sync` changes it later without re-registering, so tokens and remotes
-  are kept.
+  are kept. Such a vault's sync is reported as `external` (`health.sync_state`, `vault list`, the
+  daemon's sync status, an `external` item in `sync status <id>`, and a single `sync.external` note
+  from `sync doctor`): another tool may replicate it, and Vulcan claims no conflict or snapshot
+  guarantees for it. That is not a fault; do not try to repair it or switch it to Git sync unasked.
   Never run Git sync and Syncthing on the same tree: `vault add` warns and `sync doctor` reports
   `sync.file-synchronizer` when a `.stfolder` sits at or above the vault, since the two race
   and Syncthing copies `.git`. The exception is a folder whose `.stignore` ignores `.git` with one
@@ -171,7 +174,8 @@ Pass `--id`, `--git-dir`, or `--platform` only when those defaults are not appro
   table (kind, sync, status, last sync, groups, path) that ends with a next step for each vault
   needing attention; parse `--output json` rather than the table. Each entry's `health.state` names what most needs attention
   (`missing`, `unindexed`, `conflicted`, `recovery_required`, `paused`, `failing`, `offline`,
-  `syncing`, or `healthy`) with the conflict count and last sync attempt; it works without a
+  `syncing`, or `healthy`) and `health.sync_state` the sync engine's state (`external` for a
+  `--no-sync` vault) with the conflict count and last sync attempt; it works without a
   daemon (`daemon_running` says whether one answered). Start from it before choosing
   `vulcan sync conflicts`, `vulcan scan`, or `vulcan sync resume`, and leave resuming a paused vault
   to the user unless asked.

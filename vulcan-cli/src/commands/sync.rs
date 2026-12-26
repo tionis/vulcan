@@ -1107,6 +1107,21 @@ fn run_sync_doctor(
             "`--profile` applies to direct paths only; registered wikis use their stored profile",
         ));
     }
+    if let Some(paths) = external_registration(selected_paths, wiki)? {
+        if fix_dry_run.is_some() {
+            return Err(CliError::operation(
+                "`--fix` repairs Git sync; this vault is registered with --no-sync",
+            ));
+        }
+        let options = GitSyncOptions {
+            remote: GitRemote::parse(&target.remote).map_err(CliError::operation)?,
+            dry_run: true,
+            ..GitSyncOptions::default()
+        };
+        let report =
+            vulcan_app::sync::doctor_external_vault(&paths, &options, GitPlatformProfile::native());
+        return print_sync_doctor_report(cli.output, &report);
+    }
     let (paths, registration_profile, registration_platform) =
         resolve_sync_paths(selected_paths, wiki)?;
     let profile = if let Some(wiki) = wiki {
@@ -1156,6 +1171,33 @@ fn run_sync_doctor(
             .map_err(CliError::operation)?;
     }
     print_sync_doctor_report(cli.output, &report)
+}
+
+/// The vault `sync doctor` inspects when its registration says another
+/// tool replicates it (`--no-sync`): the named wiki, or the registration
+/// holding the selected directory.
+fn external_registration(
+    selected_paths: &VaultPaths,
+    wiki: Option<&str>,
+) -> Result<Option<VaultPaths>, CliError> {
+    let registration = if let Some(wiki) = wiki {
+        let id = WikiId::parse(wiki).map_err(CliError::operation)?;
+        Some(
+            WikiRegistry::user_default()
+                .map_err(CliError::operation)?
+                .show(&id)
+                .map_err(CliError::operation)?
+                .registration,
+        )
+    } else {
+        crate::registered_directory_for_path(selected_paths.vault_root())?
+    };
+    Ok(registration
+        .filter(|registration| registration.sync_backend.as_deref() == Some("none"))
+        .map(|registration| match wiki {
+            Some(_) => VaultPaths::new(registration.path),
+            None => selected_paths.clone(),
+        }))
 }
 
 fn resolve_sync_paths(
@@ -1953,6 +1995,12 @@ fn print_registered_sync_report(
             report.selection, report.succeeded, report.conflicted, report.incomplete, report.failed
         );
     }
+    if report.external > 0 {
+        println!(
+            "{} registered with --no-sync: replicated outside Vulcan (external)",
+            report.external
+        );
+    }
     for item in &report.items {
         if let Some(sync) = &item.report {
             let outcome = if sync.sync.dry_run {
@@ -2016,6 +2064,12 @@ fn print_registered_sync_report(
             if let Some(hint) = device_files_hint(&sync.device_files, Some(item.wiki_id.as_str())) {
                 eprintln!("hint: {}: {hint}", item.wiki_id);
             }
+        } else if let Some(detail) = &item.external {
+            println!(
+                "{}\texternal\t{}: {detail}",
+                item.wiki_id,
+                item.path.display()
+            );
         } else if let Some(error) = &item.error {
             println!("{}\terror\t{}: {error}", item.wiki_id, item.path.display());
         }
