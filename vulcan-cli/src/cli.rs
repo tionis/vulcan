@@ -1278,6 +1278,11 @@ Vim:
   ~/.config/vim when Vim uses it). It needs Vim 9 and yegappan/lsp, and registers the server
   itself.
 
+Emacs:
+  vulcan editor emacs install writes vulcan.el into ~/.emacs.d/vulcan (or ~/.config/emacs/vulcan
+  when Emacs uses that directory). It needs Emacs 29 or newer (Eglot is built in). Add the folder
+  to load-path and call (vulcan-setup) from your init file; install prints the lines.
+
 Helix:
   Helix has no plugin system, so its integration is configuration: languages.toml registers
   vulcan lsp for Markdown in vaults, and config.toml adds keybindings under `space v` that run the
@@ -1289,7 +1294,7 @@ Helix:
 
 Plugins:
   Re-run install after updating Vulcan (self-update does it for unedited copies); :checkhealth
-  vulcan and :Vulcan health report a stale copy. Copies Vulcan did not write, or ones edited
+  vulcan, :Vulcan health, and M-x vulcan-health report a stale copy. Copies Vulcan did not write, or ones edited
   since, are left alone unless --force.
 
 Examples:
@@ -1297,6 +1302,7 @@ Examples:
   vulcan editor vim install --dry-run
   vulcan editor nvim install --dir ~/.config/nvim/pack/vulcan/start/vulcan.nvim
   vulcan editor vim status --output json
+  vulcan editor emacs install
   vulcan editor helix install --dry-run
   vulcan editor helix print-config --only keys
 ";
@@ -5108,6 +5114,13 @@ pub enum EditorCommand {
         about = "Install, refresh, or inspect the bundled vulcan.vim plugin for Vim (with yegappan/lsp)"
     )]
     Vim {
+        #[command(subcommand)]
+        command: EditorPluginCommand,
+    },
+    #[command(
+        about = "Install, refresh, or inspect the bundled vulcan.el package for Emacs (with Eglot)"
+    )]
+    Emacs {
         #[command(subcommand)]
         command: EditorPluginCommand,
     },

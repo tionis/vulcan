@@ -439,9 +439,10 @@ fn run_unattended_update(
 /// line per refreshed plugin.
 #[cfg(feature = "web")]
 fn refresh_editor_plugins(executable: &std::path::Path) -> Vec<String> {
-    use vulcan_app::editor_plugins::{NVIM, VIM};
+    use vulcan_app::editor_plugins::{EMACS, NVIM, VIM};
     let mut outcomes = Vec::new();
-    for (plugin, editor, label) in [(NVIM, "nvim", "Neovim"), (VIM, "vim", "Vim")] {
+    for (plugin, label) in [(NVIM, "Neovim"), (VIM, "Vim"), (EMACS, "Emacs")] {
+        let editor = plugin.editor;
         let Some(dir) = plugin.default_install_dir() else {
             continue;
         };

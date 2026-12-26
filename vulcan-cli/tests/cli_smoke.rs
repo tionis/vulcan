@@ -43174,6 +43174,52 @@ fn editor_nvim_installs_and_removes_the_bundled_plugin_outside_a_vault() {
 }
 
 #[test]
+fn editor_emacs_installs_into_the_emacs_directory_and_prints_the_init_lines() {
+    let dir = TempDir::new().unwrap();
+    let home = dir.path().join("home");
+    fs::create_dir_all(home.join(".emacs.d")).unwrap();
+    let vulcan = || {
+        let mut command = Command::cargo_bin("vulcan").unwrap();
+        command
+            .current_dir(dir.path())
+            .env("HOME", &home)
+            .env("APPDATA", &home)
+            .env_remove("XDG_CONFIG_HOME");
+        command
+    };
+    let output = vulcan()
+        .args(["--output", "json", "editor", "emacs", "path"])
+        .output()
+        .unwrap();
+    let path: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let target = home.join(".emacs.d").join("vulcan");
+    assert_eq!(path["path"], serde_json::json!(target));
+
+    let output = vulcan()
+        .args(["editor", "emacs", "install"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}");
+    assert!(target.join("vulcan.el").is_file());
+    assert!(stdout.contains("(require 'vulcan)"), "{stdout}");
+    assert!(stdout.contains("(vulcan-setup)"), "{stdout}");
+
+    vulcan()
+        .args(["editor", "emacs", "status"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("vulcan.el at").and(predicate::str::contains("up to date")),
+        );
+    vulcan()
+        .args(["editor", "emacs", "uninstall"])
+        .assert()
+        .success();
+    assert!(!target.exists());
+}
+
+#[test]
 fn editor_helix_merges_reports_and_removes_its_configuration() {
     let dir = TempDir::new().unwrap();
     let helix = dir.path().join("helix");
