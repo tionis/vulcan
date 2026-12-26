@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::fmt::{Display, Formatter, Write as _};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -13,9 +12,10 @@ use crate::expression::functions::format_date;
 use crate::expression::functions::parse_wikilink;
 use crate::extract_indexed_properties;
 use crate::file_metadata::FileMetadataResolver;
+use crate::note_lookup::{NoteLookup, SpaceAwareLookup};
 use crate::parse_document;
 use crate::paths::{secure_read_to_string, secure_write, VaultPaths};
-use crate::properties::{load_note_index, NoteRecord};
+use crate::properties::load_note_index;
 use crate::resolve_note_reference;
 use crate::{scan_vault, ParsedDocument, ScanMode, VaultConfig};
 
@@ -277,15 +277,22 @@ pub fn load_kanban_board(
             resolved.path
         )));
     };
-    let note_lookup =
+    let note_index =
         load_note_index(paths).map_err(|error| KanbanError::Message(error.to_string()))?;
+    // Card links written in SilverBullet spaces resolve as there.
+    let spaced = SpaceAwareLookup::wrap(&note_index, &config, paths);
+    let note_lookup = spaced
+        .as_ref()
+        .map_or(&note_index as &dyn NoteLookup, |spaced| {
+            spaced as &dyn NoteLookup
+        });
     let columns = load_board_columns(
         paths,
         connection,
         &board_row,
         &config,
         include_archive,
-        Some(&note_lookup),
+        Some(note_lookup),
     )?;
 
     Ok(KanbanBoardRecord {
@@ -736,7 +743,7 @@ fn load_board_columns(
     board: &BoardRow,
     config: &VaultConfig,
     include_archive: bool,
-    note_lookup: Option<&HashMap<String, NoteRecord>>,
+    note_lookup: Option<&dyn NoteLookup>,
 ) -> Result<Vec<KanbanColumnRecord>, KanbanError> {
     let states = load_board_column_states(
         paths,
@@ -763,7 +770,7 @@ fn load_board_column_states(
     board: &BoardRow,
     config: &VaultConfig,
     include_archive: bool,
-    note_lookup: Option<&HashMap<String, NoteRecord>>,
+    note_lookup: Option<&dyn NoteLookup>,
 ) -> Result<Vec<BoardColumnState>, KanbanError> {
     let headings = load_board_headings(connection, board.document_id.as_str())?;
     let Some(column_level) = headings.iter().map(|heading| heading.level).min() else {
@@ -1195,7 +1202,7 @@ fn load_column_cards(
     config: &VaultConfig,
     heading: &HeadingRow,
     next_offset: i64,
-    note_lookup: Option<&HashMap<String, NoteRecord>>,
+    note_lookup: Option<&dyn NoteLookup>,
 ) -> Result<Vec<KanbanCardRecord>, KanbanError> {
     let mut statement = connection.prepare(
         "SELECT list_items.id,
@@ -1296,7 +1303,7 @@ fn merged_card_metadata(
     board_path: &str,
     card_text: &str,
     inline_fields: &Map<String, Value>,
-    note_lookup: Option<&HashMap<String, NoteRecord>>,
+    note_lookup: Option<&dyn NoteLookup>,
 ) -> Value {
     let mut metadata = note_lookup
         .and_then(|note_lookup| linked_page_metadata(note_lookup, board_path, card_text))
@@ -1308,7 +1315,7 @@ fn merged_card_metadata(
 }
 
 fn linked_page_metadata(
-    note_lookup: &HashMap<String, NoteRecord>,
+    note_lookup: &dyn NoteLookup,
     board_path: &str,
     card_text: &str,
 ) -> Option<Map<String, Value>> {
@@ -1831,6 +1838,41 @@ mod tests {
         assert!(card.metadata["file"]["tags"]
             .as_array()
             .is_some_and(|tags| tags.contains(&Value::String("client".to_string()))));
+    }
+
+    #[test]
+    fn wikilink_cards_in_silverbullet_spaces_resolve_by_silverbullet_rules() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let vault_root = temp_dir.path().join("vault");
+        for (path, source) in [
+            (
+                ".vulcan/config.toml",
+                "[silverbullet]\nspaces = [\"Space\"]\n",
+            ),
+            ("Space/Projects/Alpha/Notes.md", "---\nstatus: near\n---\n"),
+            ("Space/Notes.md", "---\nstatus: root\n---\n"),
+            (
+                "Space/Projects/Alpha/Board.md",
+                "---\nkanban-plugin: board\n---\n\n## Todo\n\n- [[Notes]]\n",
+            ),
+        ] {
+            let path = vault_root.join(path);
+            fs::create_dir_all(path.parent().expect("parent")).expect("parent dir");
+            fs::write(path, source).expect("file should be written");
+        }
+        let paths = VaultPaths::new(&vault_root);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+
+        // SilverBullet takes the exact path from the space root, where
+        // Obsidian would take the nearer namesake.
+        let board = load_kanban_board(&paths, "Space/Projects/Alpha/Board.md", false)
+            .expect("board should load");
+        let card = &board.columns[0].cards[0];
+        assert_eq!(
+            card.metadata.get("status").and_then(Value::as_str),
+            Some("root"),
+            "{card:?}"
+        );
     }
 
     #[test]
