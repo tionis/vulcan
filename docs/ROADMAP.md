@@ -1951,6 +1951,19 @@ Detailed native assistant and chat-runtime ideas from the previous roadmap are p
 - [x] Migration helper: if `AGENTS.md`, prompt files, or skill-like files are detected in common locations for external harnesses, offer to import or symlink them into Vulcan's configured folders
 - [x] Do not import session histories by default; session storage belongs to the external runtime unless explicitly exported as vault notes
 
+#### 9.12.10 Agent-authored changes (candidate)
+
+**Status:** Candidate (Eric, 2026-12-26); nothing here is scheduled. Today `permissions.profiles.<name>.agent` has one consumer: `vulcan wb check --since` warns when a commit whose `Vulcan-MCP-Profile` trailer names an `agent = true` profile raises `canon` or adds uncited items (spec 8.4, see the worldbuilding history codes). The same attribution can serve the rest of Vulcan.
+
+**Design rule:** `agent` stays a label. It grants and denies nothing: permissions decide what a profile may do, and the label decides only how Vulcan reviews what it did. Policies that act on it live in their own configuration (an `[agents]` section or per-feature keys), so one flag can have many consumers without folding agent behaviour into the permission model.
+
+- [ ] Review queue: agent commits since a revision across a vault, with diffs, in `vulcan diff`/`git log` output and the web app; the general form of `wb check --since`
+- [ ] Checks scoped to agent changes: doctor-style findings (new broken links, missing required frontmatter, edits to notes marked final or stable) reported for what agents changed, not for the vault's existing state
+- [ ] Staged agent writes: writes through an agent profile to configured paths go to a changeset instead of the vault's branch, landed after review
+- [ ] Digest: a periodic hub post to `@owner` listing each vault's agent changes
+- [ ] Budgets: caps on agent writes or deletions per run, like route budgets
+- [ ] Attribution beyond MCP: commits carry the trailer only when written through MCP (directly or by batched auto-commit). CLI writes with `--permissions` and agents that edit files from a shell are not attributed; decide on a commit-author or trailer convention, or use the auto-commit worker's agent context, before any of the above relies on completeness
+
 ### 9.13 QuickAdd compatibility
 
 **Goal:** Obsidian-compatible support for QuickAdd's capture and format syntax. QuickAdd chains multiple operations (template creation, content capture, Obsidian commands, user scripts) into single-trigger actions. Vulcan focuses on the data-format and settings-import side for vault compatibility; the macro/scripting side is handled by the JS runtime (9.18.5) and existing CLI commands.
