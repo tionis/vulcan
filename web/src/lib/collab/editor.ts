@@ -213,6 +213,16 @@ const theme = EditorView.theme({
     pointerEvents: "none",
     userSelect: "none",
   },
+  ".cm-tooltip": {
+    border: "1px solid var(--line)",
+    backgroundColor: "var(--bg-raised)",
+    color: "var(--fg)",
+  },
+  ".cm-tooltip-autocomplete > ul > li[aria-selected]": {
+    backgroundColor: "var(--selected)",
+    color: "var(--fg)",
+  },
+  ".cm-completionDetail": { color: "var(--muted)", marginLeft: "0.75em" },
   ".cm-peer-selection": { backgroundColor: "color-mix(in srgb, var(--peer) 25%, transparent)" },
   ".peer-x": { "--peer": "#30bced", "--peer-label": labelColor("#30bced") },
   ...Object.fromEntries(
@@ -231,7 +241,7 @@ export function createEditor(
   host: HTMLElement,
   ytext: Y.Text,
   awareness: Awareness,
-  options: { readOnly: boolean; label: string },
+  options: { readOnly: boolean; label: string; extensions?: Extension[] },
 ): Editor {
   const undoManager = new Y.UndoManager(ytext);
   const access = new Compartment();
@@ -257,6 +267,7 @@ export function createEditor(
         EditorView.lineWrapping,
         access.of(accessFor(options.readOnly)),
         EditorView.contentAttributes.of({ "aria-label": options.label, "aria-multiline": "true" }),
+        options.extensions ?? [],
       ],
     }),
   });
