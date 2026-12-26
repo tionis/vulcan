@@ -36,6 +36,7 @@
   import { untrack } from "svelte";
   import { go, href } from "../lib/router.svelte";
   import { taskLabel } from "../lib/work";
+  import { TOKEN_LIFETIMES, validTokenName } from "../lib/admin";
   import { session, vault } from "../lib/store.svelte";
   import { t } from "../lib/strings";
 
@@ -228,9 +229,13 @@
         case "requests":
           requests = await hub.requests(vaultId);
           break;
-        case "connections":
-          grants = await hub.grants(vaultId);
+        case "connections": {
+          const list = await hub.grantList(vaultId);
+          grants = list.grants;
+          tokenProfiles = list.token_profiles ?? [];
+          if (tokenProfile === "") tokenProfile = list.default_profile ?? tokenProfiles[0] ?? "";
           break;
+        }
         case "webhooks":
           webhooks = await hub.webhooks(vaultId);
           break;
@@ -492,6 +497,46 @@
       subscriptions = (await hub.subscribe(vaultId, { remove: subscription.id })).subscriptions;
     } catch (caught) {
       error = message(caught);
+    }
+  }
+
+  // A service token made here (roadmap 13.2): shown once, then forgotten.
+  let tokenProfiles = $state<string[]>([]);
+  let tokenName = $state("");
+  let tokenExpires = $state<string>("30d");
+  let tokenProfile = $state("");
+  let tokenError = $state<string | null>(null);
+  let madeToken = $state<{ name: string; token: string } | null>(null);
+  let copied = $state(false);
+  async function createToken(event: SubmitEvent): Promise<void> {
+    event.preventDefault();
+    tokenError = null;
+    const name = tokenName.trim();
+    if (!validTokenName(name)) {
+      tokenError = "A name is 1 to 64 letters, digits or ._-@+";
+      return;
+    }
+    try {
+      const made = await hub.createToken(vaultId, {
+        name,
+        expires: tokenExpires,
+        ...(tokenProfile ? { profile: tokenProfile } : {}),
+      });
+      madeToken = { name, token: made.token };
+      copied = false;
+      tokenName = "";
+      await load("connections", null);
+    } catch (caught) {
+      tokenError = message(caught);
+    }
+  }
+  async function copyToken(): Promise<void> {
+    if (madeToken === null) return;
+    try {
+      await navigator.clipboard.writeText(madeToken.token);
+      copied = true;
+    } catch {
+      tokenError = "Could not copy; select the token and copy it.";
     }
   }
 
@@ -866,9 +911,46 @@
 {:else if section === "connections" && operator}
   <h1>Connections</h1>
   <p class="muted">
-    Service tokens are created with <code>vulcan mcp connections create-token</code>; revoking one is
-    immediate and final.
+    A service token lets a program that cannot sign in (an agent, a script) connect as a named
+    connection, within the permission profile you choose. Revoking one is immediate and final.
   </p>
+  {#if madeToken}
+    <div class="made-token" role="status">
+      <p><strong>Token for {madeToken.name}.</strong> Copy it now: it is not shown again.</p>
+      <div class="row">
+        <input aria-label="New token" readonly value={madeToken.token} onfocus={(event) => event.currentTarget.select()} />
+        <button type="button" onclick={copyToken}>{copied ? "Copied" : "Copy"}</button>
+        <button type="button" onclick={() => (madeToken = null)}>Done</button>
+      </div>
+    </div>
+  {/if}
+  <!-- Only a named remote keeps connections, and offers the profiles a token may have. -->
+  {#if tokenProfiles.length > 0}
+  <form class="token-form" onsubmit={createToken}>
+    <h2>New service token</h2>
+    <div class="row">
+      <label>Name <input bind:value={tokenName} required maxlength="64" autocomplete="off" /></label>
+      <label>
+        Profile
+        <select bind:value={tokenProfile}>
+          {#each tokenProfiles as profile (profile)}
+            <option value={profile}>{profile}</option>
+          {/each}
+        </select>
+      </label>
+      <label>
+        Expires after
+        <select bind:value={tokenExpires}>
+          {#each TOKEN_LIFETIMES as lifetime (lifetime)}
+            <option value={lifetime}>{lifetime}</option>
+          {/each}
+        </select>
+      </label>
+      <button type="submit">Create token</button>
+    </div>
+    {#if tokenError}<p class="error" role="alert">{tokenError}</p>{/if}
+  </form>
+  {/if}
   {#if grants === null}
     <p class="muted">Loading…</p>
   {:else}
@@ -1045,6 +1127,25 @@
   }
   .about {
     max-width: 820px;
+  }
+  .made-token {
+    border: 1px solid var(--warn-line);
+    background: var(--warn-bg);
+    padding: 8px 12px;
+    border-radius: 4px;
+    margin-bottom: 12px;
+  }
+  .made-token input {
+    flex: 1;
+    min-width: 0;
+    font-family: var(--mono, monospace);
+  }
+  .token-form {
+    margin-bottom: 16px;
+  }
+  .token-form h2 {
+    font-size: 1em;
+    margin: 8px 0;
   }
   .error {
     color: var(--danger);

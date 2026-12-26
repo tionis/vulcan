@@ -82,6 +82,8 @@ describe("routes", () => {
     });
     expect(parseRoute("grimoire/e/")).toEqual({ view: "home", vault: "grimoire" });
     expect(parseRoute("grimoire/changes")).toEqual({ view: "changes", vault: "grimoire" });
+    expect(parseRoute("grimoire/admin")).toEqual({ view: "admin", vault: "grimoire", section: "vaults" });
+    expect(parseRoute("grimoire/admin/health")).toEqual({ view: "admin", vault: "grimoire", section: "health" });
     expect(parseRoute("grimoire/bogus")).toEqual({ view: "missing", path: "grimoire/bogus" });
   });
 
@@ -110,6 +112,7 @@ describe("routes", () => {
       { view: "history", vault: "v", path: "a b/c#d?.md" },
       { view: "edit", vault: "v", path: "a b/c#d?.md" },
       { view: "changes", vault: "v" },
+      { view: "admin", vault: "v", section: "health" },
     ];
     for (const route of routes) {
       const [path, search] = routePath(route).split("?");
@@ -133,6 +136,7 @@ describe("routes", () => {
       "v/hub/inbox",
     );
     expect(routePath({ view: "work", vault: "v", slug: "a b" }, "wiki")).toBe("v/work/a%20b");
+    expect(routePath({ view: "admin", vault: "v", section: "vaults" }, "wiki")).toBe("v/admin/vaults");
     expect(routePath({ view: "home", vault: null }, "wiki")).toBe("");
     const [path, search] = routePath({ view: "search", vault: "v", query: "a&b" }, "wiki").split("?");
     expect(parseRoute(path ?? "", `?${search}`)).toEqual({ view: "search", vault: "v", query: "a&b" });
