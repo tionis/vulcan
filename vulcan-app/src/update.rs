@@ -30,9 +30,11 @@ pub const SSHSIG_NAMESPACE: &str = "vulcan-update@tionis.dev";
 const SUPPORTED_UPDATE_TARGETS: &[(&str, &str)] = &[
     ("aarch64-apple-darwin", "tar.gz"),
     ("aarch64-unknown-linux-gnu", "tar.gz"),
+    ("aarch64-unknown-linux-musl", "tar.gz"),
     ("x86_64-apple-darwin", "tar.gz"),
     ("x86_64-pc-windows-msvc", "zip"),
     ("x86_64-unknown-linux-gnu", "tar.gz"),
+    ("x86_64-unknown-linux-musl", "tar.gz"),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

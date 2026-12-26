@@ -34,6 +34,9 @@ workspace test gate and every archive build succeed.
 - [ ] Confirm native archive smoke tests pass on x86_64 Linux, x86_64 macOS, aarch64 macOS, and
   x86_64 Windows. Manually validate aarch64 Linux on native hardware or a declared emulator before
   describing that artifact as exercised rather than cross-compiled.
+- [ ] Confirm both musl builds passed their Alpine container smoke test
+  (`scripts/release/smoke_alpine.sh`) in the release run, and that `install.sh --dry-run` on Alpine
+  selects the `-unknown-linux-musl` archive.
 - [ ] Install the Android/Bionic archive in Termux on a real aarch64 Android device. Verify the
   installer selects `aarch64-linux-android`, run `scripts/release/smoke_android_termux.sh
   "$(command -v vulcan)"` from the matching source tag to exercise QuickJS, vectors, and sync

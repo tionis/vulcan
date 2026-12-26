@@ -21,9 +21,11 @@ TARGET_FORMATS = {
     "aarch64-linux-android": "tar.gz",
     "aarch64-apple-darwin": "tar.gz",
     "aarch64-unknown-linux-gnu": "tar.gz",
+    "aarch64-unknown-linux-musl": "tar.gz",
     "x86_64-apple-darwin": "tar.gz",
     "x86_64-pc-windows-msvc": "zip",
     "x86_64-unknown-linux-gnu": "tar.gz",
+    "x86_64-unknown-linux-musl": "tar.gz",
 }
 
 
