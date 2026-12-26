@@ -511,7 +511,7 @@ fn a_move_flushes_and_the_document_follows_the_note() {
         &paths,
         "Notes/Plan.md",
         Some("Notes/Moved.md"),
-        Duration::from_secs(10),
+        crate::collab::moves::READY_WAIT,
     )
     .unwrap()
     .expect("the holder gets ready");
@@ -661,11 +661,14 @@ fn a_delete_flushes_closes_everyone_and_keeps_a_recovery_record() {
     .unwrap();
     alice.type_text("last words\n");
     let epoch = alice.client.epoch.clone().unwrap();
-    assert!(
-        sessions::request_flush_rekey(&paths, "Notes/Plan.md", None, Duration::from_secs(10))
-            .unwrap()
-            .is_none()
-    );
+    assert!(sessions::request_flush_rekey(
+        &paths,
+        "Notes/Plan.md",
+        None,
+        crate::collab::moves::READY_WAIT
+    )
+    .unwrap()
+    .is_none());
     alice.pump_until("the closing", |alice| alice.client.closing.is_some());
     assert_eq!(alice.client.closing, Some((CloseReason::Deleted, false)));
     assert!(!sessions::is_held(&paths, "Notes/Plan.md"));
@@ -744,6 +747,50 @@ fn a_stop_request_revokes_flushes_and_parks() {
     assert_eq!(
         store.index().unwrap().paths["Notes/Plan.md"].state,
         EpochState::Parked
+    );
+}
+
+#[test]
+fn a_stop_outlasts_a_flush_refused_for_a_moment() {
+    let (_dir, paths) = vault("");
+    let service = CollabService::new("app", 16);
+    let mut alice = Tab::join(
+        &service,
+        &paths,
+        "Notes/Plan.md",
+        principal("alice", "editor"),
+        1,
+    )
+    .unwrap();
+    alice.type_text("stopped\n");
+    // Nobody may write the note for a moment, as when another program holds
+    // the file open: the stop's flush is refused, and retried well within
+    // the stop's wait rather than after a minute.
+    let config = paths.vault_root().join(".vulcan/config.toml");
+    let writable = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        writable.replace(
+            "write = { allow = [\"folder:Notes/**\"] }",
+            "write = { allow = [\"folder:Elsewhere/**\"] }",
+        ),
+    )
+    .unwrap();
+    let restore = std::thread::spawn({
+        let config = config.clone();
+        move || {
+            std::thread::sleep(Duration::from_millis(1500));
+            fs::write(config, writable).unwrap();
+        }
+    });
+    let stopped = sessions::request_stop(&paths, "Notes/Plan.md", Duration::from_secs(10)).unwrap();
+    restore.join().unwrap();
+    assert!(stopped, "the holder still holds the note");
+    alice.pump_until("the closing", |alice| alice.client.closing.is_some());
+    assert_eq!(alice.client.closing, Some((CloseReason::Revoked, false)));
+    assert_eq!(
+        file(&paths, "Notes/Plan.md").as_deref(),
+        Some("# Plan\nstopped\n")
     );
 }
 
