@@ -172,6 +172,9 @@ pub(super) struct Client {
     pub(super) settled: Option<Settled>,
     /// Answered the server's sync step 1 on this connection.
     pub(super) ready: bool,
+    /// Received the server's sync step 2 on this connection: the copy
+    /// holds the server's text (the browser provider's `synced`).
+    pub(super) synced: bool,
     pub(super) mode: Option<Mode>,
     pub(super) reason: Option<String>,
     pub(super) acks: BTreeMap<String, u32>,
@@ -198,6 +201,7 @@ impl Client {
             epoch: None,
             settled: None,
             ready: false,
+            synced: false,
             mode: None,
             reason: None,
             acks: BTreeMap::new(),
@@ -226,6 +230,7 @@ impl Client {
     pub(super) fn reconnecting(&mut self) {
         self.settled = None;
         self.ready = false;
+        self.synced = false;
     }
 
     /// Handles a server frame; returns the frames it answers with.
@@ -270,12 +275,14 @@ impl Client {
                 }
                 self.ready = true;
             }
-            Incoming::SyncStep2(update) | Incoming::Update(update) if self.syncs() => {
+            Incoming::SyncStep2(update) if self.syncs() => {
                 self.log.push("update".into());
-                self.doc
-                    .transact_mut()
-                    .apply_update(Update::decode_v1(update).unwrap())
-                    .unwrap();
+                self.apply(update);
+                self.synced = true;
+            }
+            Incoming::Update(update) if self.syncs() => {
+                self.log.push("update".into());
+                self.apply(update);
             }
             Incoming::Awareness(_) => self.presence += 1,
             Incoming::Vulcan(VulcanMessage::Ack { clocks }) => self.acks = clocks,
@@ -292,6 +299,13 @@ impl Client {
             other => panic!("unexpected frame for the client: {other:?}"),
         }
         replies
+    }
+
+    fn apply(&mut self, update: &[u8]) {
+        self.doc
+            .transact_mut()
+            .apply_update(Update::decode_v1(update).unwrap())
+            .unwrap();
     }
 
     /// Edits locally; returns the update frame when the gate lets it out.

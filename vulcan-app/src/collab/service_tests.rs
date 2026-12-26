@@ -131,8 +131,18 @@ impl Tab {
                 tab.client.receive(&hello);
             }
         }
-        tab.pump(Duration::from_millis(300));
+        // Typing before the server's step 2 arrived would edit an empty
+        // copy: the text would merge ahead of the note's, not after it.
+        tab.pump_until("the initial sync", Self::settled);
         Ok(tab)
+    }
+
+    /// Closed, detached, or settled: either not syncing, or holding the
+    /// server's text with sync step 1 answered.
+    fn settled(&self) -> bool {
+        self.connection.is_none()
+            || self.client.settled.is_some()
+                && (!self.client.syncs() || self.client.ready && self.client.synced)
     }
 
     /// Takes frames for `wait`, answering them.
@@ -170,7 +180,8 @@ impl Tab {
     fn type_text(&mut self, text: &str) {
         let frame = self.client.append(text).expect("the gate lets edits out");
         let _ = self.connection.as_ref().unwrap().frame(frame);
-        self.pump(Duration::from_millis(100));
+        // Acknowledged: durable in the log, whatever comes next.
+        self.pump_until("the acknowledgment", |tab| tab.client.all_acked());
     }
 }
 
