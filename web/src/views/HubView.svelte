@@ -926,8 +926,8 @@
   {/if}
   <!-- Only a named remote keeps connections, and offers the profiles a token may have. -->
   {#if tokenProfiles.length > 0}
-  <form class="token-form" onsubmit={createToken}>
-    <h2>New service token</h2>
+  <form class="token-form" aria-labelledby="new-token" onsubmit={createToken}>
+    <h2 id="new-token">New service token</h2>
     <div class="row">
       <label>Name <input bind:value={tokenName} required maxlength="64" autocomplete="off" /></label>
       <label>
@@ -964,7 +964,7 @@
             <td>
               {#if grant.state === "active"}
                 <input
-                  aria-label="Name"
+                  aria-label={`Name of ${grant.name ?? grant.id}`}
                   placeholder={grant.id}
                   value={names[grant.id] ?? grant.name ?? ""}
                   oninput={(event) => (names[grant.id] = event.currentTarget.value)}
