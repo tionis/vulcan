@@ -9086,7 +9086,8 @@ No skill changes required. Confidence tagging is internal metadata that enriches
 - [x] Update bundled `git-workflow` and `sync-workflow` skills and the vault `AGENTS.md` template for nested layouts.
 - [x] Split vault selection (breaking, 2026-12-01): global `--vault <id>` / `VULCAN_VAULT` selects a registered vault by ID from any directory, `--root <dir>` / `VULCAN_ROOT` takes over the former directory-valued `--vault`, and `-C, --directory <dir>` runs as if started in that directory like `git -C`; the shipped editor plugins, shell completions, and generated agent configuration use `--root`.
 - [-] Decide whether to offer an opt-in vault-scoped sync lane (vault-relative trees on a dedicated live-ref namespace, deterministic seed ancestry from `HEAD:<prefix>`, and apply limited to the vault prefix). (Triage 2026-12-25: superseded: live refs were removed 2026-11-24 and committed-history-only sync is the only mode; a lane over committed history would need a new proposal)
-- [ ] Consider MkDocs `nav` awareness for navigation-oriented commands and publication, and a diagnostic for links to repository files that MkDocs will not publish.
+- [x] Diagnose what breaks only on the MkDocs site: `vulcan doctor`'s `mkdocs` section reports `nav` entries naming missing files or files outside `docs_dir`, links from pages to vault files outside `docs_dir`, and an unparsable configuration, for a vault that is the `docs_dir` or the project root holding it (`vulcan-core/src/doctor/mkdocs.rs`, fixture `tests/fixtures/vaults/mkdocs-site/`). (2026-12-26)
+- [ ] Consider MkDocs `nav` awareness for navigation-oriented commands and publication.
 
 ## Phase 9.40: Editor integration — `vulcan lsp` and `vulcan.nvim`
 

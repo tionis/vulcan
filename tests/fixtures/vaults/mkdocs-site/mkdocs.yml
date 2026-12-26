@@ -1,0 +1,16 @@
+site_name: Demo
+docs_dir: docs
+theme:
+  name: material
+markdown_extensions:
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+extra:
+  analytics_key: !ENV [ANALYTICS_KEY, ""]
+nav:
+  - Home: index.md
+  - Guide:
+      - guide/intro.md
+      - Missing: guide/missing.md
+  - Readme: ../README.md
+  - Source: https://github.com/example/demo

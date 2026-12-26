@@ -22455,6 +22455,52 @@ fn doctor_json_output_reports_clean_basic_vault() {
 }
 
 #[test]
+fn doctor_reports_what_breaks_on_the_mkdocs_site() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let site = temp_dir.path().join("site");
+    copy_fixture_vault("mkdocs-site", &site);
+    let vault_root = site.join("docs");
+    fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
+    run_scan(&vault_root);
+    let assert = Command::cargo_bin("vulcan")
+        .expect("binary should build")
+        .args([
+            "--root",
+            vault_root.to_str().expect("utf-8 path"),
+            "--output",
+            "json",
+            "doctor",
+        ])
+        .assert()
+        .success();
+    let json = parse_stdout_json(&assert);
+
+    assert_eq!(json["summary"]["mkdocs"], 2);
+    let issues = json["mkdocs"].as_array().expect("mkdocs section");
+    let codes = issues
+        .iter()
+        .map(|issue| {
+            (
+                issue["document_path"].as_str(),
+                issue["line"].as_u64(),
+                issue["code"].as_str(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        codes,
+        [
+            (Some("../mkdocs.yml"), Some(14), Some("mkdocs-nav-missing")),
+            (
+                Some("../mkdocs.yml"),
+                Some(15),
+                Some("mkdocs-nav-outside-docs")
+            ),
+        ]
+    );
+}
+
+#[test]
 fn doctor_checks_silverbullet_space_folders_by_silverbullet_rules() {
     let temp_dir = TempDir::new().expect("temp dir should be created");
     let vault_root = temp_dir.path().join("vault");

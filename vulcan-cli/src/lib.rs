@@ -4698,6 +4698,7 @@ fn doctor_summary_has_issues(summary: &vulcan_core::DoctorSummary) -> bool {
         || summary.navigation > 0
         || summary.sources > 0
         || summary.collab > 0
+        || summary.mkdocs > 0
 }
 
 fn cli_search_mode(mode: SearchMode) -> vulcan_core::search::SearchMode {
@@ -9302,6 +9303,7 @@ fn print_optional_summary_counts(summary: &vulcan_core::DoctorSummary) {
         ("generated navigation", summary.navigation),
         ("calendar and contact sources", summary.sources),
         ("web co-editing", summary.collab),
+        ("MkDocs site", summary.mkdocs),
     ] {
         if count > 0 {
             println!("- {label}: {count}");
@@ -9396,6 +9398,7 @@ fn print_doctor_report(
             print_diagnostic_section("Generated navigation", &report.navigation);
             print_diagnostic_section("Calendar and contact sources", &report.sources);
             print_diagnostic_section("Web co-editing", &report.collab);
+            print_diagnostic_section("MkDocs site", &report.mkdocs);
             print_diagnostic_section("Config", &report.config);
             if !report.audience.is_empty() {
                 println!();
@@ -11968,6 +11971,7 @@ fn zero_summary() -> vulcan_core::DoctorSummary {
         navigation: 0,
         sources: 0,
         collab: 0,
+        mkdocs: 0,
     }
 }
 

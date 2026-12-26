@@ -15,9 +15,13 @@ use std::error::Error;
 use std::fmt::{Display, Formatter};
 
 mod links;
+mod mkdocs;
 pub use links::{
     link_target_key, DoctorFilter, DoctorGroupedLinkIssue, DoctorLinkGroup, DoctorLinkGroupBy,
     DoctorLinkGroups, DOCTOR_LINK_CODES,
+};
+pub use mkdocs::{
+    MKDOCS_CONFIG_UNREADABLE, MKDOCS_LINK_OUTSIDE_DOCS, MKDOCS_NAV_MISSING, MKDOCS_NAV_OUTSIDE_DOCS,
 };
 
 #[derive(Debug)]
@@ -147,6 +151,13 @@ pub struct DoctorReport {
     /// layer, which owns the co-editing store.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub collab: Vec<DoctorDiagnosticIssue>,
+    /// Problems on the site MkDocs builds from the vault, for a vault that is
+    /// or contains an MkDocs `docs_dir`: `nav` entries naming missing files
+    /// or files outside `docs_dir`, and links from pages to vault files
+    /// outside it (codes `mkdocs-nav-missing`, `mkdocs-nav-outside-docs`,
+    /// `mkdocs-link-outside-docs`, `mkdocs-config-unreadable`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mkdocs: Vec<DoctorDiagnosticIssue>,
     /// Information, never an issue: task notes known only by their
     /// filename stem, and slugs more than one task note shares
     /// (`docs/specs/hub-attention.md` §6.1). Doctor never writes the slug.
@@ -238,6 +249,8 @@ pub struct DoctorSummary {
     pub sources: usize,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub collab: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub mkdocs: usize,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -356,10 +369,11 @@ pub fn doctor_vault(paths: &VaultPaths) -> Result<DoctorReport, DoctorError> {
 
     let Some(connection) = open_existing_cache(paths)? else {
         let copies = on_disk_paths.clone();
-        return Ok(empty_report(on_disk_paths)
+        return empty_report(on_disk_paths)
             .with_sync_conflict_copies(&copies)
             .with_plugin_settings(paths)
-            .with_config_diagnostics(paths));
+            .with_config_diagnostics(paths)
+            .with_mkdocs_issues(paths, None);
     };
 
     let indexed_documents = load_indexed_documents(&connection)?;
@@ -403,7 +417,8 @@ pub fn doctor_vault(paths: &VaultPaths) -> Result<DoctorReport, DoctorError> {
     .with_broken_canvas_refs(&connection)?
     .with_link_title_placeholders(&connection)?
     .with_task_identity(paths, &connection)?
-    .with_link_checks(paths, &connection)?;
+    .with_link_checks(paths, &connection)?
+    .with_mkdocs_issues(paths, Some(&connection))?;
     report.silverbullet_links = silverbullet_links;
     fill_issue_lines(paths, &mut report);
     Ok(report)
@@ -668,6 +683,17 @@ impl DoctorReport {
         self.summary.collab = issues.len();
         self.collab = issues;
         self
+    }
+
+    /// MkDocs publication problems, for a vault an MkDocs project publishes.
+    fn with_mkdocs_issues(
+        mut self,
+        paths: &VaultPaths,
+        connection: Option<&Connection>,
+    ) -> Result<Self, DoctorError> {
+        self.mkdocs = mkdocs::mkdocs_issues(paths, connection)?;
+        self.summary.mkdocs = self.mkdocs.len();
+        Ok(self)
     }
 
     /// Attach calendar and contact source issues found in the replicas.
@@ -1130,6 +1156,7 @@ impl DoctorReport {
                 navigation: 0,
                 sources: 0,
                 collab: 0,
+                mkdocs: 0,
             },
             unresolved_links,
             ambiguous_links,
@@ -1155,6 +1182,7 @@ impl DoctorReport {
             silverbullet_links: Vec::new(),
             sources: Vec::new(),
             collab: Vec::new(),
+            mkdocs: Vec::new(),
             link_groups: None,
         }
     }
@@ -1617,6 +1645,7 @@ fn fill_issue_lines(paths: &VaultPaths, report: &mut DoctorReport) {
         .chain(report.type_mismatches.iter_mut())
         .chain(report.unsupported_syntax.iter_mut())
         .chain(report.html_links.iter_mut())
+        .chain(report.mkdocs.iter_mut())
     {
         let start = issue.byte_range.as_ref().map(|range| range.start);
         issue.line = line_of(issue.document_path.as_ref(), start).or(issue.line);
@@ -2027,6 +2056,7 @@ mod tests {
                 navigation: 0,
                 sources: 0,
                 collab: 0,
+                mkdocs: 0,
             }
         );
     }
@@ -2067,6 +2097,7 @@ mod tests {
                     navigation: 0,
                     sources: 0,
                     collab: 0,
+                    mkdocs: 0,
                 },
                 "fixture {fixture} should be doctor-clean"
             );
@@ -2638,6 +2669,106 @@ mod tests {
                 .expect("after summary should be present")
                 .missing_index_rows,
             0
+        );
+    }
+
+    fn mkdocs_codes(report: &DoctorReport) -> Vec<(String, Option<usize>, String)> {
+        report
+            .mkdocs
+            .iter()
+            .map(|issue| {
+                (
+                    issue.document_path.clone().unwrap_or_default(),
+                    issue.line,
+                    issue.code.clone().unwrap_or_default(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn doctor_checks_mkdocs_nav_and_links_from_a_project_root_vault() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let vault_root = temp_dir.path().join("site");
+        copy_fixture_vault("mkdocs-site", &vault_root);
+        let paths = VaultPaths::new(&vault_root);
+
+        // The nav needs no index.
+        let report = doctor_vault(&paths).expect("doctor should succeed");
+        assert_eq!(
+            mkdocs_codes(&report),
+            [
+                ("mkdocs.yml".into(), Some(14), MKDOCS_NAV_MISSING.into()),
+                (
+                    "mkdocs.yml".into(),
+                    Some(15),
+                    MKDOCS_NAV_OUTSIDE_DOCS.into()
+                ),
+            ]
+        );
+
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+        let report = doctor_vault(&paths).expect("doctor should succeed");
+        assert_eq!(report.summary.mkdocs, 3);
+        assert_eq!(
+            mkdocs_codes(&report)[2],
+            (
+                "docs/index.md".into(),
+                Some(3),
+                MKDOCS_LINK_OUTSIDE_DOCS.into()
+            )
+        );
+        assert!(report.mkdocs[2].message.contains("`README.md`"));
+        // README.md links into docs/, which MkDocs does not care about.
+        assert_eq!(report.summary.unresolved_links, 0);
+
+        let filtered = report.filtered(&DoctorFilter {
+            path: Some("docs".to_string()),
+            ..DoctorFilter::default()
+        });
+        assert_eq!(filtered.summary.mkdocs, 1);
+    }
+
+    #[test]
+    fn doctor_checks_mkdocs_nav_from_a_docs_dir_vault() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let site = temp_dir.path().join("site");
+        copy_fixture_vault("mkdocs-site", &site);
+        let vault_root = site.join("docs");
+        fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
+        let paths = VaultPaths::new(&vault_root);
+
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+        let report = doctor_vault(&paths).expect("doctor should succeed");
+        assert_eq!(
+            mkdocs_codes(&report),
+            [
+                ("../mkdocs.yml".into(), Some(14), MKDOCS_NAV_MISSING.into()),
+                (
+                    "../mkdocs.yml".into(),
+                    Some(15),
+                    MKDOCS_NAV_OUTSIDE_DOCS.into()
+                ),
+            ]
+        );
+        assert!(report.mkdocs[0].message.contains("`docs/`"));
+        // The link above the vault is an outside-vault link already.
+        assert_eq!(
+            report.unresolved_links[0].code.as_deref(),
+            Some("outside-vault-link")
+        );
+    }
+
+    #[test]
+    fn doctor_reports_an_unparsable_mkdocs_config() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let vault_root = temp_dir.path().join("site");
+        copy_fixture_vault("mkdocs-site", &vault_root);
+        fs::write(vault_root.join("mkdocs.yml"), "nav: [index.md\n").expect("config");
+        let report = doctor_vault(&VaultPaths::new(&vault_root)).expect("doctor should succeed");
+        assert_eq!(
+            mkdocs_codes(&report),
+            [("mkdocs.yml".into(), None, MKDOCS_CONFIG_UNREADABLE.into())]
         );
     }
 
