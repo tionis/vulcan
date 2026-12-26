@@ -107,18 +107,24 @@
   onMount(() => {
     start();
     window.addEventListener("online", online);
+    window.addEventListener("offline", offline);
     window.addEventListener("beforeunload", beforeUnload);
   });
 
   onDestroy(() => {
     clearInterval(heldTimer);
     window.removeEventListener("online", online);
+    window.removeEventListener("offline", offline);
     window.removeEventListener("beforeunload", beforeUnload);
     stop();
   });
 
   function online(): void {
     provider?.reconnect();
+  }
+
+  function offline(): void {
+    provider?.offline();
   }
 
   function beforeUnload(event: BeforeUnloadEvent): void {

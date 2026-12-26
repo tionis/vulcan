@@ -254,6 +254,17 @@ export class VulcanProvider {
     this.connect();
   }
 
+  /**
+   * The browser says it lost the network: a socket may not notice for a
+   * long time, so stop using it now and retry with the backoff.
+   */
+  offline(): void {
+    if (this.destroyed || !this.socket) return;
+    if (this.state.connection === "stale" || this.state.connection === "detached") return;
+    this.drop();
+    this.scheduleRetry();
+  }
+
   /** Closes the connection for good and stops listening to the document. */
   destroy(): void {
     if (this.destroyed) return;
