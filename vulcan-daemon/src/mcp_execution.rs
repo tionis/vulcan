@@ -699,6 +699,7 @@ mod tests {
             paths: paths.clone(),
             renders: std::sync::Arc::new(vulcan_app::routed::render::RetainedRenders::new(paths)),
             hub_web: std::sync::Arc::default(),
+            admin: crate::web_admin::AdminSource::default(),
             collab: std::sync::Arc::new(vulcan_app::collab::service::CollabService::new(
                 "app", 128,
             )),

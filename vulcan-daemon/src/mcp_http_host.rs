@@ -49,6 +49,8 @@ pub struct McpHttpHost<C> {
     /// The co-edited documents of every vault the listener serves
     /// (`<endpoint>/app/collab`).
     pub collab: Arc<vulcan_app::collab::service::CollabService>,
+    /// Where the operator views read the device's daemon state from.
+    pub admin: crate::web_admin::AdminSource,
     #[cfg(feature = "oauth")]
     pub oauth: Option<McpOAuthMode>,
     #[cfg(feature = "oauth")]
@@ -255,6 +257,7 @@ mod tests {
             paths: paths.clone(),
             renders: std::sync::Arc::new(vulcan_app::routed::render::RetainedRenders::new(paths)),
             hub_web: std::sync::Arc::default(),
+            admin: crate::web_admin::AdminSource::default(),
             collab: std::sync::Arc::new(vulcan_app::collab::service::CollabService::new(
                 "app", 128,
             )),

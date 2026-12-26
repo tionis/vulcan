@@ -94,6 +94,7 @@ fn host(
         paths: paths.clone(),
         renders: Arc::new(vulcan_app::routed::render::RetainedRenders::new(paths)),
         hub_web: Arc::default(),
+        admin: crate::web_admin::AdminSource::default(),
         collab: Arc::clone(collab),
         requested_profile: Some(profile.into()),
         endpoint: "/mcp".into(),

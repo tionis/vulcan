@@ -3175,6 +3175,7 @@ fn consent_test_context(paths: &VaultPaths, issuer: Arc<LocalOAuthIssuer>) -> Mc
             paths: paths.clone(),
             renders: std::sync::Arc::new(vulcan_app::routed::render::RetainedRenders::new(paths)),
             hub_web: std::sync::Arc::default(),
+            admin: vulcan_daemon::web_admin::AdminSource::default(),
             collab: std::sync::Arc::new(vulcan_app::collab::service::CollabService::new(
                 "app", 128,
             )),

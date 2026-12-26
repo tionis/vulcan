@@ -1189,6 +1189,7 @@ mod tests {
             paths: paths.clone(),
             renders: std::sync::Arc::new(vulcan_app::routed::render::RetainedRenders::new(paths)),
             hub_web: std::sync::Arc::default(),
+            admin: crate::web_admin::AdminSource::default(),
             collab: std::sync::Arc::new(vulcan_app::collab::service::CollabService::new(
                 "app", 128,
             )),
@@ -2630,6 +2631,251 @@ data: {"paths":[{"path":"Public/Inner/Deep.md","change":"modified"}],"outside":[
         assert!(revoked["grant"]["revoked_at"].is_u64());
         let (_, list) = web_call(&driver, &cookie, "GET", "grants", "");
         assert_eq!(list["grants"][0]["state"], "revoked");
+    }
+
+    /// Calls the hub API with `token` as the bearer, no web session.
+    #[cfg(feature = "oauth")]
+    fn bearer_call(
+        driver: &McpHttpDriver<'_, McpProtocolCore>,
+        token: &str,
+        path: &str,
+    ) -> (u16, Value) {
+        let request = McpHttpRequest {
+            cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
+            method: "GET".into(),
+            path: format!("/mcp/hub/api/{path}"),
+            query: String::new(),
+            headers: BTreeMap::from([("authorization".into(), format!("Bearer {token}"))]),
+            body: Vec::new(),
+        };
+        let response = crate::hub_web::handle_hub_web(driver, &request, &format!("/api/{path}"));
+        let value = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
+        (response.status, value)
+    }
+
+    #[cfg(feature = "oauth")]
+    #[test]
+    fn operators_make_service_tokens_on_the_web_and_see_them_once() {
+        let temporary = tempfile::tempdir().unwrap();
+        let listener = operator_listener(temporary.path());
+        // As the CLI's factory does: the core speaks as the config's grant.
+        let driver = McpHttpDriver {
+            inner: &listener,
+            hosted: None,
+            core_factory: |config| {
+                let (key, name) = (config.grant_key.clone(), config.grant_name.clone());
+                let mut core = factory(config)?;
+                core.set_grant(key, name);
+                Ok(core)
+            },
+            indieauth_exchange: web_exchange,
+        };
+        let cookie = web_session(&driver);
+        // The form offers the profiles within the remote's `writer` ceiling.
+        let (status, list) = web_call(&driver, &cookie, "GET", "grants", "");
+        assert_eq!(status, 200, "{list}");
+        assert_eq!(list["default_profile"], "writer");
+        let offered = list["token_profiles"].as_array().unwrap();
+        assert!(offered.iter().any(|name| name == "writer"), "{list}");
+        assert!(
+            offered.iter().any(|name| name == "daily-wiki-agent"),
+            "{list}"
+        );
+        assert!(!offered.iter().any(|name| name == "unrestricted"), "{list}");
+
+        let (status, created) = web_call(
+            &driver,
+            &cookie,
+            "POST",
+            "grants/token",
+            r#"{"name":"ci","expires":"7d","profile":"daily-wiki-agent"}"#,
+        );
+        assert_eq!(status, 201, "{created}");
+        let token = created["token"].as_str().unwrap().to_string();
+        assert_eq!(created["grant"]["kind"], "service_token");
+        assert_eq!(created["grant"]["name"], "ci");
+        assert_eq!(created["grant"]["permission_profile"], "daily-wiki-agent");
+        assert_eq!(created["grant"]["state"], "active");
+        assert_eq!(
+            created["grant"]["subject"],
+            "https://identity.example.test/me"
+        );
+        // The list never shows it again, and the token works as a bearer.
+        let (_, list) = web_call(&driver, &cookie, "GET", "grants", "");
+        assert!(!list.to_string().contains(&token));
+        assert_eq!(list["grants"][0]["name"], "ci");
+        let (status, me) = bearer_call(&driver, &token, "me");
+        assert_eq!(status, 200, "{me}");
+        assert_eq!(me["grant"], "ci");
+
+        // Revoking it from the browser ends it at once.
+        let id = created["grant"]["id"].as_str().unwrap();
+        let (status, _) = web_call(
+            &driver,
+            &cookie,
+            "POST",
+            &format!("grants/{id}/revoke"),
+            "{}",
+        );
+        assert_eq!(status, 200);
+        let (_, me) = bearer_call(&driver, &token, "me");
+        assert_eq!(me["signed_in"], false, "{me}");
+
+        for (body, why) in [
+            (
+                r#"{"name":"wide","expires":"7d","profile":"unrestricted"}"#,
+                "ceiling",
+            ),
+            (r#"{"name":"forever","expires":"10y"}"#, "expiry"),
+            (r#"{"name":"bad name","expires":"7d"}"#, "name"),
+            (r#"{"name":"no expiry"}"#, "shape"),
+        ] {
+            let (status, refused) = web_call(&driver, &cookie, "POST", "grants/token", body);
+            assert_eq!(status, 400, "{why}: {refused}");
+            assert!(refused.get("token").is_none());
+        }
+        let (status, _) = web_call(&driver, &cookie, "GET", "grants/token", "");
+        assert_eq!(status, 405);
+    }
+
+    #[cfg(feature = "oauth")]
+    #[test]
+    #[allow(clippy::too_many_lines)] // Registers the vault, seeds failures, and checks three callers.
+    fn operator_views_report_vault_status_and_health_to_operators_only() {
+        use crate::mcp_remote_runtime::NamedServiceTokenCreation;
+        let temporary = tempfile::tempdir().unwrap();
+        let mut listener = operator_listener(temporary.path());
+        let vault = temporary.path().join("vault");
+        let registry = crate::registry::WikiRegistry::at(temporary.path().join("daemon.toml"));
+        for (id, path) in [
+            ("personal", vault.clone()),
+            ("other", temporary.path().join("other")),
+        ] {
+            std::fs::create_dir_all(&path).unwrap();
+            registry
+                .add(
+                    &crate::registry::AddWikiRequest {
+                        source: None,
+                        id: crate::registry::WikiId::parse(id).unwrap(),
+                        path,
+                        profile: None,
+                        groups: Vec::new(),
+                        git_dir: None,
+                        permissions_profile: None,
+                        sync_backend: Some("none".into()),
+                        platform_profile: None,
+                    },
+                    false,
+                )
+                .unwrap();
+        }
+        let state_root = temporary.path().join("state");
+        let failures = vulcan_app::sync_failures::SyncFailureLog::in_state_root(&state_root);
+        for (wiki, message) in [("personal", "push refused"), ("other", "secret elsewhere")] {
+            failures
+                .record(
+                    &vulcan_app::sync_failures::SyncFailureRecord::new(
+                        vulcan_app::sync_failures::SyncFailureOrigin::Daemon,
+                        "failed",
+                        temporary.path(),
+                        message,
+                    )
+                    .with_wiki(Some(wiki)),
+                )
+                .unwrap();
+        }
+        listener.admin = crate::web_admin::AdminSource::at(crate::process::DaemonProcessContext {
+            registry,
+            state_root: state_root.clone(),
+            device_identity: vulcan_app::device_identity::DeviceIdentityStore::at(
+                state_root.join("identity"),
+            ),
+            verbosity: vulcan_core::Verbosity::Normal,
+        });
+        let (_, token) = listener
+            .named_runtime
+            .as_ref()
+            .unwrap()
+            .create_service_token(
+                &NamedServiceTokenCreation {
+                    remote_instance_id: listener.instance_id,
+                    subject: "https://identity.example.test/me",
+                    audience: "https://mcp.example.test/mcp",
+                    wiki_id: None,
+                    name: "reader",
+                    permission_profile: Some("daily-wiki-agent"),
+                    expires: "7d",
+                    now: unix_seconds(),
+                    replaces: None,
+                    id: None,
+                },
+                false,
+            )
+            .unwrap();
+        let driver = McpHttpDriver {
+            inner: &listener,
+            hosted: None,
+            core_factory: factory,
+            indieauth_exchange: web_exchange,
+        };
+        let cookie = web_session(&driver);
+
+        let (status, vaults) = web_call(&driver, &cookie, "GET", "admin/vaults", "");
+        assert_eq!(status, 200, "{vaults}");
+        assert_eq!(vaults["daemon_running"], false);
+        let listed = vaults["vaults"].as_array().unwrap();
+        assert_eq!(listed.len(), 1, "only the listener's own vault: {vaults}");
+        assert_eq!(listed[0]["id"], "personal");
+        assert_eq!(listed[0]["registered"], true);
+        assert_eq!(listed[0]["health"]["state"], "unindexed");
+
+        let (status, health) = web_call(&driver, &cookie, "GET", "admin/health", "");
+        assert_eq!(status, 200, "{health}");
+        assert_eq!(health["daemon"]["running"], false);
+        assert_eq!(health["listener"]["pid"], std::process::id());
+        assert_eq!(health["listener"]["in_daemon"], false);
+        assert!(health["listener"]["uptime_ms"].is_u64());
+        let errors = health["errors"].as_array().unwrap();
+        assert_eq!(errors.len(), 1, "{health}");
+        assert_eq!(errors[0]["vault"], "personal");
+        assert_eq!(errors[0]["source"], "sync");
+        assert!(!health.to_string().contains("secret elsewhere"));
+        let (status, _) = web_call(&driver, &cookie, "POST", "admin/health", "{}");
+        assert_eq!(status, 405);
+        let (status, _) = web_call(&driver, &cookie, "GET", "admin/elsewhere", "");
+        assert_eq!(status, 404);
+
+        // A connection is refused, whatever its profile.
+        let token = token.unwrap();
+        for path in ["admin/vaults", "admin/health"] {
+            let (status, refused) = bearer_call(&driver, token.expose(), path);
+            assert_eq!(status, 403, "{path}: {refused}");
+            assert_eq!(refused["error"]["code"], "permission_denied");
+        }
+        // So is a person who is no operator.
+        std::fs::write(
+            vault.join(".vulcan/config.toml"),
+            "[hub]\nenabled = true\n\n[hub.topics.general]\ndescription = \"All.\"\n\n\
+             [hub.humans.eric]\nme = \"https://identity.example.test/me\"\n",
+        )
+        .unwrap();
+        for (method, path, body) in [
+            ("GET", "admin/vaults", ""),
+            ("GET", "admin/health", ""),
+            ("POST", "grants/token", r#"{"name":"ci","expires":"7d"}"#),
+        ] {
+            let (status, refused) = web_call(&driver, &cookie, method, path, body);
+            assert_eq!(status, 403, "{path}: {refused}");
+            assert_eq!(refused["error"]["code"], "permission_denied");
+        }
+    }
+
+    #[cfg(feature = "oauth")]
+    fn unix_seconds() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
     }
 
     #[cfg(feature = "oauth")]

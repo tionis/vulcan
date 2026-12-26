@@ -788,7 +788,7 @@ pub(crate) fn web_human_with<C: McpRequestCore>(
     Ok(Some((subject, human)))
 }
 
-fn identity_matches(configured: &str, subject: &str) -> bool {
+pub(crate) fn identity_matches(configured: &str, subject: &str) -> bool {
     #[cfg(feature = "oauth")]
     {
         vulcan_core::subjects_match(configured, subject)
@@ -879,6 +879,14 @@ fn hub_web_api<C: McpRequestCore>(
         }
         Err(response) => return response,
     };
+    // A connection is no person, so never an operator.
+    if path == "admin" || path.starts_with("admin/") {
+        return json_error(
+            403,
+            "permission_denied",
+            "the operator views are for operators signed in on the web",
+        );
+    }
     let core = match create_mcp_http_core(context, &authority) {
         Ok(core) => core,
         Err(response) => return response,
@@ -968,7 +976,7 @@ fn stranger_api<C: McpRequestCore>(
 }
 
 /// The routes about the listener rather than the hub: connection grants
-/// (operators only) and web sessions.
+/// and the operator views (operators only), and web sessions.
 fn web_device_routes<C: McpRequestCore>(
     context: &McpHttpDriver<'_, C>,
     request: &McpHttpRequest,
@@ -982,9 +990,16 @@ fn web_device_routes<C: McpRequestCore>(
             json_error(403, "permission_denied", "the grant list is for operators")
         } else if path == "grants" && request.method == "GET" {
             web_grants(context, vault)
+        } else if path == "grants/token" {
+            web_create_token(context, vault, request, subject)
         } else {
             web_grant_action(context, vault, request, path)
         });
+    }
+    if let Some(response) =
+        crate::web_admin::admin_routes(context, request, path, subject, operator)
+    {
+        return Some(response);
     }
     (path == "sessions" || path.starts_with("sessions/"))
         .then(|| web_sessions(context, request, path, subject, operator))
@@ -1166,13 +1181,125 @@ fn web_grants<C: McpRequestCore>(
                         value
                     })
                     .collect::<Vec<_>>();
-                json_response(200, &serde_json::json!({ "grants": grants }))
+                let (profiles, default_profile) = token_profiles(runtime, vault);
+                json_response(
+                    200,
+                    &serde_json::json!({
+                        "grants": grants,
+                        "token_profiles": profiles,
+                        "default_profile": default_profile,
+                    }),
+                )
             }
             Err(error) => json_error(500, "failed", &error.to_string()),
         };
     }
     let _ = (context, vault);
     json_response(200, &serde_json::json!({ "grants": [] }))
+}
+
+/// The permission profiles a token made in the browser for `vault` may
+/// have, those within the remote's ceiling, and the one it gets by default.
+#[cfg(feature = "oauth")]
+fn token_profiles(
+    runtime: &crate::mcp_remote_runtime::NamedMcpRuntime,
+    vault: Option<&str>,
+) -> (Vec<String>, Option<String>) {
+    let found = match vault {
+        Some(id) => runtime.vaults.iter().find(|(wiki, _)| wiki.as_str() == id),
+        None if runtime.vaults.len() == 1 => runtime.vaults.iter().next(),
+        None => None,
+    };
+    let Some((_, vault)) = found else {
+        return (Vec::new(), None);
+    };
+    let Ok(ceiling) =
+        vulcan_core::resolve_device_permission_profile(&vault.paths, Some(&vault.ceiling_profile))
+    else {
+        return (Vec::new(), None);
+    };
+    let profiles = vulcan_core::load_permission_profiles(&vault.paths)
+        .profiles
+        .into_keys()
+        .filter(|name| {
+            vulcan_core::resolve_permission_profile(&vault.paths, Some(name))
+                .is_ok_and(|selected| selected.grant.is_subset_of(&ceiling.grant))
+        })
+        .collect();
+    (profiles, Some(vault.default_profile.clone()))
+}
+
+/// `POST grants/token` creates a service token for this vault, as
+/// `vulcan mcp connections create-token` does: `{name, expires, profile}`,
+/// the profile within the remote's ceiling (its default profile when
+/// absent). The answer carries the token, the only time it is shown; only
+/// its hash is kept.
+fn web_create_token<C: McpRequestCore>(
+    context: &McpHttpDriver<'_, C>,
+    vault: Option<&str>,
+    request: &McpHttpRequest,
+    subject: &str,
+) -> McpHttpResponse {
+    if request.method != "POST" {
+        return json_error(405, "method_not_allowed", "a token is made with a POST");
+    }
+    #[cfg(feature = "oauth")]
+    if let Some(runtime) = &context.named_runtime {
+        #[derive(serde::Deserialize)]
+        struct Creation {
+            name: String,
+            expires: String,
+            #[serde(default)]
+            profile: Option<String>,
+        }
+        let Ok(creation) = serde_json::from_slice::<Creation>(&request.body) else {
+            return json_error(
+                400,
+                "invalid_argument",
+                "a token takes {\"name\": \"…\", \"expires\": \"30d\", \"profile\": \"…\"}",
+            );
+        };
+        let wiki = match vault.map(crate::registry::WikiId::parse).transpose() {
+            Ok(wiki) => wiki,
+            Err(error) => return json_error(400, "invalid_argument", &error.to_string()),
+        };
+        let Some(audience) = public_url(context) else {
+            return json_error(404, "not_found", "this listener has no public URL");
+        };
+        let created = runtime.create_service_token(
+            &crate::mcp_remote_runtime::NamedServiceTokenCreation {
+                remote_instance_id: context.instance_id,
+                subject,
+                audience,
+                wiki_id: wiki.as_ref(),
+                name: creation.name.trim(),
+                permission_profile: creation
+                    .profile
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|profile| !profile.is_empty()),
+                expires: &creation.expires,
+                now: unix_now(),
+                replaces: None,
+                id: None,
+            },
+            false,
+        );
+        return match created {
+            Ok((grant, Some(token))) => {
+                let mut grant = serde_json::to_value(&grant).unwrap_or_default();
+                grant["state"] = "active".into();
+                json_response(
+                    201,
+                    &serde_json::json!({ "grant": grant, "token": token.expose() }),
+                )
+            }
+            Ok((_, None)) => json_error(500, "failed", "no token was made"),
+            Err(message) => json_error(400, "invalid_argument", &message),
+        };
+    }
+    let _ = (context, vault, request, subject);
+    json_error(404, "not_found", "this listener has no grants")
 }
 
 /// Adds to each webhook of a `GET webhooks` result how its doorbell went
