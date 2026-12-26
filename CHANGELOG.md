@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- The MCP HTTP server no longer hangs when a request arrives as its index watcher starts a scan.
+  The request answered only at its 120 s deadline, indexing stopped, and writers stayed locked
+  out of the vault until a restart. A deadline answer now carries `resultType` like every other
+  modern result.
+- Stopping an editor live session (`didClose` or `vulcan.live.stop`) sends a keystroke made just
+  before it instead of dropping it, and a `vulcan hedgedoc share` session sends a save made just
+  before its stop instead of leaving it for the next session.
+- Stopping co-editing on a note no longer gives up when a flush is refused for a moment (an I/O
+  error, or a file Windows holds open): the flush is retried within the stop's wait, so the note
+  is released.
+
 ## 0.6.1 — 2026-12-26
 
 Vulcan 0.6.1 lets people and agents edit notes together live in the web app. Canvases and
