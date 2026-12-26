@@ -122,9 +122,78 @@ pub enum BindingSeverity {
     Warning,
 }
 
+/// What a [`BindingDiagnostic`] is about: a stable code that `vulcan
+/// doctor` and the binding projection report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BindingIssue {
+    /// An entry that cannot be read (missing or invalid keys, a newer
+    /// version).
+    MalformedBinding,
+    /// A key this version does not know, kept as authored.
+    UnknownBindingKey,
+    /// A second binding of one note to the same remote object.
+    DuplicateBinding,
+    /// A binding to a route the vault does not configure.
+    UnknownRoute,
+    /// A relation the route cannot take.
+    RelationNotAllowed,
+    /// One remote object claimed by several notes under an exclusive
+    /// relation.
+    MultiplyBound,
+    /// A binding to a remote object its source no longer has.
+    StaleBinding,
+    /// A remote object a route's state still maps to a note that is gone.
+    UnboundRemote,
+    /// A note whose frontmatter and route state name different remote
+    /// objects on one route.
+    ConflictingBinding,
+    /// A binding whose route recorded a conflict it has not resolved.
+    PendingConflict,
+}
+
+impl BindingIssue {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::MalformedBinding => "malformed-binding",
+            Self::UnknownBindingKey => "unknown-binding-key",
+            Self::DuplicateBinding => "duplicate-binding",
+            Self::UnknownRoute => "unknown-route",
+            Self::RelationNotAllowed => "relation-not-allowed",
+            Self::MultiplyBound => "multiply-bound",
+            Self::StaleBinding => "stale-binding",
+            Self::UnboundRemote => "unbound-remote",
+            Self::ConflictingBinding => "conflicting-binding",
+            Self::PendingConflict => "pending-conflict",
+        }
+    }
+
+    /// Every code, in a stable order.
+    pub const ALL: [Self; 10] = [
+        Self::MalformedBinding,
+        Self::UnknownBindingKey,
+        Self::DuplicateBinding,
+        Self::UnknownRoute,
+        Self::RelationNotAllowed,
+        Self::MultiplyBound,
+        Self::StaleBinding,
+        Self::UnboundRemote,
+        Self::ConflictingBinding,
+        Self::PendingConflict,
+    ];
+
+    /// The code for `value`, as [`Self::as_str`] spells it.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|issue| issue.as_str() == value)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BindingDiagnostic {
     pub severity: BindingSeverity,
+    pub code: BindingIssue,
     pub path: String,
     /// Index of the binding in `vulcan.bindings`, when one is at fault.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -137,8 +206,24 @@ pub struct BindingDiagnostic {
 pub struct NoteBindings {
     pub path: String,
     pub bindings: Vec<ExternalBinding>,
+    /// For each of `bindings`, its index in the authored `vulcan.bindings`
+    /// list (entries that cannot be read or repeat one are left out of
+    /// `bindings`).
+    #[serde(skip)]
+    pub authored_indices: Vec<usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub diagnostics: Vec<BindingDiagnostic>,
+}
+
+impl NoteBindings {
+    /// The index in the authored `vulcan.bindings` list of `bindings[position]`.
+    #[must_use]
+    pub fn authored_index(&self, position: usize) -> usize {
+        self.authored_indices
+            .get(position)
+            .copied()
+            .unwrap_or(position)
+    }
 }
 
 /// Reads `vulcan.bindings` from one note's frontmatter (as JSON). Entries
@@ -148,6 +233,7 @@ pub fn parse_note_bindings(path: &str, frontmatter: &Value) -> NoteBindings {
     let mut result = NoteBindings {
         path: path.to_string(),
         bindings: Vec::new(),
+        authored_indices: Vec::new(),
         diagnostics: Vec::new(),
     };
     let Some(vulcan) = frontmatter.get("vulcan") else {
@@ -159,6 +245,7 @@ pub fn parse_note_bindings(path: &str, frontmatter: &Value) -> NoteBindings {
     let error = |result: &mut NoteBindings, index: Option<usize>, message: String| {
         result.diagnostics.push(BindingDiagnostic {
             severity: BindingSeverity::Error,
+            code: BindingIssue::MalformedBinding,
             path: path.to_string(),
             index,
             message,
@@ -182,6 +269,7 @@ pub fn parse_note_bindings(path: &str, frontmatter: &Value) -> NoteBindings {
                 {
                     result.diagnostics.push(BindingDiagnostic {
                         severity: BindingSeverity::Warning,
+                        code: BindingIssue::DuplicateBinding,
                         path: path.to_string(),
                         index: Some(index),
                         message: format!(
@@ -194,12 +282,14 @@ pub fn parse_note_bindings(path: &str, frontmatter: &Value) -> NoteBindings {
                 for message in warnings {
                     result.diagnostics.push(BindingDiagnostic {
                         severity: BindingSeverity::Warning,
+                        code: BindingIssue::UnknownBindingKey,
                         path: path.to_string(),
                         index: Some(index),
                         message,
                     });
                 }
                 result.bindings.push(binding);
+                result.authored_indices.push(index);
             }
             Err(message) => error(&mut result, Some(index), message),
         }
@@ -283,30 +373,38 @@ pub fn validate_vault_bindings(
     notes: &[NoteBindings],
 ) -> Vec<BindingDiagnostic> {
     let mut diagnostics = Vec::new();
-    let mut claims: BTreeMap<(String, String), Vec<&str>> = BTreeMap::new();
+    let mut claims: BTreeMap<(String, String), Vec<(&str, usize)>> = BTreeMap::new();
     for note in notes {
         let mut targets = Vec::new();
-        for (index, binding) in note.bindings.iter().enumerate() {
-            let mut error = |message: String| {
+        for (position, binding) in note.bindings.iter().enumerate() {
+            let index = note.authored_index(position);
+            let mut error = |code: BindingIssue, message: String| {
                 diagnostics.push(BindingDiagnostic {
                     severity: BindingSeverity::Error,
+                    code,
                     path: note.path.clone(),
                     index: Some(index),
                     message,
                 });
             };
             let Some(route) = config.integrations.routes.get(&binding.route) else {
-                error(format!("route `{}` is not configured", binding.route));
+                error(
+                    BindingIssue::UnknownRoute,
+                    format!("route `{}` is not configured", binding.route),
+                );
                 continue;
             };
             if route.connector.is_reference_source()
                 && binding.relation != BindingRelation::Reference
             {
-                error(format!(
-                    "route `{}` is a read-only `{}` source: only `reference` bindings apply",
-                    binding.route,
-                    route.connector.as_str()
-                ));
+                error(
+                    BindingIssue::RelationNotAllowed,
+                    format!(
+                        "route `{}` is a read-only `{}` source: only `reference` bindings apply",
+                        binding.route,
+                        route.connector.as_str()
+                    ),
+                );
                 continue;
             }
             // Parsing already dropped exact duplicates; the connector's own
@@ -316,6 +414,7 @@ pub fn validate_vault_bindings(
             if targets.contains(&target) {
                 diagnostics.push(BindingDiagnostic {
                     severity: BindingSeverity::Warning,
+                    code: BindingIssue::DuplicateBinding,
                     path: note.path.clone(),
                     index: Some(index),
                     message: format!(
@@ -329,22 +428,23 @@ pub fn validate_vault_bindings(
             }
             targets.push(target);
             if binding.relation.is_exclusive() {
-                let paths = claims
+                claims
                     .entry((binding.route.clone(), key.into_owned()))
-                    .or_default();
-                if !paths.contains(&note.path.as_str()) {
-                    paths.push(&note.path);
-                }
+                    .or_default()
+                    .push((&note.path, index));
             }
         }
     }
-    for ((route, remote_id), paths) in claims {
+    for ((route, remote_id), claimants) in claims {
+        let mut paths: Vec<&str> = claimants.iter().map(|(path, _)| *path).collect();
+        paths.dedup();
         if paths.len() > 1 {
-            for path in &paths {
+            for (path, index) in &claimants {
                 diagnostics.push(BindingDiagnostic {
                     severity: BindingSeverity::Error,
+                    code: BindingIssue::MultiplyBound,
                     path: (*path).to_string(),
-                    index: None,
+                    index: Some(*index),
                     message: format!(
                         "`{remote_id}` on route `{route}` is claimed by {} notes: {}",
                         paths.len(),
@@ -592,6 +692,57 @@ mod tests {
     }
 
     #[test]
+    fn vault_diagnostics_name_the_authored_entry_and_carry_codes() {
+        let mut config = VaultConfig::default();
+        config.integrations.routes.insert(
+            "wiki".into(),
+            IntegrationRouteConfig {
+                connector: IntegrationConnectorConfig::Outline,
+                profile: "wiki".into(),
+                ..IntegrationRouteConfig::default()
+            },
+        );
+        // The unreadable first entry is left out of `bindings`, so the
+        // second entry's diagnostics must still say index 1.
+        let notes = [
+            note(
+                "A.md",
+                &json!([
+                    "not a mapping",
+                    {"route": "nowhere", "remote_id": "x", "relation": "import"},
+                    {"route": "wiki", "remote_id": "doc", "relation": "publication"},
+                ]),
+            ),
+            note(
+                "B.md",
+                &json!([{"route": "wiki", "remote_id": "doc", "relation": "mirror"}]),
+            ),
+        ];
+        assert_eq!(notes[0].authored_indices, [1, 2]);
+        assert_eq!(notes[0].diagnostics[0].code, BindingIssue::MalformedBinding);
+        let diagnostics = validate_vault_bindings(&config, &notes);
+        let summary: Vec<(&str, Option<usize>, BindingIssue)> = diagnostics
+            .iter()
+            .map(|diagnostic| (diagnostic.path.as_str(), diagnostic.index, diagnostic.code))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("A.md", Some(1), BindingIssue::UnknownRoute),
+                ("A.md", Some(2), BindingIssue::MultiplyBound),
+                ("B.md", Some(0), BindingIssue::MultiplyBound),
+            ]
+        );
+        for issue in BindingIssue::ALL {
+            assert_eq!(BindingIssue::parse(issue.as_str()), Some(issue));
+            assert_eq!(
+                serde_json::to_value(issue).unwrap(),
+                Value::String(issue.as_str().to_string())
+            );
+        }
+    }
+
+    #[test]
     fn vault_validation_compares_remote_ids_the_connector_way() {
         let mut config = VaultConfig::default();
         for (name, connector) in [
@@ -664,10 +815,10 @@ mod tests {
             summary,
             [
                 ("C.md", Some(1), BindingSeverity::Warning),
-                ("D.md", None, BindingSeverity::Error),
-                ("E.md", None, BindingSeverity::Error),
-                ("A.md", None, BindingSeverity::Error),
-                ("B.md", None, BindingSeverity::Error),
+                ("D.md", Some(0), BindingSeverity::Error),
+                ("E.md", Some(0), BindingSeverity::Error),
+                ("A.md", Some(0), BindingSeverity::Error),
+                ("B.md", Some(0), BindingSeverity::Error),
             ]
         );
         assert!(diagnostics[0].message.contains("same `outline` object"));
