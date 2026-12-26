@@ -684,6 +684,43 @@ fn a_delete_flushes_closes_everyone_and_keeps_a_recovery_record() {
 }
 
 #[test]
+fn a_delete_whose_flush_is_refused_keeps_the_text_and_goes_ahead() {
+    let (_dir, paths) = vault("");
+    let service = CollabService::new("app", 16);
+    let mut alice = Tab::join(
+        &service,
+        &paths,
+        "Notes/Plan.md",
+        principal("alice", "editor"),
+        1,
+    )
+    .unwrap();
+    alice.type_text("unsaved\n");
+    // Nobody may write the note any more: the holder's flush is refused
+    // until its wait ends, and it answers then with a recovery record,
+    // before the delete stops waiting.
+    let config = paths.vault_root().join(".vulcan/config.toml");
+    let writable = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        writable.replace(
+            "write = { allow = [\"folder:Notes/**\"] }",
+            "write = { allow = [\"folder:Elsewhere/**\"] }",
+        ),
+    )
+    .unwrap();
+    crate::collab::moves::before_delete(&paths, "Notes/Plan.md").unwrap();
+    assert!(!sessions::is_held(&paths, "Notes/Plan.md"));
+    alice.pump_until("the closing", |alice| alice.client.closing.is_some());
+    assert_eq!(alice.client.closing, Some((CloseReason::Deleted, false)));
+    let store = CollabStore::open(&paths).unwrap();
+    let records = recovery::list_recoveries(&store).unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].reason, "deleted");
+    assert!(records[0].text.contains("unsaved"));
+}
+
+#[test]
 fn a_stop_request_revokes_flushes_and_parks() {
     let (_dir, paths) = vault("");
     let service = CollabService::new("app", 16);
@@ -767,7 +804,13 @@ fn the_move_and_delete_workflows_carry_open_editors_along() {
         None,
         vulcan_core::Verbosity::Quiet,
     )
-    .unwrap();
+    .unwrap_or_else(|error| {
+        alice.pump(Duration::from_millis(200));
+        panic!(
+            "{error:?}; the editor's statuses: {:?}",
+            alice.client.statuses
+        )
+    });
     assert!(deleted.deleted);
     alice.pump_until("the closing", |alice| alice.client.closing.is_some());
     assert_eq!(alice.client.closing, Some((CloseReason::Deleted, false)));

@@ -229,7 +229,7 @@ Outcomes of step 2:
   see `status {saved: false, error: "the file keeps changing"}`.
 - **Refused** (permission, mdbase validation, a hook's veto, I/O before the write): append
   `flush_aborted`; the document keeps its text; `status {saved: false, error}`; retried on the next
-  change and every 60 s. The document does not park while unflushed (§6.4).
+  change, at once when a move, delete or stop asks for a flush (§9.4), and every 60 s. The document does not park while unflushed (§6.4).
 
 With per-write auto-commit, a crash between intermediate flushes leaves uncommitted text on disk,
 which the next commit or batched worker picks up; Git sync defers a pull touching that file until it
@@ -521,8 +521,10 @@ insert inside a replaced range survives in Yjs, so the fallback can misplace tex
   a connection that may not read the destination is closed as if the note were missing, so the new
   path never leaks. Parked epochs are re-keyed in the index by the move workflow itself. Clients
   resuming at the old path are resolved by epoch through the index, not by path, so they find the
-  document (or `stale`) instead of a 404. A holder that does not answer within 10 s makes the move
-  fail with `live_session_busy`.
+  document (or `stale`) instead of a 404. The holder waits up to 10 s for its flush and then
+  answers anyway: a move with an error, a delete with the recovery record. The workflow waits 15 s,
+  so that answer arrives; a holder that does not answer at all makes it fail with
+  `live_session_busy`.
 - **Vulcan delete**: the delete preview reports open editors (`live_editors: n`); the delete sends
   `flush_rekey` with no destination, which makes the holder flush, close everyone with
   `closing {deleted, retry: false}`, and turn the log into a recovery record. The epoch ends with

@@ -33,8 +33,9 @@ use vulcan_core::VaultPaths;
 const TICK: Duration = Duration::from_millis(50);
 /// Commands queued for one document before senders are told to wait.
 const COMMAND_QUEUE: usize = 1024;
-/// How long a move or delete waits for the document to flush.
-const REKEY_FLUSH_WAIT: Duration = Duration::from_secs(10);
+/// How long a move or delete waits for the document to flush before the
+/// holder answers anyway (a delete keeps the text as a recovery record).
+pub(super) const REKEY_FLUSH_WAIT: Duration = Duration::from_secs(10);
 /// How long a holder waits for a move it got ready for to report.
 const REKEY_MOVE_WAIT: Duration = Duration::from_secs(30);
 /// How often parked epochs past their retention are expired.

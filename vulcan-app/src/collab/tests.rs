@@ -784,6 +784,37 @@ fn a_refused_flush_keeps_the_text_and_retries_on_change_or_after_a_minute() {
 }
 
 #[test]
+fn a_move_or_delete_retries_a_refused_flush_at_once() {
+    let mut harness = Harness::new("a\n");
+    harness.file.state().refuse = Some("Access is denied. (os error 5)".into());
+    let alice = harness.join("alice", 101);
+    harness.type_text(alice, "b\n");
+    harness.advance(2250);
+    assert_eq!(harness.writes(), 1);
+    // What refused it went away; a move asks for a flush well before the
+    // minute's retry, and gets one.
+    harness.file.state().refuse = None;
+    let outputs = harness.host.flush_now(harness.now);
+    harness.take(outputs);
+    harness.pump();
+    assert_eq!(harness.file.text(), "a\nb\n");
+    assert!(!harness.host.is_dirty());
+    // So does a delete, winding the document down.
+    harness.file.state().refuse = Some("Access is denied. (os error 5)".into());
+    harness.type_text(alice, "c\n");
+    harness.advance(2250);
+    assert_eq!(harness.writes(), 3);
+    harness.file.state().refuse = None;
+    let outputs = harness
+        .host
+        .wind_down(CloseReason::Deleted, false, harness.now);
+    harness.take(outputs);
+    harness.pump();
+    assert_eq!(harness.file.text(), "a\nb\nc\n");
+    assert!(harness.host.settled());
+}
+
+#[test]
 fn a_failed_commit_after_the_write_keeps_the_base_at_what_was_written() {
     // Review A2: the write is the commit point.
     let mut harness = Harness::new("a\n");

@@ -572,6 +572,7 @@ impl CollabHost {
         }
         self.winding_down = true;
         self.edit_left_at = Some(now);
+        self.retry_refused();
         self.schedule_flush(now, &mut out);
         self.sync_log(now, true, &mut out);
         self.finish(now, &mut out);
@@ -597,6 +598,7 @@ impl CollabHost {
         let mut out = Vec::new();
         if self.is_dirty() {
             self.retry_now = true;
+            self.retry_refused();
         }
         self.schedule_flush(now, &mut out);
         self.sync_log(now, false, &mut out);
@@ -1471,6 +1473,16 @@ impl CollabHost {
                     index.set_unflushed(&epoch, unflushed.as_ref());
                 }
             });
+        }
+    }
+
+    /// A refused flush is tried again at once when a move, delete or stop
+    /// asks for one, as at the next change: what refused it (an I/O error,
+    /// a file another program held open) may be gone, and the request
+    /// answers within its wait, long before the minute's retry.
+    fn retry_refused(&mut self) {
+        if self.refused.is_some() {
+            self.retry_at = None;
         }
     }
 
