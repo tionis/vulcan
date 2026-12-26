@@ -125,6 +125,12 @@ pub fn adopt_rpgengine_page(
                     title: entry.title.clone(),
                     page_type: Some(entry.page_type.clone()).filter(|kind| !kind.is_empty()),
                     files: entry.files.iter().map(|file| file.hash.clone()).collect(),
+                    // Props are written against the hash the server holds,
+                    // with what the pull left out of the note put back.
+                    props_hash: entry.props_hash.clone(),
+                    note_name: entry.note_name.clone(),
+                    entity_id: entry.entity_id.clone(),
+                    withheld: mapping.withheld.clone(),
                     // Nothing was sent yet: the note is pushed next run.
                     ..PushMapping::default()
                 },

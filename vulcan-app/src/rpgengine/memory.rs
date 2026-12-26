@@ -959,6 +959,7 @@ impl Inner {
             Page {
                 entry: PageEntry { rev, ..entry },
                 markdown,
+                props: None,
             },
         );
         let created = self.pages[&id].entry.clone();
@@ -1159,7 +1160,14 @@ impl Inner {
         entry.rev = self.rev();
         entry.declined = None;
         let moved = update.parent.is_some() || update.audience.is_some();
-        self.pages.insert(id.to_string(), Page { entry, markdown });
+        self.pages.insert(
+            id.to_string(),
+            Page {
+                entry,
+                markdown,
+                props: None,
+            },
+        );
         if moved {
             self.refresh_readers();
         }
@@ -1462,7 +1470,8 @@ impl RpgEngineApi for MemoryRpgEngine {
             .get(id)
             .filter(|page| inner.restricted() || page.entry.readers != "restricted")
             .cloned()
-            .map_or(PageResult::Missing, |page| {
+            .map_or(PageResult::Missing, |mut page| {
+                page.props = inner.props.get(id).cloned();
                 PageResult::Found(Box::new(page))
             }))
     }

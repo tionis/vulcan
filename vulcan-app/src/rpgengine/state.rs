@@ -162,6 +162,10 @@ pub(super) struct PushMapping {
     /// The page's entity id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) entity_id: Option<String>,
+    /// References a pull left out of the note (the page was adopted from
+    /// a pull route), by path: put back into every props write.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) withheld: BTreeMap<String, String>,
 }
 
 /// A page as the listing or the feed last described it.
@@ -186,6 +190,30 @@ pub(super) struct RemotePage {
     /// files, which refetches such a page once.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) file_refs: Vec<super::PageFile>,
+    /// v2 `properties`: the page's entity id, so references to it resolve
+    /// to its note.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) entity_id: Option<String>,
+    /// v2 `properties`: the props hash, in the listing's short form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) props_hash: Option<String>,
+}
+
+/// A props hash in the listing's short form (`p` and 22 characters of
+/// base64url), whichever form rpg-engine gave (RFC 0003 §6.1).
+pub(super) fn short_props_hash(hash: &str) -> String {
+    use base64::Engine as _;
+    let Some(hex) = hash.strip_prefix("sha256:") else {
+        return hash.to_string();
+    };
+    let bytes = (0..hex.len() / 2)
+        .filter_map(|index| u8::from_str_radix(hex.get(index * 2..index * 2 + 2)?, 16).ok())
+        .collect::<Vec<_>>();
+    if bytes.len() != 32 {
+        return hash.to_string();
+    }
+    let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+    format!("p{}", &encoded[..22])
 }
 
 impl From<&super::PageEntry> for RemotePage {
@@ -201,6 +229,8 @@ impl From<&super::PageEntry> for RemotePage {
             hash: entry.hash.clone(),
             files: entry.files.len(),
             file_refs: entry.files.clone(),
+            entity_id: entry.entity_id.clone(),
+            props_hash: entry.props_hash.as_deref().map(short_props_hash),
         }
     }
 }
@@ -219,6 +249,16 @@ pub(super) struct Mapping {
     /// BLAKE3 of the note bytes last written or adopted (the merge, when
     /// local edits were merged): a note still at it is unedited.
     pub(super) local_hash: String,
+    /// v2 `properties`: the props last pulled, stored under their BLAKE3,
+    /// and their short props hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) props: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) props_hash: Option<String>,
+    /// References the note leaves out because the vault has no note for
+    /// their page, by path, with the stored value as JSON (RFC 0001 §4.4).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) withheld: BTreeMap<String, String>,
 }
 
 pub(super) fn state_relative(route: &str) -> PathBuf {
@@ -273,7 +313,11 @@ pub(super) fn save_state(
     let referenced = state
         .pages
         .values()
-        .flat_map(|mapping| [mapping.body.clone(), mapping.base.clone()])
+        .flat_map(|mapping| {
+            [mapping.body.clone(), mapping.base.clone()]
+                .into_iter()
+                .chain(mapping.props.clone())
+        })
         .collect::<BTreeSet<_>>();
     if let Ok(entries) = std::fs::read_dir(&texts) {
         for entry in entries.flatten() {
@@ -350,6 +394,26 @@ pub fn pulled_note_paths(paths: &VaultPaths, route: &str) -> Result<BTreeSet<Str
                 .pages
                 .into_values()
                 .map(|mapping| mapping.local_path)
+                .collect()
+        }),
+    )
+}
+
+/// The notes pull route `route` keeps, by page id.
+///
+/// # Errors
+///
+/// When the route state is malformed.
+pub fn pulled_page_paths(
+    paths: &VaultPaths,
+    route: &str,
+) -> Result<std::collections::BTreeMap<String, String>, AppError> {
+    Ok(
+        load_state(paths, route)?.map_or_else(Default::default, |state| {
+            state
+                .pages
+                .into_iter()
+                .map(|(id, mapping)| (id, mapping.local_path))
                 .collect()
         }),
     )
@@ -461,6 +525,9 @@ mod tests {
                 body: kept.clone(),
                 base: kept.clone(),
                 local_hash: local_hash(b"kept\n"),
+                props: None,
+                props_hash: None,
+                withheld: BTreeMap::new(),
             },
         );
         save_state(&paths, "wiki", &state).expect("save");

@@ -61,6 +61,7 @@ fn a_detached_page_is_the_apps_and_never_pushed_again() {
 
 fn app_page(engine: &MemoryRpgEngine) {
     engine.put(Page {
+        props: None,
         entry: PageEntry {
             id: "p-app".to_string(),
             parent: "s-people".to_string(),
@@ -152,4 +153,38 @@ fn a_page_changed_since_it_was_pulled_is_not_adopted() {
     );
     assert_eq!(engine.page_now("p-app").expect("page").entry.mode, None);
     assert!(load_state(&paths, "lore").expect("state").is_none());
+}
+
+#[test]
+fn an_adopted_page_keeps_the_references_its_pull_left_out() {
+    let (_dir, paths) = vault();
+    let engine = engine();
+    engine.enable_properties(true);
+    app_page(&engine);
+    engine.edit_props_from_app(
+        "p-app",
+        r#"{"kind":"article","hub":{"$id":"0193ffff-0000-7000-8000-00000000dead"},"tags":["audience/players"]}"#,
+    );
+    pull_inbox(&paths, &engine);
+    let pull_state = load_state(&paths, "inbox").expect("state").expect("saved");
+    let pulled = std::fs::read_to_string(
+        paths
+            .vault_root()
+            .join(&pull_state.pages["p-app"].local_path),
+    )
+    .expect("pulled note");
+    assert!(!pulled.contains("hub"), "{pulled}");
+    write(
+        &paths,
+        "Lore/Harbor.md",
+        &pulled.replace("Ships.", "Ships and gulls."),
+    );
+    adopt(&paths, &engine).expect("adopt");
+    let report = push(&paths, &engine);
+    assert_eq!((report.updated, report.conflicts), (1, 0), "{report:#?}");
+    let props = engine.props_of("p-app").expect("props");
+    assert!(
+        props.contains(r#""hub":{"$id":"0193ffff-0000-7000-8000-00000000dead"}"#),
+        "{props}"
+    );
 }

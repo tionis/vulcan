@@ -142,13 +142,37 @@ refused as `props.audienceMismatch` or `props.audienceMissing`):
 - **Tightening** a child to GMs-only for its parent's replace replaces its audience tag with
   `audience/gm` in the same write, since its audience and tag must agree.
 
-**Not yet:** pulled props. A pull is to write a page's props as canonical frontmatter; RFC
-0001 §4.4 (worldbuilding-model b2c9176) settles references it cannot name: a `$id` for an
-entity the vault has no note for is left out (the item, or the key when it held only that
-reference), kept in route state, pushed back unchanged by item key, and reported as
-`pull.referenceElsewhere`; a readers projection's `{"$unresolved": true}` is dropped with no
-diagnostic in the vault. Pushes of props from projected copies wait for rpg-engine's
-keep-in-place of `$unresolved` (17q part 2).
+### Props on pull
+
+Where `properties` is announced, a pulled page's `props` (from its single read, refetched when
+the listing's short `props_hash` moves, so a props-only change reaches the note) become the
+note's frontmatter in canonical layout (`vulcan_core::interchange_props`, RFC 0001 §4.3), in
+place of the pull's own `kind` and tag. References resolve against the route's own pages
+(`{"$id"}` by the page's entity id, `{"$page"}` by page id) and, in a worldbuilding collection,
+its typed notes; an untyped page's props come back as it pushed them, so an unchanged note
+round-trips byte for byte (IX-7). A page without props keeps the pull's frontmatter.
+
+- **References the vault cannot name** (RFC 0001 §4.4, worldbuilding-model b2c9176): a `$id`
+  or `$page` with no note in the vault is left out (the item, or the key when nothing else was
+  in it), reported as `pull.referenceElsewhere` by key and item key (never its shown text), and
+  kept in route state by path (`hub`, `cites[1]`, `placements[p2].within`) with its stored
+  value. A readers projection's `{"$unresolved": true}` is dropped with no diagnostic: only the
+  run's `hidden_references` counts it.
+- **Held-back references go back:** `integration adopt` carries them, with the props hash the
+  server holds, into the push route, and every props write puts them back where they were,
+  unless the note sets that key itself (the user changed it) or no longer has the keyed item.
+- **Tags** (§4.5): tags a push kept back (anything not public on a page players read) are
+  merged back from the note as it is, untyped pages included. An audience tag the note's body
+  writes is not written into frontmatter. Props that name no audience get the readers' tag. When
+  the page's audience in props disagrees with the body's tag (an audience change in the app),
+  the pull reports `props.audienceMismatch` and keeps an `audience/gm` from the app, so a
+  disagreement never widens the note.
+- A title the file name cannot carry is kept as `title` when props have no `name`.
+- Props that are not an object are reported (`props-unreadable`) and the pull's own
+  frontmatter is written.
+
+rpg-engine refuses a body's literal tag on write (`literal.tag`, strict), so a note whose
+audience tag is only in its body is refused there; such notes round-trip in the memory model.
 
 ## Fail closed
 

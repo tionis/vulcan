@@ -1312,6 +1312,7 @@ mod tests {
         };
         let mut report = vulcan_app::rpgengine::RpgPullReport {
             caused: 0,
+            hidden_references: 0,
             route: "campaign".into(),
             base_url: "https://rpg.example".into(),
             wiki: "w1".into(),

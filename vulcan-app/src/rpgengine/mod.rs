@@ -16,6 +16,7 @@
 mod bind;
 #[cfg(feature = "web")]
 mod client;
+mod inbound;
 mod memory;
 mod outbound;
 pub(crate) mod pull;
@@ -36,7 +37,7 @@ pub use push::{
     RpgPushRequest,
 };
 pub(crate) use state::route_bindings;
-pub use state::{mapped_page_count, pulled_note_paths, pushed_page_ids};
+pub use state::{mapped_page_count, pulled_note_paths, pulled_page_paths, pushed_page_ids};
 pub use transform::heading_slug;
 
 use serde::{Deserialize, Serialize};
@@ -471,6 +472,11 @@ pub struct Page {
     #[serde(flatten)]
     pub entry: PageEntry,
     pub markdown: String,
+    /// v2 `properties`: the props the token's class is served, as ordered
+    /// JSON (`JSON.stringify` form); the client reads them apart, since a
+    /// JSON value would sort their keys.
+    #[serde(skip)]
+    pub props: Option<String>,
 }
 
 /// One page of `GET …/pages`.

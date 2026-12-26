@@ -751,7 +751,23 @@ impl RpgEngineApi for HttpRpgEngineClient {
         )?;
         match response.status() {
             status if status.is_success() => {
-                let page: Page = self.json("page", response)?;
+                #[derive(serde::Deserialize)]
+                struct Props {
+                    #[serde(default)]
+                    props: Option<vulcan_core::interchange_props::PropObject>,
+                }
+                let bytes = bounded_body(response, self.options.max_response_bytes)?;
+                let mut page: Page = serde_json::from_slice(&bytes).map_err(|_| {
+                    RpgError::Protocol("rpg-engine returned a malformed page answer".into())
+                })?;
+                page.props = serde_json::from_slice::<Props>(&bytes)
+                    .map_err(|_| {
+                        RpgError::Protocol(
+                            "rpg-engine returned props that are not an object".into(),
+                        )
+                    })?
+                    .props
+                    .map(|props| props.to_json());
                 if page.entry.id != id {
                     return Err(RpgError::Protocol(format!(
                         "rpg-engine answered page `{id}` with another page"

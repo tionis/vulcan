@@ -15,6 +15,7 @@
 //! is written, and a remote-authority route overwrites them. Remote
 //! renames move the note with a link-rewriting move.
 
+use super::inbound::{pulled_props, render_with_props, PullPropsContext};
 use super::state::{
     load_state, load_text, local_hash, read_local, save_state, store_text, Mapping, RemotePage,
     RouteState,
@@ -32,8 +33,14 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use unicode_normalization::UnicodeNormalization;
+use vulcan_core::interchange_props::InterchangeContext;
 use vulcan_core::paths::secure_write;
 use vulcan_core::VaultPaths;
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if
+fn is_zero(count: &usize) -> bool {
+    *count == 0
+}
 
 /// The most listing or feed requests one run makes before it gives up.
 const MAX_PAGES_OF_RESULTS: usize = 10_000;
@@ -161,6 +168,10 @@ pub struct RpgPullReport {
     /// Files written into the vault.
     #[serde(default)]
     pub files: usize,
+    /// `$unresolved` placeholders left out of pulled notes: counted here
+    /// and nowhere else, so a note never shows that a reference was there.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub hidden_references: usize,
     pub actions: Vec<RpgPullAction>,
     pub diagnostics: Vec<RpgDiagnostic>,
     /// Editors who have a note the pull moves open in the web app, by the
@@ -382,6 +393,11 @@ enum Planned {
         rendered: String,
         rev: String,
         hash: String,
+        /// v2 props: as pulled, their short hash, and what the note left
+        /// out.
+        props: Option<String>,
+        props_hash: Option<String>,
+        withheld: BTreeMap<String, String>,
         /// What the note must still be when the change applies; `None`
         /// when it must not exist, and not checked after a move.
         expected_local: Option<String>,
@@ -405,6 +421,9 @@ enum Planned {
         id: String,
         rev: String,
         hash: String,
+        props: Option<String>,
+        props_hash: Option<String>,
+        withheld: BTreeMap<String, String>,
     },
     /// A file a page names: written when `bytes` holds them, else already
     /// in place and only recorded.
@@ -420,6 +439,55 @@ struct Plan {
     changes: Vec<Planned>,
     state: RouteState,
     synced: Synced,
+}
+
+/// What pulled props resolve references against: the collection's typed
+/// notes (in a worldbuilding vault) and the pages this route pulls, by
+/// entity id and page id; and the tag prefixes a push lets through.
+fn pull_names(
+    paths: &VaultPaths,
+    synced: &Synced,
+    local_paths: &BTreeMap<String, String>,
+    props_of: &BTreeMap<String, String>,
+) -> Result<(InterchangeContext, Vec<String>), AppError> {
+    let mut names = InterchangeContext::new();
+    let mut public = vec!["audience/".to_string()];
+    if props_of.is_empty() {
+        return Ok((names, public));
+    }
+    if crate::worldbuilding::is_worldbuilding_vault(paths) {
+        if let Ok(pack) = vulcan_core::worldbuilding::check::WbPack::load(paths.vault_root()) {
+            for prefix in pack.public_tags {
+                if !public.contains(&prefix) {
+                    public.push(prefix);
+                }
+            }
+        }
+        let (_, _, records, _) = crate::mdbase::load_worldbuilding_inputs(paths, None)?;
+        for record in &records.records {
+            let field = |key: &str| {
+                record
+                    .frontmatter
+                    .get(key)
+                    .and_then(serde_json::Value::as_str)
+            };
+            if let (Some(_), Some(id)) = (field("type"), field("id")) {
+                names.add_note(stem_of(&record.path), id);
+            }
+        }
+    }
+    // The route's own notes name what it pulls, over notes elsewhere.
+    for (id, path) in local_paths {
+        match synced
+            .remote
+            .get(id)
+            .and_then(|remote| remote.entity_id.as_deref())
+        {
+            Some(entity) => names.add_note(stem_of(path), entity),
+            None => names.add_page(stem_of(path), id.clone()),
+        }
+    }
+    Ok((names, public))
 }
 
 fn collision_key(path: &str) -> String {
@@ -575,6 +643,7 @@ fn plan_pull(
         integration: integration.clone(),
         dry_run: request.dry_run,
         applied: false,
+        hidden_references: 0,
         relisted: synced.relisted,
         events: synced.events,
         echoes: synced.echoes,
@@ -680,6 +749,7 @@ fn plan_pull(
 
     // Bodies: stored when the canonical hash is unchanged, else fetched.
     let mut bodies = BTreeMap::new();
+    let mut props_of = BTreeMap::<String, String>::new();
     let mut unavailable = BTreeSet::new();
     let mut fetched_bytes = 0_u64;
     for id in &selected {
@@ -688,13 +758,24 @@ fn plan_pull(
         // page is fetched once to learn it.
         let lacks_files = remote.files > 0 && remote.file_refs.is_empty();
         let stored = match state.pages.get(id) {
-            Some(mapping) if mapping.hash == remote.hash && !lacks_files => {
-                load_text(paths, request.route, &mapping.body)?
+            Some(mapping)
+                if mapping.hash == remote.hash
+                    && mapping.props_hash == remote.props_hash
+                    && !lacks_files =>
+            {
+                let props = match &mapping.props {
+                    Some(key) => load_text(paths, request.route, key)?.map(Some),
+                    None => Some(None),
+                };
+                load_text(paths, request.route, &mapping.body)?.zip(props)
             }
             _ => None,
         };
-        if let Some(body) = stored {
+        if let Some((body, props)) = stored {
             bodies.insert(id.clone(), body);
+            if let Some(props) = props {
+                props_of.insert(id.clone(), props);
+            }
             continue;
         }
         match api.page(request.wiki, id)? {
@@ -712,6 +793,9 @@ fn plan_pull(
                     .remote
                     .insert(id.clone(), RemotePage::from(&page.entry));
                 bodies.insert(id.clone(), page.markdown);
+                if let Some(props) = page.props {
+                    props_of.insert(id.clone(), props);
+                }
             }
             PageResult::Missing | PageResult::Replaced { .. } => {
                 // Gone since the feed was read; the next run's feed says so.
@@ -739,6 +823,7 @@ fn plan_pull(
         })
         .collect::<BTreeMap<_, _>>();
 
+    let (names, public) = pull_names(paths, &synced, &local_paths, &props_of)?;
     let mut changes = Vec::new();
     let page_files = plan_files(
         paths,
@@ -779,13 +864,63 @@ fn plan_pull(
                 message: "named members read the page; it is tagged `audience/gm`".to_string(),
             });
         }
-        let rendered = render_note(
-            &remote.title,
-            stem_of(&target_path),
-            &remote.page_type,
-            &remote.readers,
-            &linked,
-        );
+        let props = props_of.get(id);
+        let mut withheld = BTreeMap::new();
+        let rendered = match props {
+            Some(props) => {
+                let local = read_local(paths, &target_path)?
+                    .and_then(|bytes| String::from_utf8(bytes).ok());
+                match pulled_props(
+                    props,
+                    &PullPropsContext {
+                        names: &names,
+                        public: &public,
+                        readers: &remote.readers,
+                        title: &remote.title,
+                        stem: stem_of(&target_path),
+                        body: &linked,
+                        local: local.as_deref(),
+                    },
+                ) {
+                    Ok(pulled) => {
+                        report.hidden_references += pulled.hidden;
+                        for (kind, message) in pulled.diagnostics {
+                            report.diagnostics.push(RpgDiagnostic {
+                                page: id.clone(),
+                                kind,
+                                message,
+                            });
+                        }
+                        withheld = pulled.withheld;
+                        render_with_props(&pulled.yaml, &linked)
+                    }
+                    Err(message) => {
+                        report.diagnostics.push(RpgDiagnostic {
+                            page: id.clone(),
+                            kind: "props-unreadable".to_string(),
+                            message: format!(
+                                "{message}; the note carries the page's metadata instead"
+                            ),
+                        });
+                        render_note(
+                            &remote.title,
+                            stem_of(&target_path),
+                            &remote.page_type,
+                            &remote.readers,
+                            &linked,
+                        )
+                    }
+                }
+            }
+            None => render_note(
+                &remote.title,
+                stem_of(&target_path),
+                &remote.page_type,
+                &remote.readers,
+                &linked,
+            ),
+        };
+        let props = props.cloned();
         let mapping = state.pages.get(id);
         let base_text = match mapping {
             Some(mapping) => load_text(paths, request.route, &mapping.base)?,
@@ -799,6 +934,9 @@ fn plan_pull(
                 id: id.clone(),
                 rev: remote.rev.clone(),
                 hash: remote.hash.clone(),
+                props: props.clone(),
+                props_hash: remote.props_hash.clone(),
+                withheld: withheld.clone(),
             });
             continue;
         }
@@ -856,6 +994,9 @@ fn plan_pull(
             rendered: rendered.clone(),
             rev: remote.rev.clone(),
             hash: remote.hash.clone(),
+            props: props.clone(),
+            props_hash: remote.props_hash.clone(),
+            withheld: withheld.clone(),
             expected_local: local_digest.clone(),
             after_move: moved_from.is_some(),
         };
@@ -1354,6 +1495,9 @@ pub fn pull_rpgengine(
                 rendered,
                 rev,
                 hash,
+                props,
+                props_hash,
+                withheld,
                 ..
             } => {
                 let current = read_local(paths, &local_path)?;
@@ -1367,6 +1511,9 @@ pub fn pull_rpgengine(
                 }
                 let body = store_text(paths, request.route, &body)?;
                 let base = store_text(paths, request.route, &rendered)?;
+                let props = props
+                    .map(|props| store_text(paths, request.route, &props))
+                    .transpose()?;
                 state.pages.insert(
                     id,
                     Mapping {
@@ -1376,6 +1523,9 @@ pub fn pull_rpgengine(
                         body,
                         base,
                         local_hash: local_hash(&bytes),
+                        props,
+                        props_hash,
+                        withheld,
                     },
                 );
             }
@@ -1388,10 +1538,23 @@ pub fn pull_rpgengine(
             Planned::Forget { id } => {
                 state.pages.remove(&id);
             }
-            Planned::Refresh { id, rev, hash } => {
+            Planned::Refresh {
+                id,
+                rev,
+                hash,
+                props,
+                props_hash,
+                withheld,
+            } => {
+                let props = props
+                    .map(|props| store_text(paths, request.route, &props))
+                    .transpose()?;
                 if let Some(mapping) = state.pages.get_mut(&id) {
                     mapping.rev = rev;
                     mapping.hash = hash;
+                    mapping.props = props;
+                    mapping.props_hash = props_hash;
+                    mapping.withheld = withheld;
                 }
             }
             Planned::File { hash, path, bytes } => {
@@ -1418,6 +1581,10 @@ pub fn pull_rpgengine(
     report.applied = true;
     Ok(report)
 }
+
+#[cfg(test)]
+#[path = "pull_props_tests.rs"]
+mod props_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -1490,6 +1657,7 @@ pub(crate) mod tests {
 
     pub(crate) fn page(id: &str, parent: &str, title: &str, readers: &str, markdown: &str) -> Page {
         Page {
+            props: None,
             entry: entry(id, parent, title, readers, markdown),
             markdown: markdown.to_string(),
         }

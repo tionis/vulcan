@@ -810,3 +810,43 @@ fn typed_notes_push_their_props_and_adopt_minted_ids() {
         .expect("page JSON");
     assert_eq!(page["note_name"], format!("{name} (Fährmann)"), "{page}");
 }
+
+#[test]
+fn notes_pushed_with_props_are_pulled_back_byte_for_byte() {
+    let Some(seed) = seed() else {
+        return;
+    };
+    let api = client(&seed, &seed.token);
+    if seed.api_version != 2 || !announces(&api, "properties") {
+        return;
+    }
+    let (_dir, paths) = vault();
+    let suffix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos()
+        % 1_000_000_007;
+    let status = format!("Status {suffix}");
+    let prep = format!("Prep {suffix}");
+    let status_text = format!(
+        "---\nkind: status\ncanon: table\nsee: \"[[{prep}]]\"\ntags:\n  - audience/players\n---\n\nWhere things stand.\n"
+    );
+    // rpg-engine refuses a body's literal tag (`literal.tag`), so the
+    // GMs' note says its audience in frontmatter here; the memory model
+    // covers a body-only tag.
+    let prep_text = "---\nkind: prep\ntags:\n  - audience/gm\n---\n\nNext time.\n".to_string();
+    write_note(&paths, &format!("Lore/{status}.md"), &status_text);
+    write_note(&paths, &format!("Lore/{prep}.md"), &prep_text);
+    let report = push(&paths, &api, &seed, false).expect("push");
+    assert_eq!((report.created, report.refused), (2, 0), "{report:#?}");
+    let (_reader_dir, reader) = vault();
+    let pulled = pull(&reader, &api, &seed.wiki, false);
+    let ids = vulcan_app::rpgengine::pulled_page_paths(&reader, "seed").expect("pull state");
+    for (name, text) in [(&status, &status_text), (&prep, &prep_text)] {
+        let id = pushed_id(&paths, &format!("Lore/{name}.md"));
+        let path = ids
+            .get(&id)
+            .unwrap_or_else(|| panic!("{name} not pulled: {pulled:#?}"));
+        assert_eq!(&read(&reader, path), text, "{name}");
+    }
+}

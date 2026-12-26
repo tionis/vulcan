@@ -25,6 +25,7 @@
 //! recognises its own echoes, and learns of app edits, "Keep mine" and "Use
 //! the vault's", App leads, detaching, and pages trashed in the app.
 
+use super::inbound::restore_withheld;
 use super::outbound::{opens_with_rule, project, LinkTarget, Projection, ProjectionContext};
 use super::state::{load_state, local_hash, save_state, PushMapping, RouteState};
 use super::{
@@ -240,6 +241,8 @@ struct Target {
     props_hash: Option<String>,
     note_name: Option<String>,
     entity_id: Option<String>,
+    /// References a pull left out of the note, put back into its props.
+    withheld: BTreeMap<String, String>,
     /// Why the note is not pushed this run, found while building its props.
     skip: Option<(&'static str, &'static str)>,
 }
@@ -406,6 +409,7 @@ fn collect_targets(
             props_hash: None,
             note_name: None,
             entity_id: None,
+            withheld: BTreeMap::new(),
             skip: None,
             path,
         });
@@ -978,6 +982,7 @@ fn public_tags_only(props: &PropObject, public: &[String]) -> PropObject {
 /// on pages every reader opens only the public tags. A note whose
 /// frontmatter cannot travel, or a typed note without an `id`, is not
 /// pushed this run.
+#[allow(clippy::too_many_lines)]
 fn attach_props(
     paths: &VaultPaths,
     targets: &mut [Target],
@@ -1048,7 +1053,7 @@ fn attach_props(
             } else if target.readers == "all" {
                 props = public_tags_only(&props, &public);
             }
-            let props = with_audience_tag_kept(&props, tag);
+            let props = restore_withheld(&with_audience_tag_kept(&props, tag), &target.withheld);
             target.props_hash = Some(props_hash(&props));
             target.props = Some(props.to_json());
             continue;
@@ -1079,6 +1084,7 @@ fn attach_props(
         } else {
             props
         };
+        let props = restore_withheld(&props, &target.withheld);
         // An entity page's title is its `name` (RFC 0003 §6.1): a title
         // that differs is refused (`props.titleDerived`).
         if let Some(PropValue::String(name)) = props.get("name") {
@@ -1827,6 +1833,7 @@ impl Target {
             readers: self.readers.clone(),
             projection: self.projection.clone(),
             projection_hash: self.projection_hash.clone(),
+            withheld: self.withheld.clone(),
             props: self.props.clone(),
             props_hash: self.props_hash.clone(),
             note_name: self.note_name.clone(),
@@ -2157,6 +2164,11 @@ pub fn push_rpgengine(
     }
     project_all(paths, &mut targets, audience.as_ref())?;
     if properties {
+        for target in &mut targets {
+            if let Some(mapping) = state.pushed.get(&target.path) {
+                target.withheld.clone_from(&mapping.withheld);
+            }
+        }
         attach_props(paths, &mut targets, typed, &mut report)?;
         // The entity ids rpg-engine holds win over notes that have not
         // adopted them yet (a write-back cut short).

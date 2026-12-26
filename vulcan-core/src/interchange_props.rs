@@ -100,6 +100,13 @@ impl PropObject {
             .map(|(_, value)| value)
     }
 
+    pub fn get_mut(&mut self, key: &str) -> Option<&mut PropValue> {
+        self.entries
+            .iter_mut()
+            .find(|(existing, _)| existing == key)
+            .map(|(_, value)| value)
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (&str, &PropValue)> {
         self.entries
             .iter()
@@ -191,6 +198,18 @@ impl InterchangeContext {
         let (name, page_id) = (name.into(), page_id.into());
         self.page_names.insert(page_id.clone(), name.clone());
         self.pages.insert(name, page_id);
+    }
+
+    /// Whether a typed note holds entity id `id`.
+    #[must_use]
+    pub fn names_entity(&self, id: &str) -> bool {
+        self.note_names.contains_key(id)
+    }
+
+    /// Whether a synced untyped page with id `page_id` has a note.
+    #[must_use]
+    pub fn names_page(&self, page_id: &str) -> bool {
+        self.page_names.contains_key(page_id)
     }
 
     /// Reads the fixture's `context.json` form:
