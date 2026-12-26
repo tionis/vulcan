@@ -1,9 +1,9 @@
 // Serves the fixture vault the way a hosted wiki runs: a named remote
 // (`vulcan mcp remote run`) behind an HTTPS proxy, with web sign-in through
-// the local IndieAuth issuer in issuer.mjs (signin.spec.ts). Everything is
-// under e2e/.run-signin/: a fresh copy of the vault and this device's
-// configuration (XDG directories), so the machine's own remotes are never
-// touched. The proxy's certificate is self-signed and made per run with
+// the local IndieAuth issuer in issuer.mjs (signin.spec.ts, admin.spec.ts).
+// Everything is under e2e/.run-signin/: a fresh copy of the vault and this
+// device's configuration (XDG directories), so the machine's own remotes are
+// never touched. The proxy's certificate is self-signed and made per run with
 // openssl; the tests' browser ignores HTTPS errors.
 import { spawn, spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -35,11 +35,15 @@ const { server: issuer, me } = startIssuer(issuerPort);
 // The vault knows the issuer's person as Eric, so the app names them.
 const config = readFileSync(join(here, "fixtures", "config.toml"), "utf8");
 if (!config.includes("[hub.humans.eric]\n")) throw new Error("the fixture config lost [hub.humans.eric]");
+// Eric operates the hub, so the operator views show (admin.spec.ts).
+if (!config.includes("[hub.roles]\n")) throw new Error("the fixture config lost [hub.roles]");
 // `reader` reads everything and writes nothing, within the remote's `writer`
 // ceiling (the built-in `readonly` has no script limits, which `writer` has).
 writeFileSync(
   join(vault, ".vulcan", "config.toml"),
-  config.replace("[hub.humans.eric]\n", `[hub.humans.eric]\nme = "${me}"\n`) +
+  config
+    .replace("[hub.humans.eric]\n", `[hub.humans.eric]\nme = "${me}"\n`)
+    .replace("[hub.roles]\n", '[hub.roles]\noperator = ["human:eric"]\n') +
     '\n[permissions.profiles.reader]\nread = "all"\nconfig = "read"\nhub = "read"\n' +
     "cpu_limit_ms = 5000\nmemory_limit_mb = 64\nstack_limit_kb = 256\n",
 );

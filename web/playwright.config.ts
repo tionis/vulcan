@@ -43,10 +43,10 @@ export default defineConfig({
     },
   ],
   projects: [
-    { name: "chromium", testIgnore: "signin.spec.ts", use: { ...devices["Desktop Chrome"] } },
+    { name: "chromium", testIgnore: ["signin.spec.ts", "admin.spec.ts"], use: { ...devices["Desktop Chrome"] } },
     {
       name: "signin",
-      testMatch: "signin.spec.ts",
+      testMatch: ["signin.spec.ts", "admin.spec.ts"],
       use: {
         ...devices["Desktop Chrome"],
         baseURL: `https://127.0.0.1:${signinPort}/mcp/app/`,
