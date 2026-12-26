@@ -22,7 +22,7 @@ This document describes both the implemented baseline and the planned architectu
 | Git-backed wiki pull, push, and reviewed mirror routes through a private clone, with fetch-and-rebase before each run and commit-and-push after | Implemented |
 | HedgeDoc 1.10.4+ pull, push, and reviewed mirror routes over notes bound with HedgeSync's `hedgedoc` property, with line-level merges and conditional remote writes | Implemented, including importing notes from the account's HedgeDoc history; and live sessions on open editor buffers (`vulcan lsp`), in a terminal, or in the daemon (`vulcan hedgedoc share [--daemon]`) |
 | rpg-engine pull of a written wiki over its `/v1/sync` or `/v2/sync` feed into a review folder, push of audience-tagged notes as vault-led pages, and `vulcan integration adopt\|detach` (contract in `docs/specs/rpg-engine-connector.md`) | Implemented; a two-way mirror is not built |
-| Connector-neutral `vulcan.bindings[]` frontmatter bindings: parsing, diagnostics, `vulcan integration binding list\|show\|validate\|add\|remove\|migrate`, HedgeDoc routes syncing bound notes, calendar references | Implemented; projecting bindings into the typed graph and queries remains planned (15.2) |
+| Connector-neutral `vulcan.bindings[]` frontmatter bindings: parsing, diagnostics, `vulcan integration binding list\|show\|validate\|add\|remove\|migrate`, HedgeDoc routes syncing bound notes, calendar references | Implemented, with the typed binding graph (`vulcan graph bindings`, `file.bindings`, doctor findings; 15.2) |
 | SilverBullet space export (`vulcan export silverbullet-space`) as a folder or archive, with `silverbullet publish` as a read-only site target | Implemented |
 | Full-space SilverBullet mirror, SilverBullet plug, and optional runtime adapter | Planned optional capabilities; the SilverBullet server peer is deferred |
 
@@ -105,6 +105,19 @@ vulcan:
 ```
 
 Each entry names a configured route, the remote object's immutable ID, optionally its kind, and a relation: `reference`, `publication`, `import`, `mirror`, or `proxy` (`recurrence_id` names one occurrence of a recurring event). `vulcan integration binding list|show|validate|add|remove|migrate` reads and edits them with `--dry-run` and JSON output; `vulcan doctor` reports malformed entries, unknown routes, and one remote object claimed by several notes. Remote IDs are compared the way each connector compares them (Outline and rpg-engine UUIDs ignore ASCII case, SilverBullet and Git wiki paths compare in NFC, HedgeDoc note URLs and IDs resolve to one identity), while the stored text is kept as written.
+
+### The binding graph
+
+`vulcan graph bindings` lists every relationship between a note and a remote object as a typed edge (`published_to`, `imported_from`, `mirrors`, `references`, `proxies`), from `vulcan.bindings` entries, connector properties such as HedgeSync's, and the routes' own mappings, so notes an Outline profile publishes or a SilverBullet route pulled show up even without frontmatter markers. Each edge keeps the frontmatter value as written beside the parsed and resolved forms, and lists its problems: `multiply-bound`, `conflicting-binding` (frontmatter and route state disagree), `unbound-remote` (a route still maps a note that is gone), `stale-binding`, `pending-conflict`, and validation's codes.
+
+```sh
+vulcan graph bindings                     # every edge
+vulcan graph bindings players --issues    # problems on one route
+vulcan graph bindings --edge published_to --output json
+vulcan query 'LIST WHERE any(map(file.bindings, (b) => b.edge = "published_to"))'
+```
+
+`file.bindings` reads the projection as of the last `vulcan graph bindings` or `vulcan doctor`, which refresh it; `vulcan doctor` reports the problems under `bindings`. The daemon serves it at `GET /{id}/graph/bindings` and MCP as `graph_bindings`. The projection is cache data, rebuilt from the notes and route state; see `docs/specs/binding-graph.md`.
 
 Which routes act on a binding depends on the connector (the `Native bindings` column of `vulcan integration connectors` and `docs/reference/connectors.md`): HedgeDoc routes sync the notes whose bindings name them, calendar routes resolve `reference` bindings to events, and the folder and Outline routes keep their mappings in durable route state instead, so a note can be published or pulled without any marker in its frontmatter.
 
