@@ -99,6 +99,12 @@ const result = vault.transaction(() => {
 result;
 ```
 
+A note open in the web editor is held while a transaction changes it: its editors' unsaved text is
+saved first, so the transaction starts from it, and their document leaves the file alone until the
+transaction commits or rolls back. They can keep typing; their edits merge with the commit
+afterwards, and nobody can open the note meanwhile. Keep transactions short. When the editors'
+text cannot be saved within 15 seconds, the transaction fails with `live_session_busy`; try again.
+
 Custom tools should prefer `vault.plan({ dry_run })` for reviewable changed paths and diffs, and
 `tool.result()` for structured returns.
 

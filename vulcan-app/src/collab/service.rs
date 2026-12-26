@@ -38,6 +38,10 @@ const COMMAND_QUEUE: usize = 1024;
 pub(super) const REKEY_FLUSH_WAIT: Duration = Duration::from_secs(10);
 /// How long a holder waits for a move it got ready for to report.
 const REKEY_MOVE_WAIT: Duration = Duration::from_secs(30);
+/// How long a holder leaves the file to a script transaction that does not
+/// end (its process died, or it runs that long): it then looks at the file
+/// again and takes what it finds as an outside write.
+const REKEY_HOLD_WAIT: Duration = Duration::from_secs(60);
 /// How often parked epochs past their retention are expired.
 const EXPIRE_EVERY: Duration = Duration::from_secs(600);
 
@@ -828,10 +832,15 @@ fn held_hello(paths: &VaultPaths, path: &str, settings: &CollabSettings) -> Vec<
 }
 
 enum Rekey {
-    /// Flushing before a move to `to`.
+    /// Flushing before a move to `to`, or with `None` before a hold.
     Flushing {
         request: RekeyRequest,
-        to: String,
+        to: Option<String>,
+        deadline: Instant,
+    },
+    /// Ready: the host paused while a script transaction changes the note.
+    Holding {
+        request: RekeyRequest,
         deadline: Instant,
     },
     /// Ready: the destination is claimed and the host paused while the
@@ -1082,13 +1091,13 @@ impl Actor {
     }
 
     /// Takes up a new `flush_rekey` request: a delete winds the document
-    /// down, a move flushes it first.
+    /// down, a move or a hold flushes it first.
     fn start_rekey(&mut self, now: Instant) {
         let Some(request) = self.claim().rekey_requested() else {
             return;
         };
         self.rekey = Some(match request.to.clone() {
-            None => {
+            None if !request.hold => {
                 let outputs = self.host().wind_down(CloseReason::Deleted, false, now);
                 self.dispatch(outputs);
                 Rekey::Deleting {
@@ -1096,7 +1105,7 @@ impl Actor {
                     deadline: now + REKEY_FLUSH_WAIT,
                 }
             }
-            Some(to) => {
+            to => {
                 let outputs = self.host().flush_now(now);
                 self.dispatch(outputs);
                 Rekey::Flushing {
@@ -1120,40 +1129,7 @@ impl Actor {
                 request,
                 to,
                 deadline,
-            } => {
-                let host = self.host();
-                if host.is_dirty() || host.flush_in_flight() {
-                    if now >= deadline {
-                        self.answer(&request, Err("the open note could not be saved".into()));
-                    } else {
-                        self.rekey = Some(Rekey::Flushing {
-                            request,
-                            to,
-                            deadline,
-                        });
-                    }
-                    return;
-                }
-                match sessions::claim_app(&self.paths, &to, &self.shared.holder) {
-                    Ok(claim) => {
-                        self.host().pause();
-                        if self.answer(&request, Ok(())) {
-                            self.rekey = Some(Rekey::Moving {
-                                request,
-                                to,
-                                claim,
-                                deadline: now + REKEY_MOVE_WAIT,
-                            });
-                        } else {
-                            let outputs = self.host().resume(now);
-                            self.dispatch(outputs);
-                        }
-                    }
-                    Err(error) => {
-                        self.answer(&request, Err(error.to_string()));
-                    }
-                }
-            }
+            } => self.step_flushing(request, to, deadline, now),
             Rekey::Moving {
                 request,
                 to,
@@ -1185,6 +1161,17 @@ impl Actor {
                     self.dispatch(outputs);
                 }
             }
+            Rekey::Holding { request, deadline } => {
+                if self.claim().rekey_done(&request.id).is_none() && now < deadline {
+                    self.rekey = Some(Rekey::Holding { request, deadline });
+                    return;
+                }
+                // What the transaction left (its commit, or the note as it
+                // was) merges as an outside write; edits made meanwhile
+                // flush after it.
+                let outputs = self.host().resume(now);
+                self.dispatch(outputs);
+            }
             Rekey::Deleting { request, deadline } => {
                 let settled = self.host().settled();
                 if !settled && now < deadline {
@@ -1198,6 +1185,62 @@ impl Actor {
                     .map(|_| ())
                     .map_err(|error| format!("the open note could not be kept: {error}"));
                 self.answer(&request, answer);
+            }
+        }
+    }
+
+    /// Flushing before a move or a hold: once flushed, the host pauses
+    /// and the requester is told it may go ahead.
+    fn step_flushing(
+        &mut self,
+        request: RekeyRequest,
+        to: Option<String>,
+        deadline: Instant,
+        now: Instant,
+    ) {
+        let host = self.host();
+        if host.is_dirty() || host.flush_in_flight() {
+            if now >= deadline {
+                self.answer(&request, Err("the open note could not be saved".into()));
+            } else {
+                self.rekey = Some(Rekey::Flushing {
+                    request,
+                    to,
+                    deadline,
+                });
+            }
+            return;
+        }
+        let Some(to) = to else {
+            self.host().pause();
+            if self.answer(&request, Ok(())) {
+                self.rekey = Some(Rekey::Holding {
+                    request,
+                    deadline: now + REKEY_HOLD_WAIT,
+                });
+            } else {
+                let outputs = self.host().resume(now);
+                self.dispatch(outputs);
+            }
+            return;
+        };
+        match sessions::claim_app(&self.paths, &to, &self.shared.holder) {
+            Ok(claim) => {
+                self.host().pause();
+                if self.answer(&request, Ok(())) {
+                    self.rekey = Some(Rekey::Moving {
+                        request,
+                        to,
+                        claim,
+                        deadline: now + REKEY_MOVE_WAIT,
+                    });
+                } else {
+                    let outputs = self.host().resume(now);
+                    self.dispatch(outputs);
+                }
+            }
+            Err(error) => {
+                self.answer(&request, Err(error.to_string()));
             }
         }
     }

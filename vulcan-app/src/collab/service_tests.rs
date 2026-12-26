@@ -1112,6 +1112,148 @@ fn a_script_transaction_that_deletes_a_note_keeps_its_editors_text() {
     assert!(records[0].text.contains("typed before the delete"));
 }
 
+/// A transaction that sets `Notes/Plan.md` to `text` and then waits for
+/// `go.txt` before it ends, by committing or, with `fail`, by throwing.
+fn held_transaction(
+    paths: &VaultPaths,
+    text: &str,
+    fail: bool,
+) -> std::thread::JoinHandle<Result<serde_json::Value, String>> {
+    let paths = paths.clone();
+    let source = format!(
+        r#"vault.transaction(tx => {{
+          tx.set("Notes/Plan.md", {text:?});
+          const until = Date.now() + 60000;
+          while (__vulcan_load("go.txt", null) == null && Date.now() < until) {{}}
+          if ({fail}) throw new Error("rolled back");
+        }})"#
+    );
+    std::thread::spawn(move || {
+        crate::collab::moves::install_js_host();
+        vulcan_core::evaluate_dataview_js_with_options(
+            &paths,
+            &source,
+            None,
+            vulcan_core::DataviewJsEvalOptions {
+                sandbox: Some(vulcan_core::JsRuntimeSandbox::Fs),
+                mutation_committer: Some(crate::mdbase::mdbase_js_mutation_committer(
+                    &paths,
+                    None,
+                    vulcan_core::Verbosity::Quiet,
+                )),
+                ..vulcan_core::DataviewJsEvalOptions::default()
+            },
+        )
+        .map(|result| result.value.unwrap_or_default())
+        .map_err(|error| error.to_string())
+    })
+}
+
+#[test]
+fn a_script_transaction_holds_a_co_edited_note_until_it_commits() {
+    let (_dir, paths) = vault("");
+    let service = CollabService::new("app", 16);
+    let mut alice = Tab::join(&service, &paths, "Notes/Plan.md", anyone("alice"), 1).unwrap();
+    alice.type_text("typed before the script\n");
+    let script = held_transaction(&paths, "# Plan\ntyped before the script\nscripted\n", false);
+    // The editors' unsaved text landed before the transaction read the note.
+    wait_for("the transaction's write", || {
+        file(&paths, "Notes/Plan.md").is_some_and(|text| text.contains("scripted"))
+    });
+    // A person types meanwhile: the held document neither takes up the
+    // uncommitted text nor writes over it.
+    alice.type_text("typed during the script\n");
+    alice.pump(Duration::from_millis(400));
+    assert!(!alice.client.content().contains("scripted"));
+    assert_eq!(
+        file(&paths, "Notes/Plan.md").as_deref(),
+        Some("# Plan\ntyped before the script\nscripted\n")
+    );
+    fs::write(paths.vault_root().join("go.txt"), "go").unwrap();
+    script.join().unwrap().unwrap();
+    // The commit merges with what the person typed, and both reach the file.
+    alice.pump_until("the commit", |alice| {
+        alice.client.content().contains("scripted")
+    });
+    wait_for("the merged flush", || {
+        file(&paths, "Notes/Plan.md").is_some_and(|text| {
+            text.contains("typed before the script\n")
+                && text.contains("scripted\n")
+                && text.contains("typed during the script\n")
+        })
+    });
+    alice.pump_until("the same text", |alice| {
+        file(&paths, "Notes/Plan.md").as_deref() == Some(alice.client.content().as_str())
+    });
+}
+
+#[test]
+fn a_rolled_back_script_transaction_leaves_a_co_edited_note_as_its_editors_have_it() {
+    let (_dir, paths) = vault("");
+    let service = CollabService::new("app", 16);
+    let mut alice = Tab::join(&service, &paths, "Notes/Plan.md", anyone("alice"), 1).unwrap();
+    alice.type_text("typed before the script\n");
+    let script = held_transaction(&paths, "# Plan\nscripted\n", true);
+    wait_for("the transaction's write", || {
+        file(&paths, "Notes/Plan.md").is_some_and(|text| text.contains("scripted"))
+    });
+    alice.type_text("typed during the script\n");
+    fs::write(paths.vault_root().join("go.txt"), "go").unwrap();
+    let error = script.join().unwrap().unwrap_err();
+    assert!(error.contains("rolled back"), "{error}");
+    wait_for("the flush after the hold", || {
+        file(&paths, "Notes/Plan.md").as_deref()
+            == Some("# Plan\ntyped before the script\ntyped during the script\n")
+    });
+    alice.pump(Duration::from_millis(200));
+    assert_eq!(
+        alice.client.content(),
+        "# Plan\ntyped before the script\ntyped during the script\n",
+        "the uncommitted text never reached the editors"
+    );
+}
+
+#[test]
+fn a_script_transaction_that_writes_and_deletes_co_edited_notes_holds_the_kept_one() {
+    let (_dir, paths) = vault("");
+    let service = CollabService::new("app", 16);
+    let mut alice = Tab::join(&service, &paths, "Notes/Plan.md", anyone("alice"), 1).unwrap();
+    let mut bob = Tab::join(&service, &paths, "Notes/Other.md", anyone("bob"), 2).unwrap();
+    alice.type_text("typed before the delete\n");
+    bob.type_text("typed before the write\n");
+    run_js(
+        &paths,
+        r##"vault.transaction(tx => {
+          tx.set("Notes/Other.md", "# Other\ntyped before the write\nscripted\n");
+          tx.set("Notes/Plan.md", "# Plan\nreplaced\n");
+          host.exec(["rm", "Notes/Plan.md"]);
+        })"##,
+        vulcan_core::JsRuntimeSandbox::Fs,
+        true,
+    );
+    alice.pump_until("the closing", |alice| alice.client.closing.is_some());
+    assert_eq!(alice.client.closing, Some((CloseReason::Deleted, false)));
+    assert!(file(&paths, "Notes/Plan.md").is_none());
+    let store = CollabStore::open(&paths).unwrap();
+    let records = recovery::list_recoveries(&store).unwrap();
+    assert_eq!(records.len(), 1);
+    assert!(records[0].text.contains("typed before the delete"));
+    // The kept note took the commit up as an outside write and stays open.
+    bob.pump_until("the commit", |bob| {
+        bob.client.content().contains("scripted")
+    });
+    assert_eq!(
+        bob.client.content(),
+        "# Other\ntyped before the write\nscripted\n"
+    );
+    assert!(bob.client.closing.is_none());
+    bob.type_text("after the script\n");
+    wait_for("the flush after the hold", || {
+        file(&paths, "Notes/Other.md").as_deref()
+            == Some("# Other\ntyped before the write\nscripted\nafter the script\n")
+    });
+}
+
 #[test]
 fn an_editor_s_own_rename_carries_open_co_editors_along() {
     use crate::editor::{EditorMove, EditorSession};

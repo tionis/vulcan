@@ -115,6 +115,9 @@ fn dataview_js_pim_host() -> Option<&'static Arc<dyn DataviewJsPimHost>> {
 /// went: `true` when the note moved.
 pub type DataviewJsMoveFinish = Box<dyn FnOnce(bool) + Send>;
 
+/// Ends a hold made by [`DataviewJsCoeditHost::hold`].
+pub type DataviewJsHoldRelease = Box<dyn FnOnce() + Send>;
+
 /// Co-edited notes for script moves and deletes (web co-editing design
 /// §9.4): the application layer asks the process co-editing a note to
 /// flush before the runtime moves or deletes it, and to follow a move.
@@ -136,6 +139,18 @@ pub trait DataviewJsCoeditHost: Send + Sync {
 
     /// How many editors have `path` open.
     fn live_editors(&self, paths: &crate::VaultPaths, path: &str) -> usize;
+
+    /// Before a transaction first changes `path` (design §18): a document
+    /// co-editing it flushes, then neither flushes nor looks at the file
+    /// until the returned release runs, so it never takes up the
+    /// transaction's uncommitted states. `None` when nobody co-edits it.
+    fn hold(
+        &self,
+        _paths: &crate::VaultPaths,
+        _path: &str,
+    ) -> Result<Option<DataviewJsHoldRelease>, String> {
+        Ok(None)
+    }
 }
 
 static COEDIT_HOST: std::sync::OnceLock<Arc<dyn DataviewJsCoeditHost>> = std::sync::OnceLock::new();
@@ -684,6 +699,33 @@ mod runtime {
     #[derive(Debug, Default)]
     struct JsTransactionState {
         originals: HashMap<String, Option<String>>,
+        /// The co-edited notes held until the transaction ends.
+        holds: HashMap<String, JsHold>,
+    }
+
+    /// A co-edited note held for a transaction; released when dropped.
+    struct JsHold(Option<super::DataviewJsHoldRelease>);
+
+    impl JsHold {
+        fn release(mut self) {
+            if let Some(release) = self.0.take() {
+                release();
+            }
+        }
+    }
+
+    impl Drop for JsHold {
+        fn drop(&mut self) {
+            if let Some(release) = self.0.take() {
+                release();
+            }
+        }
+    }
+
+    impl std::fmt::Debug for JsHold {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("JsHold")
+        }
     }
 
     const DEFAULT_HOST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -7158,7 +7200,8 @@ __vulcanRegisterHelp(
   vault.transaction,
   `vault.transaction(fn: (tx) => unknown): unknown
 
-Run several fs mutations with rollback on JS exceptions.
+Run several fs mutations with rollback on JS exceptions. Notes open in
+the web editor are saved first and held until the transaction ends.
 
 Parameters:
   fn - Callback that receives transactional mutation helpers.
@@ -9531,15 +9574,20 @@ globalThis._error = undefined;
             return scan_and_reload_state(state);
         };
 
+        let mut transaction = transaction;
         let changes = transaction_changes(state, &transaction)?;
         restore_transaction_originals(state, &transaction)?;
         // The notes are back as they were, so a co-edited note the
         // transaction deletes flushes onto its file and its text is kept.
+        // The other held notes stay held until the commit is written.
         if let Some(host) = dataview_js_coedit_host() {
             for change in changes
                 .iter()
                 .filter(|change| change.before.is_some() && change.after.is_none())
             {
+                if let Some(hold) = transaction.holds.remove(&change.path) {
+                    hold.release();
+                }
                 if let Err(error) = host.before_delete(&state.paths, &change.path) {
                     scan_and_reload_state(state)?;
                     return Err(DataviewJsError::Message(error));
@@ -10273,6 +10321,18 @@ globalThis._error = undefined;
         };
         if transaction.originals.contains_key(path) {
             return Ok(());
+        }
+        // Editors' unsaved text lands first, so the transaction starts from
+        // and rolls back to it, and their document sees no uncommitted state.
+        if let Some(host) = dataview_js_coedit_host() {
+            if let Some(release) = host
+                .hold(&state.paths, path)
+                .map_err(DataviewJsError::Message)?
+            {
+                transaction
+                    .holds
+                    .insert(path.to_string(), JsHold(Some(release)));
+            }
         }
         let absolute = state.paths.vault_root().join(path);
         let original = if absolute.is_file() {

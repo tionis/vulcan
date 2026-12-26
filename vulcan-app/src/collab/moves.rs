@@ -104,6 +104,47 @@ pub fn before_delete(paths: &VaultPaths, path: &str) -> Result<(), AppError> {
     Ok(())
 }
 
+/// A co-edited note held for a script transaction: the editors' document
+/// leaves the file alone until the guard is released or dropped.
+#[derive(Debug)]
+pub struct HoldGuard {
+    ticket: Option<RekeyTicket>,
+}
+
+impl HoldGuard {
+    /// Ends the hold: the document looks at the file again.
+    pub fn release(mut self) {
+        if let Some(ticket) = self.ticket.take() {
+            ticket.finish(true);
+        }
+    }
+}
+
+impl Drop for HoldGuard {
+    fn drop(&mut self) {
+        if let Some(ticket) = self.ticket.take() {
+            ticket.finish(true);
+        }
+    }
+}
+
+/// Before a script transaction first changes `path` (design §18): a live
+/// document flushes, so its text is what the transaction starts from and
+/// rolls back to, and then neither flushes nor looks at the file until the
+/// guard goes. `None` when nobody co-edits the note in a live document.
+///
+/// # Errors
+///
+/// `live_session_busy` when the editors' process does not get ready in
+/// time.
+pub fn hold(paths: &VaultPaths, path: &str) -> Result<Option<HoldGuard>, AppError> {
+    Ok(
+        sessions::request_hold(paths, path, READY_WAIT)?.map(|ticket| HoldGuard {
+            ticket: Some(ticket),
+        }),
+    )
+}
+
 /// How many editors have `path` open, in any process on this device, for
 /// move and delete previews.
 #[must_use]
@@ -218,7 +259,7 @@ pub fn live_editors_of<'a>(
 /// Registers the scripting runtime's co-editing host, once per process, so
 /// `vault.refactor.move()` without an app committer and transactions that
 /// delete notes carry open editors along like the move and delete
-/// workflows.
+/// workflows, and transactions hold the co-edited notes they change.
 pub fn install_js_host() {
     vulcan_core::register_dataview_js_coedit_host(std::sync::Arc::new(JsCoeditHost));
 }
@@ -238,6 +279,17 @@ impl vulcan_core::DataviewJsCoeditHost for JsCoeditHost {
 
     fn before_delete(&self, paths: &VaultPaths, path: &str) -> Result<(), String> {
         before_delete(paths, path).map_err(|error| error.to_string())
+    }
+
+    fn hold(
+        &self,
+        paths: &VaultPaths,
+        path: &str,
+    ) -> Result<Option<vulcan_core::DataviewJsHoldRelease>, String> {
+        let guard = hold(paths, path).map_err(|error| error.to_string())?;
+        Ok(guard.map(|guard| -> vulcan_core::DataviewJsHoldRelease {
+            Box::new(move || guard.release())
+        }))
     }
 
     fn live_editors(&self, paths: &VaultPaths, path: &str) -> usize {

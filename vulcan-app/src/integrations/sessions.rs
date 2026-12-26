@@ -62,11 +62,15 @@ pub struct SessionClaim {
 }
 
 /// A move or delete asking the holder of a co-edited note to flush and
-/// follow the note to `to`, or with `to: None` to give it up.
+/// follow the note to `to`, or with `to: None` to give it up; with `hold`,
+/// a script transaction asking it to flush and leave the file alone until
+/// the transaction ends ([`request_hold`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RekeyRequest {
     pub id: String,
     pub to: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hold: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,7 +125,8 @@ impl SessionClaim {
         crate::durable_file::replace(&with_extension(&self.record, "rekey-reply"), &bytes)
     }
 
-    /// Whether the move of request `id` happened, once the requester said.
+    /// Whether the move of request `id` happened, once the requester said;
+    /// for a hold, that the transaction ended.
     #[must_use]
     pub fn rekey_done(&self, id: &str) -> Option<bool> {
         read_json::<RekeyDone>(&with_extension(&self.record, "rekey-done"))
@@ -300,8 +305,8 @@ pub fn editors(paths: &VaultPaths, path: &str) -> usize {
         .unwrap_or(0)
 }
 
-/// A move or delete the holder of a co-edited note made ready for: report
-/// how it went with [`Self::finish`].
+/// A move, delete or hold the holder of a co-edited note made ready for:
+/// report how it went with [`Self::finish`].
 #[derive(Debug)]
 pub struct RekeyTicket {
     done: PathBuf,
@@ -310,7 +315,7 @@ pub struct RekeyTicket {
 
 impl RekeyTicket {
     /// Tells the holder whether the move happened: it follows the note to
-    /// the destination, or stays where it was.
+    /// the destination, or stays where it was. A hold ends either way.
     pub fn finish(self, ok: bool) {
         let done = RekeyDone { id: self.id, ok };
         if let Ok(bytes) = serde_json::to_vec(&done) {
@@ -336,20 +341,64 @@ pub fn request_flush_rekey(
     to: Option<&str>,
     wait: Duration,
 ) -> Result<Option<RekeyTicket>, AppError> {
+    request(
+        paths,
+        path,
+        &RekeyRequest {
+            id: ulid::Ulid::new().to_string(),
+            to: to.map(str::to_string),
+            hold: false,
+        },
+        wait,
+    )
+}
+
+/// Asks the web co-editing session holding `path` to flush and then leave
+/// the file alone, neither flushing nor looking at it, until the returned
+/// ticket is finished (design §18): a script transaction writes uncommitted
+/// states into the vault, which the document must not take up. Edits made
+/// meanwhile stay in the document and merge with what the file holds when
+/// the hold ends. `Ok(None)` when no co-editing session holds the note.
+///
+/// # Errors
+///
+/// `live_session_busy` when the holder refused or did not answer in time;
+/// I/O errors.
+pub fn request_hold(
+    paths: &VaultPaths,
+    path: &str,
+    wait: Duration,
+) -> Result<Option<RekeyTicket>, AppError> {
+    request(
+        paths,
+        path,
+        &RekeyRequest {
+            id: ulid::Ulid::new().to_string(),
+            to: None,
+            hold: true,
+        },
+        wait,
+    )
+}
+
+fn request(
+    paths: &VaultPaths,
+    path: &str,
+    request: &RekeyRequest,
+    wait: Duration,
+) -> Result<Option<RekeyTicket>, AppError> {
     if holder(paths, path).is_none_or(|record| record.connector != APP_CONNECTOR) {
         return Ok(None);
     }
-    let request = RekeyRequest {
-        id: ulid::Ulid::new().to_string(),
-        to: to.map(str::to_string),
-    };
     let reply_path = session_file(paths, path, "rekey-reply")?;
+    // The previous request's report stays: it names its own request, and
+    // the holder may not have read it yet (a transaction ending its hold
+    // and deleting the note at once).
     let done = session_file(paths, path, "rekey-done")?;
-    let _ = std::fs::remove_file(&done);
-    let bytes = serde_json::to_vec(&request).map_err(AppError::operation)?;
+    let bytes = serde_json::to_vec(request).map_err(AppError::operation)?;
     let request_path = session_file(paths, path, "rekey")?;
     crate::durable_file::replace(&request_path, &bytes)?;
-    let outcome = await_rekey_reply(paths, path, to, wait, &request, &reply_path, done);
+    let outcome = await_rekey_reply(paths, path, wait, request, &reply_path, done);
     // A request nobody took up must not reach a later holder of the note, nor
     // outlive the holder that let go meanwhile; a newer request is left alone.
     if read_json::<RekeyRequest>(&request_path).is_some_and(|pending| pending.id == request.id) {
@@ -361,7 +410,6 @@ pub fn request_flush_rekey(
 fn await_rekey_reply(
     paths: &VaultPaths,
     path: &str,
-    to: Option<&str>,
     wait: Duration,
     request: &RekeyRequest,
     reply_path: &Path,
@@ -374,7 +422,7 @@ fn await_rekey_reply(
         {
             return match reply.error {
                 Some(error) => Err(AppError::operation_with_code("live_session_busy", error)),
-                None if to.is_none() => {
+                None if request.to.is_none() && !request.hold => {
                     // A delete is ready once the holder let go of the note.
                     while is_held(paths, path) && Instant::now() < deadline {
                         std::thread::sleep(Duration::from_millis(10));

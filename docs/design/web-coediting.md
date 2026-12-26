@@ -393,7 +393,8 @@ exactly the unmatched-intent case of recovery.
   makes the actor flush, send `closing {revoked, retry: false}`, park and release.
 - **Request files.** `integrations::sessions` gains a second request kind beside `stop`:
   `flush_rekey {to}`, which the holder answers by flushing, claiming `to`, and re-keying (§9.4),
-  then writing a reply file the requester waits for (bounded, like `request_stop`).
+  then writing a reply file the requester waits for (bounded, like `request_stop`). With `hold`, the
+  holder flushes and pauses until the requester reports (§9.4, script transactions).
 
 ## 8. Authority
 
@@ -543,6 +544,10 @@ insert inside a replaced range survives in Yjs, so the fallback can misplace tex
   (`collab_recovery`) and `vulcan web collab recoveries [--restore <id> | --discard <id>]` (a CLI
   over a `vulcan-app::collab::recovery` service). They are never deleted automatically; when they
   fill the quota, new documents are refused and `doctor` says why.
+- **Script transactions** (`vault.transaction()`, and each script mutation with a committer) hold
+  every co-edited note they change: `flush_rekey {hold}` makes the holder flush and then leave the
+  file alone until the transaction ends, so editors never see its uncommitted states (§18 "Script
+  transactions").
 
 ### 9.5 Several processes and devices
 
@@ -1032,7 +1037,8 @@ What the implementation settled or changed:
   recovery record; then the change set is written. The script API has no delete of its own: a
   transaction meets one when something else (a granted host command) removed a note it wrote. A
   transaction without a committer writes as it goes, so a delete in it is already done; no
-  application host runs one.
+  application host runs one. Transactions also hold the co-edited notes they write (§18 "Script
+  transactions").
 - **Moves and deletes from outside** (Git sync, Syncthing, a shell) cannot be intercepted: the
   actor sees its file disappear and, unless it finds the note it was renamed to (§18 "Outside
   renames"), blocks the document as `orphaned` (§9.4): editors become
@@ -1182,3 +1188,48 @@ note, giving up and following with unflushed text in `collab::tests`; a rename o
 open document (followed, the new path joinable before a scan, typing flushed there) and a rename
 plus copy (orphaned before the grace ends) in `collab::service_tests`; and Playwright
 `coedit.spec.ts` (the editor's address follows and typing lands in the new file).
+
+### Script transactions (2026-12-26)
+
+`vault.transaction()` writes its staged changes into the vault as it goes, so the script's later
+reads, queries and rescans see them, and at the end restores the originals and hands the change
+set to the committer (or keeps it, without one); a rollback restores the originals. A document
+co-editing such a note used to see those uncommitted states: it merged the transaction's text as
+an outside write and flushed it, recreating a note the transaction had removed (the commit then
+failed with `EEXIST`), or flushed while the file was gone (`ENOENT`), so a delete at commit waited
+for a host that never settled. Under 24 parallel copies of the collab suite this failed 7 runs in
+24.
+
+- **Hold, not stage.** Staging outside the vault would keep the vault clean, but every read a
+  script makes inside a transaction (raw reads, `dv.pages()`, queries over the rescanned cache)
+  would need an overlay, and the scanner with it. Holding keeps the transaction as it is
+  (all-or-nothing through the committer, rollback by restoring originals) and changes only what
+  co-edited documents do while it runs.
+- **The hold.** The first time a transaction touches a note, before it records the original,
+  `DataviewJsCoeditHost::hold` (`collab::moves::hold`) sends `flush_rekey {hold: true}`. The holder
+  flushes as for a move, pauses its host (no flushes, no outside-write detection) and answers;
+  editors keep typing into the document and the log meanwhile, and joins wait (`busy`). The
+  editors' unsaved text is thus what the transaction starts from and what a rollback restores.
+  The hold ends when the transaction does (`rekey-done`, written when the guard is released or
+  dropped, so a script that throws or times out releases too) or after 60 s for a transaction
+  that never reports; the host then looks at the file once and merges what it finds (the commit,
+  or the restored original) with what the editors typed meanwhile, as any outside write (§6.3).
+- **Commit order.** The originals are restored with every hold in place. A note the change set
+  deletes is released and then goes through `before_delete` (flush, close as `deleted`, recovery
+  record); the committer writes the change set; the remaining holds go last, so no document flushes
+  over a note before its commit is on disk. An edit flushed between that release and the delete
+  makes the committer report a conflict, as for any note changed under a transaction.
+- **A request no longer clears the previous report.** `request_flush_rekey` used to remove
+  `rekey-done` before writing its request. A transaction that ends its hold and deletes the note at
+  once then removed the hold's report before the holder read it, and the holder stayed paused
+  until its 60 s wait. Reports name their request, so stale ones are harmless and now stay.
+- **What is not held.** A note no live document holds at the first touch is not held: a document
+  opened (or revived from a parked epoch) during the transaction reads its uncommitted state and
+  takes the commit or rollback as an outside write. Notes held by another connector's live session
+  (HedgeDoc, an editor) are not asked, as for moves and deletes.
+
+Tests in `collab::service_tests`: a commit with an edit typed during the transaction (the
+document never shows the uncommitted text, the file is not flushed over, and the commit and the
+edit merge), a rollback (the file ends as the editors have it), a write-then-delete beside a kept
+note (the deleted note's text is a recovery record, the kept one takes the commit up and stays
+open), and the existing delete test, which passes 48 of 48 runs under the same 24-copy load.
