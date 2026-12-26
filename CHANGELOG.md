@@ -1,11 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.6.1 — 2026-12-26
 
-Notes for 0.6.1. Canvases and Excalidraw drawings join the vault: they are indexed, searched,
-linked and drawn in the web app. Notes render from one document tree, every multi-file refactor is
-all-or-nothing, and the web app can create, move, delete and restore notes, show their history, and edit them
-together live.
+Vulcan 0.6.1 lets people and agents edit notes together live in the web app. Canvases and
+Excalidraw drawings join the vault: they are indexed, searched, linked and drawn in the web app.
+Notes render from one document tree, every multi-file refactor is all-or-nothing, and the web app
+can create, move, delete and restore notes and show their history.
 Generated navigation reads and writes Waypoint regions, link diagnostics name broken headings and
 blocks, automatic Git work can be pinned to a branch and snapshotted, calendar changes reach the
 hub and plugins, the agent hub gains a bounded `wait`, and the MCP server is easier on agents.
