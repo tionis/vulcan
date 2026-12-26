@@ -3,8 +3,9 @@ use crate::scan::refresh_cache_incrementally;
 use crate::tools::build_custom_tool_js_registry;
 use crate::{plugins, templates, tools, AppError};
 use serde::Serialize;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::process::Command as ProcessCommand;
+use vulcan_core::note_lookup::{NoteLookup, SpaceAwareLookup};
 use vulcan_core::note_session::NoteStoreSession;
 use vulcan_core::properties::load_note_index;
 use vulcan_core::Verbosity;
@@ -13,9 +14,8 @@ use vulcan_core::{
     evaluate_dataview_js_query as core_evaluate_dataview_js_query,
     evaluate_dataview_js_with_options as core_evaluate_dataview_js_with_options,
     evaluate_dql as core_evaluate_dql, evaluate_dql_with_filter as core_evaluate_dql_with_filter,
-    evaluate_dql_with_guard as core_evaluate_dql_with_guard,
-    evaluate_note_inline_expressions as core_evaluate_note_inline_expressions,
-    git_log as core_git_log, git_status as core_git_status, inspect_cache as core_inspect_cache,
+    evaluate_dql_with_guard as core_evaluate_dql_with_guard, git_log as core_git_log,
+    git_status as core_git_status, inspect_cache as core_inspect_cache,
     is_git_repo as core_is_git_repo, list_assistant_skills,
     list_daily_note_events as core_list_daily_note_events,
     list_kanban_boards as core_list_kanban_boards,
@@ -29,9 +29,8 @@ use vulcan_core::{
     CacheDatabase, DailyNoteEvents, DataviewBlockRecord, DataviewJsEvalOptions, DataviewJsResult,
     DoctorReport, DqlEvalError, DqlQueryResult, EvaluatedInlineExpression, GitLogEntry,
     GraphConfidenceBreakdown, KanbanBoardRecord, KanbanBoardSummary, MoveSummary, NamedCount,
-    NoteIdentity, NoteQuery, NoteRecord, NotesReport, OutgoingLinksReport, PeriodicConfig,
-    PermissionFilter, PermissionGuard, ProfilePermissionGuard, ScanSummary, SearchQuery,
-    SearchReport, VaultPaths,
+    NoteIdentity, NoteQuery, NotesReport, OutgoingLinksReport, PeriodicConfig, PermissionFilter,
+    PermissionGuard, ProfilePermissionGuard, ScanSummary, SearchQuery, SearchReport, VaultPaths,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -434,15 +433,6 @@ pub fn evaluate_dataview_js_query(
     core_evaluate_dataview_js_query(paths, source, source_path).map_err(AppError::operation)
 }
 
-#[must_use]
-#[allow(clippy::implicit_hasher)]
-pub fn evaluate_note_inline_expressions(
-    note: &NoteRecord,
-    note_index: &HashMap<String, NoteRecord>,
-) -> Vec<EvaluatedInlineExpression> {
-    core_evaluate_note_inline_expressions(note, note_index)
-}
-
 pub fn build_dataview_inline_report(
     paths: &VaultPaths,
     file: &str,
@@ -471,9 +461,16 @@ pub fn build_dataview_inline_report(
     let read_filter =
         permissions.map(|guard| vulcan_core::PermissionFilter::new(guard.grant().read.clone()));
     let bridge = vulcan_core::customjs::DqlBridge::new(paths, &config, read_filter.as_ref());
+    // Links written in SilverBullet spaces resolve as there.
+    let spaced = SpaceAwareLookup::wrap(&note_index, &config, paths);
+    let lookup = spaced
+        .as_ref()
+        .map_or(&note_index as &dyn NoteLookup, |spaced| {
+            spaced as &dyn NoteLookup
+        });
     let results = vulcan_core::evaluate_note_inline_expressions_with_functions(
         note,
-        &note_index,
+        lookup,
         bridge
             .as_ref()
             .map(|bridge| bridge as &dyn vulcan_core::expression::eval::ExternalFunctions),
@@ -1799,6 +1796,35 @@ enabled = true
         let eval = build_dataview_eval_report(&paths, "Dashboard", None, None, None).expect("eval");
         assert_eq!(eval.file, "Dashboard.md");
         assert_eq!(eval.blocks.len(), 2);
+    }
+
+    #[test]
+    fn inline_reports_resolve_links_in_silverbullet_spaces_by_silverbullet_rules() {
+        let dir = tempdir().expect("temp dir");
+        let vault_root = dir.path().join("vault");
+        copy_fixture_vault("silverbullet", &vault_root);
+        fs::write(
+            vault_root.join(".vulcan/config.toml"),
+            "[silverbullet]\nspaces = [\"Space\"]\n",
+        )
+        .expect("config should write");
+        // Status.md's `up: "[[Notes]]"`: SilverBullet's exact path from the
+        // space root, where Obsidian would take the nearer namesake.
+        let status = vault_root.join("Space/Projects/Alpha/Status.md");
+        let source = fs::read_to_string(&status).expect("status should read");
+        fs::write(&status, format!("{source}\nUp: `= this.up.file.path`\n"))
+            .expect("status should write");
+        let paths = VaultPaths::new(&vault_root);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+
+        let inline =
+            build_dataview_inline_report(&paths, "Space/Projects/Alpha/Status.md", None, None)
+                .expect("inline");
+        assert_eq!(
+            inline.results[0].value,
+            serde_json::json!("Space/Notes.md"),
+            "{inline:?}"
+        );
     }
 
     #[test]
