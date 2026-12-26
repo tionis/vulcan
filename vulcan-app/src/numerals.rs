@@ -4,6 +4,7 @@
 //! `vulcan_core::numerals` and `docs/specs/live-documents.md` (9.42.4).
 
 use serde::{Deserialize, Serialize};
+use vulcan_core::note_lookup::{NoteLookup, SpaceAwareLookup};
 use vulcan_core::numerals::{
     evaluate_numerals_in_source, numerals_insertion_edits, NumeralsRegion,
 };
@@ -59,12 +60,24 @@ pub fn evaluate_numerals_note(
         None => vulcan_core::properties::load_note_index(paths),
     }
     .ok();
+    // `[[Note]].property` written in SilverBullet spaces resolves as there.
+    let spaced = note_index
+        .as_ref()
+        .and_then(|note_index| SpaceAwareLookup::wrap(note_index, config, paths));
+    let lookup = spaced.as_ref().map_or_else(
+        || {
+            note_index
+                .as_ref()
+                .map(|note_index| note_index as &dyn NoteLookup)
+        },
+        |spaced| Some(spaced as &dyn NoteLookup),
+    );
     Ok(NumeralsReport {
         path: path.to_string(),
         enabled: config.numerals.enabled,
         regions: evaluate_numerals_in_source(
             config,
-            note_index.as_ref(),
+            lookup,
             Some(path),
             source,
             &parsed,
@@ -107,7 +120,9 @@ mod tests {
         std::fs::create_dir_all(dir.path().join(".vulcan")).expect(".vulcan");
         std::fs::write(dir.path().join(".vulcan/config.toml"), config).expect("config");
         for (path, source) in files {
-            std::fs::write(dir.path().join(path), source).expect("write");
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("parent dir");
+            std::fs::write(path, source).expect("write");
         }
         let paths = VaultPaths::new(dir.path());
         vulcan_core::scan_vault(&paths, vulcan_core::ScanMode::Full).expect("scan");
@@ -140,5 +155,26 @@ mod tests {
             report.regions
         );
         assert!(plan.updated.contains("@[cost::500]"));
+    }
+
+    #[test]
+    fn references_in_silverbullet_spaces_resolve_by_silverbullet_rules() {
+        let note = "```math\n[[Notes]].$fee\n```\n";
+        let (_dir, paths) = vault(
+            "[numerals]\nenabled = true\n\n[silverbullet]\nspaces = [\"Space\"]\n",
+            &[
+                ("Space/Projects/Alpha/Bill.md", note),
+                ("Space/Projects/Alpha/Notes.md", "---\n$fee: 2\n---\n"),
+                ("Space/Notes.md", "---\n$fee: 50\n---\n"),
+            ],
+        );
+        let config = vulcan_core::load_vault_config(&paths).config;
+        let report =
+            evaluate_numerals_note(&paths, &config, "Space/Projects/Alpha/Bill.md", note, None)
+                .expect("evaluate");
+        // SilverBullet takes the exact path from the space root, where
+        // Obsidian would take the nearer namesake.
+        let rendered = serde_json::to_string(&report.regions).expect("json");
+        assert!(rendered.contains(r#""result":"50""#), "{rendered}");
     }
 }

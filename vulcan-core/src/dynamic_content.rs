@@ -502,9 +502,18 @@ fn push_numerals_regions(
     regions: &mut Vec<DynamicRegion>,
 ) {
     let source_path = note.map(|note| note.document_path.as_str());
+    // `[[Note]].property` written in SilverBullet spaces resolves as there.
+    let spaced = ctx
+        .notes
+        .filter(|notes| !notes.indexes_identities())
+        .and_then(|notes| crate::note_lookup::SpaceAwareLookup::wrap(notes, ctx.config, ctx.paths));
+    let notes = spaced
+        .as_ref()
+        .map(|spaced| spaced as &dyn NoteLookup)
+        .or(ctx.notes);
     for region in crate::numerals::evaluate_numerals_in_source(
         ctx.config,
-        ctx.notes,
+        notes,
         source_path,
         source,
         parsed,
@@ -3145,6 +3154,35 @@ mod tests {
         let on = render_evaluated_markdown(&paths, source, &options).markdown;
         assert!(on.contains("x = 2 → 2\nx * 3 → 6  # six"), "{on}");
         assert!(on.contains("Total 1,000 + 1 = 1,001"), "{on}");
+    }
+
+    #[test]
+    fn numerals_references_in_silverbullet_spaces_resolve_by_silverbullet_rules() {
+        let temp_dir = tempfile::tempdir().expect("temp dir should be created");
+        let paths = VaultPaths::new(temp_dir.path());
+        for (path, source) in [
+            (
+                ".vulcan/config.toml",
+                "[numerals]\nenabled = true\n\n[silverbullet]\nspaces = [\"Space\"]\n",
+            ),
+            ("Space/Projects/Alpha/Notes.md", "---\n$fee: 2\n---\n"),
+            ("Space/Notes.md", "---\n$fee: 50\n---\n"),
+            ("Space/Projects/Alpha/Bill.md", "Bill\n"),
+        ] {
+            let path = temp_dir.path().join(path);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("parent dir");
+            std::fs::write(path, source).expect("file should write");
+        }
+        crate::scan_vault(&paths, crate::ScanMode::Full).expect("scan should succeed");
+        let options = EvaluatedMarkdownOptions {
+            source_path: Some("Space/Projects/Alpha/Bill.md"),
+            ..EvaluatedMarkdownOptions::default()
+        };
+        // SilverBullet takes the exact path from the space root, where
+        // Obsidian would take the nearer namesake.
+        let markdown =
+            render_evaluated_markdown(&paths, "```math\n[[Notes]].$fee\n```\n", &options).markdown;
+        assert!(markdown.contains("→ 50"), "{markdown}");
     }
 
     /// Values that are not text, from `dv.paragraph` and its kin, write as
