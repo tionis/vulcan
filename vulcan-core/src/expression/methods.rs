@@ -684,6 +684,7 @@ mod tests {
     fn eval_result(input: &str) -> Result<Value, String> {
         let expr = Parser::new(input).unwrap().parse().unwrap();
         let note = NoteRecord {
+            bindings: Vec::new(),
             derived: crate::properties::NoteDerived::default(),
             document_id: "note-id".to_string(),
             document_path: "folder/note.md".to_string(),

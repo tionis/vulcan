@@ -219,6 +219,10 @@ pub struct NoteRecord {
     /// [`IndexedProperties::key_order`]); `properties` itself is sorted.
     #[serde(skip)]
     pub property_order: Vec<String>,
+    /// The note's edges in the stored binding projection
+    /// ([`crate::binding_graph`]), as `file.bindings` lists them.
+    #[serde(skip)]
+    pub bindings: Vec<Value>,
     /// Values derived from the record, computed on first use; a host's
     /// note session keeps them as long as it keeps the record.
     #[serde(skip)]
@@ -1940,6 +1944,7 @@ fn stored_note_record(
     (
         document_id.clone(),
         NoteRecord {
+            bindings: Vec::new(),
             derived: crate::properties::NoteDerived::default(),
             document_id,
             document_path: path.clone(),
@@ -2241,6 +2246,25 @@ fn hydrate_note_records(
         alias_map.entry(doc_id).or_default().push(alias_text);
     }
 
+    // The stored binding projection, by note path: rebuilt with the scan and
+    // by binding reports, never authored.
+    let mut binding_map: HashMap<String, Vec<Value>> = HashMap::new();
+    let binding_sql = "SELECT documents.id, binding_edges.data
+         FROM binding_edges
+         JOIN documents ON documents.path = binding_edges.document_path
+         WHERE documents.id IN (SELECT value FROM json_each(?1))
+         ORDER BY binding_edges.ordinal";
+    let mut binding_stmt = connection.prepare(binding_sql)?;
+    let binding_rows = binding_stmt.query_map([&id_list], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    for binding_row in binding_rows {
+        let (doc_id, data) = binding_row?;
+        if let Ok(value) = serde_json::from_str::<Value>(&data) {
+            binding_map.entry(doc_id).or_default().push(value);
+        }
+    }
+
     let mut inlink_map: HashMap<String, Vec<String>> = HashMap::new();
     // Incoming sources must be readable, but need not match the user's query.
     // A caller's readable universe filters them below; otherwise the filter
@@ -2396,6 +2420,9 @@ fn hydrate_note_records(
         }
         if let Some(aliases) = alias_map.remove(doc_id.as_str()) {
             note.aliases = aliases;
+        }
+        if let Some(bindings) = binding_map.remove(doc_id.as_str()) {
+            note.bindings = bindings;
         }
         if let Some(mut inlinks) = inlink_map.remove(doc_id.as_str()) {
             // Ordered by source, so the order does not depend on how the

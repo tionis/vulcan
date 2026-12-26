@@ -248,6 +248,7 @@ impl MigrationRegistry {
                 "store SilverBullet anchors, headers, and references",
                 schema::apply_schema_v46,
             ),
+            Migration::new(47, "store the binding projection", schema::apply_schema_v47),
         ])
     }
 

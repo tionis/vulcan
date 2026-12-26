@@ -58,6 +58,7 @@ pub mod bases_chart_render;
 pub mod bases_chart_svg;
 pub(crate) mod bases_chart_vega;
 pub mod bases_charts;
+pub mod binding_graph;
 pub mod bindings;
 pub mod cache;
 pub mod canvas;
@@ -485,4 +486,4 @@ pub fn current_time_override_ms() -> Option<i64> {
 
 pub const PARSER_VERSION: u32 = 23;
 pub const EXTRACTION_VERSION: u32 = 1;
-pub const SCHEMA_VERSION: u32 = 46;
+pub const SCHEMA_VERSION: u32 = 47;

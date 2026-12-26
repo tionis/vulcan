@@ -1,5 +1,26 @@
 use rusqlite::Transaction;
 
+/// The binding projection (`crate::binding_graph`): one row per edge between
+/// a note (or, for a remote object whose note is gone, none) and a remote
+/// object, rebuilt from cached frontmatter plus route state. `data` holds
+/// the whole edge as JSON; the other columns are for lookups.
+pub fn apply_schema_v47(transaction: &Transaction<'_>) -> Result<(), rusqlite::Error> {
+    transaction.execute_batch(
+        "CREATE TABLE binding_edges (
+            ordinal INTEGER PRIMARY KEY,
+            document_path TEXT,
+            route TEXT NOT NULL,
+            remote_key TEXT NOT NULL,
+            edge TEXT NOT NULL,
+            origin TEXT NOT NULL,
+            issues TEXT NOT NULL,
+            data TEXT NOT NULL
+         );
+         CREATE INDEX idx_binding_edges_path ON binding_edges(document_path);
+         CREATE INDEX idx_binding_edges_remote ON binding_edges(route, remote_key);",
+    )
+}
+
 /// SilverBullet semantics for notes in `[silverbullet]` space folders: the
 /// `$anchor` declarations and ATX headers each such note offers references
 /// (`silverbullet_targets`), and each link's reference as SilverBullet
@@ -1518,8 +1539,8 @@ pub fn clear_cache_tables(transaction: &Transaction<'_>) -> Result<(), rusqlite:
     if link_keys {
         transaction.execute("DELETE FROM link_resolution_keys", [])?;
     }
-    // Introduced in v46, after the links they reference.
-    for table in ["silverbullet_refs", "silverbullet_targets"] {
+    // Introduced in v46, after the links they reference, and v47.
+    for table in ["silverbullet_refs", "silverbullet_targets", "binding_edges"] {
         let exists: bool = transaction.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
             [table],
