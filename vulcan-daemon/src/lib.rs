@@ -121,6 +121,7 @@ pub mod vault_runtime;
 pub mod vault_scan;
 pub mod watch;
 pub mod watcher_health;
+pub mod web_admin;
 pub mod web_app;
 pub mod web_app_api;
 pub mod worker_gate;

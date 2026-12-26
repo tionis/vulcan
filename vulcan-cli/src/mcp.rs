@@ -893,6 +893,7 @@ fn run_mcp_http_server_inner(
             paths: paths.clone(),
             renders: std::sync::Arc::new(vulcan_app::routed::render::RetainedRenders::new(paths)),
             hub_web: std::sync::Arc::new(hub_web),
+            admin: vulcan_daemon::web_admin::AdminSource::user_default(),
             // The daemon's listener claims co-edited notes as `daemon`.
             collab: std::sync::Arc::new(
                 vulcan_app::collab::service::CollabService::with_reporter(

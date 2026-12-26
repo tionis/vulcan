@@ -1484,6 +1484,20 @@ pub(crate) fn wiki_sync_status_now(
 
 /// Reads one wiki's sync status, including live job progress, from the
 /// running daemon.
+/// The running daemon's `GET /health` report: each vault's watcher
+/// components and cache state, which live only in its memory.
+pub fn live_daemon_health(
+    context: &DaemonProcessContext,
+    record: &DaemonRuntimeRecord,
+) -> Result<serde_json::Value, DaemonProcessError> {
+    let body = authenticated_request(context, record, "GET", "/health")?;
+    serde_json::from_slice(&body).map_err(|error| {
+        DaemonProcessError::Configuration(format!(
+            "daemon returned an invalid health report: {error}"
+        ))
+    })
+}
+
 fn live_wiki_sync_status(
     context: &DaemonProcessContext,
     record: &DaemonRuntimeRecord,
