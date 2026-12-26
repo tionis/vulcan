@@ -6180,6 +6180,48 @@ mod tests {
     }
 
     #[test]
+    fn previews_resolve_inline_expression_links_in_silverbullet_spaces_by_silverbullet_rules() {
+        fn copy_dir(source: &Path, destination: &Path) {
+            fs::create_dir_all(destination).expect("create dir");
+            for entry in fs::read_dir(source).expect("read dir") {
+                let entry = entry.expect("dir entry");
+                let target = destination.join(entry.file_name());
+                if entry.file_type().expect("file type").is_dir() {
+                    copy_dir(&entry.path(), &target);
+                } else {
+                    fs::copy(entry.path(), target).expect("copy file");
+                }
+            }
+        }
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        copy_dir(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/vaults/silverbullet"),
+            temp_dir.path(),
+        );
+        write_note(
+            temp_dir.path(),
+            ".vulcan/config.toml",
+            "[silverbullet]\nspaces = [\"Space\"]\n",
+        );
+        // Status.md's `up: "[[Notes]]"`: SilverBullet's exact path from the
+        // space root, where Obsidian would take the nearer namesake.
+        let status = temp_dir.path().join("Space/Projects/Alpha/Status.md");
+        let source = fs::read_to_string(&status).expect("status should read");
+        fs::write(&status, format!("{source}\nUp: `= this.up.file.path`\n"))
+            .expect("status should write");
+        let paths = VaultPaths::new(temp_dir.path());
+        scan_fixture(&paths);
+        let mut state = BrowseState::new(paths, vec![note("Space/Projects/Alpha/Status.md", &[])])
+            .expect("state should build");
+        state.picker.select_path("Space/Projects/Alpha/Status.md");
+        state.refresh_rendered_preview_if_needed();
+        state.settle_rendered_preview();
+
+        let preview = preview_text(&state.preview_lines());
+        assert!(preview.contains("Up: Space/Notes.md"), "{preview}");
+    }
+
+    #[test]
     fn tab_selects_preview_links_and_enter_follows_them() {
         let temp_dir = TempDir::new().expect("temp dir should be created");
         let paths = VaultPaths::new(temp_dir.path());
