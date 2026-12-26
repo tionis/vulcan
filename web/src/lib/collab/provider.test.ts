@@ -311,6 +311,21 @@ describe("the provider", () => {
     expect(second.sockets).toHaveLength(2);
   });
 
+  it("stops using its socket when the browser goes offline", () => {
+    const { socket, sockets, provider, text, timers } = setup();
+    socket().open();
+    socket().deliver(hello());
+    socket().deliver(sync(0, Y.encodeStateVector(new Y.Doc())));
+    provider.offline();
+    expect(sockets[0]!.closed).toBe(true);
+    expect(provider.state.connection).toBe("offline");
+    text.insert(0, "kept");
+    expect(provider.state.unacked).toBe(4);
+    timers.advance(1_000);
+    expect(sockets).toHaveLength(2);
+    expect(socket().url).toContain("epoch=E1");
+  });
+
   it("backs off from 1 s doubling to 60 s with jitter", () => {
     expect(backoff(0, () => 1)).toBe(1_000);
     expect(backoff(1, () => 1)).toBe(2_000);
