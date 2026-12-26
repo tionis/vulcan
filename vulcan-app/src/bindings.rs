@@ -5,7 +5,8 @@
 use serde::Serialize;
 use vulcan_core::bindings::{
     load_vault_bindings, validate_vault_bindings, with_binding_added, with_binding_removed,
-    BindingDiagnostic, BindingRelation, BindingSeverity, ExternalBinding, NoteBindings,
+    BindingDiagnostic, BindingIssue, BindingRelation, BindingSeverity, ExternalBinding,
+    NoteBindings,
 };
 use vulcan_core::config::{IntegrationConnectorConfig, VaultConfig};
 use vulcan_core::permissions::PermissionFilter;
@@ -59,12 +60,13 @@ pub fn validate_bindings(
         .collect();
     diagnostics.extend(validate_vault_bindings(config, &notes));
     for note in &notes {
-        for (index, binding) in note.bindings.iter().enumerate() {
+        for (position, binding) in note.bindings.iter().enumerate() {
             if let Some(message) = vanished_item(paths, config, binding) {
                 diagnostics.push(BindingDiagnostic {
                     severity: BindingSeverity::Warning,
+                    code: BindingIssue::StaleBinding,
                     path: note.path.clone(),
-                    index: Some(index),
+                    index: Some(note.authored_index(position)),
                     message,
                 });
             }
