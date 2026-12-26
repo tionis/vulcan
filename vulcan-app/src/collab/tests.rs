@@ -750,6 +750,12 @@ fn a_refused_flush_keeps_the_text_and_retries_on_change_or_after_a_minute() {
     assert!(error.unwrap().contains("required"));
     assert_eq!(harness.host.text(), "a\nb\n");
     assert_eq!(harness.file.text(), "a\n");
+    // Someone joining now is told at once, not at the next change.
+    let bob = harness.join("bob", 102);
+    let (saved, error) = harness.client(bob).statuses.first().unwrap().clone();
+    assert!(!saved);
+    assert!(error.unwrap().contains("required"));
+    harness.leave(bob);
     harness.advance(30_000);
     assert_eq!(harness.writes(), 1, "no retry before a minute");
     harness.advance(30_000);
