@@ -437,26 +437,28 @@ pub use cli::{
     DoctorFilterArgs, DoctorGroupBy, EpubTocStyle, ExchangeCommand, ExportArgs, ExportCommand,
     ExportEvaluateArgs, ExportFormat, ExportProfileCommand, ExportProfileFormatArg,
     ExportProfileRuleCommand, ExportQueryArgs, ExportTransformArgs, FolderNotePlacementArg,
-    GitChangesetCommand, GitCommand, GraphCommand, GraphExportFormat, HedgedocCommand,
-    IndexCommand, InitArgs, IntegrationBindingCommand, IntegrationCommand, KanbanCommand,
-    LoginModeArg, McpCommand, McpConnectionsCommand, McpRemoteCommand, McpRequestFilters,
-    McpRequestsCommand, McpTransportArg, MdbaseCommand, MdbaseWriteRepairCommand, MetabindCommand,
-    NavigationCommand, NavigationFormatArg, NoteAppendPeriodicArg, NoteCheckboxState, NoteCommand,
-    NoteGetMode, NumeralsCommand, OrdinaryWriteRepairCommand, OutlineBlockReferencePolicyArg,
-    OutlineCollectionPermissionArg, OutlineCollectionsCommand, OutlineCommand,
-    OutlineExcludedTargetPolicyArg, OutputFormat, PeriodicOpenArgs, PeriodicSubcommand,
-    PinTargetArg, PluginCommand, PluginEventArg, PluginSandboxArg, PropertySortArg, PublishCommand,
-    PullCommand, QueryEngineArg, QueryFormatArg, RefactorCommand, RefreshMode, RenderArgs,
-    RenderMode, RepairCommand, SavedCommand, SavedCreateCommand, ScheduleCommand, SearchBackendArg,
-    SearchMode, SearchSortArg, SiteCommand, SkillCommand, SuggestCommand, SuggestLinkStatusArg,
-    SyncCommand, SyncDeviceCommand, SyncForgeCommand, SyncScheduleCommand, SyncSelectionArgs,
-    SyncTargetArgs, SyncTransportCommand, TagSortArg, TasksCommand, TasksListSourceArg,
-    TasksPomodoroCommand, TasksReminderCommand, TasksTrackCommand, TasksTrackSummaryPeriodArg,
-    TasksViewCommand, TemplateEngineArg, TemplateRenderArgs, TemplateSubcommand, TermuxNetworkArg,
-    TextBundleCommand, ToolCommand, ToolInitTemplateArg, TransportPolicyArg, TrustCommand,
-    UpdateChannelArg, UpdateChannelArgs, UpdateCommand, UpdateNetworkArg, UpdatePolicyArgs,
-    UpdateScheduleCommand, VaultCommand, VectorQueueCommand, VectorsCommand, WbCommand,
-    WebCollabCommand, WebCommand, WebFetchMode, WikiPackageCommand, WikiSourceLocatorsArg,
+    GeneratedContentPolicyArg, GitChangesetCommand, GitCommand, GraphCommand, GraphExportFormat,
+    HedgedocCommand, IndexCommand, InitArgs, IntegrationBindingCommand, IntegrationCommand,
+    KanbanCommand, LoginModeArg, McpCommand, McpConnectionsCommand, McpRemoteCommand,
+    McpRequestFilters, McpRequestsCommand, McpTransportArg, MdbaseCommand,
+    MdbaseWriteRepairCommand, MetabindCommand, NavigationCommand, NavigationFormatArg,
+    NoteAppendPeriodicArg, NoteCheckboxState, NoteCommand, NoteGetMode, NumeralsCommand,
+    OrdinaryWriteRepairCommand, OutlineBlockReferencePolicyArg, OutlineCollectionPermissionArg,
+    OutlineCollectionsCommand, OutlineCommand, OutlineExcludedTargetPolicyArg, OutputFormat,
+    PeriodicOpenArgs, PeriodicSubcommand, PinTargetArg, PluginCommand, PluginEventArg,
+    PluginSandboxArg, PropertySortArg, PublishCommand, PullCommand, QueryEngineArg, QueryFormatArg,
+    RefactorCommand, RefreshMode, RenderArgs, RenderMode, RepairCommand, SavedCommand,
+    SavedCreateCommand, ScheduleCommand, SearchBackendArg, SearchMode, SearchSortArg, SiteCommand,
+    SkillCommand, SpaceExcludedTargetPolicyArg, SpaceRuntimePolicyArg, SuggestCommand,
+    SuggestLinkStatusArg, SyncCommand, SyncDeviceCommand, SyncForgeCommand, SyncScheduleCommand,
+    SyncSelectionArgs, SyncTargetArgs, SyncTransportCommand, TagSortArg, TasksCommand,
+    TasksListSourceArg, TasksPomodoroCommand, TasksReminderCommand, TasksTrackCommand,
+    TasksTrackSummaryPeriodArg, TasksViewCommand, TemplateEngineArg, TemplateRenderArgs,
+    TemplateSubcommand, TermuxNetworkArg, TextBundleCommand, ToolCommand, ToolInitTemplateArg,
+    TransportPolicyArg, TrustCommand, UpdateChannelArg, UpdateChannelArgs, UpdateCommand,
+    UpdateNetworkArg, UpdatePolicyArgs, UpdateScheduleCommand, VaultCommand, VectorQueueCommand,
+    VectorsCommand, WbCommand, WebCollabCommand, WebCommand, WebFetchMode, WikiPackageCommand,
+    WikiSourceLocatorsArg,
 };
 use vulcan_core::Verbosity;
 
@@ -502,6 +504,10 @@ use vulcan_app::browse::{
 use vulcan_app::export::outline::{
     load_outline_link_transform, plan_outline_publication_with_options, write_outline_zip,
     OutlinePublicationOptions,
+};
+use vulcan_app::export::silverbullet::{
+    plan_silverbullet_space, write_silverbullet_space, SpaceDiagnosticSeverity, SpaceExportOptions,
+    SpaceExportReport,
 };
 use vulcan_app::export::{
     apply_export_profile_create, apply_export_profile_delete, apply_export_profile_rule_add,
@@ -579,7 +585,8 @@ use vulcan_core::config::OutlineExcludedTargetPolicyConfig;
 use vulcan_core::config::TemplatesConfig;
 use vulcan_core::config::{
     ContentTransformRuleConfig, ExportEpubTocStyleConfig, ExportGraphFormatConfig,
-    ExportProfileConfig, ExportProfileFormat,
+    ExportProfileConfig, ExportProfileFormat, GeneratedContentPolicy,
+    SilverBulletSpaceExportConfig, SpaceExcludedTargetPolicy,
 };
 use vulcan_core::vault_discovery::{
     discover_init_root, discover_vault_root, resolve_named_vault, VaultRootDiscovery,
@@ -7059,6 +7066,61 @@ fn dispatch(cli: &Cli) -> Result<(), CliError> {
                         OutputFormat::Json => print_json(&summary),
                     }
                 }
+                ExportCommand::SilverbulletSpace {
+                    query,
+                    transforms,
+                    queries,
+                    scripts,
+                    space_runtime,
+                    excluded_targets,
+                    dataview_js,
+                    path,
+                    dry_run,
+                } => {
+                    let selection = parse_selection_json(query.selection_json.as_deref())?;
+                    let transform_rules = build_content_transform_rules(
+                        &transforms.exclude_callouts,
+                        &transforms.exclude_headings,
+                        &transforms.exclude_frontmatter_keys,
+                        &transforms.exclude_inline_fields,
+                        &transforms.replace_rules,
+                    )
+                    .map_err(CliError::operation)?;
+                    let policies = SilverBulletSpaceExportConfig {
+                        queries: generated_content_policy(*queries),
+                        scripts: generated_content_policy(*scripts),
+                        space_runtime: match space_runtime {
+                            SpaceRuntimePolicyArg::Preserve => GeneratedContentPolicy::Preserve,
+                            SpaceRuntimePolicyArg::Strip => GeneratedContentPolicy::Strip,
+                            SpaceRuntimePolicyArg::Error => GeneratedContentPolicy::Error,
+                        },
+                        excluded_targets: match excluded_targets {
+                            SpaceExcludedTargetPolicyArg::Error => SpaceExcludedTargetPolicy::Error,
+                            SpaceExcludedTargetPolicyArg::PlainText => {
+                                SpaceExcludedTargetPolicy::PlainText
+                            }
+                        },
+                    };
+                    let guard = space_export_evaluates(policies)
+                        .then(|| selected_permission_guard(cli, &paths))
+                        .transpose()?;
+                    let request = ExportContentRequest {
+                        query: query.query.as_deref(),
+                        query_json: query.query_json.as_deref(),
+                        selection: selection.as_ref(),
+                        read_filter: read_filter.as_ref(),
+                        transforms: transform_rules.as_deref(),
+                        evaluation: guard.as_ref().map(|guard| ExportEvaluation {
+                            guard: Some(guard),
+                            dataview_js: DataviewJsArg::resolve(*dataview_js, &paths),
+                        }),
+                        audience: None,
+                    };
+                    let report =
+                        run_silverbullet_space_export(&paths, request, policies, path, *dry_run)?;
+                    finish_silverbullet_space_export(cli.output, &report, true)?;
+                    Ok(())
+                }
                 ExportCommand::SearchIndex { path, pretty } => {
                     let report =
                         export_static_search_index_with_filter(&paths, read_filter.as_ref())
@@ -8534,6 +8596,7 @@ fn export_profile_format_from_arg(format: ExportProfileFormatArg) -> ExportProfi
         ExportProfileFormatArg::Sqlite => ExportProfileFormat::Sqlite,
         ExportProfileFormatArg::SearchIndex => ExportProfileFormat::SearchIndex,
         ExportProfileFormatArg::FrontendBundle => ExportProfileFormat::FrontendBundle,
+        ExportProfileFormatArg::SilverbulletSpace => ExportProfileFormat::SilverbulletSpace,
     }
 }
 
@@ -10232,6 +10295,144 @@ fn run_zip_export_profile(
     finish_export_profile_binary(output, &summary.path, &summary)
 }
 
+fn generated_content_policy(arg: GeneratedContentPolicyArg) -> GeneratedContentPolicy {
+    match arg {
+        GeneratedContentPolicyArg::Preserve => GeneratedContentPolicy::Preserve,
+        GeneratedContentPolicyArg::Evaluate => GeneratedContentPolicy::Evaluate,
+        GeneratedContentPolicyArg::Strip => GeneratedContentPolicy::Strip,
+        GeneratedContentPolicyArg::Error => GeneratedContentPolicy::Error,
+    }
+}
+
+fn space_export_evaluates(policies: SilverBulletSpaceExportConfig) -> bool {
+    policies.queries == GeneratedContentPolicy::Evaluate
+        || policies.scripts == GeneratedContentPolicy::Evaluate
+}
+
+/// Plans a SilverBullet space for `request` and writes it unless the run is
+/// dry or the plan holds errors, in which case nothing is written and the
+/// report tells why. `request.evaluation` carries only the guard queries
+/// and scripts evaluate under; the policies decide what is evaluated.
+fn run_silverbullet_space_export(
+    paths: &VaultPaths,
+    request: ExportContentRequest<'_>,
+    policies: SilverBulletSpaceExportConfig,
+    output_path: &Path,
+    dry_run: bool,
+) -> Result<SpaceExportReport, CliError> {
+    let whole_vault =
+        request.query.is_none() && request.query_json.is_none() && request.selection.is_none();
+    let evaluation = request.evaluation;
+    let (_report, prepared) = select_and_prepare_export(
+        paths,
+        &ExportContentRequest {
+            evaluation: None,
+            ..request
+        },
+    )?;
+    let plan = plan_silverbullet_space(
+        paths,
+        prepared.notes,
+        &SpaceExportOptions {
+            whole_vault,
+            policies,
+            evaluation,
+            read_filter: request.read_filter,
+        },
+    )
+    .map_err(CliError::operation)?;
+    let dry_run = dry_run || !plan.ok;
+    write_silverbullet_space(paths, plan, output_path, dry_run).map_err(CliError::operation)
+}
+
+/// Prints a SilverBullet space export report (when `print` is set or the
+/// output is not JSON), and fails when the plan held errors.
+fn finish_silverbullet_space_export(
+    output: OutputFormat,
+    report: &SpaceExportReport,
+    print: bool,
+) -> Result<(), CliError> {
+    match output {
+        OutputFormat::Json if print => print_json(report)?,
+        OutputFormat::Json => {}
+        OutputFormat::Human | OutputFormat::Markdown => {
+            let verb = if report.dry_run {
+                "Would export"
+            } else if report.applied {
+                "Exported"
+            } else {
+                "Unchanged:"
+            };
+            println!(
+                "{verb} {} page(s) and {} attachment(s) to {}",
+                report.pages, report.attachments, report.path
+            );
+            if !report.rewritten_references.is_empty() {
+                println!(
+                    "Rewrote {} link(s); {} block id(s) became anchors",
+                    report.rewritten_references.len(),
+                    report.anchors.len()
+                );
+            }
+            if !report.removed.is_empty() {
+                println!(
+                    "Removed {} file(s) an earlier export wrote",
+                    report.removed.len()
+                );
+            }
+            if !report.required_runtime_capabilities.is_empty() {
+                println!(
+                    "Preserved content needs: {}",
+                    report.required_runtime_capabilities.join(", ")
+                );
+            }
+            for diagnostic in &report.diagnostics {
+                let label = match diagnostic.severity {
+                    SpaceDiagnosticSeverity::Error => "error",
+                    SpaceDiagnosticSeverity::Warning => "warning",
+                };
+                eprintln!(
+                    "{label}: {} [{}]: {}",
+                    diagnostic.path, diagnostic.kind, diagnostic.message
+                );
+            }
+            println!("Output hash: {}", report.output_hash);
+        }
+    }
+    if report.ok {
+        Ok(())
+    } else if output == OutputFormat::Json && print {
+        Err(CliError::reported_failure())
+    } else {
+        Err(CliError::operation(format!(
+            "the SilverBullet space export has {} error(s); nothing was written",
+            report
+                .diagnostics
+                .iter()
+                .filter(|diagnostic| diagnostic.severity == SpaceDiagnosticSeverity::Error)
+                .count()
+        )))
+    }
+}
+
+fn run_silverbullet_space_export_profile(
+    output: OutputFormat,
+    paths: &VaultPaths,
+    output_path: &Path,
+    profile: &ExportProfileConfig,
+    request: ExportContentRequest<'_>,
+) -> Result<Value, CliError> {
+    let report = run_silverbullet_space_export(
+        paths,
+        request,
+        profile.silverbullet.unwrap_or_default(),
+        output_path,
+        false,
+    )?;
+    finish_silverbullet_space_export(output, &report, false)?;
+    serde_json::to_value(&report).map_err(CliError::operation)
+}
+
 fn run_sqlite_export_profile(
     output: OutputFormat,
     paths: &VaultPaths,
@@ -10394,11 +10595,14 @@ fn run_export_profile(
         export_profile_query_args(name, format, &profile).map_err(CliError::operation)?;
     let supports_audience = matches!(
         format,
-        ExportProfileFormat::Markdown | ExportProfileFormat::Json | ExportProfileFormat::Zip
+        ExportProfileFormat::Markdown
+            | ExportProfileFormat::Json
+            | ExportProfileFormat::Zip
+            | ExportProfileFormat::SilverbulletSpace
     );
     if profile.permissions.is_some() && !supports_audience {
         return Err(CliError::operation(format!(
-            "export profile `{name}` binds permission profile `{}`, but `{}` exports cannot redact links yet; use markdown, json, or zip",
+            "export profile `{name}` binds permission profile `{}`, but `{}` exports cannot redact links yet; use markdown, json, zip, or silverbullet-space",
             profile.permissions.as_deref().unwrap_or_default(),
             export_profile_format_label(format)
         )));
@@ -10442,12 +10646,14 @@ fn run_export_profile(
     let read_filter = audience
         .as_ref()
         .map_or(read_filter, |audience| Some(audience.filter()));
+    // A SilverBullet space export evaluates what its policies name.
+    let wants_evaluation = profile.evaluate.unwrap_or(false)
+        || (format == ExportProfileFormat::SilverbulletSpace
+            && space_export_evaluates(profile.silverbullet.unwrap_or_default()));
     let evaluation_guard = if audience.is_some() {
         None
     } else {
-        profile
-            .evaluate
-            .unwrap_or(false)
+        wants_evaluation
             .then(|| selected_permission_guard(cli, paths))
             .transpose()?
     };
@@ -10459,7 +10665,7 @@ fn run_export_profile(
         read_filter,
         transforms: profile.content_transform_rules.as_deref(),
         evaluation: match (&audience, evaluation_guard.as_ref()) {
-            (Some(audience), _) if profile.evaluate.unwrap_or(false) => Some(ExportEvaluation {
+            (Some(audience), _) if wants_evaluation => Some(ExportEvaluation {
                 guard: Some(audience.guard()),
                 dataview_js,
             }),
@@ -10527,6 +10733,13 @@ fn run_export_profile(
         ExportProfileFormat::FrontendBundle => {
             run_frontend_bundle_export_profile(cli.output, paths, name, &output_path, &profile)?
         }
+        ExportProfileFormat::SilverbulletSpace => run_silverbullet_space_export_profile(
+            cli.output,
+            paths,
+            &output_path,
+            &profile,
+            request,
+        )?,
     };
 
     if cli.output == OutputFormat::Json {

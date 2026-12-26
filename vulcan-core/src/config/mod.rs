@@ -2806,6 +2806,52 @@ pub enum ExportProfileFormat {
     Sqlite,
     SearchIndex,
     FrontendBundle,
+    SilverbulletSpace,
+}
+
+/// What a SilverBullet space export does with one kind of executable or
+/// generated content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GeneratedContentPolicy {
+    /// Keep the source as written.
+    #[default]
+    Preserve,
+    /// Replace the source with its evaluated result, marked as a projection.
+    Evaluate,
+    /// Remove the source.
+    Strip,
+    /// Refuse the export.
+    Error,
+}
+
+/// What a SilverBullet space export does with links to notes it leaves out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SpaceExcludedTargetPolicy {
+    /// Refuse the export.
+    #[default]
+    Error,
+    /// Replace the link with its label as plain text.
+    PlainText,
+}
+
+/// The `silverbullet` table of a `silverbullet-space` export profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SilverBulletSpaceExportConfig {
+    /// Dataview queries (blocks and inline), Tasks blocks, and Bases embeds.
+    #[serde(default)]
+    pub queries: GeneratedContentPolicy,
+    /// `dataviewjs` blocks and inline `$=` expressions.
+    #[serde(default)]
+    pub scripts: GeneratedContentPolicy,
+    /// Space Lua and Space Style blocks, `${…}` directives, and baked
+    /// sections already in notes; Vulcan never evaluates them.
+    #[serde(default)]
+    pub space_runtime: GeneratedContentPolicy,
+    #[serde(default)]
+    pub excluded_targets: SpaceExcludedTargetPolicy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2868,6 +2914,9 @@ pub struct ExportProfileConfig {
     /// Keep an explicit link alias in place of a redacted link.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub excluded_target_keep_alias: Option<bool>,
+    /// Content policies of a `silverbullet-space` export.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silverbullet: Option<SilverBulletSpaceExportConfig>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -6209,6 +6258,9 @@ fn merge_export_profile_config(target: &mut ExportProfileConfig, profile: Export
     }
     if let Some(keep_alias) = profile.excluded_target_keep_alias {
         target.excluded_target_keep_alias = Some(keep_alias);
+    }
+    if let Some(silverbullet) = profile.silverbullet {
+        target.silverbullet = Some(silverbullet);
     }
 }
 

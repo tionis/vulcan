@@ -1432,6 +1432,44 @@ pub enum OutlineBlockReferencePolicyArg {
     Custom,
 }
 
+/// What a SilverBullet space export does with one kind of executable or
+/// generated content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Default)]
+pub enum GeneratedContentPolicyArg {
+    /// Keep the source as written
+    #[default]
+    Preserve,
+    /// Replace the source with its evaluated result, marked as a projection
+    Evaluate,
+    /// Remove the source
+    Strip,
+    /// Refuse the export
+    Error,
+}
+
+/// What a SilverBullet space export does with SilverBullet's own runtime
+/// content, which Vulcan never runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Default)]
+pub enum SpaceRuntimePolicyArg {
+    /// Keep the source as written
+    #[default]
+    Preserve,
+    /// Remove the source
+    Strip,
+    /// Refuse the export
+    Error,
+}
+
+/// What a SilverBullet space export does with links to notes it leaves out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Default)]
+pub enum SpaceExcludedTargetPolicyArg {
+    /// Refuse the export
+    #[default]
+    Error,
+    /// Replace the link with its label as plain text; embeds are dropped
+    PlainText,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Default)]
 pub enum OutlineExcludedTargetPolicyArg {
     /// Reject links to notes outside the publication query (backward-compatible default)
@@ -1992,6 +2030,8 @@ pub enum ExportProfileFormatArg {
     SearchIndex,
     #[value(name = "frontend-bundle")]
     FrontendBundle,
+    #[value(name = "silverbullet-space")]
+    SilverbulletSpace,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
@@ -2908,6 +2948,61 @@ pub enum ExportCommand {
         #[arg(
             long,
             help = "Validate and print the deterministic archive plan without writing"
+        )]
+        dry_run: bool,
+    },
+    #[command(
+        about = "Export matched notes as a SilverBullet space: a folder (for `silverbullet publish`) or a ZIP archive"
+    )]
+    SilverbulletSpace {
+        #[command(flatten)]
+        query: ExportQueryArgs,
+        #[command(flatten)]
+        transforms: ExportTransformArgs,
+        #[arg(
+            long,
+            value_enum,
+            default_value_t = GeneratedContentPolicyArg::Preserve,
+            help = "Dataview queries (blocks and inline), Tasks blocks, and Bases embeds"
+        )]
+        queries: GeneratedContentPolicyArg,
+        #[arg(
+            long,
+            value_enum,
+            default_value_t = GeneratedContentPolicyArg::Preserve,
+            help = "dataviewjs blocks and inline `$=` expressions"
+        )]
+        scripts: GeneratedContentPolicyArg,
+        #[arg(
+            long,
+            value_enum,
+            default_value_t = SpaceRuntimePolicyArg::Preserve,
+            help = "Space Lua and Space Style blocks, `${…}` directives, and baked sections already in notes"
+        )]
+        space_runtime: SpaceRuntimePolicyArg,
+        #[arg(
+            long,
+            value_enum,
+            default_value_t = SpaceExcludedTargetPolicyArg::Error,
+            help = "Links to notes the export leaves out"
+        )]
+        excluded_targets: SpaceExcludedTargetPolicyArg,
+        #[arg(
+            long = "dataviewjs",
+            value_enum,
+            help = "How evaluated scripts run [default: on if the vault is trusted, else static]"
+        )]
+        dataview_js: Option<DataviewJsArg>,
+        #[arg(
+            short = 'o',
+            long = "path",
+            required = true,
+            help = "Destination directory, or a `.zip` archive"
+        )]
+        path: PathBuf,
+        #[arg(
+            long,
+            help = "Plan and report the space, with output hashes, without writing"
         )]
         dry_run: bool,
     },

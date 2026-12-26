@@ -44,6 +44,7 @@ use zip::write::SimpleFileOptions;
 mod canvases;
 pub mod outline;
 mod redaction;
+pub mod silverbullet;
 mod sqlite;
 mod text;
 #[path = "export/zip.rs"]
@@ -3213,7 +3214,7 @@ pub fn apply_export_profile_rule_add(
     let format = require_export_profile_format(name, &profile)?;
     if !export_profile_supports_content_transforms(format) {
         return Err(AppError::operation(format!(
-            "export profile `{name}` only supports `content_transforms` for markdown, json, epub, and zip exports"
+            "export profile `{name}` only supports `content_transforms` for markdown, json, epub, zip, and silverbullet-space exports"
         )));
     }
 
@@ -3421,6 +3422,7 @@ pub fn export_profile_format_label(format: ExportProfileFormat) -> &'static str 
         ExportProfileFormat::Sqlite => "sqlite",
         ExportProfileFormat::SearchIndex => "search-index",
         ExportProfileFormat::FrontendBundle => "frontend-bundle",
+        ExportProfileFormat::SilverbulletSpace => "silverbullet-space",
     }
 }
 
@@ -3555,11 +3557,25 @@ pub fn validate_export_profile_config(
             | ExportProfileFormat::Json
             | ExportProfileFormat::Zip
             | ExportProfileFormat::Sqlite
+            | ExportProfileFormat::SilverbulletSpace
     );
     if !writes_note_content && (profile.evaluate.is_some() || profile.dataview_js.is_some()) {
         return Err(AppError::operation(format!(
             "export profile `{name}` only supports `evaluate` and `dataview_js` for markdown, json, zip, and sqlite exports"
         )));
+    }
+    if matches!(format, ExportProfileFormat::SilverbulletSpace) && profile.evaluate.is_some() {
+        return Err(AppError::operation(format!(
+            "export profile `{name}` sets `evaluate`; silverbullet-space exports choose per kind with `[export.profiles.{name}.silverbullet]` `queries` and `scripts`"
+        )));
+    }
+    if let Some(policies) = &profile.silverbullet {
+        if !matches!(format, ExportProfileFormat::SilverbulletSpace) {
+            return Err(AppError::operation(format!(
+                "export profile `{name}` only supports `silverbullet` for silverbullet-space exports"
+            )));
+        }
+        silverbullet::validate_space_export_policies(*policies)?;
     }
     if !matches!(format, ExportProfileFormat::Graph) && profile.graph_format.is_some() {
         return Err(AppError::operation(format!(
@@ -3773,6 +3789,7 @@ fn build_export_profile_config(request: &ExportProfileCreateRequest) -> ExportPr
         permissions: None,
         excluded_target_placeholder: None,
         excluded_target_keep_alias: None,
+        silverbullet: None,
     }
 }
 
@@ -3954,6 +3971,7 @@ fn export_profile_supports_query(format: ExportProfileFormat) -> bool {
             | ExportProfileFormat::Epub
             | ExportProfileFormat::Zip
             | ExportProfileFormat::Sqlite
+            | ExportProfileFormat::SilverbulletSpace
     )
 }
 
@@ -3964,6 +3982,7 @@ fn export_profile_supports_content_transforms(format: ExportProfileFormat) -> bo
             | ExportProfileFormat::Json
             | ExportProfileFormat::Epub
             | ExportProfileFormat::Zip
+            | ExportProfileFormat::SilverbulletSpace
     )
 }
 

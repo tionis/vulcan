@@ -27904,7 +27904,7 @@ fn export_profile_create_rejects_content_transforms_for_unsupported_formats() {
         .assert()
         .failure()
         .stderr(predicate::str::contains(
-            "only supports `content_transforms` for markdown, json, epub, and zip exports",
+            "only supports `content_transforms` for markdown, json, epub, zip, and silverbullet-space exports",
         ));
 }
 

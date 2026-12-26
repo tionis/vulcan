@@ -5732,7 +5732,8 @@
                       "zip",
                       "sqlite",
                       "search-index",
-                      "frontend-bundle"
+                      "frontend-bundle",
+                      "silverbullet-space"
                     ],
                     "required": true,
                     "short": null,
@@ -5961,7 +5962,8 @@
                       "zip",
                       "sqlite",
                       "search-index",
-                      "frontend-bundle"
+                      "frontend-bundle",
+                      "silverbullet-space"
                     ],
                     "required": false,
                     "short": null,
@@ -7709,6 +7711,204 @@
               },
               {
                 "help": "Validate and print the deterministic archive plan without writing",
+                "id": "dry_run",
+                "long": "dry-run",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "DRY_RUN"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
+            "about": "Export matched notes as a SilverBullet space: a folder (for `silverbullet publish`) or a ZIP archive",
+            "name": "silverbullet-space",
+            "options": [
+              {
+                "help": "Native note query DSL string; omit to export the full vault",
+                "id": "query",
+                "long": null,
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "QUERY"
+                ]
+              },
+              {
+                "help": "JSON note query payload; mutually exclusive with query/selection-json; omit all to export the full vault",
+                "id": "query_json",
+                "long": "query-json",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "QUERY_JSON"
+                ]
+              },
+              {
+                "help": "Additive graph/query selection plan JSON; mutually exclusive with query/query-json",
+                "id": "selection_json",
+                "long": "selection-json",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "SELECTION_JSON"
+                ]
+              },
+              {
+                "help": "Drop callout blocks whose type/class matches this value; repeat to exclude multiple callouts",
+                "id": "exclude_callouts",
+                "long": "exclude-callout",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "EXCLUDE_CALLOUTS"
+                ]
+              },
+              {
+                "help": "Drop heading sections whose title matches this value; nested subsections are removed too",
+                "id": "exclude_headings",
+                "long": "exclude-heading",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "EXCLUDE_HEADINGS"
+                ]
+              },
+              {
+                "help": "Drop frontmatter keys whose normalized name matches this value; repeat to exclude multiple keys",
+                "id": "exclude_frontmatter_keys",
+                "long": "exclude-frontmatter-key",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "EXCLUDE_FRONTMATTER_KEYS"
+                ]
+              },
+              {
+                "help": "Drop inline fields whose normalized name matches this value; repeat to exclude multiple keys",
+                "id": "exclude_inline_fields",
+                "long": "exclude-inline-field",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "EXCLUDE_INLINE_FIELDS"
+                ]
+              },
+              {
+                "help": "Apply an ordered replacement rule to exported content; MODE must be `literal` or `regex`",
+                "id": "replace_rules",
+                "long": "replace-rule",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "MODE",
+                  "PATTERN",
+                  "REPLACEMENT"
+                ]
+              },
+              {
+                "help": "Dataview queries (blocks and inline), Tasks blocks, and Bases embeds",
+                "id": "queries",
+                "long": "queries",
+                "possible_values": [
+                  "preserve",
+                  "evaluate",
+                  "strip",
+                  "error"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "QUERIES"
+                ]
+              },
+              {
+                "help": "dataviewjs blocks and inline `$=` expressions",
+                "id": "scripts",
+                "long": "scripts",
+                "possible_values": [
+                  "preserve",
+                  "evaluate",
+                  "strip",
+                  "error"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "SCRIPTS"
+                ]
+              },
+              {
+                "help": "Space Lua and Space Style blocks, `${…}` directives, and baked sections already in notes",
+                "id": "space_runtime",
+                "long": "space-runtime",
+                "possible_values": [
+                  "preserve",
+                  "strip",
+                  "error"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "SPACE_RUNTIME"
+                ]
+              },
+              {
+                "help": "Links to notes the export leaves out",
+                "id": "excluded_targets",
+                "long": "excluded-targets",
+                "possible_values": [
+                  "error",
+                  "plain-text"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "EXCLUDED_TARGETS"
+                ]
+              },
+              {
+                "help": "How evaluated scripts run [default: on if the vault is trusted, else static]",
+                "id": "dataview_js",
+                "long": "dataviewjs",
+                "possible_values": [
+                  "off",
+                  "static",
+                  "on"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "DATAVIEW_JS"
+                ]
+              },
+              {
+                "help": "Destination directory, or a `.zip` archive",
+                "id": "path",
+                "long": "path",
+                "possible_values": [],
+                "required": true,
+                "short": "o",
+                "value_names": [
+                  "PATH"
+                ]
+              },
+              {
+                "help": "Plan and report the space, with output hashes, without writing",
                 "id": "dry_run",
                 "long": "dry-run",
                 "possible_values": [

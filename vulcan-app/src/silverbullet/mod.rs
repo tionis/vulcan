@@ -16,7 +16,7 @@ mod memory;
 mod pull;
 mod push;
 mod state;
-mod transform;
+pub(crate) mod transform;
 
 #[cfg(feature = "web")]
 pub use client::{HttpSpaceClient, SpaceClientOptions};

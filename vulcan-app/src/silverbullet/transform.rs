@@ -144,7 +144,7 @@ pub(super) fn transform_inbound(
 /// The outbound transforms: callouts of the shared types become
 /// admonitions. Folding callouts (`[!note]+`) and other types stay as they
 /// are, and are reported, since SilverBullet shows them as plain quotes.
-pub(super) fn transform_outbound(
+pub(crate) fn transform_outbound(
     local_path: &str,
     text: &str,
     diagnostics: &mut Vec<SpaceDiagnostic>,
