@@ -26,6 +26,7 @@ use vulcan_core::content_transforms::apply_content_transforms;
 use vulcan_core::content_transforms::{
     ContentReplacementRuleConfig, ContentTransformConfig, ContentTransformRuleConfig,
 };
+use vulcan_core::note_lookup::{NoteLookup, SpaceAwareLookup};
 use vulcan_core::parser::{LinkKind, OriginContext};
 use vulcan_core::paths::{normalize_relative_input_path, RelativePathOptions};
 use vulcan_core::permissions::PermissionFilter;
@@ -1234,9 +1235,17 @@ fn evaluate_transformed_export_inline_expressions(
             .into_values()
             .chain(exported_notes.iter().map(|note| note.note.clone())),
     );
+    // Links written in SilverBullet spaces resolve as there.
+    let config = load_vault_config(paths).config;
+    let spaced = SpaceAwareLookup::wrap(&note_lookup, &config, paths);
+    let lookup = spaced
+        .as_ref()
+        .map_or(&note_lookup as &dyn NoteLookup, |spaced| {
+            spaced as &dyn NoteLookup
+        });
     for export_note in exported_notes.iter_mut() {
         export_note.note.inline_expressions =
-            evaluate_note_inline_expressions(&export_note.note, &note_lookup);
+            evaluate_note_inline_expressions(&export_note.note, lookup);
     }
     Ok(())
 }
@@ -1357,7 +1366,7 @@ struct EpubAsset {
 
 struct EpubRenderContext<'a, 'render> {
     config: &'a VaultConfig,
-    note_index: &'a HashMap<String, NoteRecord>,
+    note_index: &'a dyn NoteLookup,
     note_targets: &'a HashMap<String, String>,
     tag_targets: &'a HashMap<String, String>,
     asset_targets: &'a HashMap<String, String>,
@@ -2331,10 +2340,17 @@ fn build_epub_chapters(
 ) -> Result<Vec<EpubChapter>, AppError> {
     let config = load_vault_config(paths).config;
     let note_index = load_note_index(paths).map_err(AppError::operation)?;
+    // Links written in SilverBullet spaces resolve as there.
+    let spaced = SpaceAwareLookup::wrap(&note_index, &config, paths);
+    let note_lookup = spaced
+        .as_ref()
+        .map_or(&note_index as &dyn NoteLookup, |spaced| {
+            spaced as &dyn NoteLookup
+        });
     let note_targets = build_epub_link_targets(notes);
     let render_context = EpubRenderContext {
         config: &config,
-        note_index: &note_index,
+        note_index: note_lookup,
         note_targets: &note_targets,
         tag_targets: options.tag_targets,
         asset_targets: options.asset_targets,

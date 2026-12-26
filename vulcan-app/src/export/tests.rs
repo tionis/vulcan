@@ -1405,3 +1405,120 @@ fn reparsed_export_links_in_silverbullet_spaces_follow_silverbullet_rules() {
         ]
     );
 }
+
+/// The `silverbullet` fixture vault with `Space` as a space folder and an
+/// inline expression reading Status.md's `up: "[[Notes]]"`, which
+/// SilverBullet resolves to the root page (`Space/Notes.md`) and Obsidian
+/// to the nearer `Space/Projects/Alpha/Notes.md`.
+fn silverbullet_export_vault() -> (tempfile::TempDir, VaultPaths) {
+    fn copy_dir(source: &Path, destination: &Path) {
+        fs::create_dir_all(destination).expect("create dir");
+        for entry in fs::read_dir(source).expect("read dir") {
+            let entry = entry.expect("dir entry");
+            let target = destination.join(entry.file_name());
+            if entry.file_type().expect("file type").is_dir() {
+                copy_dir(&entry.path(), &target);
+            } else {
+                fs::copy(entry.path(), target).expect("copy file");
+            }
+        }
+    }
+    let temp_dir = tempdir().expect("temp dir");
+    let root = temp_dir.path().join("vault");
+    copy_dir(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/vaults/silverbullet"),
+        &root,
+    );
+    fs::create_dir_all(root.join(".vulcan")).expect("create .vulcan");
+    fs::write(
+        root.join(".vulcan/config.toml"),
+        "[silverbullet]\nspaces = [\"Space\"]\n",
+    )
+    .expect("write config");
+    let status = root.join("Space/Projects/Alpha/Status.md");
+    let source = fs::read_to_string(&status).expect("read status");
+    fs::write(&status, format!("{source}\nUp: `= this.up.file.path`\n")).expect("write status");
+    let paths = VaultPaths::new(&root);
+    scan_vault(&paths, ScanMode::Full).expect("vault scan");
+    (temp_dir, paths)
+}
+
+#[test]
+fn exports_resolve_inline_expression_links_in_silverbullet_spaces_by_silverbullet_rules() {
+    let (_temp_dir, paths) = silverbullet_export_vault();
+    let report = execute_export_query(
+        &paths,
+        Some(r#"from notes where file.path = "Space/Projects/Alpha/Status.md""#),
+        None,
+        None,
+    )
+    .expect("query report");
+    let up = |prepared: &super::PreparedExportData| {
+        prepared.notes[0]
+            .note
+            .inline_expressions
+            .iter()
+            .map(|expression| expression.value.clone())
+            .collect::<Vec<_>>()
+    };
+
+    let plain = prepare_export_data(&paths, &report, None, None).expect("prepared export");
+    assert_eq!(up(&plain), vec![Value::from("Space/Notes.md")]);
+
+    // Content transforms reparse the notes and evaluate them again.
+    let transform_rules =
+        build_content_transform_rules(&["secret gm".to_string()], &[], &[], &[], &[])
+            .expect("rules");
+    let transformed = prepare_export_data(&paths, &report, None, transform_rules.as_deref())
+        .expect("prepared export");
+    assert_eq!(up(&transformed), vec![Value::from("Space/Notes.md")]);
+}
+
+#[test]
+fn epub_exports_render_inline_expression_links_in_silverbullet_spaces_by_silverbullet_rules() {
+    let (_temp_dir, paths) = silverbullet_export_vault();
+    let report = execute_export_query(
+        &paths,
+        Some(r#"from notes where file.path = "Space/Projects/Alpha/Status.md""#),
+        None,
+        None,
+    )
+    .expect("query report");
+    let prepared = prepare_export_data(&paths, &report, None, None).expect("prepared export");
+    let output_path = paths.vault_root().join("exports/space.epub");
+    let render_dataview_block = |_: &VaultPaths, _: &str, _: &str, _: &str| String::new();
+    let render_base_embed = |_: &VaultPaths, _: &str, _: Option<&str>| String::new();
+    write_epub_export(
+        &paths,
+        &output_path,
+        &prepared.notes,
+        &prepared.links,
+        EpubExportOptions {
+            title: Some("Space"),
+            author: None,
+            backlinks: false,
+            frontmatter: false,
+            toc_style: ExportEpubTocStyleConfig::Tree,
+        },
+        EpubRenderCallbacks {
+            render_dataview_block: &render_dataview_block,
+            render_base_embed: &render_base_embed,
+            render_inline_value: &test_epub_render_inline_value,
+        },
+    )
+    .expect("epub export");
+
+    let file = fs::File::open(&output_path).expect("epub file");
+    let mut archive = ZipArchive::new(file).expect("epub archive");
+    let mut chapter = String::new();
+    archive
+        .by_name("OEBPS/text/chapter-001.xhtml")
+        .expect("chapter")
+        .read_to_string(&mut chapter)
+        .expect("chapter read");
+    assert!(chapter.contains("Up: Space/Notes.md"), "{chapter}");
+    assert!(
+        !chapter.contains("Space/Projects/Alpha/Notes.md"),
+        "{chapter}"
+    );
+}
