@@ -18,6 +18,34 @@ Under the title, the people in the note are listed (readers marked as reading), 
 else's cursor shows in the text with their name. Names are the server's: a person's name from
 `[hub.humans.<name>]`, or an agent connection's client name; each gets a color by that name.
 
+## Completion, preview and properties
+
+While you type, the editor offers completions from the vault, asked of the server for the text you
+see (unsaved edits included) and limited to what your profile may read:
+
+- after `[[`: notes, aliases and attachments; after `[[Note#`: that note's headings; after
+  `[[Note#^`: its block ids;
+- after `#` (at the start of a line or after a space): tags;
+- in the frontmatter: property keys, and the values a matching mdbase type allows (the type is
+  matched against the frontmatter as you write it);
+- after `[` inside a line: inline field keys (`key:: `).
+
+Arrow keys pick, Enter or Tab accept, Escape closes; Ctrl-Space asks anywhere.
+
+**Preview** shows the text rendered as the note's page will render it, beside the editor (below it
+on a narrow window), following your typing after a short pause. It renders your own text, which is
+why it needs write access to the note; links and embeds resolve against the vault as indexed.
+
+**Properties** shows the note's frontmatter as a form: a text field, number, date, date and time,
+checkbox, a choice list (the values an mdbase type allows), or a list of items (Enter adds one, ×
+removes it) per property. The control follows a matching mdbase type's schema, then the vault's
+property types (`.obsidian/types.json`), then the kind of values notes already hold. A value the
+form cannot edit (a nested map, a block of text) is shown as written: edit it in the text. A form
+edit changes only that property's lines, through the shared text: it merges with what anyone is
+typing, reaches the others at once, and Ctrl/Cmd-Z undoes it. **New property** adds one (the list
+suggests keys the vault uses), and the keys a matching mdbase type declares but the note lacks are
+offered as buttons. Both toggles are remembered by the browser.
+
 ## The status line
 
 | Status | Meaning |

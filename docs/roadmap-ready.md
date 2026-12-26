@@ -177,6 +177,7 @@ completion in the CodeMirror editor; a live preview rendering the buffer through
 renderer under the editor-preview exemption (`docs/specs/wiki-shell.md` §3.5); a structured
 properties form. Boxes: 14.1 live preview, wikilink and tag autocomplete, properties editor. Needs
 R2's editor component.
+Done (2026-12-26) on `task/vulcan-r9-web-editor-assistance`.
 
 ### R10. Calendars: tasks, JS API, free slots and mail-client lookup (L; two S quick wins)
 
