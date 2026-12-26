@@ -16,6 +16,7 @@ use tungstenite::client::IntoClientRequest;
 use ulid::Ulid;
 use vulcan_app::collab::protocol::{self, CloseReason, Incoming, Mode, VulcanMessage};
 use vulcan_app::collab::service::CollabService;
+use vulcan_app::collab::CollabSettings;
 use vulcan_app::mcp_session_protocol::{McpProtocolCore, McpProtocolHost};
 use vulcan_core::VaultPaths;
 use yrs::{GetString, OffsetKind, Options, ReadTxn, Text, TextRef, Transact};
@@ -350,6 +351,23 @@ fn an_editor_upgrades_edits_and_the_file_follows_through_the_workflow() {
     running.stop();
 }
 
+/// The answer to a plain (not upgrading) GET for `path`.
+fn plain_get(running: &Running, path: &str) -> String {
+    let mut client = TcpStream::connect(running.address).unwrap();
+    std::io::Write::write_all(
+        &mut client,
+        format!(
+            "GET /mcp/app/collab?path={path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+            running.address
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let mut response = String::new();
+    std::io::Read::read_to_string(&mut client, &mut response).unwrap();
+    response
+}
+
 #[test]
 fn refusals_are_plain_answers_before_any_upgrade() {
     let (_dir, paths) = vault();
@@ -378,20 +396,18 @@ fn refusals_are_plain_answers_before_any_upgrade() {
         }
         other => panic!("expected a refusal, got {:?}", other.map(|_| ())),
     }
-    // A plain GET is told to upgrade.
-    let mut client = TcpStream::connect(running.address).unwrap();
-    std::io::Write::write_all(
-        &mut client,
-        format!(
-            "GET /mcp/app/collab?path=Notes/Plan.md HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
-            running.address
-        )
-        .as_bytes(),
+    // A plain GET is told to upgrade, or told the refusal a join would get:
+    // a browser cannot read why an upgrade was refused (design §18, step 4).
+    assert!(plain_get(&running, "Notes/Plan.md").starts_with("HTTP/1.1 426"));
+    assert!(plain_get(&running, "Private/Secret.md").starts_with("HTTP/1.1 404"));
+    std::fs::write(
+        paths.vault_root().join("Notes/Plan.md"),
+        "x".repeat(CollabSettings::default().max_note_bytes + 1),
     )
     .unwrap();
-    let mut response = String::new();
-    std::io::Read::read_to_string(&mut client, &mut response).unwrap();
-    assert!(response.starts_with("HTTP/1.1 426"), "{response}");
+    let response = plain_get(&running, "Notes/Plan.md");
+    assert!(response.starts_with("HTTP/1.1 409"), "{response}");
+    assert!(response.contains("not_coeditable"), "{response}");
     // Other app routes do not upgrade.
     let request = format!("ws://{}/mcp/app/api/me", running.address)
         .into_client_request()

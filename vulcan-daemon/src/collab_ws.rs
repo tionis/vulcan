@@ -194,6 +194,15 @@ fn authorize_and_join<C: McpRequestCore>(
         return Err(json_error(400, "invalid_argument", "`path` is required"));
     };
     if !upgradable {
+        // A plain request is the browser's way to learn why an upgrade was
+        // refused: it gets the refusal a join would, else 426.
+        let request = JoinRequest {
+            paths: &vault.paths,
+            path: &path,
+            epoch: query.epoch.as_deref(),
+            principal,
+        };
+        context.collab.probe(&request).map_err(refusal_response)?;
         return Err(json_error(
             426,
             "upgrade_required",

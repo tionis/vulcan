@@ -392,6 +392,46 @@ impl CollabService {
         }
     }
 
+    /// What a join for `request` would be refused with, without joining:
+    /// the answer to a plain request for the endpoint, since a browser
+    /// cannot read why an upgrade was refused. `Ok` when a join could
+    /// succeed (a limit may still refuse it then).
+    ///
+    /// # Errors
+    ///
+    /// The refusal a join would answer with: the note hidden or missing,
+    /// not co-editable, or the listener stopping.
+    pub fn probe(&self, request: &JoinRequest<'_>) -> Result<(), JoinRefusal> {
+        if self.shared.draining.load(Ordering::SeqCst) {
+            return Err(JoinRefusal::Busy {
+                code: "unavailable",
+                message: "the listener is stopping".into(),
+            });
+        }
+        let paths = request.paths;
+        let path = resolve_path(paths, request.path, request.epoch)?;
+        let key = DocKey {
+            root: paths.vault_root().to_path_buf(),
+            path: path.clone(),
+        };
+        if self.shared.registry().docs.contains_key(&key) {
+            return Ok(());
+        }
+        let bytes = vulcan_core::paths::secure_read(paths.vault_root(), Path::new(&path))
+            .map_err(|_| JoinRefusal::NotFound)?;
+        let text = String::from_utf8_lossy(&bytes);
+        let access = ProfileAuthority::new(paths).access(&request.principal, &path, &text);
+        if matches!(access, Access::Gone | Access::None) {
+            return Err(JoinRefusal::NotFound);
+        }
+        if access == Access::Write {
+            let settings = CollabSettings::for_vault(paths);
+            recovery::check_coeditable(&bytes, settings.max_note_bytes)
+                .map_err(|error| JoinRefusal::NotCoeditable(error.to_string()))?;
+        }
+        Ok(())
+    }
+
     /// Joins `request.principal` to the note (design §6.1, §8.1, §10):
     /// refused before the upgrade when the note is hidden or missing, at a
     /// limit, or not co-editable; detached when it gets no document; else
