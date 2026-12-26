@@ -950,6 +950,18 @@ fn parses_kanban_list_command() {
 }
 
 #[test]
+fn parses_board_as_the_kanban_command() {
+    let cli = Cli::try_parse_from(["vulcan", "board", "list"]).expect("cli should parse");
+
+    assert_eq!(
+        cli.command,
+        Command::Kanban {
+            command: KanbanCommand::List,
+        }
+    );
+}
+
+#[test]
 fn verbosity_flags_count_at_any_level_and_quiet_wins() {
     let parse = |args: &[&str]| {
         let mut argv = vec!["vulcan", "--verbosity-default", "normal"];

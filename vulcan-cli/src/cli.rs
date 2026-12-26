@@ -10397,6 +10397,7 @@ pub enum Command {
         about = "Inspect indexed Kanban boards and cards",
         after_help = KANBAN_COMMAND_AFTER_HELP
     )]
+    #[command(visible_alias = "board")]
     Kanban {
         #[command(subcommand)]
         command: KanbanCommand,

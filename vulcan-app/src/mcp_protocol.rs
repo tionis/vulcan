@@ -700,6 +700,8 @@ pub struct McpTaskCreateArgs {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum McpTaskCreateKind {
+    /// A task file in the `TaskNotes` format; `file` is the native name.
+    #[serde(alias = "file")]
     Tasknote,
     Inline,
 }
@@ -1145,6 +1147,16 @@ fn default_web_limit() -> usize {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn task_create_kind_accepts_file_for_a_task_file() {
+        for kind in ["tasknote", "file"] {
+            assert_eq!(
+                serde_json::from_value::<McpTaskCreateKind>(json!(kind)).unwrap(),
+                McpTaskCreateKind::Tasknote
+            );
+        }
+    }
 
     #[test]
     fn every_request_needs_the_one_mcp_scope_and_legacy_scopes_mean_it() {

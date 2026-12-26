@@ -451,8 +451,8 @@ pub fn task_create_input_schema() -> Value {
             (
                 "kind",
                 schema_string_enum(
-                    "`tasknote` makes a TaskNotes note; `inline` adds a checkbox line to `note` or the inbox. Default: `tasknote` when a TaskNotes-only argument is given or `tasks.default_source` is `tasknotes`, else `inline`.",
-                    &["tasknote", "inline"],
+                    "`tasknote` (or `file`) makes a TaskNotes note; `inline` adds a checkbox line to `note` or the inbox. Default: `tasknote` when a TaskNotes-only argument is given or `tasks.default_source` is `tasknotes`, else `inline`.",
+                    &["tasknote", "file", "inline"],
                 ),
             ),
             (

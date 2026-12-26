@@ -975,9 +975,10 @@
             "type": "string"
           },
           "kind": {
-            "description": "`tasknote` makes a TaskNotes note; `inline` adds a checkbox line to `note` or the inbox. Default: `tasknote` when a TaskNotes-only argument is given or `tasks.default_source` is `tasknotes`, else `inline`.",
+            "description": "`tasknote` (or `file`) makes a TaskNotes note; `inline` adds a checkbox line to `note` or the inbox. Default: `tasknote` when a TaskNotes-only argument is given or `tasks.default_source` is `tasknotes`, else `inline`.",
             "enum": [
               "tasknote",
+              "file",
               "inline"
             ],
             "type": "string"
