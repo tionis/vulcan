@@ -20437,6 +20437,9 @@ fn skill_list_and_get_surface_bundled_skills() {
     assert!(publishing.contains("vulcan integration adopt <push-route> <note> --from <pull-route>"));
     assert!(publishing.contains("refuses the whole push before anything is sent"));
     assert!(publishing.contains("outline-zip --profile <name>"));
+    assert!(publishing.contains("vulcan export silverbullet-space [query] --path"));
+    assert!(publishing.contains("silverbullet publish <folder>"));
+    assert!(publishing.contains("required_runtime_capabilities"));
     assert!(publishing.contains("API report `projections`"));
     assert!(publishing.contains("vulcan publish outline <profile> --dry-run"));
     assert!(publishing.contains("--overwrite-conflict <source-path>"));

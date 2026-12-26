@@ -23,6 +23,7 @@ This document describes both the implemented baseline and the planned architectu
 | HedgeDoc 1.10.4+ pull, push, and reviewed mirror routes over notes bound with HedgeSync's `hedgedoc` property, with line-level merges and conditional remote writes | Implemented, including importing notes from the account's HedgeDoc history; and live sessions on open editor buffers (`vulcan lsp`), in a terminal, or in the daemon (`vulcan hedgedoc share [--daemon]`) |
 | rpg-engine pull of a written wiki over its `/v1/sync` feed into a review folder, push of audience-tagged notes as vault-led pages, and `vulcan integration adopt\|detach` (contract in `docs/specs/rpg-engine-connector.md`) | Implemented; a two-way mirror is not built |
 | Connector-neutral `vulcan.bindings[]` frontmatter bindings: parsing, diagnostics, `vulcan integration binding list\|show\|validate\|add\|remove\|migrate`, HedgeDoc routes syncing bound notes, calendar references | Implemented; projecting bindings into the typed graph and queries remains planned (15.2) |
+| SilverBullet space export (`vulcan export silverbullet-space`) as a folder or archive, with `silverbullet publish` as a read-only site target | Implemented |
 | Full-space SilverBullet mirror, SilverBullet plug, and optional runtime adapter | Planned optional capabilities; the SilverBullet server peer is deferred |
 
 The focused Outline publisher remains strictly one-way, and the focused pull command remains an explicit inbound operation. Named Outline routes safely compose those primitives through declared direction and authority; they do not introduce implicit last-writer-wins behavior.
@@ -435,6 +436,47 @@ missing_archive = "Archive/Garden"
 ```
 
 Each run pulls, then pushes, over the shared state. Edits on separate lines of the same page on both sides merge; overlapping ones stop the run as conflicts for you to resolve (or are marked for review, below), and nothing is decided by timestamp. A page deleted in the space moves its note to `missing_archive`; a note deleted in the vault moves its page to the remote archive, which the route never pulls back. Mirror routes push every file under `local_root` and refuse a run in which a page would not come back unchanged, such as a note whose quote literally starts with `> **note**`. Full-space mirroring, the rest of SilverBullet's Markdown (SB.2 part 2), the runtime, and the first-party plug are later work.
+
+#### Exporting a space and `silverbullet publish`
+
+`vulcan export silverbullet-space` writes a selection as a SilverBullet space: a folder of pages and attachments, or a `.zip` archive. Without a query it exports the whole vault; a query, `--query-json`, or `--selection-json` restricts it, as for every export. It needs no SilverBullet server and never writes to the vault.
+
+```sh
+vulcan export silverbullet-space --path ~/sites/garden --dry-run   # plan, hashes, diagnostics
+vulcan export silverbullet-space --path ~/sites/garden
+silverbullet publish ~/sites/garden                                 # a read-only website
+```
+
+`silverbullet publish <folder>` (or the upstream `publish` container image over the folder) serves any Markdown folder as a public, read-only site with SilverBullet's client, search, and live queries, and reloads files that change. Running the export again, by hand or on a schedule, updates the folder in place: unchanged files are not touched, changed ones are replaced atomically, and files an earlier export wrote that left the selection are removed. The export records its files in a hidden `.vulcan-space-export.json`, which SilverBullet does not serve, and refuses a non-empty folder without one, so it never deletes files it did not write. A folder inside the vault must be hidden (such as `.exports/site`), or the scan would index the pages as notes; archives may go anywhere.
+
+What the export does, in order, for each page:
+
+1. **Executable and generated content** follows its policy, chosen per kind: `--queries` for Dataview blocks and inline queries, Tasks blocks, and Bases embeds; `--scripts` for `dataviewjs` blocks and inline `$=` expressions; `--space-runtime` for Space Lua and Space Style blocks, `${…}` directives, and baked sections already in the notes. Each is `preserve` (the default: the source stays as written), `evaluate` (replace it with its result under the selected `--permissions` profile, wrapped in `<!-- vulcan:projection <kind> -->` comments), `strip` (remove it), or `error` (refuse the export). Vulcan never runs SilverBullet's own runtime, so `--space-runtime` has no `evaluate`. The report lists every region and what happened to it, and `required_runtime_capabilities` names what preserved regions need: `dataview`, `dataviewjs`, `tasks`, and `bases` are Obsidian plugins SilverBullet lacks, and `space-lua` and `space-style` run in SilverBullet 3.0 only from pages under `Library/`.
+2. **Links.** Wiki links, embeds, and Markdown links are resolved the way SilverBullet will resolve them in the exported space. Those that would reach another page, or none, are rewritten to the target's full space path, keeping what you wrote as the alias (`[[Projects/Projects]]` becomes `[[Projects|Projects/Projects]]` once the folder note moves); links that already work are left alone. Links to block ids become anchor links (`[[Alpha#^intro]]` becomes `[[Projects/Alpha$intro|Alpha]]`).
+3. **Block ids** that are valid SilverBullet anchor names become `$anchor`s (`Intro text ^intro` becomes `Intro text $intro`). Ids SilverBullet cannot name, such as `^123abc`, stay as written, and links to them point at the page with a `block-reference` warning.
+4. **Callouts** of the shared types become admonitions, as push routes do; folding and custom callouts stay and are reported.
+
+Folder notes, under whichever convention `[folder_notes]` configures (`Area/Area.md`, `Area/index.md`, `_Area.md` beside the folder), become the page SilverBullet shows for their folder, `Area.md` beside `Area/`. Attachments the pages link or embed are copied under their vault paths. A whole-vault export leaves out everything under `Library/`, SilverBullet's configuration and scripts; select such notes with an explicit query to export them.
+
+The export refuses to write, and reports why, when an embed or link reaches a file that is missing, a link reaches a note the selection leaves out (`--excluded-targets plain-text` writes its label as plain text instead), a path is unsafe or hidden, or two files would land on paths that differ only by case or Unicode normalization. `--dry-run` writes nothing and prints the same report; with `--output json` it lists each file with its source, size, and BLAKE3 hash, an `output_hash` over all of them (equal for equal exports), the rewritten links, anchors, executable regions, runtime capabilities, and diagnostics. Archives are byte for byte reproducible.
+
+For a repeatable or audience-safe export, use a profile. `permissions` binds it to an audience (9.41): notes the audience cannot read are left out, links to them are redacted, the publication gate checks the selection, and evaluated queries see only what the audience may read.
+
+```toml
+[export.profiles.players-site]
+format = "silverbullet-space"
+query = 'from notes where file.path starts_with "World/"'
+path = ".exports/players-site"      # relative to the vault; hidden, so it is never indexed
+permissions = "player"
+
+[export.profiles.players-site.silverbullet]
+queries = "evaluate"                # preserve | evaluate | strip | error
+scripts = "strip"
+space_runtime = "preserve"          # preserve | strip | error
+excluded_targets = "plain-text"     # error (default) | plain-text
+```
+
+`vulcan export profile run players-site` runs it. Run that command from a cron job or systemd timer to keep a published site current; vault schedules have no export target yet.
 
 #### SilverBullet link semantics
 
