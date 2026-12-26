@@ -204,6 +204,36 @@ pub fn live_editors_of<'a>(
         .collect()
 }
 
+/// Registers the scripting runtime's co-editing host, once per process, so
+/// `vault.refactor.move()` without an app committer and transactions that
+/// delete notes carry open editors along like the move and delete
+/// workflows.
+pub fn install_js_host() {
+    vulcan_core::register_dataview_js_coedit_host(std::sync::Arc::new(JsCoeditHost));
+}
+
+struct JsCoeditHost;
+
+impl vulcan_core::DataviewJsCoeditHost for JsCoeditHost {
+    fn before_move(
+        &self,
+        paths: &VaultPaths,
+        from: &str,
+        to: &str,
+    ) -> Result<vulcan_core::DataviewJsMoveFinish, String> {
+        let guard = before_move(paths, from, to).map_err(|error| error.to_string())?;
+        Ok(Box::new(move |moved| guard.finish(moved)))
+    }
+
+    fn before_delete(&self, paths: &VaultPaths, path: &str) -> Result<(), String> {
+        before_delete(paths, path).map_err(|error| error.to_string())
+    }
+
+    fn live_editors(&self, paths: &VaultPaths, path: &str) -> usize {
+        live_editors(paths, path)
+    }
+}
+
 fn indexed_epoch(
     paths: &VaultPaths,
     path: &str,

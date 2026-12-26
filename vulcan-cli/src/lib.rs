@@ -5110,6 +5110,8 @@ where
 {
     // Scripts reach calendar and contact sources through this host.
     vulcan_app::pim::js::install_host();
+    // Script moves and deletes carry co-editors along through this host.
+    vulcan_app::collab::moves::install_js_host();
     let args = args.into_iter().map(Into::into).collect::<Vec<OsString>>();
     let expanded_args = expand_cli_aliases(&args);
     let matches = match Cli::command()

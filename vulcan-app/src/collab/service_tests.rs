@@ -844,3 +844,104 @@ fn an_outline_pull_carries_editors_through_a_move_and_keeps_a_deleted_note_s_tex
     assert_eq!(records.len(), 1);
     assert!(records[0].text.contains("typed before the delete"));
 }
+
+fn run_js(
+    paths: &VaultPaths,
+    source: &str,
+    sandbox: vulcan_core::JsRuntimeSandbox,
+    committed: bool,
+) -> serde_json::Value {
+    crate::collab::moves::install_js_host();
+    vulcan_core::evaluate_dataview_js_with_options(
+        paths,
+        source,
+        None,
+        vulcan_core::DataviewJsEvalOptions {
+            sandbox: Some(sandbox),
+            mutation_committer: committed.then(|| {
+                crate::mdbase::mdbase_js_mutation_committer(
+                    paths,
+                    None,
+                    vulcan_core::Verbosity::Quiet,
+                )
+            }),
+            // The one host command the transaction test runs.
+            granted_host_commands: vec![vec!["rm".to_string(), "Notes/Plan.md".to_string()]],
+            ..vulcan_core::DataviewJsEvalOptions::default()
+        },
+    )
+    .unwrap()
+    .value
+    .unwrap_or_default()
+}
+
+#[test]
+fn a_script_move_without_an_app_committer_carries_open_editors_along() {
+    let (_dir, paths) = vault("");
+    let service = CollabService::new("app", 16);
+    let mut alice = Tab::join(&service, &paths, "Notes/Plan.md", anyone("alice"), 1).unwrap();
+    alice.type_text("typed before the script\n");
+    wait_for("the editor count", || {
+        sessions::editors(&paths, "Notes/Plan.md") == 1
+    });
+    let report = run_js(
+        &paths,
+        r#"vault.refactor.move("Notes/Plan.md", "Notes/Scripted.md")"#,
+        vulcan_core::JsRuntimeSandbox::Fs,
+        false,
+    );
+    assert_eq!(report["destination_path"], "Notes/Scripted.md");
+    assert_eq!(report["live_editors"], 1);
+    alice.pump_until("the new path", |alice| {
+        alice.client.path.as_deref() == Some("Notes/Scripted.md")
+    });
+    assert_eq!(
+        file(&paths, "Notes/Scripted.md").as_deref(),
+        Some("# Plan\ntyped before the script\n"),
+        "the unsaved text moved with the note"
+    );
+    assert!(sessions::is_held(&paths, "Notes/Scripted.md"));
+    alice.type_text("after the move\n");
+    wait_for("the flush at the new path", || {
+        file(&paths, "Notes/Scripted.md").as_deref()
+            == Some("# Plan\ntyped before the script\nafter the move\n")
+    });
+    assert!(file(&paths, "Notes/Plan.md").is_none());
+
+    // A note nobody has open reports no editors.
+    let report = run_js(
+        &paths,
+        r#"vault.refactor.move("Notes/Other.md", "Notes/Elsewhere.md")"#,
+        vulcan_core::JsRuntimeSandbox::Fs,
+        true,
+    );
+    assert_eq!(report["live_editors"], 0);
+}
+
+#[test]
+fn a_script_transaction_that_deletes_a_note_keeps_its_editors_text() {
+    let (_dir, paths) = vault("");
+    let service = CollabService::new("app", 16);
+    let mut alice = Tab::join(&service, &paths, "Notes/Plan.md", anyone("alice"), 1).unwrap();
+    alice.type_text("typed before the delete\n");
+    // The script API deletes no notes; a transaction meets a delete when
+    // something else removes a note it wrote.
+    run_js(
+        &paths,
+        r##"vault.transaction(tx => {
+          tx.set("Notes/Plan.md", "# Plan\nreplaced\n");
+          host.exec(["rm", "Notes/Plan.md"]);
+        })"##,
+        vulcan_core::JsRuntimeSandbox::Fs,
+        true,
+    );
+    alice.pump_until("the closing", |alice| alice.client.closing.is_some());
+    assert_eq!(alice.client.closing, Some((CloseReason::Deleted, false)));
+    assert!(file(&paths, "Notes/Plan.md").is_none());
+    assert!(!sessions::is_held(&paths, "Notes/Plan.md"));
+    let store = CollabStore::open(&paths).unwrap();
+    let records = recovery::list_recoveries(&store).unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].reason, "deleted");
+    assert!(records[0].text.contains("typed before the delete"));
+}

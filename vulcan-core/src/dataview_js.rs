@@ -111,6 +111,44 @@ fn dataview_js_pim_host() -> Option<&'static Arc<dyn DataviewJsPimHost>> {
     PIM_HOST.get()
 }
 
+/// Reports how a move made ready by [`DataviewJsCoeditHost::before_move`]
+/// went: `true` when the note moved.
+pub type DataviewJsMoveFinish = Box<dyn FnOnce(bool) + Send>;
+
+/// Co-edited notes for script moves and deletes (web co-editing design
+/// §9.4): the application layer asks the process co-editing a note to
+/// flush before the runtime moves or deletes it, and to follow a move.
+///
+/// The co-editing service lives in the application layer, so it registers
+/// one host per process with [`register_dataview_js_coedit_host`]; a
+/// runtime without one moves and deletes files as before.
+pub trait DataviewJsCoeditHost: Send + Sync {
+    /// Before moving `from` to `to`; call the returned finish afterwards.
+    fn before_move(
+        &self,
+        paths: &crate::VaultPaths,
+        from: &str,
+        to: &str,
+    ) -> Result<DataviewJsMoveFinish, String>;
+
+    /// Before deleting `path`: editors close and their text is kept.
+    fn before_delete(&self, paths: &crate::VaultPaths, path: &str) -> Result<(), String>;
+
+    /// How many editors have `path` open.
+    fn live_editors(&self, paths: &crate::VaultPaths, path: &str) -> usize;
+}
+
+static COEDIT_HOST: std::sync::OnceLock<Arc<dyn DataviewJsCoeditHost>> = std::sync::OnceLock::new();
+
+/// Registers the process's co-editing host; later calls are ignored.
+pub fn register_dataview_js_coedit_host(host: Arc<dyn DataviewJsCoeditHost>) {
+    let _ = COEDIT_HOST.set(host);
+}
+
+fn dataview_js_coedit_host() -> Option<&'static Arc<dyn DataviewJsCoeditHost>> {
+    COEDIT_HOST.get()
+}
+
 #[derive(Clone, Default)]
 pub struct DataviewJsEvalOptions {
     pub timeout: Option<Duration>,
@@ -230,9 +268,9 @@ mod runtime {
     use serde::{Deserialize, Serialize};
 
     use super::{
-        dataview_js_pim_host, DataviewJsError, DataviewJsEvalOptions, DataviewJsMutationChange,
-        DataviewJsMutationCommitter, DataviewJsOutput, DataviewJsResult, DataviewJsToolDescriptor,
-        DataviewJsToolRegistry,
+        dataview_js_coedit_host, dataview_js_pim_host, DataviewJsError, DataviewJsEvalOptions,
+        DataviewJsMutationChange, DataviewJsMutationCommitter, DataviewJsOutput, DataviewJsResult,
+        DataviewJsToolDescriptor, DataviewJsToolRegistry,
     };
     use crate::config::{
         load_vault_config, JsRuntimeConfig, JsRuntimeSandbox, VaultConfig, WebConfig,
@@ -9495,6 +9533,19 @@ globalThis._error = undefined;
 
         let changes = transaction_changes(state, &transaction)?;
         restore_transaction_originals(state, &transaction)?;
+        // The notes are back as they were, so a co-edited note the
+        // transaction deletes flushes onto its file and its text is kept.
+        if let Some(host) = dataview_js_coedit_host() {
+            for change in changes
+                .iter()
+                .filter(|change| change.before.is_some() && change.after.is_none())
+            {
+                if let Err(error) = host.before_delete(&state.paths, &change.path) {
+                    scan_and_reload_state(state)?;
+                    return Err(DataviewJsError::Message(error));
+                }
+            }
+        }
         let handled = match committer.commit(&changes) {
             Ok(handled) => handled,
             Err(error) => {
@@ -9878,18 +9929,33 @@ globalThis._error = undefined;
                     payload_string(&payload, "destination")?,
                 )?;
                 ensure_refactor_access(state, &destination, "vault.refactor.move()")?;
+                let host = dataview_js_coedit_host();
+                let live_editors =
+                    host.map_or(0, |host| host.live_editors(&state.paths, &resolved_source));
                 let routed = state
                     .mutation_committer
                     .as_ref()
                     .and_then(|committer| committer.move_note(&resolved_source, &destination));
-                let report = match routed {
-                    Some(result) => result.map_err(DataviewJsError::Message)?,
-                    None => move_note(&state.paths, source, &destination, false)
-                        .map_err(|error| DataviewJsError::Message(error.to_string()))?,
+                let report = if let Some(result) = routed {
+                    result.map_err(DataviewJsError::Message)?
+                } else {
+                    // A co-edited note flushes first and its editors follow
+                    // it (the committer's move does the same).
+                    let finish = host
+                        .map(|host| host.before_move(&state.paths, &resolved_source, &destination))
+                        .transpose()
+                        .map_err(DataviewJsError::Message)?;
+                    let moved = move_note(&state.paths, source, &destination, false);
+                    if let Some(finish) = finish {
+                        finish(moved.is_ok());
+                    }
+                    moved.map_err(|error| DataviewJsError::Message(error.to_string()))?
                 };
                 scan_and_reload_state(state)?;
-                serde_json::to_value(report)
-                    .map_err(|error| DataviewJsError::Message(error.to_string()))
+                let mut report = serde_json::to_value(report)
+                    .map_err(|error| DataviewJsError::Message(error.to_string()))?;
+                report["live_editors"] = Value::from(live_editors);
+                Ok(report)
             }
             other => Err(DataviewJsError::Message(format!(
                 "unsupported JS mutation kind: {other}"
