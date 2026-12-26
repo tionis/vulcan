@@ -174,6 +174,12 @@ impl EditorSession {
         Ok(())
     }
 
+    /// Run under a guard the caller already resolved, such as the profile
+    /// a web reader's session or connection grants.
+    pub fn set_permission_guard(&mut self, guard: vulcan_core::ProfilePermissionGuard) {
+        self.permissions = Some(Arc::new(guard));
+    }
+
     pub(crate) fn guard(&self) -> Option<&vulcan_core::ProfilePermissionGuard> {
         self.permissions.as_deref()
     }

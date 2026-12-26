@@ -110,11 +110,12 @@ pub fn handle_web_api_retained(
 ) -> WebApiResponse {
     let route = request.route.trim_matches('/');
     let managing = manage::handles(request.method, route);
-    if request.method != "GET" && !managing {
+    let editing = editor::handles(request.method, route);
+    if request.method != "GET" && !managing && !editing {
         return WebApiResponse::error(
             405,
             "method_not_allowed",
-            "the wiki API only reads, but for its management routes",
+            "the wiki API only reads, but for its management and editor routes",
         );
     }
     let guard = match resolve_permission_profile(paths, profile) {
@@ -125,6 +126,10 @@ pub fn handle_web_api_retained(
     // profile alone.
     if managing {
         return manage::handle(paths, &guard, request.method, route, request.body);
+    }
+    // So is the editor's assistance, which reads the editor's own text.
+    if editing {
+        return editor::handle(paths, &guard, address, route, request.body);
     }
     let query = Query::parse(request.query);
     // Files, history and pending changes are reads under the profile,
@@ -1079,6 +1084,7 @@ impl Query {
 }
 
 mod canvas;
+mod editor;
 mod excalidraw;
 mod history;
 pub mod live;
@@ -1090,6 +1096,8 @@ pub mod work;
 
 #[cfg(test)]
 mod canvas_tests;
+#[cfg(test)]
+mod editor_tests;
 #[cfg(test)]
 mod excalidraw_tests;
 #[cfg(test)]

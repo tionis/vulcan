@@ -564,6 +564,33 @@ the index refresh, auto-commit), so a change shows in the next read and on the l
   note, as `vulcan inbox`: `{path, appended}`, or `{path, dry_run, would_create}`; needs write
   access to the inbox note.
 
+Milestone 2, editor assistance (roadmap 14.1, `vulcan_app::web_api::editor`): JSON `POST`s that
+carry the editor's current text, since that is the co-editing document's and may not have
+reached the file yet. Each needs write access to the note, as the editor does (403
+`permission_denied`); a note outside the read paths is 404 as a missing one; a body that does not
+fit is 400. Nothing is written.
+
+- `POST app/api/<vault>/editor/complete`: `{path, text, line, character}` (zero-based, the column
+  in UTF-16 code units as the browser counts), completion at the cursor from the services `vulcan
+  lsp` answers with (`vulcan_app::editor`, [editor-integration.md](editor-integration.md)): link
+  targets and aliases, headings and block ids after `#` and `#^`, tags, frontmatter keys and the
+  values a matched mdbase type allows. Answers `{range: {start, end}, items: [{label, kind,
+  insert, filter, detail}], incomplete}`, every item's `insert` replacing `range`; `kind` is
+  `note`, `alias`, `attachment`, `heading`, `block`, `tag`, `property` or `value`; `{items: []}`
+  when nothing is being completed. Only what the reader's profile may read is offered.
+- `POST app/api/<vault>/editor/preview`: `{path, text}`, the text rendered as the note's page
+  renders it (`{html, headings, diagnostics}`, app links as for `note`; the frontmatter's lines
+  render empty so each block's `data-line` is the editor's line). It renders the caller's own
+  text, the editor-preview exemption of [wiki-shell.md](wiki-shell.md) §3.5; links resolve
+  against the index, and an attachment links to its file when the note's indexed links reach it.
+- `POST app/api/<vault>/editor/properties`: `{path, text}`, the properties form's types:
+  `{properties: [{key, type, source, values, declared, required}]}`, `type` one of `text`,
+  `list`, `number`, `checkbox`, `date`, `datetime`, `object`. A matched mdbase type's schema
+  (matched against the posted frontmatter; `source: "schema"`, `declared`, `required`, and the
+  enumerated `values` it allows) wins over the vault's configured property types
+  (`.obsidian/types.json`, `source: "vault"`), which win over the types the readable notes'
+  values have (`source: "observed"`).
+
 Creating at a path that exists but the reader may not read is still 409, so a profile that may
 write where it may not read learns that the path is taken; a move into such a path likewise.
 
@@ -572,7 +599,7 @@ endpoint and shared with the hub page) or a bearer connection, read through its 
 and limited to its own vault. Not signed in is 401; a signed-in identity the vault does not
 declare, or a profile beyond the ceiling, is 403; a note outside the read paths is 404, like a
 missing one. Changes go through the same profile, capped by the remote's ceiling. Only the
-management routes take changes; any other method than `GET` elsewhere is 405. A change must be a
+management and editor routes take `POST`; any other method than `GET` elsewhere is 405. A change must be a
 JSON `POST` whose `Origin`, when sent, is the listener's own (its public URL's, else the
 request's host), whoever makes it: a session cookie rides along on any request a browser sends,
 and a loopback listener without a token admits any local caller, another site's page included.
