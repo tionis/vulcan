@@ -143,6 +143,29 @@ fn resolves_the_fixture_by_silverbullet_rules_inside_the_space_only() {
 }
 
 #[test]
+fn evaluates_expressions_in_the_space_by_silverbullet_rules() {
+    let (_dir, paths) = fixture();
+    let status = "Space/Projects/Alpha/Status.md";
+    // `up: "[[Notes]]"` reaches the root-level page from Projects/Alpha.
+    let links = links(&paths);
+    assert_eq!(target(&links, status, "[[Notes]]"), Some("Space/Notes.md"));
+    let dql = vulcan_core::evaluate_dql(
+        &paths,
+        "TABLE up.file.path AS v FROM \"Space/Projects/Alpha\" WHERE file.name = \"Status\"",
+        None,
+    )
+    .unwrap();
+    assert_eq!(dql.rows[0]["v"], "Space/Notes.md");
+    let evaluated = vulcan_core::evaluate_dataview_js_query(
+        &paths,
+        "dv.evaluate(\"this.up.file.path\").value",
+        Some(status),
+    )
+    .unwrap();
+    assert_eq!(evaluated.value, Some("Space/Notes.md".into()));
+}
+
+#[test]
 fn reports_the_fixture_constructs() {
     let (_dir, paths) = fixture();
     let report =

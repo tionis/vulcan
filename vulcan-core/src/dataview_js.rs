@@ -463,6 +463,9 @@ mod runtime {
         /// SilverBullet resolution for pages in space folders, built on
         /// first use (`Some(None)` without space folders).
         space: std::cell::OnceCell<Option<crate::silverbullet::SpaceLinks>>,
+        /// The identities expressions resolve links over when the vault has
+        /// space folders, built on first use (`Some(None)` without them).
+        space_identities: std::cell::OnceCell<Option<crate::note_lookup::IdentityIndex>>,
     }
 
     /// What SilverBullet resolution in a runtime needs: the space folders
@@ -525,7 +528,27 @@ mod runtime {
                 live_page_sets: 0,
                 resolver: None,
                 space: std::cell::OnceCell::new(),
+                space_identities: std::cell::OnceCell::new(),
             }
+        }
+
+        /// The universe as a lookup whose links written in space folders
+        /// resolve as SilverBullet resolves them; `None` without space
+        /// folders, where the note map resolves every link correctly.
+        fn space_aware_lookup(
+            &self,
+            spaces: &SpaceContext,
+        ) -> Option<crate::note_lookup::SpaceAwareLookup<'_>> {
+            let index = self
+                .space_identities
+                .get_or_init(|| {
+                    spaces.build(&self.notes).map(|links| {
+                        crate::note_lookup::IdentityIndex::from_notes(&self.notes)
+                            .with_space_links(Some(links))
+                    })
+                })
+                .as_ref()?;
+            crate::note_lookup::SpaceAwareLookup::over(&self.notes, index)
         }
 
         fn note(&self, path: &str) -> Option<&NoteRecord> {
@@ -8652,7 +8675,14 @@ globalThis._error = undefined;
                                 ))
                             },
                             |note_index, ()| {
-                                let notes = &note_index.notes;
+                                // Links written in SilverBullet spaces
+                                // resolve as there.
+                                let spaced =
+                                    note_index.space_aware_lookup(&evaluate_state.spaces);
+                                let notes: &dyn crate::note_lookup::NoteLookup =
+                                    spaced.as_ref().map_or(&note_index.notes, |spaced| {
+                                        spaced as &dyn crate::note_lookup::NoteLookup
+                                    });
                                 let row = crate::dql::eval::synthetic_group_note(&fields);
                                 let formulas = std::collections::BTreeMap::new();
                                 let this_note = evaluate_state

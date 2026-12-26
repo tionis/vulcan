@@ -124,7 +124,14 @@ fn exact_match<'a>(
 /// configuration (the eager note map). Everything else is delegated.
 pub struct SpaceAwareLookup<'a> {
     inner: &'a dyn NoteLookup,
-    index: IdentityIndex,
+    index: SpaceIndex<'a>,
+}
+
+/// The identities a [`SpaceAwareLookup`] resolves over: its own, or ones
+/// a host keeps across evaluations.
+enum SpaceIndex<'a> {
+    Owned(Box<IdentityIndex>),
+    Shared(&'a IdentityIndex),
 }
 
 impl<'a> SpaceAwareLookup<'a> {
@@ -142,7 +149,21 @@ impl<'a> SpaceAwareLookup<'a> {
         }
         let database = crate::CacheDatabase::open(paths).ok()?;
         let index = IdentityIndex::from_notes(inner).with_spaces(config, database.connection());
-        index.space.is_some().then_some(Self { inner, index })
+        index.space.is_some().then(|| Self {
+            inner,
+            index: SpaceIndex::Owned(Box::new(index)),
+        })
+    }
+
+    /// `inner` with SilverBullet resolution over `index`, identities of
+    /// `inner`'s notes that the host built with space links and keeps, or
+    /// `None` when `index` has none.
+    #[must_use]
+    pub fn over(inner: &'a dyn NoteLookup, index: &'a IdentityIndex) -> Option<Self> {
+        index.space.is_some().then_some(Self {
+            inner,
+            index: SpaceIndex::Shared(index),
+        })
     }
 }
 
@@ -172,7 +193,11 @@ impl NoteLookup for SpaceAwareLookup<'_> {
     }
 
     fn resolve_path(&self, source_path: &str, target: &str) -> Option<&str> {
-        let path = self.index.resolve(source_path, target)?;
+        let index = match &self.index {
+            SpaceIndex::Owned(index) => &**index,
+            SpaceIndex::Shared(index) => index,
+        };
+        let path = index.resolve(source_path, target)?;
         // A path the inner lookup holds, borrowed from it.
         self.inner
             .note_at(path)
@@ -318,6 +343,14 @@ impl IdentityIndex {
         self.space = crate::silverbullet::space_links_from_cache(connection, config, &documents)
             .ok()
             .flatten();
+        self
+    }
+
+    /// [`Self::with_spaces`] with space links already built over these
+    /// identities.
+    #[must_use]
+    pub fn with_space_links(mut self, space: Option<crate::silverbullet::SpaceLinks>) -> Self {
+        self.space = space;
         self
     }
 
