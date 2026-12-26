@@ -28,6 +28,7 @@
   import ManageView from "./views/ManageView.svelte";
   import HistoryView from "./views/HistoryView.svelte";
   import ChangesView from "./views/ChangesView.svelte";
+  import AdminView from "./views/AdminView.svelte";
   import { folderOf } from "./lib/manage";
 
   let theme = $state<Theme>(storedTheme());
@@ -119,6 +120,7 @@
     work: "nav.work",
     new: "new.title",
     changes: "changes.title",
+    admin: "admin.title",
   };
   $effect(() => {
     void router.visits;
@@ -350,6 +352,9 @@
         <a href={href({ view: "hub", vault: vaultId, section: "needs-me", id: null })} class="hub" aria-current={inHub ? "page" : undefined}>
           {t("nav.hub")}{@render unreadBadge()}
         </a>
+        {#if access?.operator}
+          <a href={href({ view: "admin", vault: vaultId, section: "vaults" })} aria-current={route.view === "admin" ? "page" : undefined}>{t("nav.admin")}</a>
+        {/if}
       </nav>
       {#if sync}
         <span class="sync {sync.state}" title={sync.title}>{sync.text}</span>
@@ -393,6 +398,9 @@
           <li><a href={href({ view: "graph", vault: vaultId })}>{t("nav.graph")}</a></li>
           <li><a href={href({ view: "tags", vault: vaultId, tag: null })}>{t("nav.tags")}</a></li>
           <li><a href={href({ view: "properties", vault: vaultId, key: null })}>{t("nav.properties")}</a></li>
+          {#if access?.operator}
+            <li><a href={href({ view: "admin", vault: vaultId, section: "vaults" })}>{t("nav.admin")}</a></li>
+          {/if}
         </ul>
       </nav>
       {#if menu}
@@ -448,6 +456,8 @@
         {/key}
       {:else if route.view === "changes"}
         <ChangesView {vaultId} />
+      {:else if route.view === "admin"}
+        <AdminView {vaultId} section={route.section} />
       {:else if route.view === "properties"}
         <PropertiesView {vaultId} key={route.key} />
       {:else if route.view === "graph"}

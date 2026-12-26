@@ -28,6 +28,8 @@ export type Route =
   | { view: "history"; vault: string; path: string }
   /** The changes not committed yet, across the readable files (roadmap 14.3). */
   | { view: "changes"; vault: string }
+  /** The operator views: vault status and daemon health (roadmap 13.2). */
+  | { view: "admin"; vault: string; section: string }
   | { view: "missing"; path: string };
 
 const decode = (segments: string[]): string =>
@@ -93,6 +95,8 @@ export function parseRoute(path: string, search = ""): Route {
         : { view: "home", vault };
     case "changes":
       return { view: "changes", vault };
+    case "admin":
+      return { view: "admin", vault, section: rest[0] ?? "vaults" };
     default:
       return { view: "missing", path };
   }
@@ -122,6 +126,7 @@ export function routePath(route: Route, site: string | null = null): string {
     site === null ||
     route.view === "hub" ||
     route.view === "work" ||
+    route.view === "admin" ||
     route.view === "missing" ||
     route.vault === null
   ) {
@@ -172,6 +177,8 @@ function basePath(route: Route): string {
       return `${encodeURIComponent(route.vault)}/h/${encode(route.path)}`;
     case "changes":
       return `${encodeURIComponent(route.vault)}/changes`;
+    case "admin":
+      return `${encodeURIComponent(route.vault)}/admin/${encodeURIComponent(route.section)}`;
     case "missing":
       return route.path;
   }

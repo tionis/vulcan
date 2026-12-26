@@ -1,6 +1,7 @@
 // The hub API (`<endpoint>/hub/api/…`, docs/specs/agent-hub.md §12), as the
 // signed-in person: the same routes the CLI and the chat bot read.
 
+import type { AdminHealth, AdminVaults } from "./admin";
 import { ApiError, appBase } from "./api";
 
 export interface Sender {
@@ -282,6 +283,13 @@ export interface Grant {
   last_used_at?: number;
 }
 
+export interface GrantList {
+  grants: Grant[];
+  /** The profiles within the remote's ceiling a new token may have. */
+  token_profiles?: string[];
+  default_profile?: string | null;
+}
+
 export interface RequestRecord {
   time: string;
   grant?: string;
@@ -417,6 +425,15 @@ export const hub = {
       (list) => list.requests,
     ),
   grants: (vault: string) => call<{ grants: Grant[] }>(vault, "grants").then((list) => list.grants),
+  /** The grants with the profiles a new token may have (operators only). */
+  grantList: (vault: string) => call<GrantList>(vault, "grants"),
+  /** Make a service token; the answer holds it, the only time it is shown. */
+  createToken: (vault: string, body: { name: string; expires: string; profile?: string }) =>
+    call<{ grant: Grant; token: string }>(vault, "grants/token", {}, body),
+  /** The vaults this operator runs, with their status (roadmap 13.2). */
+  adminVaults: (vault: string) => call<AdminVaults>(vault, "admin/vaults"),
+  /** The daemon's and this listener's health, and recent errors (roadmap 13.2). */
+  adminHealth: (vault: string) => call<AdminHealth>(vault, "admin/health"),
   grantAction: (vault: string, grant: string, action: "rename" | "revoke", body: unknown) =>
     call<unknown>(vault, `grants/${id(grant)}/${action}`, {}, body),
   /** Asks waiting for the person (`needs_me`) or their own (`mine`). */
