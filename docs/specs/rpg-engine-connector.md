@@ -87,8 +87,9 @@ v2 into v1's model, so the engines do not tell the versions apart:
 - **Files:** bytes go up per wiki (`PUT …/wikis/{wiki}/files/blake3:<hex>`), and before the
   page that names them, the order RFC 0003 recommends (rpg-engine 17p's `files/missing` also
   missed bytes a page named before they arrived). A failed upload is retried next run by
-  uploading every file the page names; bytes already up are answered as a replay. Pulls fetch a page's files over v2 once rpg-engine serves v1's
-  per-page download there; until then a pull reports them as `file-missing`.
+  uploading every file the page names; bytes already up are answered as a replay. Pulls fetch
+  a page's files from `GET …/wikis/{wiki}/pages/{id}/files/blake3:<hex>`, which rpg-engine
+  serves over v2 since 17q part 2 (`files`), so a route needs one token.
 
 **Moving a route from v1 to v2.** Mint the v2 token as the successor of the route's v1
 integration (`integration.mint2` with `succeeds`), so it acts as that integration: the pages
