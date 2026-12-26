@@ -1332,6 +1332,127 @@ fn random_interleavings_converge_without_loss_or_duplication() {
     }
 }
 
+/// Fault injection across frames (design §13): frames from clients to the
+/// host are dropped, duplicated and reordered. The host refuses what would
+/// leave a gap and closes the sender, which resumes; duplicates are
+/// absorbed. Acknowledgments never cover an update the host has not
+/// applied, and at quiescence every client, the document and the file hold
+/// each typed line once.
+#[test]
+fn dropped_duplicated_and_reordered_frames_converge_and_acks_stay_honest() {
+    let seeds: u64 = std::env::var("VULCAN_COLLAB_SEEDS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(30);
+    let mut resumed = 0;
+    for seed in 1..=seeds {
+        resumed += run_faulty_frames(seed.wrapping_mul(0x2545_F491_4F6C_DD1D) | 1, 200);
+    }
+    assert!(
+        resumed as u64 > seeds,
+        "the faults closed connections ({resumed})"
+    );
+}
+
+/// Returns how often a fault made the host close a client.
+fn run_faulty_frames(seed: u64, steps: usize) -> usize {
+    let mut resumed = 0;
+    let mut rng = Rng(seed);
+    let settings = CollabSettings {
+        silence_close: Duration::from_secs(3600),
+        ..CollabSettings::default()
+    };
+    let mut harness = Harness::with_settings("# Note\n", settings);
+    let names = ["human:a", "human:b"];
+    let mut conns: Vec<ConnId> = names
+        .iter()
+        .enumerate()
+        .map(|(index, name)| {
+            harness
+                .join_as(person(name), 500 + index as u64, None)
+                .unwrap()
+        })
+        .collect();
+    // Frames on their way to the host, per client, which faults reorder.
+    let mut wire: Vec<Vec<Vec<u8>>> = vec![Vec::new(); names.len()];
+    let mut markers = Vec::new();
+    for step in 0..steps {
+        let index = rng.below(names.len());
+        let conn = conns[index];
+        if rng.chance(60) {
+            let marker = format!("<{seed}:{index}:{step}>\n");
+            if let Some(frame) = harness.clients.get_mut(&conn).unwrap().append(&marker) {
+                wire[index].push(frame);
+            }
+            markers.push(marker);
+        }
+        if !wire[index].is_empty() && rng.chance(50) {
+            let fault = rng.below(100);
+            let frames = std::mem::take(&mut wire[index]);
+            let frames = match fault {
+                // Dropped: the socket died with frames in flight.
+                0..=14 => frames[..frames.len() - 1].to_vec(),
+                // Duplicated.
+                15..=29 => frames.iter().flat_map(|f| [f.clone(), f.clone()]).collect(),
+                // Reordered.
+                30..=44 => frames.into_iter().rev().collect(),
+                _ => frames,
+            };
+            for frame in frames {
+                harness.to_server.push_back((conn, frame));
+            }
+            harness.pump();
+        }
+        if rng.chance(20) {
+            harness.advance(250);
+        }
+        // Acknowledgments cover only what the host holds.
+        let applied = harness.host.document().state_vector();
+        for client in harness.clients.values() {
+            for (id, clock) in &client.acks {
+                let id: u64 = id.parse().unwrap();
+                assert!(
+                    *clock <= applied.get(&yrs::ClientID::new(id)),
+                    "seed {seed}: an ack covers an unapplied update"
+                );
+            }
+        }
+        // A closed client resumes with its own document.
+        for (slot, name) in conns.iter_mut().zip(names) {
+            let closed = harness.closed.iter().any(|(id, _)| id == slot)
+                || harness.clients[slot].closing.is_some();
+            if closed {
+                resumed += 1;
+                let client = harness.disconnect(*slot);
+                *slot = harness.rejoin(&name[6..], client);
+            }
+        }
+    }
+    // Quiescence: what is still on the wire arrives, everyone resumes once
+    // more (as after a reconnect), and the document flushes.
+    for (index, frames) in wire.iter_mut().enumerate() {
+        for frame in frames.drain(..) {
+            harness.to_server.push_back((conns[index], frame));
+        }
+    }
+    harness.pump();
+    for (slot, name) in conns.iter_mut().zip(names) {
+        let client = harness.disconnect(*slot);
+        *slot = harness.rejoin(&name[6..], client);
+    }
+    harness.advance(3000);
+    harness.assert_converged();
+    let text = harness.file.text();
+    for marker in &markers {
+        assert_eq!(
+            count(&text, marker),
+            1,
+            "seed {seed}: {marker:?} in {text:?}"
+        );
+    }
+    resumed
+}
+
 /// The same with the update log, and process restarts in between: a crash
 /// keeps every written record or, as a power loss, only the synced ones,
 /// and a flush handed out may have written or not (design §13).
