@@ -1,9 +1,9 @@
 use crate::VaultPaths;
 use fs2::FileExt;
+use std::cell::RefCell;
 use std::fs::{self, File, OpenOptions};
-#[cfg(any(test, target_os = "android"))]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak};
 
 #[derive(Debug)]
 pub struct WriteLockGuard {
@@ -15,7 +15,44 @@ pub struct WriteLockGuard {
 
 #[derive(Debug)]
 pub struct ReadLockGuard {
-    file: File,
+    _held: Arc<HeldReadLock>,
+}
+
+/// The shared vault lock one acquisition took, released once the last guard
+/// sharing it is dropped.
+#[derive(Debug)]
+struct HeldReadLock(File);
+
+thread_local! {
+    /// The read locks this thread took, by lock file. A thread that holds a
+    /// vault's read lock and asks for it again shares the lock it holds
+    /// instead of passing the turnstile once more: a writer waiting there
+    /// waits for this very lock, so the second request would wait for it
+    /// forever. A request gate holding the lock while the read it guards
+    /// takes it again deadlocked against a watcher's scan that way.
+    static HELD_READ_LOCKS: RefCell<Vec<(PathBuf, Weak<HeldReadLock>)>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+/// A guard sharing the read lock this thread already holds on `path`.
+fn held_read_lock(path: &Path) -> Option<ReadLockGuard> {
+    HELD_READ_LOCKS.with(|held| {
+        let mut held = held.borrow_mut();
+        held.retain(|(_, lock)| lock.strong_count() > 0);
+        held.iter()
+            .find(|(held_path, _)| held_path == path)
+            .and_then(|(_, lock)| lock.upgrade())
+            .map(|held| ReadLockGuard { _held: held })
+    })
+}
+
+/// Remember the read lock this thread just took on `path`.
+fn hold_read_lock(path: PathBuf, file: File) -> ReadLockGuard {
+    let held = Arc::new(HeldReadLock(file));
+    HELD_READ_LOCKS.with(|locks| {
+        locks.borrow_mut().push((path, Arc::downgrade(&held)));
+    });
+    ReadLockGuard { _held: held }
 }
 
 /// Advisory locks grant no priority, so a steady stream of overlapping
@@ -73,13 +110,16 @@ pub fn acquire_write_lock_within(
 pub fn acquire_read_lock(paths: &VaultPaths) -> Result<ReadLockGuard, std::io::Error> {
     validate_lock_directory(paths)?;
     let path = lock_file_path(paths)?;
+    if let Some(guard) = held_read_lock(&path) {
+        return Ok(guard);
+    }
     let intent = open_lock(path.with_file_name(INTENT_FILE_NAME))?;
     fs2::FileExt::lock_shared(&intent)?;
-    let file = open_lock(path)?;
+    let file = open_lock(path.clone())?;
     fs2::FileExt::lock_shared(&file)?;
     drop(intent);
 
-    Ok(ReadLockGuard { file })
+    Ok(hold_read_lock(path, file))
 }
 
 /// [`acquire_read_lock`] that gives up after `timeout`: `None` when a writer
@@ -93,17 +133,20 @@ pub fn acquire_read_lock_within(
 ) -> Result<Option<ReadLockGuard>, std::io::Error> {
     validate_lock_directory(paths)?;
     let path = lock_file_path(paths)?;
+    if let Some(guard) = held_read_lock(&path) {
+        return Ok(Some(guard));
+    }
     let deadline = std::time::Instant::now() + timeout;
     let intent = open_lock(path.with_file_name(INTENT_FILE_NAME))?;
     if !lock_shared_before(&intent, deadline)? {
         return Ok(None);
     }
-    let file = open_lock(path)?;
+    let file = open_lock(path.clone())?;
     if !lock_shared_before(&file, deadline)? {
         return Ok(None);
     }
     drop(intent);
-    Ok(Some(ReadLockGuard { file }))
+    Ok(Some(hold_read_lock(path, file)))
 }
 
 /// Polls for a shared lock on `file` until `deadline`.
@@ -137,9 +180,13 @@ fn lock_before(
 /// the writer turnstile; `None` while a write section is active.
 pub fn try_acquire_read_lock(paths: &VaultPaths) -> Result<Option<ReadLockGuard>, std::io::Error> {
     validate_lock_directory(paths)?;
-    let file = open_lock(lock_file_path(paths)?)?;
+    let path = lock_file_path(paths)?;
+    if let Some(guard) = held_read_lock(&path) {
+        return Ok(Some(guard));
+    }
+    let file = open_lock(path.clone())?;
     match fs2::FileExt::try_lock_shared(&file) {
-        Ok(()) => Ok(Some(ReadLockGuard { file })),
+        Ok(()) => Ok(Some(hold_read_lock(path, file))),
         Err(error) if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() => {
             Ok(None)
         }
@@ -251,15 +298,16 @@ fn advance_write_epoch(mut file: &File) -> Result<(), std::io::Error> {
     file.write_all(&next.to_le_bytes())
 }
 
-impl Drop for ReadLockGuard {
+impl Drop for HeldReadLock {
     fn drop(&mut self) {
-        let _ = fs2::FileExt::unlock(&self.file);
+        let _ = fs2::FileExt::unlock(&self.0);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn write_sections_advance_the_shared_epoch() {
@@ -365,6 +413,66 @@ mod tests {
             waited < vulcan_test_support::patient(Duration::from_secs(10)),
             "writer waited {waited:?}"
         );
+    }
+
+    /// Waits until a writer has passed the turnstile and waits for the vault.
+    fn wait_for_waiting_writer(paths: &VaultPaths) {
+        let intent = open_lock(
+            lock_file_path(paths)
+                .unwrap()
+                .with_file_name(INTENT_FILE_NAME),
+        )
+        .unwrap();
+        let deadline =
+            std::time::Instant::now() + vulcan_test_support::patient(Duration::from_secs(10));
+        while fs2::FileExt::try_lock_shared(&intent).is_ok() {
+            fs2::FileExt::unlock(&intent).unwrap();
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the writer never waited"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_reader_takes_its_lock_again_past_a_waiting_writer() {
+        let temporary = tempfile::tempdir().expect("temporary directory");
+        let paths = VaultPaths::new(temporary.path());
+        fs::create_dir(paths.vulcan_dir()).expect("coordination directory");
+        let outer = acquire_read_lock(&paths).expect("read lock");
+        std::thread::scope(|threads| {
+            let writer = threads.spawn(|| drop(acquire_write_lock(&paths).expect("write lock")));
+            wait_for_waiting_writer(&paths);
+            // A second turn through the turnstile would wait for the writer,
+            // which waits for `outer`: every form shares the held lock.
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let other = &paths;
+            threads.spawn(move || {
+                drop(acquire_read_lock(other).expect("read lock"));
+                sender.send(()).unwrap();
+            });
+            // That thread holds nothing, so it waits behind the writer.
+            assert!(receiver.recv_timeout(Duration::from_millis(200)).is_err());
+            // Bounded first, so a regression fails instead of hanging.
+            assert!(acquire_read_lock_within(&paths, Duration::from_secs(1))
+                .expect("bounded read")
+                .is_some());
+            assert!(try_acquire_read_lock(&paths).expect("try read").is_some());
+            let nested = acquire_read_lock(&paths).expect("nested read lock");
+            // The lock stays held until its last guard goes.
+            drop(outer);
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(!writer.is_finished());
+            drop(nested);
+            writer.join().unwrap();
+            receiver
+                .recv_timeout(vulcan_test_support::patient(Duration::from_secs(10)))
+                .expect("the other reader enters once the writer left");
+        });
+        // Released, the lock is taken afresh.
+        drop(acquire_write_lock(&paths).expect("write lock"));
+        drop(acquire_read_lock(&paths).expect("read lock"));
     }
 
     #[test]
