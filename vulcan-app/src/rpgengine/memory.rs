@@ -440,6 +440,15 @@ impl Inner {
         }
     }
 
+    /// An entry as the token is served it: the readers' route never sees
+    /// `note_name`, since a GM's note names can carry secrets.
+    fn served(&self, mut entry: PageEntry) -> PageEntry {
+        if !self.restricted() {
+            entry.note_name = None;
+        }
+        entry
+    }
+
     fn restricted(&self) -> bool {
         self.audiences
             .iter()
@@ -1204,10 +1213,23 @@ impl Inner {
         if !self.pages.contains_key(id) || !self.reads(id) {
             return self.not_there(id);
         }
-        if let Some(refused) = self.writable(id) {
-            return refused;
+        // Allowed on the token's own pages and on pages the app leads
+        // (unbound, or bound in `app` mode), and only on pages with props.
+        if self.detached.contains(id) {
+            return refusal(409, "sync.detached");
         }
         let current = self.pages[id].entry.clone();
+        if current
+            .integration
+            .as_deref()
+            .is_some_and(|other| other != self.integration)
+            && current.mode.as_deref() == Some("vault")
+        {
+            return refusal(409, "sync.otherIntegration");
+        }
+        if !self.props.contains_key(id) {
+            return refusal(400, "invalid");
+        }
         let agreed = match base {
             Some(base) => current.note_name.as_deref() == Some(base),
             None => current.rev == if_match,
@@ -1458,7 +1480,7 @@ impl RpgEngineApi for MemoryRpgEngine {
             .values()
             .filter(|page| after.is_none_or(|after| page.entry.id.as_str() > after))
             .filter(|page| inner.restricted() || page.entry.readers != "restricted")
-            .map(|page| page.entry.clone())
+            .map(|page| inner.served(page.entry.clone()))
             .collect::<Vec<PageEntry>>();
         let pages = rest.iter().take(limit).cloned().collect::<Vec<_>>();
         let next = (rest.len() > limit).then(|| pages.last().map(|page| page.id.clone()));
@@ -1487,6 +1509,7 @@ impl RpgEngineApi for MemoryRpgEngine {
             .cloned()
             .map_or(PageResult::Missing, |mut page| {
                 page.props = inner.props.get(id).cloned();
+                page.entry = inner.served(page.entry);
                 PageResult::Found(Box::new(page))
             }))
     }
@@ -1510,7 +1533,14 @@ impl RpgEngineApi for MemoryRpgEngine {
         }
         let end = (index + limit.max(1) as usize).min(inner.events.len());
         Ok(FeedResult::Events(FeedPage {
-            events: inner.events[index..end].to_vec(),
+            events: inner.events[index..end]
+                .iter()
+                .cloned()
+                .map(|mut event| {
+                    event.entry = event.entry.map(|entry| inner.served(entry));
+                    event
+                })
+                .collect(),
             cursor: inner.cursor_at(end),
             more: end < inner.events.len(),
         }))

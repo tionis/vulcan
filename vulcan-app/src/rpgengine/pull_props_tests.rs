@@ -143,3 +143,110 @@ fn pages_without_props_keep_the_pulls_own_frontmatter() {
         "{note}"
     );
 }
+
+/// A page made in the app, with props and no note name yet.
+fn app_page(engine: &MemoryRpgEngine, id: &str, title: &str) {
+    engine.put(tests::page(
+        id,
+        "s-people",
+        title,
+        "all",
+        "Rows the ferry.\n",
+    ));
+    engine.edit_props_from_app(id, r#"{"kind":"npc","tags":["audience/players"]}"#);
+}
+
+fn local_path(paths: &VaultPaths, id: &str) -> String {
+    load_state(paths, "wiki")
+        .expect("state")
+        .expect("saved")
+        .pages[id]
+        .local_path
+        .clone()
+}
+
+#[test]
+fn pages_made_in_the_app_get_their_note_names_reported_back() {
+    let engine = tests::engine();
+    engine.enable_properties(true);
+    app_page(&engine, "a1", "Hralf: Fährmann");
+    let (_v, reader) = vault();
+    let report = pull(&reader, &engine);
+    assert_eq!(report.note_names, 1, "{report:#?}");
+    assert!(report.diagnostics.is_empty(), "{:#?}", report.diagnostics);
+    // The name is the note's file name, as the vault had to write it.
+    assert_eq!(
+        local_path(&reader, "a1"),
+        "Review/People & places/Hralf_ Fährmann.md"
+    );
+    let served = engine.page_now("a1").expect("page");
+    assert_eq!(served.entry.note_name.as_deref(), Some("Hralf_ Fährmann"));
+
+    // The report changed the page's revision; the next pull knows it.
+    let again = pull(&reader, &engine);
+    assert_eq!(
+        (again.note_names, again.moved, again.updated, again.fetched),
+        (0, 0, 0, 0),
+        "{again:#?}"
+    );
+}
+
+#[test]
+fn a_served_note_name_names_the_file_and_is_corrected_when_unusable() {
+    let engine = tests::engine();
+    engine.enable_properties(true);
+    app_page(&engine, "a1", "Hralf");
+    let mut page = engine.page_now("a1").expect("page");
+    page.entry.note_name = Some("Baalthasar/Verräter".to_string());
+    engine.put(page);
+    let (_v, reader) = vault();
+    let report = pull(&reader, &engine);
+    assert_eq!(
+        local_path(&reader, "a1"),
+        "Review/People & places/Baalthasar_Verräter.md"
+    );
+    assert_eq!(report.note_names, 1, "{report:#?}");
+    assert_eq!(
+        engine
+            .page_now("a1")
+            .expect("page")
+            .entry
+            .note_name
+            .as_deref(),
+        Some("Baalthasar_Verräter")
+    );
+}
+
+#[test]
+fn colliding_note_names_get_distinct_files_and_names() {
+    let engine = tests::engine();
+    engine.enable_properties(true);
+    app_page(&engine, "a1", "Hralf");
+    app_page(&engine, "a2", "hralf");
+    let (_v, reader) = vault();
+    let report = pull(&reader, &engine);
+    assert_eq!(report.note_names, 2, "{report:#?}");
+    let first = engine.page_now("a1").expect("a1").entry.note_name;
+    let second = engine.page_now("a2").expect("a2").entry.note_name;
+    assert_ne!(
+        first.as_deref().map(str::to_lowercase),
+        second.as_deref().map(str::to_lowercase)
+    );
+    let again = pull(&reader, &engine);
+    assert_eq!((again.note_names, again.moved), (0, 0), "{again:#?}");
+}
+
+#[test]
+fn a_players_route_names_files_by_title_and_reports_nothing() {
+    let engine = tests::engine();
+    engine.enable_properties(true);
+    app_page(&engine, "a1", "Hralf");
+    let mut page = engine.page_now("a1").expect("page");
+    page.entry.note_name = Some("Hralf (Verräter)".to_string());
+    engine.put(page);
+    engine.set_audiences(&["all"]);
+    let (_v, reader) = vault();
+    let report = pull(&reader, &engine);
+    assert_eq!(report.note_names, 0, "{report:#?}");
+    assert_eq!(local_path(&reader, "a1"), "Review/People & places/Hralf.md");
+}

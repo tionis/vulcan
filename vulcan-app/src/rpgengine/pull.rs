@@ -7,7 +7,7 @@
 //! canonical hash changed: a title, type, audience, or parent change
 //! re-renders from the stored body.
 //!
-//! Each page becomes a note at `<local_root>/<shelf>/<ancestors…>/<title>.md`,
+//! Each page becomes a note at `<local_root>/<shelf>/<ancestors…>/<name>.md`,
 //! so a page with children sits beside the folder holding them. Links by id
 //! become wikilinks to the notes pulled, and the note's audience tag comes
 //! from the page's computed readers. Local edits since the last pull are
@@ -25,7 +25,7 @@ use super::transform::{
 };
 use super::{
     check_capabilities, file_hash, FeedEvent, FeedResult, PageFile, PageResult, RpgDiagnostic,
-    RpgEngineApi, RpgError, Shelf,
+    RpgEngineApi, RpgError, Shelf, WriteResult,
 };
 use crate::collab::moves::ConnectorMoves;
 use crate::AppError;
@@ -172,6 +172,9 @@ pub struct RpgPullReport {
     /// and nowhere else, so a note never shows that a reference was there.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub hidden_references: usize,
+    /// Note names reported back for pages the app leads (RFC 0001 §4.3).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub note_names: usize,
     pub actions: Vec<RpgPullAction>,
     pub diagnostics: Vec<RpgDiagnostic>,
     /// Editors who have a note the pull moves open in the web app, by the
@@ -439,6 +442,9 @@ struct Plan {
     changes: Vec<Planned>,
     state: RouteState,
     synced: Synced,
+    /// Whether the token may report note names back: a writing GM token
+    /// with v2 `properties` (the readers' route is never served them).
+    report_names: bool,
 }
 
 /// What pulled props resolve references against: the collection's typed
@@ -501,8 +507,10 @@ fn collision_path(path: &str, id: &str) -> String {
     format!("{stem}-{suffix}.md")
 }
 
-/// The note path for a page from its shelf and ancestors' titles, and
-/// whether its whole chain was known.
+/// The note path for a page from its shelf and the names of it and its
+/// ancestors, and whether its whole chain was known. A page's name is its
+/// `note_name` (v2 `properties`, the GMs' route only) where it has one, so a
+/// pulled note keeps the name links reach it by; else its title.
 fn page_path(
     id: &str,
     remote: &BTreeMap<String, RemotePage>,
@@ -516,7 +524,9 @@ fn page_path(
         let Some(page) = remote.get(current) else {
             break;
         };
-        segments.push(path_segment(&page.title));
+        segments.push(path_segment(
+            page.note_name.as_deref().unwrap_or(&page.title),
+        ));
         if let Some(shelf) = shelves.get(&page.parent) {
             segments.push(path_segment(&shelf.title));
             known = true;
@@ -644,6 +654,7 @@ fn plan_pull(
         dry_run: request.dry_run,
         applied: false,
         hidden_references: 0,
+        note_names: 0,
         relisted: synced.relisted,
         events: synced.events,
         echoes: synced.echoes,
@@ -1175,11 +1186,21 @@ fn plan_pull(
             .iter()
             .filter_map(|action| action.from_local_path.as_deref()),
     );
+    let report_names = capabilities.version == super::API_VERSION_2
+        && capabilities
+            .features
+            .iter()
+            .any(|feature| feature == super::FEATURE_PROPERTIES)
+        && capabilities
+            .token
+            .as_ref()
+            .is_some_and(|token| token.write && token.class.as_deref() == Some("gm"));
     Ok(Plan {
         report,
         changes,
         state,
         synced,
+        report_names,
     })
 }
 
@@ -1409,7 +1430,8 @@ pub fn pull_rpgengine(
         mut report,
         changes,
         mut state,
-        synced,
+        mut synced,
+        report_names,
     } = plan_pull(paths, api, request)?;
     if request.dry_run || (report.conflicts > 0 && request.authority == RpgPullAuthority::Review) {
         return Ok(report);
@@ -1568,6 +1590,9 @@ pub fn pull_rpgengine(
             }
         }
     }
+    if report_names {
+        report_note_names(api, request, &mut state, &mut synced.remote, &mut report);
+    }
     state.base_url = request.base_url.to_string();
     state.wiki = request.wiki.to_string();
     state.remote = synced.remote;
@@ -1580,6 +1605,63 @@ pub fn pull_rpgengine(
     }
     report.applied = true;
     Ok(report)
+}
+
+/// Reports the note name of every pulled page the app leads whose served
+/// `note_name` is not its note's (RFC 0001 §4.3): a page made in the app has
+/// none until a vault names it, and one whose name had to change locally
+/// (unusable characters, a collision) gets the name its note has. Only pages
+/// with props carry a name. A refusal or failure leaves the page as it was
+/// and is reported; the next pull tries again.
+fn report_note_names(
+    api: &dyn RpgEngineApi,
+    request: &RpgPullRequest<'_>,
+    state: &mut RouteState,
+    remote: &mut BTreeMap<String, RemotePage>,
+    report: &mut RpgPullReport,
+) {
+    for (id, mapping) in &mut state.pages {
+        let Some(page) = remote.get_mut(id) else {
+            continue;
+        };
+        if page.vault_leads || page.props_hash.is_none() {
+            continue;
+        }
+        let Some(name) = Path::new(&mapping.local_path)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+        else {
+            continue;
+        };
+        if page.note_name.as_deref() == Some(name) {
+            continue;
+        }
+        let refused =
+            match api.set_note_name(request.wiki, id, name, page.note_name.as_deref(), &page.rev) {
+                Ok(WriteResult::Written(written)) => {
+                    if mapping.rev == page.rev {
+                        mapping.rev.clone_from(&written.page.rev);
+                    }
+                    page.rev = written.page.rev;
+                    page.note_name = Some(name.to_string());
+                    report.note_names += 1;
+                    continue;
+                }
+                Ok(WriteResult::Stale { .. }) => "the page changed since it was read".to_string(),
+                Ok(WriteResult::Refused(refusal)) => {
+                    format!(
+                        "rpg-engine refused it: {} {}",
+                        refusal.code, refusal.message
+                    )
+                }
+                Err(error) => error.to_string(),
+            };
+        report.diagnostics.push(RpgDiagnostic {
+            page: id.clone(),
+            kind: "note-name-not-reported".to_string(),
+            message: format!("its note name `{name}` was not reported back: {refused}"),
+        });
+    }
 }
 
 #[cfg(test)]

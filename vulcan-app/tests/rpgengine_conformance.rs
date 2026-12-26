@@ -852,3 +852,72 @@ fn notes_pushed_with_props_are_pulled_back_byte_for_byte() {
         assert_eq!(&read(&reader, path), text, "{name}");
     }
 }
+
+#[test]
+fn a_pull_reports_note_names_back_for_pages_the_app_leads() {
+    let Some(seed) = seed() else {
+        return;
+    };
+    let api = client(&seed, &seed.token);
+    if seed.api_version != 2 || !announces(&api, "properties") {
+        return;
+    }
+    if std::env::var("VULCAN_RPGENGINE_DIR").is_err() {
+        eprintln!("VULCAN_RPGENGINE_DIR is not set; skipping");
+        return;
+    }
+    let (_dir, paths) = vault();
+    let suffix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos()
+        % 1_000_000_007;
+    let ferryman = format!("Ferryman {suffix}");
+    write_note(
+        &paths,
+        &format!("Lore/{ferryman}.md"),
+        "---\ntags:\n  - audience/players\n---\n\nRows the ferry.\n",
+    );
+    let report = push(&paths, &api, &seed, false).expect("push");
+    assert_eq!(report.created, 1, "{report:#?}");
+    let id = pushed_id(&paths, &format!("Lore/{ferryman}.md"));
+    // Handed to the app, the page keeps its props; a name no file can
+    // carry stands in for one the app's side set.
+    seed_helper(&seed, "sync:seed-mode", &[&id, "app"]).expect("mode app");
+    let page = found(&api, &seed.wiki, &id);
+    let odd = format!("Odd/Name {suffix}");
+    let renamed = api
+        .set_note_name(
+            &seed.wiki,
+            &id,
+            &odd,
+            page.entry.note_name.as_deref(),
+            &page.entry.rev,
+        )
+        .expect("set note name");
+    assert!(matches!(renamed, WriteResult::Written(_)), "{renamed:?}");
+
+    let (_reader_dir, reader) = vault();
+    let pulled = pull(&reader, &api, &seed.wiki, false);
+    let ids = vulcan_app::rpgengine::pulled_page_paths(&reader, "seed").expect("pull state");
+    let fixed = format!("Odd_Name {suffix}");
+    assert!(
+        ids.get(&id)
+            .is_some_and(|path| path.ends_with(&format!("/{fixed}.md"))),
+        "{:?} {pulled:#?}",
+        ids.get(&id)
+    );
+    assert!(pulled.note_names >= 1, "{pulled:#?}");
+    assert_eq!(
+        found(&api, &seed.wiki, &id).entry.note_name.as_deref(),
+        Some(fixed.as_str())
+    );
+    let again = pull(&reader, &api, &seed.wiki, false);
+    assert!(
+        !again
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.page == id),
+        "{again:#?}"
+    );
+}

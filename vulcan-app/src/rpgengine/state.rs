@@ -197,6 +197,13 @@ pub(super) struct RemotePage {
     /// v2 `properties`: the props hash, in the listing's short form.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) props_hash: Option<String>,
+    /// v2 `properties`: the vault note's name, on the GMs' route only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) note_name: Option<String>,
+    /// Whether a vault leads the page (bound in `vault` mode); a pull
+    /// reports note names back only for pages the app leads.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) vault_leads: bool,
 }
 
 /// A props hash in the listing's short form (`p` and 22 characters of
@@ -231,6 +238,8 @@ impl From<&super::PageEntry> for RemotePage {
             file_refs: entry.files.clone(),
             entity_id: entry.entity_id.clone(),
             props_hash: entry.props_hash.as_deref().map(short_props_hash),
+            note_name: entry.note_name.clone(),
+            vault_leads: entry.mode.as_deref() == Some("vault"),
         }
     }
 }

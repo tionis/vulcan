@@ -168,6 +168,19 @@ round-trips byte for byte (IX-7). A page without props keeps the pull's frontmat
   the pull reports `props.audienceMismatch` and keeps an `audience/gm` from the app, so a
   disagreement never widens the note.
 - A title the file name cannot carry is kept as `title` when props have no `name`.
+- **Note names** (RFC 0001 §4.3): a page's file name, and its folder name for its children, is
+  its `note_name` where the entry has one (the GMs' route only; the readers' route is never
+  served it), made a single path segment as titles are; else its title. A rename in the app
+  changes the title, not `note_name`, so the file stays where links find it. rpg-engine
+  checks nothing about the name: it is not unique and may hold any character, so names that
+  collide under the file system's case and normalization rules get the collision suffix. A
+  writing GM token then reports back, with `PUT …/note_name` against the name served
+  (`base.note_name`, else the page's revision), the file name of every pulled page with props
+  that the app leads and whose served name is not its note's: pages made in the app (which
+  have none until a vault names them) and names the vault had to change. The run counts them
+  in `note_names` and keeps the revision the report made; a refusal or failure is reported
+  (`note-name-not-reported`) and the next pull tries again. Vault-led pages are never reported,
+  since their push names them, and a dry run reports nothing.
 - Props that are not an object are reported (`props-unreadable`) and the pull's own
   frontmatter is written.
 
