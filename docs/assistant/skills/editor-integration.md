@@ -88,7 +88,9 @@ system changes; the others follow it and take over when it exits. `vulcan/status
 (`watcher`: `lease` or `following`). If the editor already reports file changes, `initializationOptions =
 { watcher = "client" }` uses those instead; `"off"` indexes saved files only. Never delete the
 lease file to change which process watches: it is an OS lock that is released when the process
-exits.
+exits. `vulcan lsp` always reads the vault's cache in its own process, also beside a daemon: `--route`,
+`VULCAN_ROUTE`, and `[client] route` do not apply to it (a warm in-process read is faster than a
+round trip to the daemon), so do not change the route to speed an editor up.
 
 ## Guardrails
 
