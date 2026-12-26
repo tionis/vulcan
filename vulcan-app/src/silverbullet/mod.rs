@@ -33,6 +33,7 @@ pub use push::{
     SpacePushAction, SpacePushActionKind, SpacePushReport, SpacePushRequest,
 };
 pub use state::pulled_file_count;
+pub(crate) use state::route_bindings;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

@@ -1650,6 +1650,107 @@
             "subcommands": []
           },
           {
+            "about": "List typed edges between notes and remote objects (bindings and route state)",
+            "name": "bindings",
+            "options": [
+              {
+                "help": "Only edges on this integration route (or Outline publish profile)",
+                "id": "binding_route",
+                "long": null,
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "ROUTE"
+                ]
+              },
+              {
+                "help": "Only edges of this note (path, filename, or alias)",
+                "id": "note",
+                "long": "note",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NOTE"
+                ]
+              },
+              {
+                "help": "Only edges of this kind: published_to, imported_from, mirrors, references, proxies (or the relation name)",
+                "id": "edge",
+                "long": "edge",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "EDGE"
+                ]
+              },
+              {
+                "help": "Only edges from this origin: frontmatter, property, route_state",
+                "id": "origin",
+                "long": "origin",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "ORIGIN"
+                ]
+              },
+              {
+                "help": "Only edges with this issue code, such as multiply-bound",
+                "id": "issue",
+                "long": "issue",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "ISSUE"
+                ]
+              },
+              {
+                "help": "Only edges with any issue",
+                "id": "issues",
+                "long": "issues",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "ISSUES"
+                ]
+              },
+              {
+                "help": "Write query rows to a CSV or JSONL file",
+                "id": "export",
+                "long": "export",
+                "possible_values": [
+                  "csv",
+                  "jsonl"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "EXPORT"
+                ]
+              },
+              {
+                "help": "Destination file for CSV or JSONL exports",
+                "id": "export_path",
+                "long": "export-path",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "EXPORT_PATH"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
             "about": "Export the resolved link graph for visualization in external tools",
             "name": "export",
             "options": [

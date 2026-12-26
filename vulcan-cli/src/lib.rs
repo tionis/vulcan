@@ -5618,14 +5618,25 @@ fn dispatch(cli: &Cli) -> Result<(), CliError> {
                         vulcan_app::publication::audience_diagnostics(&paths)
                             .map_err(CliError::operation)?,
                     )
-                    .with_binding_issues(
-                        vulcan_app::hedgedoc::bindings::vault_hedgedoc_binding_issues(
+                    .with_binding_issues({
+                        let config = load_vault_config(&paths).config;
+                        let filter = selected_read_permission_filter(cli, &paths)?;
+                        let mut issues = vulcan_app::binding_graph::doctor::binding_doctor_issues(
                             &paths,
-                            &load_vault_config(&paths).config,
-                            selected_read_permission_filter(cli, &paths)?.as_ref(),
+                            &config,
+                            filter.as_ref(),
                         )
-                        .map_err(CliError::operation)?,
-                    )
+                        .map_err(CliError::operation)?;
+                        issues.extend(
+                            vulcan_app::hedgedoc::bindings::vault_hedgedoc_binding_issues(
+                                &paths,
+                                &config,
+                                filter.as_ref(),
+                            )
+                            .map_err(CliError::operation)?,
+                        );
+                        issues
+                    })
                     .with_navigation_issues(
                         vulcan_app::navigation::navigation_doctor_issues(&paths)
                             .map_err(CliError::operation)?,

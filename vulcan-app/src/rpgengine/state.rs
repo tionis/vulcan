@@ -363,6 +363,68 @@ pub fn pushed_page_ids(
     )
 }
 
+/// The route's pages as binding projection entries
+/// (`crate::binding_graph`): pulled pages as imports, pushed notes as
+/// publications. A pushed page someone edited in the app, or whose push
+/// the server refused, waits on a conflict; one trashed outside the route
+/// is stale.
+pub(crate) fn route_bindings(
+    paths: &VaultPaths,
+    route: &str,
+) -> Result<Vec<crate::binding_graph::RouteBinding>, AppError> {
+    use vulcan_core::bindings::{BindingIssue, BindingRelation};
+    let Some(state) = load_state(paths, route)? else {
+        return Ok(Vec::new());
+    };
+    let page_type = |id: &str| {
+        state
+            .remote
+            .get(id)
+            .map(|page| page.page_type.clone())
+            .filter(|page_type| !page_type.is_empty())
+    };
+    let title = |id: &str| state.remote.get(id).map(|page| page.title.clone());
+    let mut bindings: Vec<crate::binding_graph::RouteBinding> = state
+        .pages
+        .iter()
+        .map(|(id, mapping)| crate::binding_graph::RouteBinding {
+            local_path: mapping.local_path.clone(),
+            remote_id: id.clone(),
+            remote_type: "page",
+            relation: BindingRelation::Import,
+            resolved: serde_json::json!({
+                "rev": mapping.rev,
+                "title": title(id),
+                "page_type": page_type(id),
+            }),
+            issues: Vec::new(),
+        })
+        .collect();
+    for (path, pushed) in &state.pushed {
+        let mut issues = Vec::new();
+        if pushed.remote_edited || pushed.refused.is_some() {
+            issues.push(BindingIssue::PendingConflict);
+        }
+        if pushed.deleted {
+            issues.push(BindingIssue::StaleBinding);
+        }
+        bindings.push(crate::binding_graph::RouteBinding {
+            local_path: path.clone(),
+            remote_id: pushed.id.clone(),
+            remote_type: "page",
+            relation: BindingRelation::Publication,
+            resolved: serde_json::json!({
+                "rev": pushed.rev,
+                "title": pushed.title,
+                "created": pushed.created,
+                "app_leads": pushed.app_leads,
+            }),
+            issues,
+        });
+    }
+    Ok(bindings)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -35,6 +35,7 @@ pub use push::{
     push_rpgengine, RpgPushAction, RpgPushActionKind, RpgPushDiagnostic, RpgPushReport,
     RpgPushRequest,
 };
+pub(crate) use state::route_bindings;
 pub use state::{mapped_page_count, pulled_note_paths, pushed_page_ids};
 pub use transform::heading_slug;
 
