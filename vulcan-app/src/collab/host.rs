@@ -1508,7 +1508,7 @@ impl CollabHost {
         let reason = self.read_only().map(str::to_string);
         let connection = self.connections.get_mut(&conn).expect("checked above");
         connection.content_dependent = content_dependent;
-        if connection.mode != mode {
+        if connection.mode != mode || connection.reason != reason {
             connection.mode = mode;
             connection.reason = reason;
             let connection = &self.connections[&conn];
@@ -1566,11 +1566,57 @@ impl CollabHost {
                 self.recheck(conn, now, &mut out);
             }
         }
+        self.revive_orphan(now, &mut out);
         self.detect(now, false, &mut out);
         self.schedule_flush(now, &mut out);
         self.sync_log(now, false, &mut out);
         self.finish(now, &mut out);
         out
+    }
+
+    /// An orphan whose note was recreated with exactly the document's text
+    /// ("Recreate here", design §9.4) is the note again: the file becomes
+    /// the base, and editing and flushing resume. A file with any other
+    /// text is someone else's note, which the orphan does not adopt.
+    fn revive_orphan(&mut self, now: Instant, out: &mut Vec<Output>) {
+        if self.blocked != Some("orphaned")
+            || now.saturating_duration_since(self.last_stat_at) < self.settings.stat_every
+        {
+            return;
+        }
+        self.last_stat_at = now;
+        let Ok(Some(bytes)) = self.file.read() else {
+            return;
+        };
+        let Ok(normalized) = normalize(&bytes) else {
+            return;
+        };
+        if normalized.text != self.text() {
+            return;
+        }
+        let hash = file_hash(&bytes);
+        self.append(
+            &Record::Merge {
+                update: Vec::new(),
+                base: Base {
+                    hash: hash.clone(),
+                    text: normalized.text.clone(),
+                },
+            },
+            now,
+            out,
+        );
+        self.sync_log(now, true, out);
+        self.live.applied(&normalized.text);
+        self.base_hash = hash;
+        self.last_stat = None;
+        self.blocked = None;
+        self.unflushed_since = None;
+        self.note_unflushed(None);
+        let all: Vec<ConnId> = self.connections.keys().copied().collect();
+        for conn in all {
+            self.recheck(conn, now, out);
+        }
     }
 
     /// Acknowledgments and status, after any change.

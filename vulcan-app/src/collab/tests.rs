@@ -1161,6 +1161,34 @@ fn a_note_deleted_outside_vulcan_stops_flushing_and_turns_editors_read_only() {
 }
 
 #[test]
+fn an_orphan_recreated_with_its_text_is_the_note_again() {
+    let mut harness = Harness::new("a\n");
+    let alice = harness.join("alice", 101);
+    harness.type_text(alice, "b\n");
+    harness.file.state().bytes = None;
+    harness.advance(250);
+    assert_eq!(harness.host.blocked(), Some("orphaned"));
+    // Someone else's note at the old path is not adopted.
+    harness.file.outside_write("other\n");
+    harness.advance(1_000);
+    assert_eq!(harness.host.blocked(), Some("orphaned"));
+    assert_eq!(harness.host.text(), "a\nb\n");
+    // "Recreate here": the note comes back with the document's text.
+    harness.file.outside_write("a\nb\n");
+    harness.advance(250);
+    assert_eq!(harness.host.blocked(), None);
+    assert_eq!(harness.client(alice).mode, Some(Mode::Edit));
+    assert_eq!(harness.client(alice).reason, None);
+    assert_eq!(harness.host.base(), "a\nb\n");
+    // Editing and flushing resume, from the recreated file.
+    let writes = harness.writes();
+    harness.type_text(alice, "c\n");
+    harness.advance(3_000);
+    assert_eq!(harness.writes(), writes + 1);
+    assert_eq!(harness.file.text(), "a\nb\nc\n");
+}
+
+#[test]
 fn winding_down_closes_everyone_and_flushes_with_commit_at_once() {
     let settings = CollabSettings {
         quiet: Duration::from_secs(20),
