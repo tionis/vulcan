@@ -286,9 +286,16 @@ jobs:
         working-directory: web
         run: npm ci && npm run build
 
+      # Off Windows the suites run under scripts/test-home-guard.sh, which
+      # points HOME and the XDG directories at an empty directory and fails
+      # if a test writes there instead of its own temporary directory.
       - name: Test workspace except CLI
         if: matrix.suite == 'core'
-        run: cargo test --workspace --exclude vulcan-cli --no-fail-fast
+        shell: bash
+        run: |
+          guard=scripts/test-home-guard.sh
+          [ "$RUNNER_OS" != Windows ] || guard=
+          $guard cargo test --workspace --exclude vulcan-cli --no-fail-fast
 
       # The vulcan.nvim smoke test (vulcan-cli/tests/nvim_plugin.rs) skips
       # without Neovim. Install the oldest supported release, checksum
@@ -351,7 +358,11 @@ jobs:
 
       - name: Test CLI
         if: matrix.suite == 'cli'
-        run: cargo test -p vulcan-cli --no-fail-fast
+        shell: bash
+        run: |
+          guard=scripts/test-home-guard.sh
+          [ "$RUNNER_OS" != Windows ] || guard=
+          $guard cargo test -p vulcan-cli --no-fail-fast
 
       - name: Run clippy
         if: matrix.suite == 'cli'

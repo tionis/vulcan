@@ -180,7 +180,7 @@ The Rust workspace separates reusable synchronous semantics and workflows from U
 | `vulcan-sync` | Synchronous Git synchronization engine and backend boundaries |
 | `vulcan-embed` | Embedding providers and vector-store abstractions |
 | `vulcan-winacl` | Windows private-path ACL helpers |
-| `vulcan-test-support` | Test-only helpers shared across the crates (`patient` deadlines scaled by `VULCAN_TEST_TIME_SCALE`) |
+| `vulcan-test-support` | Test-only helpers shared across the crates (`patient` deadlines scaled by `VULCAN_TEST_TIME_SCALE`; `vulcan_command` and `user_dir_env`, which keep a spawned `vulcan` out of the real user's state) |
 
 The `vulcan-app` crate is the shared workflow layer used today; the planned **Vulcan Apps** platform is a separate product capability.
 
@@ -192,5 +192,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy --workspace --all-targets --no-default-features -- -D warnings
 cargo test --workspace
 ```
+
+Tests keep their state in their own temporary directories: a test that spawns `vulcan` builds it with `vulcan_command()` or passes `user_dir_env()` to the command, so it never writes the real `~/.local/state/vulcan` or reads the real `~/.config/vulcan`. `scripts/test-home-guard.sh` (CI runs the suites under it on Linux and macOS) runs a command with `HOME` and the XDG directories pointed at an empty directory and fails if anything appears there.
 
 See [hardening](docs/hardening.md) for feature combinations and architecture boundary checks.
