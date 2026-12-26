@@ -6,9 +6,11 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use vulcan_test_support::user_dir_env;
 
 fn vim_available() -> bool {
     let Ok(output) = Command::new("vim")
+        .envs(user_dir_env())
         .args(["-Nu", "NONE", "-i", "NONE", "-es"])
         .args(["+if has('patch-9.0.0067') | qall! | else | cquit | endif"])
         .output()
@@ -44,6 +46,7 @@ fn run_script(name: &str, extra: &[(&str, &str)]) -> bool {
     let state = tempfile::tempdir().expect("state dir");
     let log = state.path().join("test.log");
     let output = Command::new("vim")
+        .envs(user_dir_env())
         .args(["-Nu", "NONE", "-i", "NONE", "-es", "-S"])
         .arg(&script)
         .env("VULCAN_BIN", env!("CARGO_BIN_EXE_vulcan"))

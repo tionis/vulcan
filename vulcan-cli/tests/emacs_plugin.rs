@@ -6,9 +6,11 @@
 
 use std::path::Path;
 use std::process::Command;
+use vulcan_test_support::user_dir_env;
 
 fn emacs_available() -> bool {
     let Ok(output) = Command::new("emacs")
+        .envs(user_dir_env())
         .args(["--batch", "-Q", "--eval"])
         .arg("(kill-emacs (if (version<= \"29.1\" emacs-version) 0 1))")
         .output()
@@ -35,6 +37,7 @@ fn vulcan_el_smoke_test_passes() {
     let state = tempfile::tempdir().expect("state dir");
     let log = state.path().join("test.log");
     let output = Command::new("emacs")
+        .envs(user_dir_env())
         .args(["--batch", "-Q", "-l"])
         .arg(&script)
         .env("VULCAN_BIN", env!("CARGO_BIN_EXE_vulcan"))
