@@ -573,6 +573,11 @@ impl TimeContext<'_> {
             .get("span")
             .and_then(|span| serde_json::from_value(span.clone()).ok())
             .unwrap_or_default();
+        let type_name = entity
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let span = span.for_existence(type_name);
         let (from, to) = self.span_on_line(&span, code, false);
         if self.holds(from, to, t) == Comparison::No {
             return ValueAnswer::NotExisting;

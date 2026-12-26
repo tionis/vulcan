@@ -278,7 +278,14 @@ impl PositionContext<'_> {
             .get("span")
             .and_then(|span| serde_json::from_value(span.clone()).ok())
             .unwrap_or_default();
-        let existence = time.exists(&span, t, query.branch.as_deref());
+        // Existence reads an event's missing end as its start (C79); the
+        // trace shows the span as written.
+        let type_name = assembled
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let existence_span = span.for_existence(type_name);
+        let existence = time.exists(&existence_span, t, query.branch.as_deref());
         let not_existing = matches!(&existence, Existence::One(Comparison::No));
         let mut warnings = assembly_warnings;
         let walk = Explainer {
@@ -304,7 +311,7 @@ impl PositionContext<'_> {
                                 // `t` lends its order terms on its own
                                 // timeline only (C66).
                                 Ok((time, q)) => time.exists_given(
-                                    &span,
+                                    &existence_span,
                                     &q,
                                     query.branch.as_deref(),
                                     (time.code == own).then_some(t),

@@ -640,12 +640,9 @@ fn rows_answer_model_notes_on_the_reference_timeline() {
         json!(["Midgard", "Yggdrasil"])
     );
     assert_eq!(jolrog["sort"], json!(null), "no span start");
-    // The whole chain, outermost last; no shown temporal field, no values.
+    // An event without an end is over after its start's unit (C79).
     let fall = model(&gm.rows[2]);
-    assert_eq!(
-        fall["position"]["within_chain"],
-        json!(["Askia", "Das verlorene Land", "Midgard", "Yggdrasil"])
-    );
+    assert_eq!(fall["exists"]["status"], "no", "{fall}");
     assert_eq!(fall["values"], json!({}));
     // SL notes and other files keep their rows unchanged.
     assert_eq!(gm.rows[3], WbRow::Keep);
@@ -663,6 +660,22 @@ fn rows_answer_model_notes_on_the_reference_timeline() {
         serde_json::to_value(&at.at).unwrap(),
         json!({"kind": "exact", "t": 700})
     );
+
+    // On its day: the whole chain, outermost last; no shown temporal
+    // field, no values.
+    let on_its_day = wb_rows(
+        &vault.input(),
+        &request(Some("0"), Some("Yggdrasil – Zeitlinie"), Audience::Gm),
+        &rows,
+    )
+    .expect("answered");
+    let fall = model(&on_its_day.rows[2]);
+    assert_eq!(
+        fall["position"]["within_chain"],
+        json!(["Askia", "Das verlorene Land", "Midgard", "Yggdrasil"]),
+        "{fall}"
+    );
+    assert_eq!(fall["values"], json!({}));
 }
 
 #[test]
@@ -1005,7 +1018,7 @@ fn story_folders_stay_outside_the_collection() {
 fn explain_answers_for_a_plan_on_request() {
     // C68: a prepared subject is hidden unless a GM view asks for the plan;
     // the players' view ignores the request.
-    let raid = "---\ntype: event\nschema: 1\ncanon: personal\nuniverse: Chronicles\ntags:\n  - audience/gm\ngm_status: prepared\nworld: \"[[Yggdrasil]]\"\nspan:\n  from: {kind: exact, t: 600}\n---\n";
+    let raid = "---\ntype: event\nschema: 1\ncanon: personal\nuniverse: Chronicles\ntags:\n  - audience/gm\ngm_status: prepared\nworld: \"[[Yggdrasil]]\"\nspan:\n  from: {kind: exact, t: 600}\n  to: {kind: open}\n---\n";
     let vault = vault(&["pilot"], &[("x/Überfall.md", raid)]);
     let input = vault.input();
     let status = |audience: Audience, prepared: bool| {

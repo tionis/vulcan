@@ -2189,7 +2189,7 @@
       },
       "expect": {
         "answer": {
-          "status": "yes"
+          "status": "no"
         },
         "sources": [
           {
@@ -2275,6 +2275,91 @@
       "expect": {
         "answer": {
           "status": "no"
+        },
+        "sources": [
+          {
+            "note": "Gründung Veyras (SL)",
+            "canon": "personal",
+            "layer": "sl",
+            "stance": "truth"
+          }
+        ],
+        "claims": [
+          {
+            "value": {
+              "from": {
+                "kind": "exact",
+                "t": 0
+              }
+            },
+            "source": {
+              "note": "Gründung Veyras",
+              "key": "g1",
+              "canon": "table",
+              "layer": "subject",
+              "stance": "claim",
+              "by": "Ostmärker Chroniken"
+            }
+          },
+          {
+            "value": {
+              "from": {
+                "kind": "exact",
+                "t": -212
+              }
+            },
+            "source": {
+              "note": "Gründung Veyras",
+              "key": "g2",
+              "canon": "table",
+              "layer": "subject",
+              "stance": "claim",
+              "by": "Selenitische Priester"
+            }
+          }
+        ],
+        "suggestions": [],
+        "warnings": [],
+        "trace": {
+          "timeline": {
+            "timeline": "welt",
+            "step": 5
+          },
+          "from": {
+            "value": {
+              "kind": "exact",
+              "t": -140
+            },
+            "source": {
+              "note": "Gründung Veyras (SL)",
+              "canon": "personal",
+              "layer": "sl"
+            }
+          },
+          "to": null
+        }
+      }
+    },
+    {
+      "name": "explain does Gründung Veyras exist at {kind:exact,t:-140} for gm",
+      "op": "explain",
+      "query": {
+        "op": "exists",
+        "at": {
+          "kind": "exact",
+          "t": -140
+        }
+      },
+      "subject": "Gründung Veyras",
+      "sls": [
+        "Gründung Veyras (SL)"
+      ],
+      "view": {
+        "audience": "gm"
+      },
+      "expect": {
+        "answer": {
+          "status": "possibly"
         },
         "sources": [
           {

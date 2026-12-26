@@ -592,7 +592,8 @@ impl PositionContext<'_> {
         let Some(entity) = self.time.entities.get(name) else {
             return Err(ShapeGap::Missing);
         };
-        let (from, to) = self.time.span_on_line(&entity.span, code, false);
+        let span = entity.span.for_existence(&entity.type_name);
+        let (from, to) = self.time.span_on_line(&span, code, false);
         if self.time.holds_given_at(from, to, q, Some(t)) == Comparison::No {
             return Err(ShapeGap::NotExisting);
         }
@@ -757,7 +758,8 @@ impl Walk<'_, '_> {
         if tracks.is_empty() {
             tracks.push(MAIN);
         }
-        let (from, to) = self.time().span_on_line(&self.entity.span, code, false);
+        let span = self.entity.span.for_existence(&self.entity.type_name);
+        let (from, to) = self.time().span_on_line(&span, code, false);
         // Existence is read on the span's timeline (C51).
         let span_timeline = self.context.span_timeline(self.name, self.entity);
         let (_, readings) = self.context.on_timeline(span_timeline.as_deref(), &self.q);

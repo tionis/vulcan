@@ -377,6 +377,39 @@
           "key": "m2"
         }
       ]
+    },
+    "Hafenbrand": {
+      "type": "event",
+      "span": {
+        "from": {
+          "kind": "exact",
+          "t": 640
+        }
+      },
+      "placements": [
+        {
+          "within": "[[Hafenstadt]]",
+          "key": "hb1"
+        }
+      ]
+    },
+    "Belagerung": {
+      "type": "event",
+      "span": {
+        "from": {
+          "kind": "exact",
+          "t": 640
+        },
+        "to": {
+          "kind": "open"
+        }
+      },
+      "placements": [
+        {
+          "within": "[[Hafenstadt]]",
+          "key": "bl1"
+        }
+      ]
     }
   },
   "cases": [
@@ -1241,6 +1274,74 @@
         "main": {
           "status": "unknown",
           "why": "undecided"
+        }
+      }
+    },
+    {
+      "name": "welt: where is Hafenbrand at {kind:exact,t:640}",
+      "op": "position",
+      "timeline": "welt",
+      "entity": "Hafenbrand",
+      "at": {
+        "kind": "exact",
+        "t": 640
+      },
+      "branch": null,
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "x": 120,
+            "y": 210,
+            "within": [
+              "Hafenstadt",
+              "Nordreich"
+            ]
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "welt: where is Hafenbrand at {kind:exact,t:700}",
+      "op": "position",
+      "timeline": "welt",
+      "entity": "Hafenbrand",
+      "at": {
+        "kind": "exact",
+        "t": 700
+      },
+      "branch": null,
+      "expect": {
+        "main": {
+          "status": "not_existing"
+        }
+      }
+    },
+    {
+      "name": "welt: where is Belagerung at {kind:exact,t:700}",
+      "op": "position",
+      "timeline": "welt",
+      "entity": "Belagerung",
+      "at": {
+        "kind": "exact",
+        "t": 700
+      },
+      "branch": null,
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "x": 120,
+            "y": 210,
+            "within": [
+              "Hafenstadt",
+              "Nordreich"
+            ]
+          },
+          "approximate": false
         }
       }
     }

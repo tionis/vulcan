@@ -229,6 +229,8 @@ pub struct Entity {
 
 /// Types whose missing end is `open` (spec 12 `existence_default_end`).
 pub(crate) const OPEN_END_TYPES: &[&str] = &["location", "faction", "frame", "map", "connection"];
+/// The type whose missing end is its start (C17, C79).
+pub(crate) const EVENT_TYPE: &str = "event";
 
 /// The name a reference names: the part before any `|`, without brackets.
 pub(crate) fn reference_name(reference: &str) -> &str {
@@ -987,6 +989,27 @@ pub struct Span {
     /// step 1).
     #[serde(skip)]
     pub from_timeline: Option<String>,
+}
+
+impl Span {
+    /// The span existence reads (algorithms A.4.2, C79): on an event without
+    /// `to`, a missing `to` is the `from`, on the trunk and in each
+    /// `by_branch` item, so the event lasts its start's unit (C17). An event
+    /// that goes on states `to: {kind: open}`.
+    #[must_use]
+    pub fn for_existence(&self, type_name: &str) -> std::borrow::Cow<'_, Span> {
+        if type_name != EVENT_TYPE || self.to.is_some() {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut span = self.clone();
+        span.to.clone_from(&span.from);
+        for item in &mut span.by_branch {
+            if item.to.is_none() {
+                item.to.clone_from(&item.from);
+            }
+        }
+        std::borrow::Cow::Owned(span)
+    }
 }
 
 /// A span as written, before `from`'s own `timeline` is taken apart.
