@@ -79,7 +79,7 @@
   const homePath = $derived(vault.site.home);
   /** The explorer row of the page shown: a note, or a folder's row id. */
   const shown = $derived(
-    route.view === "note" || route.view === "canvas" || route.view === "drawing"
+    route.view === "note" || route.view === "canvas" || route.view === "drawing" || route.view === "edit"
       ? route.path
       : route.view === "folder"
         ? folderId(route.path === "" ? vault.site.root : route.path)
@@ -434,6 +434,13 @@
       {:else if route.view === "manage"}
         {#key `${vaultId}/${route.path}`}
           <ManageView {vaultId} path={route.path} />
+        {/key}
+      {:else if route.view === "edit"}
+        {#key `${vaultId}/${route.path}`}
+          <!-- The editor (CodeMirror and Yjs) loads only when a note is edited. -->
+          {#await import("./views/EditNote.svelte") then editor}
+            <editor.default {vaultId} path={route.path} />
+          {/await}
         {/key}
       {:else if route.view === "history"}
         {#key `${vaultId}/${route.path}`}

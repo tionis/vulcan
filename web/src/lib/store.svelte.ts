@@ -4,12 +4,15 @@
 import { api, appBase, type CanvasEntry, type Me, type NoteIdentity } from "./api";
 import { allSite, type SiteInfo } from "./sites";
 import {
+  applyPresence,
   changeEffect,
   notesMayChange,
   patchNotes,
   reconnectDelay,
   type ChangeEffect,
   type HubFeedEvent,
+  type PresenceEvent,
+  type PresencePerson,
   type SyncStatus,
   type VaultChanged,
 } from "./live";
@@ -48,6 +51,8 @@ export const vault = $state<{
   live: LiveState;
   /** The vault's sync state; `null` when it is not synchronized (or not yet known). */
   sync: SyncStatus | null;
+  /** Who is in each co-edited note, by path (design web-coediting §11). */
+  presence: Record<string, PresencePerson[]>;
   /** Counts the changes the live stream reported; views watch it. */
   changes: number;
   /** The last change, or `null` after a reset (refetch everything shown). */
@@ -62,6 +67,7 @@ export const vault = $state<{
   hubEvents: [],
   live: "closed",
   sync: null,
+  presence: {},
   changes: 0,
   lastChange: null,
 });
@@ -103,6 +109,7 @@ export function openVault(id: string, site: SiteInfo): void {
     hubEvents: [],
     live: "closed",
     sync: null,
+    presence: {},
     changes: 0,
     lastChange: null,
   });
@@ -160,6 +167,8 @@ function connect(id: string, site: string): void {
   events.onopen = () => {
     if (!current()) return;
     vault.live = "open";
+    // A new stream reports every co-edited note again.
+    vault.presence = {};
     if (liveFailures > 0) {
       // A new stream resumes nothing: what changed while there was none is
       // read again, as after `reset`.
@@ -197,6 +206,9 @@ function connect(id: string, site: string): void {
   });
   events.addEventListener("hub.event", (event) => {
     if (current()) vault.hubEvents = [...vault.hubEvents.slice(-199), parse<HubFeedEvent>(event)];
+  });
+  events.addEventListener("presence", (event) => {
+    if (current()) vault.presence = applyPresence(vault.presence, parse<PresenceEvent>(event));
   });
   events.addEventListener("sync.status", (event) => {
     if (current()) vault.sync = parse<SyncStatus>(event);

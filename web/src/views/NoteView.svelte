@@ -182,6 +182,7 @@
       <p class="facts muted">
         {t("note.words", { count: note.info.word_count })} ·
         <span title={note.content_hash}>{note.path}</span> ·
+        <a href={href({ view: "edit", vault: vaultId, path: note.path })}>{t("note.edit")}</a> ·
         <a href={href({ view: "history", vault: vaultId, path: note.path })}>{t("note.history")}</a> ·
         <a href={href({ view: "manage", vault: vaultId, path: note.path })}>{t("note.manage")}</a>
       </p>

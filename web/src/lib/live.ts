@@ -24,6 +24,30 @@ export interface HubFeedEvent {
   data: unknown;
 }
 
+/** Someone in a co-edited note, as a `presence` event names them. */
+export interface PresencePerson {
+  name: string;
+  color: string;
+  mode: "edit" | "read";
+}
+
+/** A `presence` event: who is in one co-edited note now (an empty list: nobody, or hidden). */
+export interface PresenceEvent {
+  path: string;
+  people: PresencePerson[];
+}
+
+/** The presence map after `event`, keeping only notes someone is in. */
+export function applyPresence(
+  presence: Readonly<Record<string, PresencePerson[]>>,
+  event: PresenceEvent,
+): Record<string, PresencePerson[]> {
+  const next = { ...presence };
+  if (event.people.length > 0) next[event.path] = event.people;
+  else delete next[event.path];
+  return next;
+}
+
 /** A `sync.status` event: the vault's sync state. */
 export interface SyncStatus {
   state: "idle" | "syncing" | "error" | "paused";

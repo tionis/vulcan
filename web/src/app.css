@@ -439,3 +439,57 @@
     break-after: avoid;
   }
 }
+
+/*
+ * Co-editing presence (src/lib/collab/editor.ts): a class per entry of the
+ * server's presence palette (vulcan-app::collab::awareness), since the
+ * CSP refuses the inline styles y-codemirror.next would color them with.
+ */
+@layer shell {
+  .peer-0 { --peer: #e6194b; }
+  .peer-1 { --peer: #3cb44b; }
+  .peer-2 { --peer: #4363d8; }
+  .peer-3 { --peer: #f58231; }
+  .peer-4 { --peer: #911eb4; }
+  .peer-5 { --peer: #46a5a5; }
+  .peer-6 { --peer: #f032e6; }
+  .peer-7 { --peer: #6b8e23; }
+  .peer-8 { --peer: #c47a00; }
+  .peer-9 { --peer: #008080; }
+  .peer-10 { --peer: #9a6324; }
+  .peer-11 { --peer: #800000; }
+  .peer-x { --peer: #30bced; }
+  .cm-peer-selection {
+    background-color: color-mix(in srgb, var(--peer) 25%, transparent);
+  }
+  .cm-peer-caret {
+    position: relative;
+    margin: 0 -1px;
+    border-left: 2px solid var(--peer);
+  }
+  .cm-peer-name {
+    position: absolute;
+    top: -1.3em;
+    left: -2px;
+    padding: 0 4px;
+    border-radius: 3px 3px 3px 0;
+    background: var(--peer);
+    color: #ffffff;
+    font-size: 0.75em;
+    line-height: 1.3;
+    white-space: nowrap;
+    pointer-events: none;
+    user-select: none;
+  }
+  .edit .cm-editor {
+    min-height: 60vh;
+    font-family: var(--font-mono);
+    font-size: 0.95rem;
+  }
+  .edit .cm-editor.cm-focused {
+    outline: 2px solid var(--focus);
+  }
+  .edit .cm-content {
+    padding: 12px;
+  }
+}
