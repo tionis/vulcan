@@ -6,7 +6,9 @@ import { defineConfig, devices } from "@playwright/test";
 // VULCAN_BIN names it, else ../target/debug/vulcan. The signin project runs
 // against a second listener, a named remote behind HTTPS with sign-in
 // through a local test issuer (serve-signin.mjs, which also uses the next
-// two ports).
+// two ports). coedit.spec.ts runs a listener of its own (E2E_COEDIT_PORT,
+// 38772) and needs hedgesync's test server for its HedgeDoc case:
+// HEDGESYNC_TESTSERVER names it, else ../target/hedgesync/debug/.
 const port = Number(process.env.E2E_PORT ?? 38765);
 const signinPort = Number(process.env.E2E_SIGNIN_PORT ?? 38768);
 
