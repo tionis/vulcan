@@ -75,6 +75,12 @@ describe("routes", () => {
       path: "wiki/Home Page.md",
     });
     expect(parseRoute("grimoire/h/")).toEqual({ view: "home", vault: "grimoire" });
+    expect(parseRoute("grimoire/e/wiki/Home%20Page.md")).toEqual({
+      view: "edit",
+      vault: "grimoire",
+      path: "wiki/Home Page.md",
+    });
+    expect(parseRoute("grimoire/e/")).toEqual({ view: "home", vault: "grimoire" });
     expect(parseRoute("grimoire/changes")).toEqual({ view: "changes", vault: "grimoire" });
     expect(parseRoute("grimoire/bogus")).toEqual({ view: "missing", path: "grimoire/bogus" });
   });
@@ -102,6 +108,7 @@ describe("routes", () => {
       { view: "new", vault: "v", folder: "a b/c&d" },
       { view: "manage", vault: "v", path: "a b/c#d?.md" },
       { view: "history", vault: "v", path: "a b/c#d?.md" },
+      { view: "edit", vault: "v", path: "a b/c#d?.md" },
       { view: "changes", vault: "v" },
     ];
     for (const route of routes) {

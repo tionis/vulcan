@@ -22,6 +22,8 @@ export type Route =
   | { view: "new"; vault: string; folder: string | null }
   /** Move, rename or delete one note, with previews (roadmap 14.2). */
   | { view: "manage"; vault: string; path: string }
+  /** One note in the co-editing editor (roadmap 14.1, design web-coediting §11). */
+  | { view: "edit"; vault: string; path: string }
   /** One note's history: timeline, diffs, pending changes, restore (roadmap 14.3). */
   | { view: "history"; vault: string; path: string }
   /** The changes not committed yet, across the readable files (roadmap 14.3). */
@@ -80,6 +82,10 @@ export function parseRoute(path: string, search = ""): Route {
     case "m":
       return rest.length > 0
         ? { view: "manage", vault, path: decode(rest) }
+        : { view: "home", vault };
+    case "e":
+      return rest.length > 0
+        ? { view: "edit", vault, path: decode(rest) }
         : { view: "home", vault };
     case "h":
       return rest.length > 0
@@ -160,6 +166,8 @@ function basePath(route: Route): string {
       }`;
     case "manage":
       return `${encodeURIComponent(route.vault)}/m/${encode(route.path)}`;
+    case "edit":
+      return `${encodeURIComponent(route.vault)}/e/${encode(route.path)}`;
     case "history":
       return `${encodeURIComponent(route.vault)}/h/${encode(route.path)}`;
     case "changes":
