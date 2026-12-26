@@ -208,6 +208,14 @@ Vulcan is still pre-alpha: keep independent backups and review mutations with `-
   public tag prefixes, typed worldbuilding notes travel whole and are written against their
   `props_hash`, note renames reach rpg-engine, and entity ids rpg-engine mints are written back
   into the notes.
+- **Binding graph.** `vulcan graph bindings` lists every relationship between a note and a
+  remote object as a typed edge (`published_to`, `imported_from`, `mirrors`, `references`,
+  `proxies`). It draws on `vulcan.bindings`, HedgeSync properties and the route state of Outline,
+  SilverBullet, Git wikis, HedgeDoc and rpg-engine, and keeps the authored frontmatter beside the
+  parsed and resolved forms. Edges flag `multiply-bound`, `conflicting-binding`, `unbound-remote`,
+  `stale-binding` and `pending-conflict`. `file.bindings` exposes them to DQL and Bases,
+  `vulcan doctor` reports binding problems with codes, the daemon serves
+  `GET /{id}/graph/bindings`, and MCP adds `graph_bindings`.
 - **Generated navigation.** A `[navigation]` section and `vulcan navigation plan|reconcile`
   generate folder-note navigation trees in Waypoint and Landmark regions, rewriting only the
   lines between a region's markers. `vulcan config import waypoint` maps Waypoint's settings.
@@ -255,9 +263,11 @@ Vulcan is still pre-alpha: keep independent backups and review mutations with `-
 - **Admin tools are opt-in.** Connections whose profile does not set `admin_tools = true` stop
   listing the maintenance tools above, and calls to them fail naming the pack. Set it on the
   profiles of agents that maintain the vault; `maintainer` and `unrestricted` already have it.
-- **Cache schema v46, parser version 23.** Canvases and Excalidraw drawings previously indexed
-  as attachments are re-read and existing notes are re-parsed on the next scan; nothing needs
-  doing.
+- **Cache schema v47, parser version 23.** Canvases and Excalidraw drawings previously indexed
+  as attachments are re-read, existing notes are re-parsed, and the binding graph is built on the
+  next scan; nothing needs doing.
+- **`doctor --fail-on-issues` counts binding findings.** Every binding finding, warnings
+  included, now fails the check; before, only HedgeDoc's binding checks did.
 - **Hub index schema 19.** The hub index is rebuilt from the stream on first start.
 - **Hub grant routes answer 403.** A bearer connection asking the hub API for `grants` now gets
   403 instead of 404.
