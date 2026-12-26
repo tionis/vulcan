@@ -521,8 +521,13 @@ pub(crate) fn handle_web_app_live_with<C: McpRequestCore>(
     }
     let mut quiet = std::time::Duration::ZERO;
     let mut tick = 0;
+    let mut presence = LivePresence::new(&vault.paths, guard.selection().name.clone());
     loop {
         let mut sent = false;
+        for event in presence.poll(&context.collab) {
+            write_live_event(stream, None, "presence", &event)?;
+            sent = true;
+        }
         if let Some(watch) = hub_watch.as_mut() {
             match watch.poll(&vault.paths) {
                 Ok(update) => {
@@ -581,6 +586,79 @@ pub(crate) fn handle_web_app_live_with<C: McpRequestCore>(
             crate::mcp_http_codec::write_mcp_http_sse_keepalive(stream)?;
             quiet = std::time::Duration::ZERO;
         }
+    }
+}
+
+/// `presence` on the live stream (design §11): who is in each co-edited
+/// note the reader may read, checked against the document's live text so
+/// a tag that hides a note hides its presence too (§8.1).
+struct LivePresence {
+    paths: VaultPaths,
+    profile: String,
+    since: u64,
+    /// Paths whose presence the reader was shown, so a note that turns
+    /// hidden is reported empty once.
+    shown: std::collections::BTreeSet<String>,
+}
+
+impl LivePresence {
+    fn new(paths: &VaultPaths, profile: String) -> Self {
+        Self {
+            paths: paths.clone(),
+            profile,
+            since: 0,
+            shown: std::collections::BTreeSet::new(),
+        }
+    }
+
+    fn poll(
+        &mut self,
+        collab: &vulcan_app::collab::service::CollabService,
+    ) -> Vec<serde_json::Value> {
+        use vulcan_app::collab::host::{Access, CollabAuthority, Principal};
+        let (version, changes) = collab.presence_since(self.since);
+        self.since = version;
+        let authority = vulcan_app::collab::vault::ProfileAuthority::new(&self.paths);
+        let reader = Principal {
+            key: String::new(),
+            name: String::new(),
+            profile: Some(self.profile.clone()),
+            grant: None,
+        };
+        let mut events = Vec::new();
+        for change in changes {
+            if change.root != self.paths.vault_root() {
+                continue;
+            }
+            let visible = matches!(
+                authority.access(&reader, &change.path, &change.text),
+                Access::Read | Access::Write
+            );
+            let people: Vec<serde_json::Value> = if visible {
+                change
+                    .people
+                    .iter()
+                    .map(|person| {
+                        json!({
+                            "name": person.name,
+                            "color": person.color,
+                            "mode": person.mode,
+                        })
+                    })
+                    .collect()
+            } else if self.shown.contains(&change.path) {
+                Vec::new()
+            } else {
+                continue;
+            };
+            if people.is_empty() {
+                self.shown.remove(&change.path);
+            } else {
+                self.shown.insert(change.path.clone());
+            }
+            events.push(json!({ "path": change.path, "people": people }));
+        }
+        events
     }
 }
 

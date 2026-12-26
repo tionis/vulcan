@@ -81,16 +81,19 @@ impl Drop for Running {
     }
 }
 
-/// A tokenless loopback listener whose callers act through `profile`.
-fn listen(paths: &VaultPaths, profile: &str, max_connections: usize) -> Running {
-    let listener = McpHttpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let address = listener.local_addr();
-    let collab = Arc::new(CollabService::new("app", max_connections));
-    let host: McpHttpHost<McpProtocolCore> = McpHttpHost {
+/// A tokenless loopback listener's host at `address`, whose callers act
+/// through `profile`.
+fn host(
+    paths: &VaultPaths,
+    profile: &str,
+    address: SocketAddr,
+    collab: &Arc<CollabService>,
+) -> McpHttpHost<McpProtocolCore> {
+    McpHttpHost {
         paths: paths.clone(),
         renders: Arc::new(vulcan_app::routed::render::RetainedRenders::new(paths)),
         hub_web: Arc::default(),
-        collab: Arc::clone(&collab),
+        collab: Arc::clone(collab),
         requested_profile: Some(profile.into()),
         endpoint: "/mcp".into(),
         auth_token: None,
@@ -117,21 +120,32 @@ fn listen(paths: &VaultPaths, profile: &str, max_connections: usize) -> Running 
         oauth_indieauth: None,
         #[cfg(feature = "oauth")]
         named_runtime: None,
-    };
+    }
+}
+
+fn driver(host: &McpHttpHost<McpProtocolCore>) -> McpHttpDriver<'_, McpProtocolCore> {
+    McpHttpDriver {
+        inner: host,
+        hosted: None,
+        core_factory: factory,
+        #[cfg(feature = "oauth")]
+        indieauth_exchange: crate::mcp_oauth_authorize::default_indieauth_exchange,
+    }
+}
+
+/// A tokenless loopback listener whose callers act through `profile`.
+fn listen(paths: &VaultPaths, profile: &str, max_connections: usize) -> Running {
+    let listener = McpHttpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let address = listener.local_addr();
+    let collab = Arc::new(CollabService::new("app", max_connections));
+    let host = host(paths, profile, address, &collab);
     let stop = Arc::new(ShutdownSignal::new(false));
     let runner_stop = Arc::clone(&stop);
     let runner = std::thread::spawn(move || {
         listener.serve_draining(
             Some(&runner_stop),
             move |request, connection| {
-                let driver = McpHttpDriver {
-                    inner: &host,
-                    hosted: None,
-                    core_factory: factory,
-                    #[cfg(feature = "oauth")]
-                    indieauth_exchange: crate::mcp_oauth_authorize::default_indieauth_exchange,
-                };
-                let _ = handle_mcp_http_connection(&driver, request, connection);
+                let _ = handle_mcp_http_connection(&driver(&host), request, connection);
             },
             Some(Box::new(move || {
                 collab.drain(Instant::now() + Duration::from_secs(10));
@@ -469,4 +483,89 @@ fn shutdown_tells_editors_and_flushes_before_the_listener_stops() {
     assert_eq!(alice.closing, Some((CloseReason::Shutdown, true)));
     drop(stopper.join().unwrap());
     assert_eq!(note(&paths), "# Plan\nunsaved at shutdown\n");
+}
+
+/// A sink that drops what it is sent.
+struct Nowhere;
+
+impl vulcan_app::collab::service::Sink for Nowhere {
+    fn send(&self, _frame: Vec<u8>) -> bool {
+        true
+    }
+
+    fn close(&self, _reason: CloseReason) {}
+}
+
+/// What one live stream wrote in `ticks` polls, read through `profile`.
+fn live_events(paths: &VaultPaths, profile: &str, collab: &Arc<CollabService>) -> String {
+    let host = host(paths, profile, "127.0.0.1:4321".parse().unwrap(), collab);
+    let request = crate::mcp_http_codec::McpHttpRequest {
+        cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
+        method: "GET".into(),
+        path: "/mcp/app/live".into(),
+        query: "vault=default".into(),
+        headers: std::collections::BTreeMap::from([("host".into(), "127.0.0.1:4321".into())]),
+        body: Vec::new(),
+    };
+    let (mut connection, capture) = crate::mcp_transport::McpHttpConnection::for_test();
+    crate::web_app_api::handle_web_app_live(
+        &driver(&host),
+        &request,
+        &mut connection,
+        crate::web_app_api::LiveTiming {
+            poll: Duration::from_millis(1),
+            keepalive: Duration::from_secs(3600),
+        },
+        |tick| tick < 1,
+    )
+    .unwrap();
+    drop(connection);
+    capture.response().2
+}
+
+#[test]
+fn the_live_stream_reports_who_is_in_the_notes_a_reader_may_see() {
+    let (_dir, paths) = vault();
+    std::fs::write(
+        paths.vault_root().join(".vulcan/config.toml"),
+        format!(
+            "{CONFIG}\n[permissions.profiles.owner]\n\
+             read = {{ allow = [\"folder:Notes/**\", \"folder:Private/**\"] }}\n\
+             write = {{ allow = [\"folder:Notes/**\", \"folder:Private/**\"] }}\n"
+        ),
+    )
+    .unwrap();
+    let collab = Arc::new(CollabService::new("app", 16));
+    let join = |path: &str, name: &str| {
+        collab
+            .join(
+                &vulcan_app::collab::service::JoinRequest {
+                    paths: &paths,
+                    path,
+                    epoch: None,
+                    principal: vulcan_app::collab::host::Principal {
+                        key: format!("human:{name}"),
+                        name: name.into(),
+                        profile: Some("owner".into()),
+                        grant: None,
+                    },
+                },
+                Box::new(Nowhere),
+            )
+            .unwrap()
+    };
+    let _alice = join("Notes/Plan.md", "alice");
+    let _bob = join("Private/Secret.md", "bob");
+    wait_for("both documents' presence", || {
+        collab.presence_since(0).1.len() == 2
+    });
+    let events = live_events(&paths, "reader", &collab);
+    assert!(events.contains("event: presence"), "{events}");
+    assert!(events.contains(r#""path":"Notes/Plan.md""#), "{events}");
+    assert!(events.contains(r#""name":"alice""#), "{events}");
+    assert!(events.contains(r#""mode":"edit""#), "{events}");
+    assert!(!events.contains("Private/Secret.md"), "{events}");
+    assert!(!events.contains("bob"), "{events}");
+    let events = live_events(&paths, "owner", &collab);
+    assert!(events.contains("Private/Secret.md"), "{events}");
 }
