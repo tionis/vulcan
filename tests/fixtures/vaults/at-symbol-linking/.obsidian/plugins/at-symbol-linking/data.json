@@ -1,0 +1,22 @@
+{
+  "globalTriggerSymbol": "@",
+  "includeSymbol": true,
+  "limitLinkDirectories": [
+    { "folder": "People", "symbol": "@" },
+    { "folder": "References", "symbol": "$" }
+  ],
+  "showAddNewNote": true,
+  "addNewNoteFolders": [
+    { "folder": "People", "symbol": "@", "template": "Templates/Person" }
+  ],
+  "includeSymbolInNewFileName": false,
+  "addNewNoteTemplateFile": "Templates/Person",
+  "addNewNoteDirectory": "People",
+  "useCompatibilityMode": false,
+  "leavePopupOpenForXSpaces": 0,
+  "allowedCodeBlockTypes": [],
+  "invalidCharacterRegex": "[\\[\\]^|#]",
+  "invalidCharacterRegexFlags": "i",
+  "insertFileNameOnly": false,
+  "removeAccents": true
+}

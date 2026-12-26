@@ -5,6 +5,11 @@
 //! headlessly; Macro and Multi choices map to `vulcan run` or shell
 //! workflows; choices and tokens that need an editor are refused or left as
 //! written, never guessed.
+//!
+//! @ Symbol Linking (`at-symbol-linking`): what the plugin writes is ordinary
+//! wikilinks and Markdown links whose display text starts with the trigger
+//! symbol, and notes from core Templates templates; Vulcan reads them with no
+//! parser mode and ignores the plugin's settings.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -13,10 +18,11 @@ use tempfile::TempDir;
 use vulcan_app::mcp_notes::note_append;
 use vulcan_app::mcp_protocol::McpNoteAppendArgs;
 use vulcan_app::quickadd::{quickadd_choices, run_quickadd_choice, QuickAddChoice};
+use vulcan_app::templates::{apply_template_create, TemplateCreateRequest, TemplateEngineKind};
 use vulcan_core::config::import_quickadd_plugin_config;
 use vulcan_core::{
-    load_vault_config, resolve_permission_profile, scan_vault, ProfilePermissionGuard, ScanMode,
-    VaultPaths,
+    doctor_vault, load_vault_config, move_note, query_links, resolve_permission_profile,
+    scan_vault, ProfilePermissionGuard, ScanMode, VaultPaths,
 };
 
 fn copy_dir(source: &Path, destination: &Path) {
@@ -203,4 +209,101 @@ fn quickadd_editor_and_macro_tokens_stay_as_written() {
         journal.contains("{{SELECTED}} {{CLIPBOARD}} {{MACRO:Weekly review}} kept"),
         "{journal}"
     );
+}
+
+/// `(raw text, resolved path)` for each link in `note`, in order.
+fn links_of(paths: &VaultPaths, note: &str) -> Vec<(String, Option<String>)> {
+    query_links(paths, note)
+        .unwrap()
+        .links
+        .into_iter()
+        .map(|link| (link.raw_text, link.resolved_target_path))
+        .collect()
+}
+
+const MEETING_LINKS: [(&str, &str); 9] = [
+    ("[[Evan Bonsignori|@Evan]]", "People/Evan Bonsignori.md"),
+    (
+        "[[Evan Bonsignori|@Evan Bonsignori]]",
+        "People/Evan Bonsignori.md",
+    ),
+    ("[[Zoë|@Zoë]]", "People/Team/Zoë.md"),
+    ("[[People/Team/Zoë|@Zoë]]", "People/Team/Zoë.md"),
+    (
+        "[@Ünal Çelik](../People/%C3%9Cnal%20%C3%87elik.md)",
+        "People/Ünal Çelik.md",
+    ),
+    ("[@Evan](<Evan Bonsignori.md>)", "People/Evan Bonsignori.md"),
+    (
+        "[$Paper 2024](../References/Paper%202024.md)",
+        "References/Paper 2024.md",
+    ),
+    ("[[Evan Bonsignori|Evan]]", "People/Evan Bonsignori.md"),
+    ("[[New Person|@New Person]]", "People/New Person.md"),
+];
+
+#[test]
+fn at_symbol_links_are_ordinary_links() {
+    let (_dir, paths) = fixture("at-symbol-linking");
+    let expected = MEETING_LINKS
+        .iter()
+        .map(|(raw, path)| ((*raw).to_string(), Some((*path).to_string())))
+        .collect::<Vec<_>>();
+    // Typed `@Evan`, the e-mail address, and the link in code are not links.
+    assert_eq!(links_of(&paths, "Notes/Meeting.md"), expected);
+
+    let doctor = doctor_vault(&paths).unwrap();
+    assert!(doctor.unresolved_links.is_empty(), "{doctor:?}");
+    assert!(doctor.ambiguous_links.is_empty(), "{doctor:?}");
+    assert!(doctor.unsupported_syntax.is_empty(), "{doctor:?}");
+}
+
+#[test]
+fn at_symbol_links_keep_their_display_text_through_a_move_roundtrip() {
+    let (_dir, paths) = fixture("at-symbol-linking");
+    let meeting = paths.vault_root().join("Notes/Meeting.md");
+    let original = fs::read_to_string(&meeting).unwrap();
+
+    move_note(
+        &paths,
+        "People/Evan Bonsignori.md",
+        "Archive/Evan Bonsignori.md",
+        false,
+    )
+    .unwrap();
+    let moved = fs::read_to_string(&meeting).unwrap();
+    assert!(moved.contains("|@Evan]]"), "{moved}");
+    assert!(moved.contains("[@Evan]("), "{moved}");
+    assert!(links_of(&paths, "Notes/Meeting.md")
+        .iter()
+        .filter(|(raw, _)| raw.contains("Evan"))
+        .all(|(_, path)| path.as_deref() == Some("Archive/Evan Bonsignori.md")));
+
+    move_note(
+        &paths,
+        "Archive/Evan Bonsignori.md",
+        "People/Evan Bonsignori.md",
+        false,
+    )
+    .unwrap();
+    assert_eq!(fs::read_to_string(&meeting).unwrap(), original);
+}
+
+#[test]
+fn at_symbol_new_note_templates_render_with_core_template_variables() {
+    let (_dir, paths) = fixture("at-symbol-linking");
+    let report = apply_template_create(
+        &paths,
+        &TemplateCreateRequest {
+            template: "Person".to_string(),
+            output_path: Some("People/Grace Hopper".to_string()),
+            engine: TemplateEngineKind::Auto,
+            vars: std::collections::HashMap::new(),
+        },
+    )
+    .unwrap();
+    assert_eq!(report.path, "People/Grace Hopper.md");
+    let note = fs::read_to_string(paths.vault_root().join(&report.path)).unwrap();
+    assert!(note.starts_with("# Grace Hopper\n\nAdded "), "{note}");
+    assert!(!note.contains("{{"), "{note}");
 }
