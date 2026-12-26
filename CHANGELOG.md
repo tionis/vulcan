@@ -9,6 +9,11 @@
   glibc build, so Vulcan runs on Alpine and in other musl containers. `install.sh` picks them on a
   musl system (`--libc musl|gnu` or `VULCAN_INSTALL_LIBC` chooses explicitly), and a musl
   binary's `self-update` stays on musl. There is no Debian package of the musl build.
+- **rpg-engine pages keep their names.** Pulls over `/v2/sync` name a page's file, and its
+  children's folder, by the page's note name where the GMs' route serves one, else by its title.
+  A rename in the app changes the title, not the note name, so the file stays where links find
+  it. With a writing GM token, a pull reports file names back for app-led pages made in the app
+  and for names the vault had to change.
 
 ### Fixes
 
