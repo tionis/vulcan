@@ -9,7 +9,11 @@ remain authoritative because direct CLI commands and multiple processes must rem
 - A vault lock is identified by the canonical materialized vault root and stored at
   `<vault>/.vulcan/write.lock`, with a writer-preference turnstile at `<vault>/.vulcan/write.intent`:
   writers hold the intent lock exclusively around the vault lock, and readers pass through it shared
-  before taking the shared vault lock, so overlapping readers cannot starve a writer. Callers must
+  before taking the shared vault lock, so overlapping readers cannot starve a writer. A thread that
+  already holds the shared vault lock and asks for it again shares the lock it holds instead of
+  passing the turnstile once more, where a waiting writer would make it wait for its own lock (an
+  MCP request gate holding the lock around a read that takes it again deadlocked against an index
+  watcher's scan this way); the lock is released with its last guard. Callers must
   canonicalize before constructing `VaultPaths`; two path
   aliases must not produce two lock identities. Both lock files are device-local coordination state,
   excluded from sync snapshots and worktree-equivalence checks, and acquiring it does not scaffold
