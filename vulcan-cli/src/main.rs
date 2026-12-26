@@ -6,6 +6,10 @@ use std::env;
 use std::panic;
 use std::process::ExitCode;
 
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() -> ExitCode {
     install_broken_pipe_panic_hook();
     match panic::catch_unwind(real_main) {

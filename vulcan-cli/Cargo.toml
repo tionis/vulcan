@@ -49,6 +49,11 @@ vulcan-daemon = { path = "../vulcan-daemon", version = "0.6.1" }
 vulcan-lsp = { path = "../vulcan-lsp", version = "0.6.1", default-features = false }
 zip.workspace = true
 
+# musl's allocator makes the static build markedly slower under contention;
+# mimalloc brings it back to the glibc build's speed.
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = { version = "3.7.3", default-features = false }
+
 [dev-dependencies]
 assert_cmd.workspace = true
 blake3.workspace = true

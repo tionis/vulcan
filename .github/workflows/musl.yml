@@ -1,0 +1,67 @@
+name: Static musl builds
+
+# Builds the static musl release binaries without publishing them, on pull
+# requests that change the dependency graph or the release build, and on
+# demand. Each target builds natively and runs in an Alpine container.
+on:
+  pull_request:
+    paths:
+      - Cargo.lock
+      - .github/workflows/musl.yml
+      - .github/workflows/release.yml
+      - .github/workflows/rolling-release.yml
+      - scripts/release/setup_musl.sh
+      - scripts/release/smoke_alpine.sh
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUST_VERSION: "1.100.0"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+
+      - name: Install pinned Rust
+        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: ${{ matrix.target }}
+
+      - name: Install the musl toolchain
+        run: sh scripts/release/setup_musl.sh '${{ matrix.target }}'
+
+      - name: Cache cargo registry
+        uses: Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae # v2
+        with:
+          key: musl-${{ matrix.target }}
+
+      # Without web/dist the daemon serves a not-built notice; the release
+      # workflows embed the web app.
+      - name: Build locked release binary
+        run: cargo build --release --locked --target ${{ matrix.target }} -p vulcan-cli
+
+      - name: Smoke-test the static build on Alpine
+        run: sh scripts/release/smoke_alpine.sh 'target/${{ matrix.target }}/release/vulcan'
+
+      - name: Upload the binary
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: vulcan-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/vulcan
+          retention-days: 7
