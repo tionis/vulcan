@@ -360,6 +360,7 @@ name = "{{folder_name}}"   # note stem; examples: index, README, readme, {{folde
 # show_folders = true
 # show_tags = true
 # show_graph = true
+# mkdocs_nav = true           # order by mkdocs.yml nav; default: on when the vault is the docs_dir
 # [site.profiles.public.modules]
 # toc = true
 # graph = true

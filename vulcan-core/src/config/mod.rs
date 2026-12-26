@@ -3856,6 +3856,10 @@ pub struct SiteNavigationOptionsConfig {
     pub show_folders: Option<bool>,
     pub show_tags: Option<bool>,
     pub show_graph: Option<bool>,
+    /// Order the explorer and previous/next links by the `nav` of the MkDocs
+    /// project publishing the vault. Unset: on when the vault is the
+    /// project's `docs_dir`.
+    pub mkdocs_nav: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -6433,6 +6437,9 @@ fn merge_site_navigation_options_config(
     }
     if let Some(show_graph) = options.show_graph {
         target.show_graph = Some(show_graph);
+    }
+    if let Some(mkdocs_nav) = options.mkdocs_nav {
+        target.mkdocs_nav = Some(mkdocs_nav);
     }
 }
 
