@@ -709,8 +709,8 @@ comment naming the command that manages them.
 
 ### Emacs
 
-Checked against the source of Eglot 1.12 (Emacs 29.3) and 1.17 (Emacs 30.2); the headless smoke
-test runs on both (Emacs 30.2 locally, Ubuntu's 29.3 in CI). Eglot advertises `applyEdit` with versioned `documentChanges` but no resource
+Checked against the source of Eglot 1.12 (Emacs 29) and 1.17 (Emacs 30.2), and the headless smoke
+test on Emacs 29.4 and 30.2 (CI runs it on the Ubuntu runner's Emacs, 30.2 in December 2026). Eglot advertises `applyEdit` with versioned `documentChanges` but no resource
 operations, `window/showDocument`, watched files, and inlay hints; no code lenses, pull diagnostics,
 or (before Emacs 31) semantic tokens. Findings and what closes them:
 

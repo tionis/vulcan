@@ -224,6 +224,12 @@ keeps working there."
       (vulcan--server-vault-root server)
     (or (vulcan-vault-root) (file-name-as-directory default-directory))))
 
+(defun vulcan--uri-to-path (uri)
+  "The file name of URI (`eglot-uri-to-path' is Emacs 30's name)."
+  (if (fboundp 'eglot-uri-to-path)
+      (funcall #'eglot-uri-to-path uri)
+    (with-no-warnings (eglot--uri-to-path uri))))
+
 (defun vulcan--uri ()
   "The current buffer's document URI."
   (plist-get (eglot--TextDocumentIdentifier) :uri))
@@ -472,7 +478,7 @@ renamed, keeping its changes for the user to save."
   ((_server vulcan-eglot-server) (_method (eql vulcan/liveSession))
    &key uri state remoteUrl message &allow-other-keys)
   "Record a live session's STATE for the buffer of URI."
-  (when-let ((buffer (find-buffer-visiting (eglot-uri-to-path uri))))
+  (when-let ((buffer (find-buffer-visiting (vulcan--uri-to-path uri))))
     (with-current-buffer buffer
       (setq vulcan-live-state (unless (equal state "stopped") state))
       (force-mode-line-update)))
@@ -702,7 +708,14 @@ the server, moved, and visited at its new path."
       (jsonrpc-error
        (eglot--maybe-activate-editing-mode)
        (user-error "Vulcan: %s" (vulcan--error-message error))))
-    (vulcan--repoint from to)))
+    ;; `vulcan/indexChanged' may have re-pointed the buffer already, from
+    ;; the process filter while the request waited; either way, continue
+    ;; in the note's new buffer.
+    (vulcan--repoint from to)
+    (when-let ((buffer (find-buffer-visiting to)))
+      (unless (get-buffer-window buffer)
+        (switch-to-buffer buffer))
+      (set-buffer buffer))))
 
 (defun vulcan-extract (&optional open)
   "Extract the section of the heading on this line into a new note.
