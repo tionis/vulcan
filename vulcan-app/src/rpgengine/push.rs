@@ -490,8 +490,8 @@ fn follow_feed(
     state: &mut RouteState,
     integration: &str,
     start: &str,
-    list_limit: u32,
-    feed_limit: u32,
+    relist: bool,
+    (list_limit, feed_limit): (u32, u32),
 ) -> Result<FeedSummary, AppError> {
     let mut summary = FeedSummary::default();
     let by_id = state
@@ -504,7 +504,7 @@ fn follow_feed(
         return Ok(summary);
     };
     let mut followed = false;
-    for _ in 0..MAX_PAGES_OF_RESULTS {
+    for _ in 0..if relist { 0 } else { MAX_PAGES_OF_RESULTS } {
         let page = match api.changes(wiki, &cursor, feed_limit)? {
             FeedResult::Resync => break,
             FeedResult::Events(page) => page,
@@ -574,6 +574,12 @@ fn follow_feed(
                 "settled" => {
                     if let Some(rev) = &event.rev {
                         mapping.rev.clone_from(rev);
+                    }
+                    // The page's body as it is now is agreed: "Use the
+                    // vault's" lets the next push replace it, and that push
+                    // names it as its base.
+                    if let Some(hash) = &event.hash {
+                        mapping.hash.clone_from(hash);
                     }
                     mapping.remote_edited = false;
                     if event.resolution.as_deref() == Some("app") {
@@ -835,6 +841,10 @@ struct Run<'a> {
     report: RpgPushReport,
     /// Paths whose pages carried links to pages not made yet.
     second_pass: Vec<String>,
+    /// Whether file bytes go up before the page that names them (v2, whose
+    /// uploads are per wiki: the order RFC 0003 recommends) instead of after
+    /// it (v1, whose uploads are per page).
+    uploads_first: bool,
 }
 
 impl Run<'_> {
@@ -866,6 +876,9 @@ impl Run<'_> {
             allow: PUSH_ALLOWED_CODES.iter().map(ToString::to_string).collect(),
             replaces: replaces.clone(),
         };
+        if self.uploads_first {
+            self.upload(target, true)?;
+        }
         let mut answer = self.api.create_page(self.wiki(), &page, false)?;
         // A replace refused for its children: make each child the route
         // maps GMs-only (a narrowing), then try once more; the children's
@@ -910,7 +923,9 @@ impl Run<'_> {
                         action.replaced = Some(old);
                     }
                 }
-                self.upload(target)?;
+                if !self.uploads_first {
+                    self.upload(target, true)?;
+                }
             }
             WriteResult::Refused(refusal)
                 if refusal.code == "sync.replaced"
@@ -1074,9 +1089,19 @@ impl Run<'_> {
             let Some(mapping) = self.state.pushed.get(&target.path).cloned() else {
                 return Ok(());
             };
+            let names_files = update.files.is_some() || mapping.files_pending;
+            if self.uploads_first && names_files && !retried {
+                self.upload(target, !mapping.files_pending)?;
+            }
+            // Name the body last agreed beside the revision, so a stale body
+            // is a conflict rpg-engine records (v2's `base.hash`).
+            let update = UpdatePage {
+                base_hash: update.markdown.is_some().then(|| mapping.hash.clone()),
+                ..update.clone()
+            };
             let answer =
                 self.api
-                    .update_page(self.wiki(), &mapping.id, &mapping.rev, update, false)?;
+                    .update_page(self.wiki(), &mapping.id, &mapping.rev, &update, false)?;
             match answer {
                 WriteResult::Written(written) => {
                     let entry = self.state.pushed.entry(target.path.clone()).or_default();
@@ -1095,8 +1120,8 @@ impl Run<'_> {
                     if !written.replayed || pass != RpgPushActionKind::Link {
                         self.report.action(pass, &target.path, &mapping.id, None);
                     }
-                    if update.files.is_some() || mapping.files_pending {
-                        self.upload(target)?;
+                    if names_files && !self.uploads_first {
+                        self.upload(target, true)?;
                     }
                     return Ok(());
                 }
@@ -1221,7 +1246,11 @@ impl Run<'_> {
     }
 
     /// Uploads the bytes of the files a page names and lacks.
-    fn upload(&mut self, target: &Target) -> Result<(), AppError> {
+    /// Uploads the bytes of the files `target` names: those `files/missing`
+    /// reports, or with `check` false all of them (a v2 retry of a failed
+    /// upload, whose page already names the hashes; bytes already there are
+    /// answered as a replay).
+    fn upload(&mut self, target: &Target, check: bool) -> Result<(), AppError> {
         let Some(projection) = &target.projection else {
             return Ok(());
         };
@@ -1242,7 +1271,11 @@ impl Run<'_> {
             .map(|(file, _)| file.hash.clone())
             .collect::<Vec<_>>();
         let mut pending = false;
-        let missing = self.api.files_missing(self.wiki(), &id, &hashes)?;
+        let missing = if check {
+            self.api.files_missing(self.wiki(), &id, &hashes)?
+        } else {
+            hashes
+        };
         for hash in missing {
             let Some((_, source)) = projection.files.iter().find(|(file, _)| file.hash == hash)
             else {
@@ -1453,7 +1486,7 @@ pub fn push_rpgengine(
         .clone()
         .unwrap_or_else(|| unreachable!("checked above"));
     let restricted_allowed = token
-        .audiences
+        .read_audiences()
         .iter()
         .any(|audience| audience == "restricted");
     let mut state = load_state(paths, request.route)?
@@ -1468,6 +1501,30 @@ pub fn push_rpgengine(
                 request.route, state.wiki, state.base_url, request.wiki, request.base_url
             ),
         ));
+    }
+    // A route moving to another API version keeps its pages only through a
+    // token that acts as the same integration (a v2 token minted to succeed
+    // the v1 one), and lists the wiki again: the old cursor and revisions
+    // mean nothing to the new version, and a page whose body hash still
+    // matches takes its new revision.
+    let switched = state.cursor.is_some() && state.api_version() != capabilities.version;
+    if switched && !state.pushed.is_empty() {
+        if let Some(old) = state
+            .integration
+            .as_deref()
+            .filter(|old| *old != token.integration)
+        {
+            return Err(AppError::operation_with_code(
+                "route_state_invalid",
+                format!(
+                    "route `{}` pushed its pages as integration `{old}` over API version {}; the new token acts as `{}`. Mint the version {} token to succeed `{old}` so the route keeps leading its pages",
+                    request.route,
+                    state.api_version(),
+                    token.integration,
+                    capabilities.version
+                ),
+            ));
+        }
     }
     let wiki = api.wiki(request.wiki)?;
     let shelf: Shelf = wiki
@@ -1553,8 +1610,8 @@ pub fn push_rpgengine(
         &mut state,
         &token.integration,
         &wiki.cursor,
-        list_limit,
-        feed_limit,
+        switched,
+        (list_limit, feed_limit),
     )?;
     report.events = feed.events;
     report.echoes = feed.echoes;
@@ -1761,6 +1818,12 @@ pub fn push_rpgengine(
     state.base_url = request.base_url.to_string();
     state.wiki = request.wiki.to_string();
     state.integration = Some(token.integration.clone());
+    state.set_api_version(capabilities.version);
+    if switched {
+        // The old version's cursor must not outlive the switch: the feed was
+        // relisted above and its effects are in the state now.
+        state.cursor = Some(feed.cursor.clone());
+    }
     save_state(paths, request.route, &state)?;
 
     let mut run = Run {
@@ -1771,6 +1834,7 @@ pub fn push_rpgengine(
         state,
         report,
         second_pass: Vec::new(),
+        uploads_first: capabilities.version == super::API_VERSION_2,
     };
     let outcome = (|| -> Result<(), AppError> {
         for target in &targets {
@@ -1847,7 +1911,8 @@ pub fn push_rpgengine(
                         .as_ref()
                         .is_some_and(|mapping| mapping.files_pending)
                     {
-                        run.upload(&target)?;
+                        let check = !run.uploads_first;
+                        run.upload(&target, check)?;
                     }
                 }
                 Decision::Pending => run.report.action(

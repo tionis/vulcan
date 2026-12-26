@@ -541,6 +541,12 @@ fn plan_pull(
             ),
         ));
     }
+    // A cursor of another API version means nothing to this one: list the
+    // wiki again (pulls compare bodies by hash, which both versions share).
+    if state.api_version() != capabilities.version {
+        state.cursor = None;
+    }
+    state.set_api_version(capabilities.version);
     let wiki = api.wiki(request.wiki)?;
     let shelves = wiki
         .shelves
@@ -1475,6 +1481,7 @@ pub(crate) mod tests {
             files: Vec::new(),
             files_missing: 0,
             declined: None,
+            state: None,
         }
     }
 
@@ -1531,6 +1538,7 @@ pub(crate) mod tests {
     pub(crate) fn event(kind: &str, page: &str) -> FeedEvent {
         FeedEvent {
             at: None,
+            wiki: None,
             page: page.to_string(),
             kind: kind.to_string(),
             parts: Vec::new(),
@@ -1914,6 +1922,33 @@ pub(crate) mod tests {
         assert!(report.relisted);
         assert_eq!(engine.list_reads(), lists + 1);
         assert_eq!(report.unchanged, 3);
+    }
+
+    #[test]
+    fn moving_a_route_to_v2_lists_the_wiki_again_and_keeps_its_notes() {
+        let (_dir, paths) = vault();
+        let engine = engine();
+        let first = pull(&paths, &engine);
+        assert_eq!(first.created, 3);
+        engine.switch_to_v2();
+        let lists = engine.list_reads();
+        let switched = pull(&paths, &engine);
+        assert!(switched.relisted, "{switched:#?}");
+        assert_eq!(engine.list_reads(), lists + 1);
+        // The bodies' hashes did not change: nothing is fetched or written.
+        assert_eq!(
+            (switched.created, switched.updated, switched.conflicts),
+            (0, 0, 0),
+            "{switched:#?}"
+        );
+        let state = load_state(&paths, "wiki").expect("state").expect("saved");
+        assert_eq!(state.api, Some(2));
+        assert!(state
+            .cursor
+            .as_deref()
+            .is_some_and(|cursor| cursor.starts_with('v')));
+        let again = pull(&paths, &engine);
+        assert!(!again.relisted, "{again:#?}");
     }
 
     #[test]

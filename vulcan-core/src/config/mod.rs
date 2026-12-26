@@ -2974,8 +2974,13 @@ impl RpgEngineIntegrationConfig {
 #[serde(deny_unknown_fields)]
 pub struct RpgEngineProfileConfig {
     /// The server's URL, such as `https://sync.rpg.example`; the API is
-    /// below it at `/v1/sync`.
+    /// below it at `/v1/sync` (or `/v2/sync`).
     pub base_url: Option<String>,
+    /// The sync API version: 1 (the default) or 2. A v2 token is minted for
+    /// one reader class (`gm` or `readers`) over one or more wikis; a route
+    /// moving from 1 to 2 needs its v2 token minted to succeed the v1 one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_version: Option<u32>,
     /// The wiki's id, as rpg-engine shows it with the token.
     pub wiki: Option<String>,
     /// The environment variable holding the integration token.

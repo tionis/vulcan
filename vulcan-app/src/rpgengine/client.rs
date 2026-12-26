@@ -1,9 +1,16 @@
-//! The blocking HTTP client for rpg-engine's sync API (`/v1/sync`).
+//! The blocking HTTP client for rpg-engine's sync API, `/v1/sync` or
+//! `/v2/sync`.
+//!
+//! v2 is read into the same model as v1, so the engines need not tell them
+//! apart: a feed over every wiki of the token is narrowed to the route's,
+//! its cursor comes from `GET /cursor`, tombstones (pages a vault deleted)
+//! read as deletes, `{wiki, page}` references as page ids, and files go up
+//! wiki by wiki.
 
 use super::{
-    file_hash, is_valid_id, normalize_base_url, By, Canonical, Capabilities, CreatePage, FeedPage,
-    FeedResult, Listing, Page, PageResult, Refusal, RpgEngineApi, RpgError, UpdatePage, Wiki,
-    WriteDiagnostic, WriteResult, Written,
+    file_hash, is_valid_id, normalize_base_url, page_ref, By, Canonical, Capabilities, CreatePage,
+    FeedPage, FeedResult, Listing, Page, PageEntry, PageResult, Refusal, RpgEngineApi, RpgError,
+    UpdatePage, Wiki, WriteDiagnostic, WriteResult, Written, API_VERSION, API_VERSION_2,
 };
 use crate::http_retry::{exponential_backoff, retry_after_delay};
 use reqwest::blocking::{Client, RequestBuilder, Response};
@@ -33,6 +40,8 @@ pub struct RpgEngineClientOptions {
     /// `writes_per_minute`; rpg-engine's (10) when the capability document
     /// gives none.
     pub write_burst: u32,
+    /// The API version spoken: 1 (`/v1/sync`) or 2 (`/v2/sync`).
+    pub api_version: u32,
 }
 
 impl Default for RpgEngineClientOptions {
@@ -44,6 +53,7 @@ impl Default for RpgEngineClientOptions {
             reads_per_minute: 600,
             writes_per_minute: 120,
             write_burst: 10,
+            api_version: API_VERSION,
         }
     }
 }
@@ -95,6 +105,12 @@ impl HttpRpgEngineClient {
         if token.trim().is_empty() {
             return Err(RpgError::Unauthorized);
         }
+        if options.api_version != API_VERSION && options.api_version != API_VERSION_2 {
+            return Err(RpgError::Incompatible(format!(
+                "API version {} is not one this Vulcan speaks ({API_VERSION} or {API_VERSION_2})",
+                options.api_version
+            )));
+        }
         let client = Client::builder()
             .timeout(options.timeout)
             .redirect(reqwest::redirect::Policy::none())
@@ -141,7 +157,41 @@ impl HttpRpgEngineClient {
     }
 
     fn url(&self, path: &str) -> String {
-        format!("{}/v1/sync{path}", self.base_url)
+        format!("{}/v{}/sync{path}", self.base_url, self.options.api_version)
+    }
+
+    fn v2(&self) -> bool {
+        self.options.api_version == API_VERSION_2
+    }
+
+    /// v2's cursor at now for every wiki of the token (`GET /cursor`).
+    fn cursor_now(&self) -> Result<String, RpgError> {
+        #[derive(serde::Deserialize)]
+        struct Cursor {
+            cursor: String,
+        }
+        let response = self.get("cursor read", &self.url("/cursor"), true)?;
+        if !response.status().is_success() {
+            return Err(status_error("cursor read", response.status()));
+        }
+        let cursor: Cursor = self.json("cursor", response)?;
+        if cursor.cursor.is_empty() {
+            return Err(RpgError::Protocol(
+                "rpg-engine answered the cursor read without a cursor".to_string(),
+            ));
+        }
+        Ok(cursor.cursor)
+    }
+
+    /// Where a file of a page goes up or is checked: v1 per page, v2 per
+    /// wiki.
+    fn file_url(&self, wiki: &str, id: &str, rest: &str) -> Result<String, RpgError> {
+        if self.v2() {
+            checked_id("wiki", wiki)?;
+            Ok(self.url(&format!("/wikis/{wiki}/files{rest}")))
+        } else {
+            Ok(self.url(&Self::page_url(wiki, id, &format!("/files{rest}"))?))
+        }
     }
 
     /// Waits until one more read fits in the last minute's budget.
@@ -386,7 +436,7 @@ struct RefusalParams {
     /// commas (`{"pages": "a,b"}`); a list is taken too.
     #[serde(default, deserialize_with = "page_list")]
     pages: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "page_ref")]
     replaced_by: Option<String>,
 }
 
@@ -562,6 +612,25 @@ fn checked_id(kind: &str, id: &str) -> Result<(), RpgError> {
     }
 }
 
+/// Whether a v2 entry is a tombstone.
+fn is_tombstone(entry: &PageEntry) -> bool {
+    entry.state.as_deref() == Some("tombstone")
+}
+
+/// A v2 feed page as v1's for one wiki: other wikis' events dropped, a
+/// `tombstone` (a vault's delete: the page narrowed and frozen) read as a
+/// `delete`, and the narrowing `audience` before it kept as it is.
+fn narrow_v2_feed(page: &mut FeedPage, wiki: &str) {
+    page.events
+        .retain(|event| event.wiki.as_deref().is_none_or(|of| of == wiki));
+    for event in &mut page.events {
+        if event.kind == "tombstone" || event.entry.as_ref().is_some_and(is_tombstone) {
+            event.kind = "delete".to_string();
+            event.entry = None;
+        }
+    }
+}
+
 impl RpgEngineApi for HttpRpgEngineClient {
     fn capabilities(&self) -> Result<Capabilities, RpgError> {
         let response = self.get("capability check", &self.url(""), true)?;
@@ -573,11 +642,27 @@ impl RpgEngineApi for HttpRpgEngineClient {
 
     fn wiki(&self, wiki: &str) -> Result<Wiki, RpgError> {
         checked_id("wiki", wiki)?;
+        // v2's wiki document has no cursor: take one before reading it, so
+        // it predates what the document shows.
+        let cursor = if self.v2() {
+            Some(self.cursor_now()?)
+        } else {
+            None
+        };
         let response = self.get("wiki read", &self.url(&format!("/wikis/{wiki}")), true)?;
         if !response.status().is_success() {
             return Err(status_error("wiki read", response.status()));
         }
-        self.json("wiki", response)
+        let mut document: Wiki = self.json("wiki", response)?;
+        if let Some(cursor) = cursor {
+            document.cursor = cursor;
+        }
+        if document.cursor.is_empty() {
+            return Err(RpgError::Protocol(
+                "rpg-engine answered the wiki read without a cursor".to_string(),
+            ));
+        }
+        Ok(document)
     }
 
     fn list_pages(&self, wiki: &str, after: Option<&str>, limit: u32) -> Result<Listing, RpgError> {
@@ -590,11 +675,26 @@ impl RpgEngineApi for HttpRpgEngineClient {
             url.push_str("&after=");
             url.push_str(&encode_query(after));
         }
+        // v2's listing has no cursor: the first page's comes from
+        // `GET /cursor`, taken before it, so changes made while listing are
+        // replayed from the feed.
+        let cursor = if self.v2() && after.is_none() {
+            Some(self.cursor_now()?)
+        } else {
+            None
+        };
         let response = self.get("listing", &url, true)?;
         if !response.status().is_success() {
             return Err(status_error("listing", response.status()));
         }
-        self.json("listing", response)
+        let mut listing: Listing = self.json("listing", response)?;
+        if let Some(cursor) = cursor {
+            listing.cursor = cursor;
+        }
+        // A tombstone is a page a vault deleted: read as gone, as v1's
+        // trash is.
+        listing.pages.retain(|entry| !is_tombstone(entry));
+        Ok(listing)
     }
 
     fn page(&self, wiki: &str, id: &str) -> Result<PageResult, RpgError> {
@@ -613,14 +713,17 @@ impl RpgEngineApi for HttpRpgEngineClient {
                         "rpg-engine answered page `{id}` with another page"
                     )));
                 }
+                if is_tombstone(&page.entry) {
+                    return Ok(PageResult::Missing);
+                }
                 Ok(PageResult::Found(Box::new(page)))
             }
             StatusCode::NOT_FOUND => Ok(PageResult::Missing),
             StatusCode::GONE => {
                 #[derive(serde::Deserialize, Default)]
                 struct Params {
-                    #[serde(default)]
-                    replaced_by: String,
+                    #[serde(default, deserialize_with = "page_ref")]
+                    replaced_by: Option<String>,
                 }
                 #[derive(serde::Deserialize)]
                 struct Replaced {
@@ -629,7 +732,9 @@ impl RpgEngineApi for HttpRpgEngineClient {
                 }
                 let bytes = bounded_body(response, 64 * 1024)?;
                 let replaced_by = serde_json::from_slice::<Replaced>(&bytes)
-                    .map_or_else(|_| String::new(), |body| body.params.replaced_by);
+                    .ok()
+                    .and_then(|body| body.params.replaced_by)
+                    .unwrap_or_default();
                 Ok(PageResult::Replaced { replaced_by })
             }
             status => Err(status_error("page read", status)),
@@ -638,19 +743,30 @@ impl RpgEngineApi for HttpRpgEngineClient {
 
     fn changes(&self, wiki: &str, cursor: &str, limit: u32) -> Result<FeedResult, RpgError> {
         checked_id("wiki", wiki)?;
-        let url = self.url(&format!(
-            "/wikis/{wiki}/changes?cursor={}&limit={}",
-            encode_query(cursor),
-            limit.clamp(1, 1000)
-        ));
+        let url = if self.v2() {
+            self.url(&format!(
+                "/changes?cursor={}&limit={}",
+                encode_query(cursor),
+                limit.clamp(1, 1000)
+            ))
+        } else {
+            self.url(&format!(
+                "/wikis/{wiki}/changes?cursor={}&limit={}",
+                encode_query(cursor),
+                limit.clamp(1, 1000)
+            ))
+        };
         let response = self.get("feed read", &url, true)?;
         match response.status() {
             status if status.is_success() => {
-                let page: FeedPage = self.json("feed", response)?;
+                let mut page: FeedPage = self.json("feed", response)?;
                 if page.cursor.is_empty() {
                     return Err(RpgError::Protocol(
                         "rpg-engine answered the feed without a cursor".to_string(),
                     ));
+                }
+                if self.v2() {
+                    narrow_v2_feed(&mut page, wiki);
                 }
                 Ok(FeedResult::Events(page))
             }
@@ -699,7 +815,12 @@ impl RpgEngineApi for HttpRpgEngineClient {
         if dry_run {
             url.push_str("?dry_run=1");
         }
-        let body = to_json("update", update)?;
+        let mut body = to_json("update", update)?;
+        if self.v2() {
+            if let Some(hash) = update.base_hash.as_deref() {
+                body["base"] = serde_json::json!({ "hash": hash });
+            }
+        }
         let response = self.write(
             "update",
             &Method::PUT,
@@ -817,7 +938,7 @@ impl RpgEngineApi for HttpRpgEngineClient {
         for hash in hashes {
             checked_file_hash(hash)?;
         }
-        let url = self.url(&Self::page_url(wiki, id, "/files/missing")?);
+        let url = self.file_url(wiki, id, "/missing")?;
         let body = serde_json::json!({ "hashes": hashes });
         let response = self.write(
             "file check",
@@ -840,7 +961,7 @@ impl RpgEngineApi for HttpRpgEngineClient {
                 "the bytes of `{hash}` changed before they were uploaded"
             )));
         }
-        let url = self.url(&Self::page_url(wiki, id, &format!("/files/{hash}"))?);
+        let url = self.file_url(wiki, id, &format!("/{hash}"))?;
         let response = self.write(
             "file upload",
             &Method::PUT,
@@ -1049,6 +1170,213 @@ mod tests {
         assert!(matches!(
             client.page("w1", "../x"),
             Err(RpgError::Protocol(_))
+        ));
+    }
+
+    fn client_v2(url: &str) -> HttpRpgEngineClient {
+        HttpRpgEngineClient::new(
+            url,
+            "secret-token".to_string(),
+            RpgEngineClientOptions {
+                timeout: Duration::from_secs(5),
+                max_retries: 2,
+                api_version: 2,
+                ..RpgEngineClientOptions::default()
+            },
+        )
+        .expect("client")
+    }
+
+    /// A v2 entry as rpg-engine 17p serves it (`sync:seed`, 2026-12-26).
+    fn v2_entry(id: &str, state: &str) -> String {
+        format!(
+            r#"{{"id":"{id}","wiki":"w1","parent":"s1","shelf":"people","title":"T","type":"article",
+            "order":"V","audience":"inherit","readers":"all","state":"{state}","rev":"rA",
+            "hash":"sha256:aa","mode":"vault","integration":"int_1","declined":null,"conflict":null,
+            "modified":"2026-12-26T13:09:52.105Z","by":{{"user":"gm","integration":"int_1"}},
+            "files":[],"files_missing":0}}"#
+        )
+    }
+
+    #[test]
+    fn v2_lists_from_a_cursor_taken_first_and_reads_tombstones_as_gone() {
+        let listing = format!(
+            r#"{{"pages":[{},{}],"next":null}}"#,
+            v2_entry("p1", "live"),
+            v2_entry("p2", "tombstone")
+        );
+        let wiki = r#"{"id":"w1","name":"W","kind":"campaign","home":{"kind":"campaign","id":"c"},
+            "world":"wd","typed":true,
+            "shelves":[{"id":"s1","role":"people","title":"People","audience":"inherit","readers":"all"}]}"#;
+        let (url, requests) = serve(vec![
+            answer("200 OK", r#"{"cursor":"K0"}"#, ""),
+            answer("200 OK", &listing, ""),
+            answer("200 OK", r#"{"cursor":"K1"}"#, ""),
+            answer("200 OK", wiki, ""),
+            answer(
+                "200 OK",
+                &v2_entry("p2", "tombstone")
+                    .replace("\"files\":[]", "\"markdown\":\"x\",\"files\":[]"),
+                "",
+            ),
+        ]);
+        let client = client_v2(&url);
+        let listing = client.list_pages("w1", None, 200).expect("listing");
+        assert_eq!(listing.cursor, "K0");
+        assert_eq!(
+            listing
+                .pages
+                .iter()
+                .map(|page| page.id.as_str())
+                .collect::<Vec<_>>(),
+            ["p1"]
+        );
+        let wiki = client.wiki("w1").expect("wiki");
+        assert_eq!(wiki.cursor, "K1");
+        assert_eq!(wiki.shelves[0].role, "people");
+        assert_eq!(client.page("w1", "p2"), Ok(PageResult::Missing));
+        let seen = requests.lock().unwrap();
+        assert!(
+            seen[0].starts_with("GET /v2/sync/cursor HTTP/1.1|"),
+            "{}",
+            seen[0]
+        );
+        assert!(
+            seen[1].starts_with("GET /v2/sync/wikis/w1/pages?limit=200 HTTP/1.1|"),
+            "{}",
+            seen[1]
+        );
+        assert!(
+            seen[3].starts_with("GET /v2/sync/wikis/w1 HTTP/1.1|"),
+            "{}",
+            seen[3]
+        );
+    }
+
+    #[test]
+    fn v2_narrows_the_feed_to_the_routes_wiki_and_reads_tombstones_as_deletes() {
+        let feed = format!(
+            r#"{{"events":[
+              {{"at":"t","wiki":"w1","page":"p1","kind":"create","rev":"rA","hash":"sha256:aa","entry":{}}},
+              {{"at":"t","wiki":"w2","page":"q1","kind":"create","rev":"rB","hash":"sha256:bb"}},
+              {{"at":"t","wiki":"w1","page":"p3","kind":"delete","replaced_by":{{"wiki":"w1","page":"p4"}}}},
+              {{"at":"t","wiki":"w1","page":"p4","kind":"audience","audience":"restricted","readers":"restricted"}},
+              {{"at":"t","wiki":"w1","page":"p4","kind":"tombstone","rev":"rC","hash":"sha256:cc","entry":{}}}
+            ],"cursor":"K2","more":false,"out_of_scope":[]}}"#,
+            v2_entry("p1", "live"),
+            v2_entry("p4", "tombstone")
+        );
+        let (url, requests) = serve(vec![
+            answer("200 OK", &feed, ""),
+            answer(
+                "410 Gone",
+                r#"{"error":"sync.replaced","params":{"replaced_by":{"wiki":"w1","page":"p9"}}}"#,
+                "",
+            ),
+        ]);
+        let client = client_v2(&url);
+        let FeedResult::Events(page) = client.changes("w1", "K 1", 500).expect("feed") else {
+            panic!("events expected");
+        };
+        assert_eq!(
+            page.events
+                .iter()
+                .map(|event| (event.page.as_str(), event.kind.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("p1", "create"),
+                ("p3", "delete"),
+                ("p4", "audience"),
+                ("p4", "delete")
+            ]
+        );
+        assert_eq!(page.events[1].replaced_by.as_deref(), Some("p4"));
+        assert!(page.events[3].entry.is_none());
+        assert_eq!(
+            client.page("w1", "p8"),
+            Ok(PageResult::Replaced {
+                replaced_by: "p9".to_string()
+            })
+        );
+        let seen = requests.lock().unwrap();
+        assert!(
+            seen[0].starts_with("GET /v2/sync/changes?cursor=K%201&limit=500 HTTP/1.1|"),
+            "{}",
+            seen[0]
+        );
+    }
+
+    #[test]
+    fn v2_files_go_up_wiki_by_wiki_and_writes_carry_if_match() {
+        let bytes = b"hello";
+        let hash = file_hash(bytes);
+        let (url, requests) = serve(vec![
+            answer("200 OK", &format!(r#"{{"missing":["{hash}"]}}"#), ""),
+            answer("200 OK", r#"{"ok":true}"#, ""),
+            answer(
+                "412 Precondition Failed",
+                r#"{"error":"sync.stale","params":{"moved":["rev"],"rev":"rB","hash":"sha256:bb",
+                  "props_hash":null,"meta":{"title":"T","type":"article"},"note_name":null,
+                  "place":{"parent":"s1","order":"V"},"modified":"m","by":{"user":"gm","integration":"int_1"}},
+                  "message":"The page changed since that revision."}"#,
+                "",
+            ),
+        ]);
+        let client = client_v2(&url);
+        assert_eq!(
+            client.files_missing("w1", "p1", std::slice::from_ref(&hash)),
+            Ok(vec![hash.clone()])
+        );
+        client.put_file("w1", "p1", &hash, bytes).expect("upload");
+        let update = UpdatePage {
+            markdown: Some("x".to_string()),
+            base_hash: Some("sha256:aa".to_string()),
+            ..UpdatePage::default()
+        };
+        assert!(matches!(
+            client.update_page("w1", "p1", "rA", &update, false),
+            Ok(WriteResult::Stale { ref rev, ref hash, .. }) if rev == "rB" && hash == "sha256:bb"
+        ));
+        let seen = requests.lock().unwrap();
+        assert!(
+            seen[0].starts_with("POST /v2/sync/wikis/w1/files/missing HTTP/1.1|"),
+            "{}",
+            seen[0]
+        );
+        assert!(
+            seen[1].starts_with(&format!("PUT /v2/sync/wikis/w1/files/{hash} HTTP/1.1|")),
+            "{}",
+            seen[1]
+        );
+        assert!(
+            seen[2].starts_with("PUT /v2/sync/wikis/w1/pages/p1 HTTP/1.1|"),
+            "{}",
+            seen[2]
+        );
+        assert!(
+            seen[2].to_ascii_lowercase().contains("if-match: \"ra\""),
+            "{}",
+            seen[2]
+        );
+        assert!(
+            seen[2].contains(r#""base":{"hash":"sha256:aa"}"#),
+            "{}",
+            seen[2]
+        );
+    }
+
+    #[test]
+    fn an_unknown_api_version_is_refused_up_front() {
+        assert!(matches!(
+            HttpRpgEngineClient::new(
+                "https://rpg.example",
+                "t".to_string(),
+                RpgEngineClientOptions {
+                    api_version: 3,
+                    ..RpgEngineClientOptions::default()
+                },
+            ),
+            Err(RpgError::Incompatible(_))
         ));
     }
 

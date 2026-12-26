@@ -1,8 +1,10 @@
 # rpg-engine connector
 
 **Status:** Pull routes implemented 2026-12-03; push routes, adopting, and detaching
-implemented 2026-12-04 against rpg-engine's step 13d (protocol 18). A two-way mirror is not
-built. Roadmap 15.8 (rpg-engine wikis).
+implemented 2026-12-04 against rpg-engine's step 13d (protocol 18). `/v2/sync` (RFC 0003,
+rpg-engine's step 17) implemented 2026-12-26 for the same pulls and pushes, without typed
+props yet (see [API version 2](#api-version-2)). A two-way mirror is not built. Roadmap 15.8
+(rpg-engine wikis).
 
 rpg-engine is Eric's tabletop app. Its written wikis (a campaign wiki now, a world wiki later)
 are exposed to integrations over a sync API, `/v1/sync`, agreed with rpg-engine as its step 13
@@ -54,9 +56,61 @@ token (`all` and `restricted`) also reads GM pages. Push routes need `local_root
 refused at validation. A pull route and a push route over different folders give both
 directions.
 
+## API version 2
+
+`api_version = 2` in the profile speaks `/v2/sync` (rpg-engine's reference:
+`docs/design/sync-api-v2.md` in its repository). A v2 token is minted for one reader class,
+`gm` (GM and player pages) or `readers` (player pages only, never writing), over one or more
+wikis; the profile's `wiki` must be one of them. The route works as over v1. The client reads
+v2 into v1's model, so the engines do not tell the versions apart:
+
+- **Capabilities:** version 2 with `classes`, `canonical`, `links:id`, `anchors`,
+  `strict-codes`, and `feed`; for push also `write`, `modes`, `idempotency`, `dry-run`,
+  `preconditions`, `replace`, `redirects`, `conflicts`, and `files:wiki`, and a token that
+  may write. The wiki's status for the token must be `ok`, or `archived` for pulls (an
+  archived campaign's wiki is read only); `minterGone`, `trashed`, and `detached` are refused
+  with the reason. The budgets are `read_units_per_minute`, and the lower of
+  `write_units_per_minute` and `home_write_units_per_minute` in a bucket of `write_burst`.
+- **Cursors:** the wiki document and the listing carry none. The client takes one from
+  `GET /cursor` before reading the wiki document or the listing's first page, so it predates
+  what they show.
+- **The feed:** `GET /changes` covers every wiki of the token. The client keeps the route's
+  wiki's events. A `tombstone` (a page a vault deleted over v2: narrowed to its GMs and frozen)
+  reads as a `delete`, and tombstones are left out of listings and read as missing pages.
+  `replaced_by` names `{wiki, page}` and is read as the page.
+- **Writes:** the same bodies. An update that writes the body names, beside `If-Match`, the
+  body last agreed as `base.hash`. A body edited in the app since is then refused with
+  `moved: ["body"]`, and rpg-engine records the conflict its GM settles; with `If-Match` alone
+  v2 reports only that the revision moved and records none. A `settled` event's `hash` is
+  agreed with its revision, so the push after "Use the vault's" goes through. A DELETE leaves
+  a tombstone, which the GM can restore in the app.
+- **Files:** bytes go up per wiki (`PUT …/wikis/{wiki}/files/blake3:<hex>`), and before the
+  page that names them, the order RFC 0003 recommends (rpg-engine 17p's `files/missing` also
+  missed bytes a page named before they arrived). A failed upload is retried next run by
+  uploading every file the page names; bytes already up are answered as a replay. Pulls fetch a page's files over v2 once rpg-engine serves v1's
+  per-page download there; until then a pull reports them as `file-missing`.
+
+**Moving a route from v1 to v2.** Mint the v2 token as the successor of the route's v1
+integration (`integration.mint2` with `succeeds`), so it acts as that integration: the pages
+the route leads stay bound to it, and its own writes are still recognised as echoes. Then set
+`api_version = 2` and run the route. Route state records the version it was synced over. A
+cursor or revision of v1 means nothing to v2, so the first v2 run lists the wiki again:
+
+- A pull compares bodies by hash, which both versions share. It rewrites nothing.
+- A push takes each page's v2 revision where its body hash still equals the one agreed, and
+  treats a page whose body differs as edited in the app (a conflict on its next write, never
+  an overwrite).
+
+A push route whose state names another integration than the v2 token acts as is refused
+before anything is read, naming the integration to succeed.
+
+**Not yet:** typed props (`props`, `note_name`, entity ids). They wait for rpg-engine's
+`properties` feature, and for keeping `$unresolved` references in place on whole-props
+writes.
+
 ## Fail closed
 
-Every run starts with `GET /v1/sync` and refuses to go on unless:
+Every run starts with `GET /v1/sync` (v2: see above) and refuses to go on unless:
 
 - `api` is `rpg-engine/wiki-sync` and `version` is 1;
 - `features` include `canonical`, `links:id`, `anchors`, `strict-codes`, and `feed`;
@@ -287,7 +341,8 @@ read counters, and writes with revisions, readers, strict diagnostics, replaces,
 conflicts, modes, and files) and the HTTP client against a canned TCP server. An env-gated
 conformance test runs against rpg-engine's `sync:seed` (`VULCAN_RPGENGINE_SEED` holding the
 seed's JSON line): it pulls, then creates, updates, provokes a 412, replaces, and uploads a
-file.
+file. With `VULCAN_RPGENGINE_API=2` the same tests run over `/v2/sync` with the seed's v2
+tokens (`v2_token`, the GM route's successor, and `v2_readers_token`).
 
 The conformance tests stay opt-in rather than running in CI: rpg-engine lives in Eric's private
 repository on forge.tionis.dev, which GitHub Actions cannot check out without a deploy credential,

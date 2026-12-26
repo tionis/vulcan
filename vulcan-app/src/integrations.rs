@@ -1627,6 +1627,16 @@ fn validate_rpgengine_route(
         "RPG_ENGINE_TOKEN",
         diagnostics,
     );
+    if let Some(version) = profile.api_version.filter(|version| {
+        *version != crate::rpgengine::API_VERSION && *version != crate::rpgengine::API_VERSION_2
+    }) {
+        error(
+            diagnostics,
+            name,
+            "profile.api_version",
+            format!("`api_version` must be 1 or 2, not {version}"),
+        );
+    }
     for excluded in &route.excluded_documents {
         if !crate::rpgengine::is_valid_id(excluded) {
             error(
@@ -2772,6 +2782,37 @@ mod tests {
             fields(&validate_routes(&config)),
             ["authority", "max_depth", "profile"]
         );
+    }
+
+    #[test]
+    fn rpgengine_profiles_speak_api_version_1_or_2() {
+        for (version, valid) in [
+            (None, true),
+            (Some(1), true),
+            (Some(2), true),
+            (Some(3), false),
+        ] {
+            let mut config = VaultConfig::default();
+            config.integrations.rpgengine.profiles.insert(
+                "campaign".into(),
+                vulcan_core::config::RpgEngineProfileConfig {
+                    base_url: Some("https://rpg.example/".into()),
+                    wiki: Some("w1".into()),
+                    token_env: Some("RPG_ENGINE_TOKEN".into()),
+                    api_version: version,
+                    ..Default::default()
+                },
+            );
+            let mut route = route("Review/Campaign");
+            route.connector = IntegrationConnectorConfig::RpgEngine;
+            route.profile = "campaign".into();
+            route.direction = IntegrationRouteDirectionConfig::Pull;
+            route.authority = IntegrationRouteAuthorityConfig::Review;
+            route.remote_roots.clear();
+            config.integrations.routes.insert("campaign".into(), route);
+            let report = validate_routes(&config);
+            assert_eq!(report.valid, valid, "api_version {version:?}: {report:?}");
+        }
     }
 
     #[test]

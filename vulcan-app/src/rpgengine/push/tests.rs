@@ -654,3 +654,74 @@ fn a_body_that_still_opens_with_a_rule_is_not_pushed() {
         .all(|page| !page.markdown.contains("type: npc")));
     assert_eq!(report.created, 4, "{report:#?}");
 }
+
+#[test]
+fn moving_a_route_to_v2_relists_and_keeps_leading_its_pages() {
+    let (_dir, paths) = vault();
+    lore(&paths);
+    let engine = engine();
+    push(&paths, &engine);
+    let zeta = id_of(&paths, "Lore/Zeta.md");
+    // A GM edits another page in the app before the switch.
+    let alpha = id_of(&paths, "Lore/Alpha.md");
+    engine.edit_from_app(&alpha, "A GM rewrote Alpha.\n");
+    // The v2 token succeeds the v1 integration: same integration, new
+    // revisions, v1 cursors refused.
+    engine.switch_to_v2();
+    write(
+        &paths,
+        "Lore/Zeta.md",
+        &note("audience/players", "Zeta grew loud.\n"),
+    );
+    write(
+        &paths,
+        "Lore/Alpha.md",
+        &note(
+            "audience/players",
+            "The vault rewrote Alpha, borders [[Zeta]].\n",
+        ),
+    );
+    let report = push(&paths, &engine);
+    assert!(report.relisted, "{report:#?}");
+    assert_eq!((report.updated, report.conflicts), (1, 1), "{report:#?}");
+    assert_eq!(
+        engine.page_now(&zeta).expect("zeta").markdown,
+        "Zeta grew loud.\n"
+    );
+    // The app's edit stands.
+    assert_eq!(
+        engine.page_now(&alpha).expect("alpha").markdown,
+        "A GM rewrote Alpha.\n"
+    );
+    let state = load_state(&paths, "lore").expect("state").expect("saved");
+    assert_eq!(state.api, Some(2));
+    assert!(
+        state
+            .cursor
+            .as_deref()
+            .is_some_and(|cursor| cursor.starts_with('v')),
+        "{:?}",
+        state.cursor
+    );
+    // The next run follows the v2 feed and changes nothing more.
+    let writes = engine.writes();
+    let again = push(&paths, &engine);
+    assert!(!again.relisted, "{again:#?}");
+    assert_eq!((again.updated, again.created), (0, 0), "{again:#?}");
+    assert_eq!(engine.writes(), writes);
+}
+
+#[test]
+fn moving_to_v2_with_a_token_of_another_integration_is_refused() {
+    let (_dir, paths) = vault();
+    lore(&paths);
+    let engine = engine();
+    push(&paths, &engine);
+    engine.switch_to_v2();
+    engine.set_integration("int_new");
+    let error = push_rpgengine(&paths, &engine, &request(false)).unwrap_err();
+    assert!(error.to_string().contains("succeed"), "{error}");
+    // Nothing was written, and the route stays on v1.
+    let state = load_state(&paths, "lore").expect("state").expect("saved");
+    assert_eq!(state.api, None);
+}

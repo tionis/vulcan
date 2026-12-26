@@ -10,7 +10,7 @@ Generated from the connector descriptors in `vulcan-app/src/integrations/connect
 | `silverbullet` | folder | remote, review | local, review | review | `integrations.silverbullet.profiles` | 3.0 |
 | `gitwiki` | folder | remote, review | local, review | review | `integrations.gitwiki.profiles` | any |
 | `hedgedoc` | documents | remote, review | local, review | review | `integrations.hedgedoc.profiles` | 1.10.4+ |
-| `rpgengine` | documents | remote, review | review | - | `integrations.rpgengine.profiles` | wiki-sync API v1 |
+| `rpgengine` | documents | remote, review | review | - | `integrations.rpgengine.profiles` | wiki-sync API v1, v2 |
 | `webcal` | reference-source | remote | - | - | `integrations.profiles` | any |
 | `caldav` | reference-source | remote | - | - | `integrations.profiles` | any |
 | `carddav` | reference-source | remote | - | - | `integrations.profiles` | any |

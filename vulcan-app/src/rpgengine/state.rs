@@ -24,6 +24,11 @@ pub(super) struct RouteState {
     pub(super) version: u32,
     pub(super) base_url: String,
     pub(super) wiki: String,
+    /// The API version the state was last synced over; absent for v1. A
+    /// cursor or revision of one version means nothing to the other, so a
+    /// route that changes version lists the wiki again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) api: Option<u32>,
     /// The integration the route's token belongs to, for dropping echoes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) integration: Option<String>,
@@ -53,11 +58,22 @@ pub(super) struct RouteState {
 }
 
 impl RouteState {
+    /// The API version the state was last synced over.
+    pub(super) fn api_version(&self) -> u32 {
+        self.api.unwrap_or(super::API_VERSION)
+    }
+
+    /// Records `version` as the one the state is synced over.
+    pub(super) fn set_api_version(&mut self, version: u32) {
+        self.api = (version != super::API_VERSION).then_some(version);
+    }
+
     pub(super) fn new(base_url: &str, wiki: &str) -> Self {
         Self {
             version: STATE_VERSION,
             base_url: base_url.to_string(),
             wiki: wiki.to_string(),
+            api: None,
             integration: None,
             cursor: None,
             remote: BTreeMap::new(),

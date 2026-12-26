@@ -539,7 +539,7 @@ pub const CONNECTORS: &[ConnectorDescriptor] = &[
             native_bindings: false,
         },
         formats: &["Markdown (rpg-engine canonical, links by page id)"],
-        versions: Some("wiki-sync API v1"),
+        versions: Some("wiki-sync API v1, v2"),
     },
     ConnectorDescriptor {
         connector: Connector::Webcal,

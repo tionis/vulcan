@@ -15,6 +15,10 @@
 //! vault with the GM route's token: creates, a second pass for links, files,
 //! an update, a stale write (412), a replace, and a delete.
 //!
+//! With `VULCAN_RPGENGINE_API=2` the same tests run over `/v2/sync`, with
+//! the seed's v2 tokens: `v2_token` (the GM route's successor, so it acts as
+//! that integration) and `v2_readers_token`.
+//!
 //! The conflict test also needs `VULCAN_RPGENGINE_DIR`, the rpg-engine
 //! checkout, whose `sync:seed-edit` and `sync:seed-settle` helpers make an app
 //! edit and settle the conflict as the seed's GM (run through `mise`).
@@ -40,6 +44,8 @@ struct Seed {
     token: String,
     players_token: String,
     gm_token: String,
+    /// The API version the tests speak: 1, or 2 with `VULCAN_RPGENGINE_API`.
+    api_version: u32,
     /// One live test at a time: a pull that expects a quiet wiki must not
     /// see another test's pushes.
     _live: std::sync::MutexGuard<'static, ()>,
@@ -50,6 +56,7 @@ static LIVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 fn seed() -> Option<Seed> {
     let line = std::env::var("VULCAN_RPGENGINE_SEED").ok()?;
     let value: serde_json::Value = serde_json::from_str(&line).expect("the seed's JSON line");
+    let v2 = std::env::var("VULCAN_RPGENGINE_API").is_ok_and(|api| api.trim() == "2");
     let field = |value: &serde_json::Value, name: &str| {
         value[name]
             .as_str()
@@ -63,9 +70,17 @@ fn seed() -> Option<Seed> {
         campaign: field(&value, "campaign"),
         people: field(&value["shelves"], "people"),
         gm_shelf: field(&value["shelves"], "gm"),
-        token: field(&value, "token"),
-        players_token: field(&value, "players_token"),
+        token: field(&value, if v2 { "v2_token" } else { "token" }),
+        players_token: field(
+            &value,
+            if v2 {
+                "v2_readers_token"
+            } else {
+                "players_token"
+            },
+        ),
         gm_token: field(&value, "gm_token"),
+        api_version: if v2 { 2 } else { 1 },
         _live: LIVE
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner),
@@ -92,9 +107,20 @@ fn client(seed: &Seed, token: &str) -> HttpRpgEngineClient {
     HttpRpgEngineClient::new(
         &seed.url,
         token.to_string(),
-        RpgEngineClientOptions::default(),
+        RpgEngineClientOptions {
+            api_version: seed.api_version,
+            ..RpgEngineClientOptions::default()
+        },
     )
     .expect("client")
+}
+
+fn announces(api: &HttpRpgEngineClient, feature: &str) -> bool {
+    api.capabilities()
+        .expect("capabilities")
+        .features
+        .iter()
+        .any(|have| have == feature)
 }
 
 fn vault() -> (tempfile::TempDir, VaultPaths) {
@@ -386,10 +412,21 @@ fn notes_are_pushed_updated_refused_when_stale_replaced_and_their_files_uploaded
         alpha_page.markdown
     );
     let hash = file_hash(&png);
-    assert_eq!(
-        api.get_file(&seed.wiki, &alpha, &hash).expect("file"),
-        Some(png)
-    );
+    // v2 serves a page's file bytes once it announces v1's `files` (being
+    // built before switch-on); until then the upload is checked by
+    // `files/missing`.
+    if seed.api_version == 1 || announces(&api, "files") {
+        assert_eq!(
+            api.get_file(&seed.wiki, &alpha, &hash).expect("file"),
+            Some(png)
+        );
+    } else {
+        assert_eq!(
+            api.files_missing(&seed.wiki, &alpha, std::slice::from_ref(&hash))
+                .expect("files missing"),
+            Vec::<String>::new()
+        );
+    }
     assert_eq!(found(&api, &seed.wiki, &hidden).entry.readers, "restricted");
     assert!(
         !matches!(

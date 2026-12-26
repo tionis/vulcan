@@ -43,11 +43,23 @@ use std::fmt::{self, Display, Formatter};
 
 /// The API name the capability document must announce.
 pub const API_NAME: &str = "rpg-engine/wiki-sync";
-/// The API version this connector was written against.
+/// The API version this connector was first written against (`/v1/sync`).
 pub const API_VERSION: u32 = 1;
+/// The second version (`/v2/sync`, RFC 0003): tokens over several wikis in
+/// one reader class, a feed over all of them, tombstones, typed props.
+pub const API_VERSION_2: u32 = 2;
 /// Features the read half relies on; a server missing one is refused.
 pub const REQUIRED_FEATURES: &[&str] =
     &["canonical", "links:id", "anchors", "strict-codes", "feed"];
+/// What the read half relies on over `/v2/sync`.
+pub const REQUIRED_FEATURES_V2: &[&str] = &[
+    "classes",
+    "canonical",
+    "links:id",
+    "anchors",
+    "strict-codes",
+    "feed",
+];
 /// Features a push route relies on beyond [`REQUIRED_FEATURES`] (rpg-engine's
 /// step 13d writes).
 pub const PUSH_FEATURES: &[&str] = &[
@@ -59,6 +71,20 @@ pub const PUSH_FEATURES: &[&str] = &[
     "replace",
     "redirects",
     "conflicts",
+];
+/// What a push relies on over `/v2/sync` beyond [`REQUIRED_FEATURES_V2`]:
+/// v1's write features, with files uploaded wiki by wiki (`files:wiki`) and
+/// every write's precondition checked (`preconditions`).
+pub const PUSH_FEATURES_V2: &[&str] = &[
+    "write",
+    "modes",
+    "idempotency",
+    "dry-run",
+    "preconditions",
+    "replace",
+    "redirects",
+    "conflicts",
+    "files:wiki",
 ];
 /// What a push sends as `allow` beside `strict: true`: a link to a page made
 /// later in the same run, and a file whose bytes go up after its page.
@@ -113,6 +139,16 @@ pub struct Limits {
     /// Writes let through at once before the per-minute pacing applies.
     #[serde(default)]
     pub write_burst: Option<u32>,
+    /// v2's read budget, in read units (one a request, more for many bodies).
+    #[serde(default)]
+    pub read_units_per_minute: Option<u32>,
+    /// v2's write budget per token, in write units (one a write of up to
+    /// 64 KiB).
+    #[serde(default)]
+    pub write_units_per_minute: Option<u32>,
+    /// v2's write budget for all tokens of a wiki's home together.
+    #[serde(default)]
+    pub home_write_units_per_minute: Option<u32>,
 }
 
 impl Limits {
@@ -121,10 +157,21 @@ impl Limits {
     /// can never count on more than that), or `None` when neither is given.
     #[must_use]
     pub fn write_budget(&self) -> Option<u32> {
-        match (self.writes_per_minute, self.campaign_writes_per_minute) {
-            (Some(own), Some(campaign)) => Some(own.min(campaign)),
-            (own, campaign) => own.or(campaign),
+        let own = self.writes_per_minute.or(self.write_units_per_minute);
+        let shared = self
+            .campaign_writes_per_minute
+            .or(self.home_write_units_per_minute);
+        match (own, shared) {
+            (Some(own), Some(shared)) => Some(own.min(shared)),
+            (own, shared) => own.or(shared),
         }
+    }
+
+    /// The reads a minute one client keeps to: v1's requests or v2's read
+    /// units (a client that reads one body a request spends one unit each).
+    #[must_use]
+    pub fn read_budget(&self) -> Option<u32> {
+        self.reads_per_minute.or(self.read_units_per_minute)
     }
 }
 
@@ -135,14 +182,58 @@ pub struct TokenInfo {
     pub integration: String,
     #[serde(default)]
     pub name: String,
+    /// v1's one wiki; empty on v2, whose token names `wikis`.
+    #[serde(default)]
     pub wiki: String,
     #[serde(default)]
     pub read: bool,
     #[serde(default)]
     pub write: bool,
-    /// `["all"]` (a players' route) or `["all", "restricted"]` (a GM route).
+    /// `["all"]` (a players' route) or `["all", "restricted"]` (a GM route);
+    /// v2 says `class` instead.
     #[serde(default)]
     pub audiences: Vec<String>,
+    /// v2's reader class: `gm` or `readers`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<String>,
+    /// v2's wikis, each with its status for this token.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wikis: Vec<TokenWiki>,
+}
+
+/// One wiki of a v2 token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenWiki {
+    pub id: String,
+    /// `ok`, `archived` (read only), or why it is not served:
+    /// `minterGone`, `trashed`, `detached`.
+    #[serde(default)]
+    pub status: String,
+}
+
+impl TokenInfo {
+    /// The audiences the token reads: v1's list, or v2's class as one
+    /// (`gm` reads GM and player pages, `readers` the players' alone).
+    #[must_use]
+    pub fn read_audiences(&self) -> Vec<String> {
+        if !self.audiences.is_empty() {
+            return self.audiences.clone();
+        }
+        match self.class.as_deref() {
+            Some("gm") => vec!["all".to_string(), "restricted".to_string()],
+            Some("readers") => vec!["all".to_string()],
+            _ => Vec::new(),
+        }
+    }
+
+    /// The status of `wiki` for a v2 token, `None` when it does not hold it.
+    #[must_use]
+    pub fn wiki_status(&self, wiki: &str) -> Option<&str> {
+        self.wikis
+            .iter()
+            .find(|held| held.id == wiki)
+            .map(|held| held.status.as_str())
+    }
 }
 
 /// Refuses a server whose API, version, or features this connector does not
@@ -152,18 +243,18 @@ pub struct TokenInfo {
 ///
 /// [`RpgError::Incompatible`] naming what is missing.
 pub fn check_capabilities(capabilities: &Capabilities, wiki: &str) -> Result<(), RpgError> {
-    if capabilities.api != API_NAME || capabilities.version != API_VERSION {
-        return Err(RpgError::Incompatible(format!(
-            "the server speaks `{}` version {}, not `{API_NAME}` version {API_VERSION}",
-            capabilities.api.chars().take(64).collect::<String>(),
-            capabilities.version
-        )));
-    }
-    let missing = REQUIRED_FEATURES
-        .iter()
-        .filter(|feature| !capabilities.features.iter().any(|have| have == *feature))
-        .copied()
-        .collect::<Vec<_>>();
+    let required = match capabilities.version {
+        API_VERSION if capabilities.api == API_NAME => REQUIRED_FEATURES,
+        API_VERSION_2 if capabilities.api == API_NAME => REQUIRED_FEATURES_V2,
+        _ => {
+            return Err(RpgError::Incompatible(format!(
+                "the server speaks `{}` version {}, not `{API_NAME}` version {API_VERSION} or {API_VERSION_2}",
+                capabilities.api.chars().take(64).collect::<String>(),
+                capabilities.version
+            )))
+        }
+    };
+    let missing = missing_features(capabilities, required);
     if !missing.is_empty() {
         return Err(RpgError::Incompatible(format!(
             "the server lacks the sync feature(s) {}",
@@ -173,6 +264,24 @@ pub fn check_capabilities(capabilities: &Capabilities, wiki: &str) -> Result<(),
     let Some(token) = &capabilities.token else {
         return Err(RpgError::Unauthorized);
     };
+    if capabilities.version == API_VERSION_2 {
+        return match token.wiki_status(wiki) {
+            None => Err(RpgError::Incompatible(format!(
+                "the token does not hold the profile's wiki `{wiki}` (it holds {})",
+                token
+                    .wikis
+                    .iter()
+                    .map(|held| format!("`{}`", held.id))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))),
+            Some("ok" | "archived") => Ok(()),
+            Some(status) => Err(RpgError::Incompatible(format!(
+                "rpg-engine does not serve wiki `{wiki}` to this token: {}",
+                wiki_status_reason(status)
+            ))),
+        };
+    }
     if token.wiki != wiki {
         return Err(RpgError::Incompatible(format!(
             "the token belongs to wiki `{}`, not the profile's `{wiki}`",
@@ -185,6 +294,26 @@ pub fn check_capabilities(capabilities: &Capabilities, wiki: &str) -> Result<(),
     Ok(())
 }
 
+fn missing_features(capabilities: &Capabilities, required: &[&'static str]) -> Vec<&'static str> {
+    required
+        .iter()
+        .filter(|feature| !capabilities.features.iter().any(|have| have == *feature))
+        .copied()
+        .collect()
+}
+
+/// What a v2 wiki status other than `ok` or `archived` means.
+fn wiki_status_reason(status: &str) -> String {
+    match status {
+        "minterGone" => {
+            "the GM who minted the token may no longer read it; mint a new token".to_string()
+        }
+        "trashed" => "the wiki or its campaign is in the trash".to_string(),
+        "detached" => "its campaign is no longer attached to the token's world".to_string(),
+        other => format!("status `{}`", other.chars().take(32).collect::<String>()),
+    }
+}
+
 /// [`check_capabilities`] plus what a push needs: the write features and a
 /// token that may write.
 ///
@@ -193,11 +322,11 @@ pub fn check_capabilities(capabilities: &Capabilities, wiki: &str) -> Result<(),
 /// [`RpgError::Incompatible`] naming what is missing.
 pub fn check_push_capabilities(capabilities: &Capabilities, wiki: &str) -> Result<(), RpgError> {
     check_capabilities(capabilities, wiki)?;
-    let missing = PUSH_FEATURES
-        .iter()
-        .filter(|feature| !capabilities.features.iter().any(|have| have == *feature))
-        .copied()
-        .collect::<Vec<_>>();
+    let v2 = capabilities.version == API_VERSION_2;
+    let missing = missing_features(
+        capabilities,
+        if v2 { PUSH_FEATURES_V2 } else { PUSH_FEATURES },
+    );
     if !missing.is_empty() {
         return Err(RpgError::Incompatible(format!(
             "the server lacks the sync write feature(s) {}",
@@ -210,6 +339,17 @@ pub fn check_push_capabilities(capabilities: &Capabilities, wiki: &str) -> Resul
                 .to_string(),
         ));
     }
+    if v2
+        && capabilities
+            .token
+            .as_ref()
+            .and_then(|token| token.wiki_status(wiki))
+            == Some("archived")
+    {
+        return Err(RpgError::Incompatible(format!(
+            "wiki `{wiki}` belongs to an archived campaign, which rpg-engine serves read-only"
+        )));
+    }
     Ok(())
 }
 
@@ -221,7 +361,8 @@ pub struct Wiki {
     pub name: String,
     #[serde(default)]
     pub shelves: Vec<Shelf>,
-    /// The feed's cursor now.
+    /// The feed's cursor now (v2's client takes it from `GET /cursor`).
+    #[serde(default)]
     pub cursor: String,
 }
 
@@ -299,6 +440,10 @@ pub struct PageEntry {
     /// token's integration.
     #[serde(default)]
     pub declined: Option<String>,
+    /// v2's `live` or `tombstone` (a page a vault deleted, frozen and
+    /// narrowed to its GMs); absent on v1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
 }
 
 /// `GET …/pages/{id}`: an entry and its canonical Markdown.
@@ -316,7 +461,9 @@ pub struct Listing {
     pub pages: Vec<PageEntry>,
     #[serde(default)]
     pub next: Option<String>,
-    /// The feed's cursor, taken before this page was read.
+    /// The feed's cursor, taken before this page was read (v2's client takes
+    /// it from `GET /cursor` before the first page).
+    #[serde(default)]
     pub cursor: String,
 }
 
@@ -325,6 +472,10 @@ pub struct Listing {
 pub struct FeedEvent {
     #[serde(default)]
     pub at: Option<String>,
+    /// v2's wiki the event belongs to (its feed covers every wiki of the
+    /// token).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wiki: Option<String>,
     pub page: String,
     pub kind: String,
     #[serde(default)]
@@ -349,7 +500,8 @@ pub struct FeedEvent {
     pub mode: Option<String>,
     #[serde(default)]
     pub integration: Option<String>,
-    #[serde(default)]
+    /// v1 names the new page; v2 `{wiki, page}`, read as its page.
+    #[serde(default, deserialize_with = "page_ref")]
     pub replaced_by: Option<String>,
     /// The old id, on an `update` a replace caused.
     #[serde(default)]
@@ -420,6 +572,13 @@ pub struct UpdatePage {
     pub strict: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub allow: Vec<String>,
+    /// The body hash last agreed, which v2's client sends as `base.hash`
+    /// beside `If-Match`: a write whose body moved since is then refused as
+    /// `moved: ["body"]`, and rpg-engine records the conflict for its GM to
+    /// settle (with `If-Match` alone v2 says only that the revision moved,
+    /// and records none). v1 has no `base` and never sends it.
+    #[serde(skip)]
+    pub base_hash: Option<String>,
 }
 
 impl UpdatePage {
@@ -669,6 +828,24 @@ pub trait RpgEngineApi {
     ///
     /// On transport, auth, or protocol failures.
     fn get_file(&self, wiki: &str, id: &str, hash: &str) -> Result<Option<Vec<u8>>, RpgError>;
+}
+
+/// A page named as v1 names it (its id) or as v2 does (`{wiki, page}`).
+pub(crate) fn page_ref<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum PageRef {
+        Id(String),
+        Ref { page: String },
+    }
+    Ok(
+        match <Option<PageRef> as Deserialize>::deserialize(deserializer)? {
+            None => None,
+            Some(PageRef::Id(id) | PageRef::Ref { page: id }) => Some(id),
+        },
+    )
 }
 
 /// The file hash the API names: `blake3:<lowercase hex>`.
@@ -925,6 +1102,77 @@ mod tests {
         ));
     }
 
+    /// rpg-engine 17p's v2 capability document (`sync:seed`, 2026-12-26).
+    fn capabilities_v2(class: &str, write: bool, status: &str) -> Capabilities {
+        serde_json::from_value(serde_json::json!({
+            "api": "rpg-engine/wiki-sync", "version": 2,
+            "server": {"revision": null, "protocol": 18},
+            "features": ["classes", "read-batch", "etag", "gzip", "write", "dry-run", "idempotency",
+                         "preconditions", "batch", "feed", "restore", "files:wiki", "tombstones",
+                         "worlds", "entities", "links:id", "anchors", "strict", "strict-codes",
+                         "replace", "redirects", "conflicts", "canonical", "modes"],
+            "reserved": ["plans"],
+            "limits": {"list_max": 500, "feed_max": 1000, "read_units_per_minute": 1200,
+                       "read_burst": 200, "write_units_per_minute": 1200, "write_burst": 300,
+                       "home_write_units_per_minute": 2400, "home_write_burst": 600,
+                       "batch_ops": {"atomic": 100, "non_atomic": 250},
+                       "costs": {"op": 1, "per_64KiB": 1}},
+            "token": {"integration": "int_1", "name": "Vault v2 (GM)", "class": class,
+                      "write": write, "domain_reader": false,
+                      "wikis": [{"id": "w1", "home": {"kind": "campaign", "id": "c1"},
+                                 "world": "wd", "class": class, "status": status}]}
+        }))
+        .expect("v2 capabilities")
+    }
+
+    #[test]
+    fn a_v2_capability_document_passes_for_the_wikis_its_token_holds() {
+        let gm = capabilities_v2("gm", true, "ok");
+        check_capabilities(&gm, "w1").expect("read");
+        check_push_capabilities(&gm, "w1").expect("push");
+        let token = gm.token.as_ref().expect("token");
+        assert_eq!(token.read_audiences(), ["all", "restricted"]);
+        assert_eq!(gm.limits.read_budget(), Some(1200));
+        assert_eq!(gm.limits.write_budget(), Some(1200));
+        assert!(check_capabilities(&gm, "w2")
+            .unwrap_err()
+            .to_string()
+            .contains("`w1`"));
+
+        let readers = capabilities_v2("readers", false, "ok");
+        check_capabilities(&readers, "w1").expect("read");
+        assert_eq!(
+            readers.token.as_ref().expect("token").read_audiences(),
+            ["all"]
+        );
+        assert!(check_push_capabilities(&readers, "w1")
+            .unwrap_err()
+            .to_string()
+            .contains("may not write"));
+    }
+
+    #[test]
+    fn a_v2_wiki_not_served_or_archived_is_refused_as_it_should_be() {
+        let gone = capabilities_v2("gm", true, "minterGone");
+        assert!(check_capabilities(&gone, "w1")
+            .unwrap_err()
+            .to_string()
+            .contains("mint a new token"));
+        // An archived campaign's wiki is read, never written.
+        let archived = capabilities_v2("gm", true, "archived");
+        check_capabilities(&archived, "w1").expect("read");
+        assert!(check_push_capabilities(&archived, "w1")
+            .unwrap_err()
+            .to_string()
+            .contains("archived"));
+        let mut lacking = capabilities_v2("gm", true, "ok");
+        lacking.features.retain(|feature| feature != "files:wiki");
+        assert!(check_push_capabilities(&lacking, "w1")
+            .unwrap_err()
+            .to_string()
+            .contains("files:wiki"));
+    }
+
     #[test]
     fn a_token_for_another_wiki_or_none_is_refused() {
         let capabilities = capabilities();
@@ -987,6 +1235,8 @@ mod tests {
                            "files": []}},
                 {"at": "…", "page": "p2", "kind": "removed"},
                 {"at": "…", "page": "p3", "kind": "delete", "replaced_by": "p4"},
+                {"at": "…", "wiki": "w1", "page": "p6", "kind": "delete",
+                 "replaced_by": {"wiki": "w1", "page": "p7"}},
                 {"at": "…", "page": "p5", "kind": "move", "parent": "s2", "order": "a1", "shelf": "gm",
                  "rev": "rB", "hash": "sha256:bb", "by": {"user": null, "integration": null}}
             ],
@@ -994,9 +1244,10 @@ mod tests {
             "more": false
         }))
         .expect("feed page");
-        assert_eq!(page.events.len(), 4);
+        assert_eq!(page.events.len(), 5);
         assert_eq!(page.events[0].entry.as_ref().unwrap().page_type, "article");
         assert_eq!(page.events[2].replaced_by.as_deref(), Some("p4"));
-        assert_eq!(page.events[3].parent.as_deref(), Some("s2"));
+        assert_eq!(page.events[3].replaced_by.as_deref(), Some("p7"));
+        assert_eq!(page.events[4].parent.as_deref(), Some("s2"));
     }
 }

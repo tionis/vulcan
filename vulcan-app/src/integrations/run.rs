@@ -1347,6 +1347,7 @@ pub fn rpgengine_profile_client(
                 .timeout_seconds
                 .map_or(defaults.timeout, Duration::from_secs),
             max_retries: profile_config.max_retries.unwrap_or(defaults.max_retries),
+            api_version: profile_config.api_version.unwrap_or(defaults.api_version),
             ..defaults
         },
     )?;
@@ -1367,7 +1368,7 @@ fn run_rpgengine_route(
 ) -> Result<(), AppError> {
     let (mut client, wiki) = rpgengine_profile_client(config, &route.profile)?;
     let limits = client.capabilities()?.limits;
-    if let Some(reads) = limits.reads_per_minute {
+    if let Some(reads) = limits.read_budget() {
         client.set_reads_per_minute(reads);
     }
     if let Some(writes) = limits.write_budget() {

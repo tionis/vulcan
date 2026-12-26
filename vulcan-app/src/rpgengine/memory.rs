@@ -15,8 +15,9 @@
 use super::{
     canonical_hash, file_hash, By, Canonical, Capabilities, CreatePage, FeedEvent, FeedPage,
     FeedResult, Limits, Listing, Page, PageEntry, PageResult, Refusal, RpgEngineApi, RpgError,
-    ServerInfo, Shelf, TokenInfo, UpdatePage, Wiki, WriteDiagnostic, WriteResult, Written,
-    API_NAME, API_VERSION, PUSH_FEATURES, REQUIRED_FEATURES,
+    ServerInfo, Shelf, TokenInfo, TokenWiki, UpdatePage, Wiki, WriteDiagnostic, WriteResult,
+    Written, API_NAME, API_VERSION, API_VERSION_2, PUSH_FEATURES, PUSH_FEATURES_V2,
+    REQUIRED_FEATURES, REQUIRED_FEATURES_V2,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -56,6 +57,8 @@ struct Inner {
     next_rev: u64,
     /// Refusals the next writes answer, for tests of rare server answers.
     injected: Vec<Refusal>,
+    /// The API version served: 1, or 2 after [`MemoryRpgEngine::switch_to_v2`].
+    api_version: u32,
 }
 
 impl MemoryRpgEngine {
@@ -87,6 +90,7 @@ impl MemoryRpgEngine {
                 list_limit: 500,
                 next_rev: 1,
                 injected: Vec::new(),
+                api_version: API_VERSION,
             }),
         }
     }
@@ -114,6 +118,33 @@ impl MemoryRpgEngine {
     pub fn raise_floor(&self) {
         let mut inner = self.inner.borrow_mut();
         inner.floor = inner.events.len();
+    }
+
+    /// Serves the wiki over v2 from now on, as a v2 token minted to succeed
+    /// the v1 integration sees it: v2's features and a `gm` or `readers`
+    /// class in place of audiences, a new revision for every page (each
+    /// class has its own), and cursors of v1 refused (`sync.invalid`).
+    pub fn switch_to_v2(&self) {
+        let mut inner = self.inner.borrow_mut();
+        inner.api_version = API_VERSION_2;
+        inner.features = REQUIRED_FEATURES_V2
+            .iter()
+            .chain(PUSH_FEATURES_V2)
+            .map(ToString::to_string)
+            .collect();
+        let ids = inner.pages.keys().cloned().collect::<Vec<_>>();
+        for id in ids {
+            let rev = inner.rev();
+            if let Some(page) = inner.pages.get_mut(&id) {
+                page.entry.rev = rev;
+            }
+        }
+    }
+
+    /// Serves a token of another integration from now on (a new token that
+    /// succeeds none).
+    pub fn set_integration(&self, integration: &str) {
+        self.inner.borrow_mut().integration = integration.to_string();
     }
 
     /// Announces only `features`.
@@ -243,10 +274,6 @@ impl MemoryRpgEngine {
             ..event("settled", id)
         });
     }
-
-    fn cursor_at(index: usize) -> String {
-        format!("c{index}")
-    }
 }
 
 impl By {
@@ -261,6 +288,7 @@ impl By {
 fn event(kind: &str, page: &str) -> FeedEvent {
     FeedEvent {
         at: Some("2026-12-04T00:00:00Z".to_string()),
+        wiki: None,
         page: page.to_string(),
         kind: kind.to_string(),
         parts: Vec::new(),
@@ -327,6 +355,15 @@ impl Inner {
     fn rev(&mut self) -> String {
         self.next_rev += 1;
         format!("r{:022}", self.next_rev)
+    }
+
+    /// The cursor at `index`, marked with the version that made it.
+    fn cursor_at(&self, index: usize) -> String {
+        if self.api_version == API_VERSION_2 {
+            format!("v{index}")
+        } else {
+            format!("c{index}")
+        }
     }
 
     fn restricted(&self) -> bool {
@@ -719,6 +756,7 @@ impl Inner {
             files: request.files.clone(),
             files_missing: request.files.len() as u64,
             declined: None,
+            state: None,
         };
         if dry_run {
             return WriteResult::Written(Box::new(Written {
@@ -1039,7 +1077,7 @@ impl RpgEngineApi for MemoryRpgEngine {
         let inner = self.inner.borrow();
         Ok(Capabilities {
             api: API_NAME.to_string(),
-            version: API_VERSION,
+            version: inner.api_version,
             server: Some(ServerInfo {
                 revision: Some("memory".to_string()),
                 protocol: Some(18),
@@ -1056,14 +1094,33 @@ impl RpgEngineApi for MemoryRpgEngine {
                 request_bytes: Some(524_288),
                 file_bytes: Some(52_428_800),
                 write_burst: Some(10),
+                ..Limits::default()
             },
-            token: Some(TokenInfo {
-                integration: inner.integration.clone(),
-                name: "memory".to_string(),
-                wiki: inner.wiki.clone(),
-                read: true,
-                write: true,
-                audiences: inner.audiences.clone(),
+            token: Some(if inner.api_version == API_VERSION_2 {
+                TokenInfo {
+                    integration: inner.integration.clone(),
+                    name: "memory".to_string(),
+                    wiki: String::new(),
+                    read: false,
+                    write: true,
+                    audiences: Vec::new(),
+                    class: Some(if inner.restricted() { "gm" } else { "readers" }.to_string()),
+                    wikis: vec![TokenWiki {
+                        id: inner.wiki.clone(),
+                        status: "ok".to_string(),
+                    }],
+                }
+            } else {
+                TokenInfo {
+                    integration: inner.integration.clone(),
+                    name: "memory".to_string(),
+                    wiki: inner.wiki.clone(),
+                    read: true,
+                    write: true,
+                    audiences: inner.audiences.clone(),
+                    class: None,
+                    wikis: Vec::new(),
+                }
             }),
         })
     }
@@ -1082,7 +1139,7 @@ impl RpgEngineApi for MemoryRpgEngine {
                 .filter(|shelf| inner.restricted() || shelf.readers != "restricted")
                 .cloned()
                 .collect(),
-            cursor: Self::cursor_at(inner.events.len()),
+            cursor: inner.cursor_at(inner.events.len()),
         })
     }
 
@@ -1105,7 +1162,7 @@ impl RpgEngineApi for MemoryRpgEngine {
         Ok(Listing {
             pages,
             next: next.flatten(),
-            cursor: Self::cursor_at(inner.events.len()),
+            cursor: inner.cursor_at(inner.events.len()),
         })
     }
 
@@ -1135,8 +1192,13 @@ impl RpgEngineApi for MemoryRpgEngine {
         if wiki != inner.wiki {
             return Err(RpgError::NotFound);
         }
+        let mark = if inner.api_version == API_VERSION_2 {
+            'v'
+        } else {
+            'c'
+        };
         let index = cursor
-            .strip_prefix('c')
+            .strip_prefix(mark)
             .and_then(|index| index.parse::<usize>().ok())
             .ok_or(RpgError::InvalidCursor)?;
         if index < inner.floor || index > inner.events.len() {
@@ -1145,7 +1207,7 @@ impl RpgEngineApi for MemoryRpgEngine {
         let end = (index + limit.max(1) as usize).min(inner.events.len());
         Ok(FeedResult::Events(FeedPage {
             events: inner.events[index..end].to_vec(),
-            cursor: Self::cursor_at(end),
+            cursor: inner.cursor_at(end),
             more: end < inner.events.len(),
         }))
     }
