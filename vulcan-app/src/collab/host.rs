@@ -1020,10 +1020,21 @@ impl CollabHost {
             awareness: Bucket::new(limits.awareness_per_second, Duration::from_secs(1), now),
             flushed,
         };
-        let mut out = vec![Output::Send {
-            to: conn,
-            frame: self.hello(&connection),
-        }];
+        let mut out = vec![
+            Output::Send {
+                to: conn,
+                frame: self.hello(&connection),
+            },
+            // Status goes out on change only: a newcomer is told the current one.
+            Output::Send {
+                to: conn,
+                frame: protocol::vulcan_frame(&VulcanMessage::Status {
+                    saved: self.status.0,
+                    flushed_at: self.flushed_at,
+                    error: self.status.1.clone(),
+                }),
+            },
+        ];
         if settled.syncs() {
             // The step 2 the client asks for holds only synced records.
             self.sync_log(now, true, &mut out);
