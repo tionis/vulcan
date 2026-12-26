@@ -230,6 +230,7 @@ skill command tools is listed with the first 64 by name and a diagnostic.
 | `task_reminder_add` | write | – | |
 | `task_reminder_remove` | destructive | destr, idem | |
 | `graph_communities` | read | ro, idem | Computes without persisting; persisting stays an index job |
+| `graph_bindings` | read | ro, idem | The binding projection (`docs/specs/binding-graph.md`), built for the call and never stored; filtered to readable notes |
 | `link_suggestions` | read | ro, idem | Ranked suggestions; paging |
 | `link_suggestion_resolve` | write | – | Accept or reject one suggestion (split out of `suggest_links`, which wrote behind a read-only annotation) |
 | `wb_check` | read | ro, idem | The worldbuilding rule layer over a collection with the worldbuilding pack; diagnostics filtered by `severity` and code family, paged; only readable notes are checked. Listed only in a worldbuilding collection (`mdbase.yaml` and `_worldbuilding/pack.yaml` at the vault root), refused elsewhere |
@@ -265,7 +266,7 @@ skill command tools is listed with the first 64 by name and a diagnostic.
 | `skill_<skill>_<command>` | per command | from sandbox tier | Description from the command, not the skill; `outputSchema` omitted unless declared |
 
 The admin tool pack (`index_scan`, `config_get`, `config_set`, `graph_communities`,
-`link_suggestions`, `link_suggestion_resolve`, `changeset_*` and `sync_*`) is listed, and callable,
+`graph_bindings`, `link_suggestions`, `link_suggestion_resolve`, `changeset_*` and `sync_*`) is listed, and callable,
 only under a profile with `admin_tools = true` (`maintainer` and `unrestricted`), on top of each
 tool's requirement above; so is the `changeset` argument of other tools. A call without the pack is
 a tool error naming it. The server instructions mention only the families the caller has.

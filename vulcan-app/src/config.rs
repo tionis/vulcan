@@ -2678,7 +2678,7 @@ fn config_path_description(path: &str) -> String {
             "Shared web client settings such as the user agent used by fetch/search helpers.".to_string()
         }
         "permissions.profiles.<name>.admin_tools" => {
-            "List the MCP admin tool pack (`index_scan`, `config_get`, `config_set`, `graph_communities`, `link_suggestions`, `link_suggestion_resolve`, `changeset_*`, `sync_*`) to connections under this profile; each tool still needs its own permission. Off unless set; `maintainer` and `unrestricted` have it.".to_string()
+            "List the MCP admin tool pack (`index_scan`, `config_get`, `config_set`, `graph_communities`, `graph_bindings`, `link_suggestions`, `link_suggestion_resolve`, `changeset_*`, `sync_*`) to connections under this profile; each tool still needs its own permission. Off unless set; `maintainer` and `unrestricted` have it.".to_string()
         }
         "permissions.profiles.<name>.agent" => {
             "Mark writes through this profile as an agent's (worldbuilding spec 8.4): `vulcan wb check --since <rev>` warns when commits naming the profile in their `Vulcan-MCP-Profile` trailer raise `canon` or add items without `cites`. Off unless set.".to_string()

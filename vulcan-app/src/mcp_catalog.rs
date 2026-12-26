@@ -12,22 +12,22 @@ use crate::mcp_schemas::{
     changeset_list_input_schema, config_get_input_schema, config_get_output_schema,
     config_set_input_schema, config_set_output_schema, daily_input_schema, daily_output_schema,
     empty_object_schema, git_blame_input_schema, git_commit_input_schema, git_diff_input_schema,
-    git_log_input_schema, git_status_input_schema, graph_communities_input_schema,
-    index_scan_input_schema, index_scan_output_schema, link_suggestion_resolve_input_schema,
-    link_suggestions_input_schema, note_append_input_schema, note_append_output_schema,
-    note_create_input_schema, note_create_output_schema, note_delete_input_schema,
-    note_delete_output_schema, note_get_input_schema, note_get_output_schema,
-    note_info_input_schema, note_info_output_schema, note_move_input_schema,
-    note_outline_input_schema, note_outline_output_schema, note_patch_input_schema,
-    note_patch_output_schema, note_set_input_schema, note_set_output_schema, query_input_schema,
-    search_input_schema, search_output_schema, status_output_schema, sync_conflicts_input_schema,
-    sync_doctor_input_schema, sync_status_input_schema, task_complete_input_schema,
-    task_create_input_schema, task_log_input_schema, task_query_input_schema,
-    task_reminder_add_input_schema, task_reminder_remove_input_schema,
-    task_reschedule_input_schema, task_set_input_schema, wb_check_input_schema,
-    wb_check_output_schema, wb_explain_input_schema, wb_explain_output_schema,
-    web_fetch_input_schema, web_fetch_output_schema, web_search_input_schema,
-    web_search_output_schema,
+    git_log_input_schema, git_status_input_schema, graph_bindings_input_schema,
+    graph_communities_input_schema, index_scan_input_schema, index_scan_output_schema,
+    link_suggestion_resolve_input_schema, link_suggestions_input_schema, note_append_input_schema,
+    note_append_output_schema, note_create_input_schema, note_create_output_schema,
+    note_delete_input_schema, note_delete_output_schema, note_get_input_schema,
+    note_get_output_schema, note_info_input_schema, note_info_output_schema,
+    note_move_input_schema, note_outline_input_schema, note_outline_output_schema,
+    note_patch_input_schema, note_patch_output_schema, note_set_input_schema,
+    note_set_output_schema, query_input_schema, search_input_schema, search_output_schema,
+    status_output_schema, sync_conflicts_input_schema, sync_doctor_input_schema,
+    sync_status_input_schema, task_complete_input_schema, task_create_input_schema,
+    task_log_input_schema, task_query_input_schema, task_reminder_add_input_schema,
+    task_reminder_remove_input_schema, task_reschedule_input_schema, task_set_input_schema,
+    wb_check_input_schema, wb_check_output_schema, wb_explain_input_schema,
+    wb_explain_output_schema, web_fetch_input_schema, web_fetch_output_schema,
+    web_search_input_schema, web_search_output_schema,
 };
 use crate::mcp_schemas::{
     empty_input_schema, file_get_input_schema, file_put_input_schema, operation_get_input_schema,
@@ -74,6 +74,7 @@ pub enum McpToolId {
     ConfigSet,
     IndexScan,
     GraphCommunities,
+    GraphBindings,
     LinkSuggestions,
     LinkSuggestionResolve,
     WbCheck,
@@ -250,6 +251,18 @@ pub const MCP_TOOL_CATALOG: &[McpToolCatalogEntry] = &[
         input_schema: graph_communities_input_schema,
         output_schema: None,
         examples: &["vulcan graph communities --output json"],
+    },
+    McpToolCatalogEntry {
+        id: McpToolId::GraphBindings,
+        name: "graph_bindings",
+        title: "Inspect Binding Edges",
+        description: "List typed edges between notes and remote objects (published_to, imported_from, mirrors, references, proxies) from frontmatter bindings and route state, with issue codes such as multiply-bound, conflicting-binding, unbound-remote and stale-binding.",
+        visibility: McpVisibilityRequirement::Read,
+        destructive: false,
+        annotations: mcp_annotations(true, false, true, false),
+        input_schema: graph_bindings_input_schema,
+        output_schema: None,
+        examples: &["graph_bindings {\"edge\":\"published_to\",\"issues\":true}"],
     },
     McpToolCatalogEntry {
         id: McpToolId::LinkSuggestions,
@@ -884,6 +897,7 @@ pub fn in_admin_pack(id: McpToolId) -> bool {
             | McpToolId::ConfigGet
             | McpToolId::ConfigSet
             | McpToolId::GraphCommunities
+            | McpToolId::GraphBindings
             | McpToolId::LinkSuggestions
             | McpToolId::LinkSuggestionResolve
             | McpToolId::ChangesetBegin
@@ -1137,7 +1151,12 @@ mod tests {
         };
         assert_eq!(
             admin_names(&readonly_admin),
-            ["graph_communities", "link_suggestions", "config_get"]
+            [
+                "graph_communities",
+                "graph_bindings",
+                "link_suggestions",
+                "config_get"
+            ]
         );
 
         // Calling a tool of the pack without it is refused, naming the pack.

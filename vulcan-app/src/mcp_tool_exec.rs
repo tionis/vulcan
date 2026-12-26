@@ -10,14 +10,14 @@ use crate::mcp_catalog::{
     McpToolId,
 };
 use crate::mcp_protocol::{
-    self, McpConfigGetArgs, McpConfigSetArgs, McpDailyArgs, McpGraphCommunitiesArgs,
-    McpIndexScanArgs, McpLinkSuggestionResolveArgs, McpLinkSuggestionsArgs, McpMethodError,
-    McpNoteAppendArgs, McpNoteCreateArgs, McpNoteDeleteArgs, McpNoteGetArgs, McpNoteInfoArgs,
-    McpNoteOutlineArgs, McpNotePatchArgs, McpNoteSetArgs, McpQueryArgs, McpSearchArgs,
-    McpSyncConflictsArgs, McpSyncDoctorArgs, McpSyncTargetArgs, McpTaskCompleteArgs,
-    McpTaskCreateArgs, McpTaskLogArgs, McpTaskQueryArgs, McpTaskReminderAddArgs,
-    McpTaskReminderRemoveArgs, McpTaskRescheduleArgs, McpTaskSetArgs, McpWbCheckArgs,
-    McpWbExplainArgs, McpWebFetchArgs, McpWebSearchArgs,
+    self, McpConfigGetArgs, McpConfigSetArgs, McpDailyArgs, McpGraphBindingsArgs,
+    McpGraphCommunitiesArgs, McpIndexScanArgs, McpLinkSuggestionResolveArgs,
+    McpLinkSuggestionsArgs, McpMethodError, McpNoteAppendArgs, McpNoteCreateArgs,
+    McpNoteDeleteArgs, McpNoteGetArgs, McpNoteInfoArgs, McpNoteOutlineArgs, McpNotePatchArgs,
+    McpNoteSetArgs, McpQueryArgs, McpSearchArgs, McpSyncConflictsArgs, McpSyncDoctorArgs,
+    McpSyncTargetArgs, McpTaskCompleteArgs, McpTaskCreateArgs, McpTaskLogArgs, McpTaskQueryArgs,
+    McpTaskReminderAddArgs, McpTaskReminderRemoveArgs, McpTaskRescheduleArgs, McpTaskSetArgs,
+    McpWbCheckArgs, McpWbExplainArgs, McpWebFetchArgs, McpWebSearchArgs,
 };
 use crate::{
     browse, mcp_changesets, mcp_config, mcp_custom, mcp_files, mcp_git, mcp_graph, mcp_notes,
@@ -216,6 +216,13 @@ impl McpToolExecution<'_> {
                     self.value(
                         tool.name,
                         mcp_read_tools::daily(self.paths, self.guard, args)?,
+                    )
+                }
+                McpToolId::GraphBindings => {
+                    let args: McpGraphBindingsArgs = parse(arguments)?;
+                    self.value(
+                        tool.name,
+                        mcp_graph::graph_bindings(self.paths, self.guard, &args)?,
                     )
                 }
                 McpToolId::GraphCommunities => {

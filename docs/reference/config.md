@@ -1056,7 +1056,7 @@ Static permission profiles used by plugins, MCP, and scripted callers.
   Preferred command: `vulcan config permissions profile create`
   Example: `vulcan config permissions profile create agent --clone readonly`
 - `permissions.profiles.<name>.admin_tools` — type: `boolean`; target: `shared|local|device`
-  List the MCP admin tool pack (`index_scan`, `config_get`, `config_set`, `graph_communities`, `link_suggestions`, `link_suggestion_resolve`, `changeset_*`, `sync_*`) to connections under this profile; each tool still needs its own permission. Off unless set; `maintainer` and `unrestricted` have it.
+  List the MCP admin tool pack (`index_scan`, `config_get`, `config_set`, `graph_communities`, `graph_bindings`, `link_suggestions`, `link_suggestion_resolve`, `changeset_*`, `sync_*`) to connections under this profile; each tool still needs its own permission. Off unless set; `maintainer` and `unrestricted` have it.
   Preferred command: `vulcan config permissions profile set`
   Example: `vulcan config permissions profile set agent network '{ allow = true, domains = ["example.com"] }'`
 - `permissions.profiles.<name>.agent` — type: `boolean`; target: `shared|local|device`

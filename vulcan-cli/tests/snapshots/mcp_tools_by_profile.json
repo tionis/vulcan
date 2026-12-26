@@ -34,6 +34,7 @@
       "status",
       "daily",
       "graph_communities",
+      "graph_bindings",
       "link_suggestions",
       "link_suggestion_resolve",
       "task_query",
@@ -755,6 +756,59 @@
       },
       "name": "graph_communities",
       "title": "Inspect Graph Communities"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "List typed edges between notes and remote objects (published_to, imported_from, mirrors, references, proxies) from frontmatter bindings and route state, with issue codes such as multiply-bound, conflicting-binding, unbound-remote and stale-binding.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "edge": {
+            "description": "Only edges of this kind.",
+            "enum": [
+              "published_to",
+              "imported_from",
+              "mirrors",
+              "references",
+              "proxies"
+            ],
+            "type": "string"
+          },
+          "issue": {
+            "description": "Only edges with this issue code, such as `multiply-bound`.",
+            "type": "string"
+          },
+          "issues": {
+            "description": "Only edges with any issue.",
+            "type": "boolean"
+          },
+          "note": {
+            "description": "Only edges of this note (path, filename, or alias).",
+            "type": "string"
+          },
+          "origin": {
+            "description": "Only edges from this origin.",
+            "enum": [
+              "frontmatter",
+              "property",
+              "route_state"
+            ],
+            "type": "string"
+          },
+          "route": {
+            "description": "Only edges on this integration route (or Outline publish profile).",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "graph_bindings",
+      "title": "Inspect Binding Edges"
     },
     {
       "annotations": {

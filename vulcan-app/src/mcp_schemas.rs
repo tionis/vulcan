@@ -978,6 +978,43 @@ pub fn graph_communities_input_schema() -> Value {
     )
 }
 
+pub fn graph_bindings_input_schema() -> Value {
+    schema_object(
+        vec![
+            (
+                "route",
+                schema_string("Only edges on this integration route (or Outline publish profile)."),
+            ),
+            (
+                "note",
+                schema_string("Only edges of this note (path, filename, or alias)."),
+            ),
+            (
+                "edge",
+                serde_json::json!({
+                    "type": "string",
+                    "enum": ["published_to", "imported_from", "mirrors", "references", "proxies"],
+                    "description": "Only edges of this kind."
+                }),
+            ),
+            (
+                "origin",
+                serde_json::json!({
+                    "type": "string",
+                    "enum": ["frontmatter", "property", "route_state"],
+                    "description": "Only edges from this origin."
+                }),
+            ),
+            (
+                "issue",
+                schema_string("Only edges with this issue code, such as `multiply-bound`."),
+            ),
+            ("issues", schema_boolean("Only edges with any issue.")),
+        ],
+        &[],
+    )
+}
+
 pub fn link_suggestions_input_schema() -> Value {
     schema_object(
         vec![

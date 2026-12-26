@@ -8,7 +8,8 @@ use vulcan_core::{
 };
 
 use crate::mcp_protocol::{
-    McpGraphCommunitiesArgs, McpLinkSuggestionResolveArgs, McpLinkSuggestionsArgs, McpMethodError,
+    McpGraphBindingsArgs, McpGraphCommunitiesArgs, McpLinkSuggestionResolveArgs,
+    McpLinkSuggestionsArgs, McpMethodError,
 };
 
 /// Preserve the MCP graph report's selection fields beside core graph analytics.
@@ -27,6 +28,64 @@ pub fn graph_communities(
         object.insert("include_bridges".to_string(), args.bridges.into());
     }
     Ok(value)
+}
+
+/// The binding projection, built for the call and never stored, limited
+/// to the notes the authority reads.
+pub fn graph_bindings(
+    paths: &VaultPaths,
+    guard: &ProfilePermissionGuard,
+    args: &McpGraphBindingsArgs,
+) -> Result<Value, McpMethodError> {
+    use vulcan_core::binding_graph::{BindingEdgeKind, BindingOrigin};
+    use vulcan_core::bindings::BindingIssue;
+    let invalid = |what: &str, value: &str| {
+        McpMethodError::invalid_params(format!("unknown {what} `{value}`"))
+    };
+    let filter = guard.read_filter();
+    let note = args
+        .note
+        .as_deref()
+        .map(|note| {
+            vulcan_core::resolve_note_reference_with_filter(paths, note, Some(&filter))
+                .map(|reference| reference.path)
+                .map_err(|error| McpMethodError::tool(error.to_string()))
+        })
+        .transpose()?;
+    let query = crate::binding_graph::BindingGraphQuery {
+        note,
+        route: args.route.clone(),
+        edge: args
+            .edge
+            .as_deref()
+            .map(|value| BindingEdgeKind::parse(value).ok_or_else(|| invalid("edge", value)))
+            .transpose()?,
+        origin: args
+            .origin
+            .as_deref()
+            .map(|value| {
+                [
+                    BindingOrigin::Frontmatter,
+                    BindingOrigin::Property,
+                    BindingOrigin::RouteState,
+                ]
+                .into_iter()
+                .find(|origin| origin.as_str() == value)
+                .ok_or_else(|| invalid("origin", value))
+            })
+            .transpose()?,
+        issue: args
+            .issue
+            .as_deref()
+            .map(|value| BindingIssue::parse(value).ok_or_else(|| invalid("issue", value)))
+            .transpose()?,
+        issues_only: args.issues,
+    };
+    let config = vulcan_core::load_vault_config(paths).config;
+    let projection = crate::binding_graph::build_binding_projection(paths, &config)
+        .map_err(|error| McpMethodError::tool(error.to_string()))?;
+    let report = crate::binding_graph::select_binding_edges(projection, Some(&filter), &query);
+    serde_json::to_value(report).map_err(|error| McpMethodError::tool(error.to_string()))
 }
 
 /// List link suggestions for one MCP authority, read-filtered on both ends.
@@ -159,5 +218,46 @@ mod tests {
         assert_eq!(visible["persisted"], false);
         assert!(!visible["orphans"].as_array().unwrap().is_empty());
         assert!(hidden["orphans"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn graph_bindings_reads_without_storing_and_respects_the_read_filter() {
+        let temporary = tempfile::tempdir().unwrap();
+        let paths = VaultPaths::new(temporary.path());
+        fs::create_dir_all(temporary.path().join(".vulcan")).unwrap();
+        fs::write(
+            temporary.path().join(".vulcan/config.toml"),
+            "[permissions.profiles.blind]\nread = \"none\"\n",
+        )
+        .unwrap();
+        fs::write(
+            temporary.path().join("Home.md"),
+            "---\nvulcan:\n  bindings:\n    - {route: nowhere, remote_id: doc, relation: import}\n---\n",
+        )
+        .unwrap();
+        scan_vault(&paths, ScanMode::Full).unwrap();
+        let readable = ProfilePermissionGuard::new(
+            &paths,
+            resolve_permission_profile(&paths, Some("readonly")).unwrap(),
+        );
+        let blind = ProfilePermissionGuard::new(
+            &paths,
+            resolve_permission_profile(&paths, Some("blind")).unwrap(),
+        );
+        let args = |value: serde_json::Value| serde_json::from_value(value).unwrap();
+        let visible =
+            graph_bindings(&paths, &readable, &args(json!({"edge": "imported_from"}))).unwrap();
+        assert_eq!(visible["summary"]["edges"], 1);
+        assert_eq!(visible["edges"][0]["issues"], json!(["unknown-route"]));
+        let hidden = graph_bindings(&paths, &blind, &args(json!({}))).unwrap();
+        assert_eq!(hidden["summary"]["edges"], 0);
+        assert!(graph_bindings(&paths, &readable, &args(json!({"edge": "sideways"}))).is_err());
+        // Nothing was stored: the call is a pure read.
+        let database = vulcan_core::CacheDatabase::open(&paths).unwrap();
+        assert!(
+            vulcan_core::binding_graph::stored_projection_time(database.connection())
+                .unwrap()
+                .is_none()
+        );
     }
 }
