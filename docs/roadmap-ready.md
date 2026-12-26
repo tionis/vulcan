@@ -245,6 +245,7 @@ spec is a draft; spec changes are Eric's.
 - Web app milestone 3 operator views: vault status, daemon health, token generation (S–M; 13.2).
   **Done 2026-12-26:** see 13.2 in `docs/ROADMAP.md`.
 - Remote companion agenda and person views over a read-only `vat_` token (M; 15.11.4).
+  **Done 2026-12-26:** see 15.11.4 in `docs/ROADMAP.md`.
 - MkDocs publish-awareness diagnostic, links to files outside `docs_dir` (S–M; 9.39; scope `nav` first).
 - Passive backend: report the status of `--no-sync` vaults as external (S; 12.9, the rest is done).
 - Typed graph and query projection of bindings (M; 15.2), proxy notes for opaque remote objects

@@ -272,9 +272,14 @@ can be dry-run.
   - Calendar plugins such as Full Calendar Remastered talk to the CalDAV server directly. Vulcan
     reads the same server separately. Neither relays through the other.
   - The companion plugin (`integrations/obsidian-vulcan`) gains a person panel ("events and notes
-    with this person") and an agenda view. They start on desktop over loopback. Remote use follows
+    with this person") and an agenda view, over loopback on the daemon's device. Remote use follows
     the established pattern: the loopback daemon behind a path-limited HTTPS proxy, with a read-only
-    `vat_` token, never the companion credential.
+    `vat_` token, never the companion credential. The token has the `read` scope
+    (`vulcan vault token create <wiki> --read-only`), which the daemon refuses every non-`GET`
+    method; the proxy (`integrations/obsidian-vulcan/proxy/Caddyfile`) forwards only
+    `GET /capabilities`, `/{id}/calendar/agenda`, `/{id}/calendar/generations`, and
+    `/{id}/contacts/person`. Before its first read the companion checks `credential` in
+    `GET /capabilities` and refuses a `vault` or `device` credential or a token of another wiki.
   - Vulcan never writes generated agendas into notes.
 - **Permissions.** Permission profiles gain per-collection read and write scopes. Remote principals
   (MCP remotes, REST tokens) are denied calendar and contact collections unless their profile names
