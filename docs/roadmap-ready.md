@@ -250,6 +250,9 @@ spec is a draft; spec changes are Eric's.
 - Typed graph and query projection of bindings (M; 15.2), proxy notes for opaque remote objects
   (M; 15.5, no connector needs them yet).
 - OBS.1 boundary confirmations for QuickAdd and @ Symbol Linking (S, docs and a fixture).
+  **Done 2026-12-26** with the rest of OBS.1: see `docs/design/obsidian-plugins.md`. Its §4
+  renames and §8 follow-ups (a QuickAdd template choice's `{{VALUE}}` in the body, Seafile conflict
+  copies in `doctor`, leftover Auto Link Title placeholders) are open.
 - Daemon-backed LSP note store over client routing (M, low value at about 8 ms per direct read; 9.40.5).
 
 ## Needs a go-ahead or a decision from Eric

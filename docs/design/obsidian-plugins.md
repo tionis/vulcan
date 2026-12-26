@@ -1,0 +1,362 @@
+# Obsidian plugins: capabilities, adapters, and boundaries (roadmap OBS.1)
+
+Status: inventory, 2026-12-26. This is the OBS.1 record behind the OBS appendix of
+[`docs/ROADMAP.md`](../ROADMAP.md): which native Vulcan capability owns each workflow the project's
+Obsidian plugins suggest, which adapters exist or are planned, the upstream versions reviewed, what
+each plugin persists, which public names still carry plugin names, and what Vulcan deliberately does
+not do. OBS.10 keeps the matrix current as subphases land.
+
+The rule it applies (OBS, "Capability and compatibility boundary"): native models, commands,
+configuration, JSON reports, daemon routes, MCP tools, and skills use Vulcan capability names. A
+plugin name appears only where an adapter is selected (`config import <plugin>`,
+`--format waypoint`), in compatibility profiles, in provenance, and in diagnostics. Markdown and
+ordinary vault files stay canonical; plugin settings are optional, read-only migration inputs.
+
+## 1. Capability-to-adapter matrix
+
+Columns: **format** = persisted-format compatibility (Vulcan reads or writes what the plugin leaves
+in notes); **import** = a settings importer from `.obsidian/plugins/<id>/data.json`; **profile** = a
+conformance profile or format selector; **provider** = a network or external-tool integration;
+**headless** = a CLI/MCP workflow usable without an editor; **daemon** = daemon jobs, routes, or
+watchers; **web app** = behavior that needs an editor and belongs to the web app (Phase 14).
+"Done" names the shipped surface, "planned" the roadmap item, "none" a deliberate absence.
+
+| Plugin | Native capability and owner | Format | Import | Profile | Provider | Headless | Daemon | Web app only |
+|---|---|---|---|---|---|---|---|---|
+| HedgeSync | HedgeDoc connector, `vulcan-app/src/hedgedoc/` (15.8) | done: the `hedgedoc` frontmatter binding in every form HedgeSync accepts | none: credentials and per-device link state stay in the plugin | `connector = "hedgedoc"` routes | done: the `hedgesync-core` crate, in process | done: `vulcan hedgedoc create\|open\|share`, routes | done: live sessions, REST, schedules | none (the web app co-edits Vulcan notes, not HedgeDoc pads) |
+| Seafile Sync Improved | device and file-tree sync (Phase 12, on hold for geth) | none: policy file, ignore file, and conflict copies are ordinary files | none, ever: credentials and device state | none | none in OBS; a supervised Seafile client is Phase 12 work | none | none | none |
+| Broken Links | link diagnostics, `vulcan-core/src/link_diagnostics.rs` and `doctor` (OBS.2) | none: the plugin persists nothing | none: its settings are tree-view state | none | none | done: `doctor` codes, `--group-by folder\|file\|target`, `--path`, `--code`, `--target` | done: the REST doctor takes the same filters | the tree view's expand/sort state |
+| Waypoint (and Landmark) | generated navigation, `vulcan-core/src/navigation/`, `vulcan-app/src/navigation.rs` (OBS.3) | done: triggers and `%% Begin/End Waypoint\|Landmark %%` regions | done: `vulcan config import waypoint` | done: `--format waypoint` | none | done: `vulcan navigation plan\|reconcile`, move integration, export policy | done: watch-event reconciliation | none |
+| Wikilink Types | typed relationships (OBS.4, candidate) | today: read as ordinary aliases and link properties (fixture); planned: `@type` annotations as edge metadata | planned: `relationshipTypes` | planned: `--format wikilink-types` | none | planned: `vulcan refactor relationships reconcile` | planned: watch-event drift diagnostics | `@type` autocomplete |
+| VCF Contacts | contact records and vCard interchange (OBS.5, candidate); address books as reference sources (15.11) | today: read as ordinary properties with vCard keys kept verbatim (fixture); planned: the schema mapping | planned: folders, template keys, hashtag; never `CardDAV.authKey` | planned | 15.11 reads CardDAV address books; no sync in OBS | planned: `vulcan contacts import-vcf\|export-vcf\|validate\|query`; today `vulcan contact` searches contact sources | 15.11 refresh | contact forms and actions |
+| QuickAdd | templates, capture, and automation (9.13, done; boundary confirmed in §5) | done: capture and template format tokens | done: `vulcan config import quickadd` | none | none (its AI settings map to `quickadd.ai` with keys from the environment) | done: `note append` tokens, `template` commands, the chat bot's `/qa` | the chat bot | editor selection, command palette, Macro/Multi UI |
+| Local Images Plus | asset localization (OBS.6, candidate) | today: its output is ordinary attachments and embeds (fixture) | planned: settings that map cleanly | none | planned: guarded HTTP downloads | planned: `vulcan assets localize` | none (scans never download) | paste/drop interception |
+| LanguageTool | language diagnostics (OBS.8, candidate) | today: `lt-*` properties are ordinary properties (fixture); planned: read as per-note check options | planned: rules, categories, dictionary; never the API key | none | planned: the LanguageTool HTTP API | planned: `vulcan lint language` | none | inline underlines, hover, accept/reject |
+| Auto Link Title | link-title enrichment (OBS.9, candidate) | its output is ordinary Markdown links | none planned (paste settings only) | none | planned: titles from the guarded `web fetch` | planned: `vulcan refactor link-titles` | none | paste/drop interception |
+| @ Symbol Linking | ordinary link semantics (no adapter; boundary confirmed in §6) | done: its output needs no parser mode | none: its settings drive the suggestion popup only | none | none | none needed | none | the trigger-symbol suggestion popup |
+| Wayback Archiver (listed, not in OBS.1's list) | web archival (OBS.7, candidate) | planned | planned | none | planned: archive provider adapters | planned: `vulcan web archive` | none | none |
+
+## 2. Reviewed upstream versions
+
+Each plugin was reviewed at one commit on 2026-12-26 (Waypoint earlier, for OBS.3). These pins are
+evidence for the statements in this document, not conformance claims; adopting a later version is
+a deliberate review.
+
+| Plugin (`id`) | Version | Repository and commit | Commit date | License |
+|---|---|---|---|---|
+| HedgeSync (`hedgesync`) | 0.7.1 | `tionis/obsidian-hedgesync` `6731530e` | 2026-12-05 | MIT |
+| Seafile Sync Improved (`seafile-improved`) | 0.5.2 | `tionis/obsidian-seafile-improved` `d6806cc7` | 2026-08-22 | GPL-3.0 |
+| Broken Links (`broken-links`) | 1.2.2 | `ipshing/obsidian-broken-links` `a59e98ef` | 2024-10-24 | GPL-3.0 |
+| Waypoint (`waypoint`) | 3.0.1 | `IdreesInc/Waypoint` `da6d174f` | 2025-12-28 | MPL-2.0 |
+| Wikilink Types (`wikilink-types`) | 1.0.1 | `penfieldlabs/obsidian-wikilink-types` `b66f8e67` | 2026-05-19 | AGPL-3.0 |
+| VCF Contacts (`vcf-contacts`) | 2.4.2 | `broekema41/obsidian-vcf-contacts` `2046d284` | 2026-11-26 | MIT |
+| QuickAdd (`quickadd`) | 2.37.1 | `chhoumann/quickadd` `c6d82713` | 2026-12-25 | MIT |
+| Local Images Plus (`obsidian-local-images-plus`) | 0.20.8 | `Sergei-Korneev/obsidian-local-images-plus` `8468e740` | 2026-12-22 | MIT |
+| LanguageTool (`languagetool`) | 1.6.0 | `wrenger/obsidian-languagetool` `cdcc8e7b` | 2026-12-24 | AGPL-3.0 |
+| Auto Link Title (`obsidian-auto-link-title`) | 1.5.5 | `zolrath/obsidian-auto-link-title` `6b9da366` | 2024-12-15 | MIT |
+| @ Symbol Linking (`at-symbol-linking`) | 2.1.0 | `Ebonsignori/obsidian-at-symbol-linking` `caef934c` | 2026-07-10 | MIT |
+| Wayback Archiver (`wayback-archiver`) | 3.1.1 | `ishizueitaro/obsidian-wayback-archiver` `8f0e35f8` | 2026-11-13 | MIT |
+
+@ Symbol Linking is no longer in Obsidian's community plugin list (checked 2026-12-26); its
+repository is current. **Vendoring:** no upstream file is vendored. Every fixture in §7 is written
+by hand from the reviewed source, so the GPL and AGPL licenses above never reach Vulcan's tree. A
+later conformance suite that wants upstream test files must check the license first and vendor
+only MIT or MPL files, minimal and with provenance.
+
+## 3. What each plugin persists
+
+File references are to the reviewed commits. "Secrets" lists settings that must never reach
+Vulcan's shared configuration, notes, cache, or logs.
+
+### HedgeSync
+
+- **Settings** (`src/settings.ts`): `defaultServerUrl`, `sessions` (per server: `cookie` or
+  `secretId`, `user`, `source`, `savedAt`, `checkedAt`, `status`, `error`),
+  `frontmatterLinkProperty` (default `hedgedoc`), `autoPushOnSave`, `autoPushDebounceMs`,
+  `requestTimeoutMs`, `warnBeforeOverwrite`, `liveSyncAutoStart`, `translateLinks`, `linkPairs`
+  (note path to hedgesync-core's agreed-pair state). Legacy: 0.1.x `sessionCookie`.
+- **Secrets:** the `connect.sid` cookie (SecretStorage, or `cookie` in `data.json` as a fallback).
+- **In notes:** one frontmatter property holding a full URL (also `/s/`, `/p/`, and
+  `/<id>/publish|slide|download|...` forms), a bare note ID resolved against the default server, or
+  an object (`url`/`href`/`link`, or `noteId`/`id` with `serverUrl`/`server`). Only the body syncs.
+- **Mutation:** pull replaces the body and keeps frontmatter byte for byte; push on command or on
+  save; live sync per open file.
+- **Without the plugin:** an ordinary note with a URL property. Vulcan reads the binding
+  (`vulcan-app/src/hedgedoc/`), and `linkPairs` stays device state that Vulcan does not import.
+
+### Seafile Sync Improved
+
+- **Settings** (`src/settings.ts`): host, account, library, device, sync interval, conflict
+  resolution, local history, deletion protection, the per-category Obsidian sync policy, and
+  library encryption metadata.
+- **Secrets:** `authToken`, `repoToken`, and library passwords (SecretStorage; blanked in
+  `data.json`).
+- **In the vault:** `.obsidian-seafile-sync.json` (the shared sync policy), `seafile-ignore.txt`
+  with a managed block between `# BEGIN Obsidian Seafile Sync managed defaults` and `# END ...`,
+  and conflict copies named `<path> (SFConflict <account> <YYYY-MM-DD-HH-MM-SS>)[-N]`, the suffix
+  after the extension. Sync state lives in the plugin folder and Obsidian's local storage.
+- **Mutation:** background two-way file sync, three-way merges of text and settings, conflict copies.
+- **Without the plugin:** a normal folder. Vulcan indexes the policy and ignore files as files and
+  never as notes, and a conflict copy is not a Markdown note because of its suffix. `doctor` does
+  not list SFConflict copies the way it lists Syncthing's (§8).
+
+### Broken Links
+
+- **Settings** (`src/main.ts`): `groupBy`, the three expanded-item lists, `folderSort`, `fileSort`,
+  `linkSort`, `linkFilter`, `ignoredFolders`, `consolidateLinks`, `version`. Legacy: before 1.2.0
+  the enums were strings (`"folder"`, `"nameAsc"`), migrated to numbers on load.
+- **In notes:** nothing. The view checks links, embeds, frontmatter links, headings, and block ids.
+- **Without the plugin:** no trace. `doctor` (OBS.2) covers the checks and the grouping.
+
+### Waypoint
+
+- **Settings** (`main.ts`): `waypointFlag`, `landmarkFlag`, `stopScanAtFolderNotes`,
+  `showFolderNotes`, `showNonMarkdownFiles`, `foldersOnTop`, `debugLogging`, `useWikiLinks`,
+  `useFrontMatterTitle`, `showEnclosingNote`, `folderNoteType`, `folderNoteFilename`,
+  `ignorePaths`, `useSpaces`, `numSpaces`. No secrets.
+- **In notes:** `%% Waypoint %%`/`%% Landmark %%` triggers expand to `%% Begin Waypoint %%` ...
+  `%% End Waypoint %%` regions (callout form when the trigger line starts with `>`).
+- **Mutation:** automatic on file create, delete, or rename; only the region is replaced.
+- **Vulcan:** OBS.3 implements all of it; [`docs/guide/navigation.md`](../guide/navigation.md)
+  lists the deliberate differences.
+
+### Wikilink Types
+
+- **Settings** (`src/types.ts`, `src/config.ts`): `relationshipTypes: [{key, label,
+  description}]`, 24 defaults; duplicate keys are dropped and a malformed entry resets the whole
+  registry to the defaults.
+- **In notes:** `@type` words in a wikilink alias, matched by `(?:^|\s)@([\w-]+)` inside
+  `\[\[([^\]|]+)\|([^\]]+)\]\]` (so `ops@example.com` is not a type, and several types may share
+  one link); unknown types stay text; code is skipped. The plugin keeps one frontmatter key per
+  registry type holding a deduplicated list of `"[[Target]]"`.
+- **Mutation:** on every save it rewrites those frontmatter keys and **deletes a registry key that
+  has no annotated link**, including a hand-written `references:`. OBS.4 must report that drift
+  rather than imitate the deletion.
+- **Without the plugin:** the alias shows `@supersedes` as display text, and the lists stay ordinary
+  link properties (Vulcan indexes both today; fixture `wikilink-types`).
+
+### VCF Contacts
+
+- **Settings** (`src/settings/`): `contactsFolder`, `defaultHashtag`, `processors`
+  (`UidProcessor`, `SyncUnknownProcessor`), `syncSelected`, `syncEnabled`, `groupInsights`,
+  `CardDAV` (`addressBookUrl`, `syncInterval`, `authKey`, `authType`).
+- **Secrets:** `CardDAV.authKey`, in plain text (an API key or base64 `user:pass`).
+- **In notes:** frontmatter keys `KEY[index:TYPE].SUBKEY`: `N.PREFIX|GN|MN|FN|SUFFIX` (`N.FN` is
+  the family name), `EMAIL[HOME]`, `TEL[CELL]`, `ADR[HOME].STREET|LOCALITY|REGION|POSTAL|COUNTRY`,
+  duplicates as `TEL[1:CELL]`, plus `FN`, `ORG`, `BDAY` (YYYY-MM-DD), `UID`
+  (`urn:uuid:...`), `KIND`, `CATEGORIES`, `X-*`; `PHOTO` is an inline `data:` URI; the body has a
+  `#### Notes` section and hashtags for the categories. File names come from the name parts.
+- **Mutation:** re-serializes the whole frontmatter on edits; a background job adds `UID`s every
+  five minutes; CardDAV pull overwrites differing local fields.
+- **Without the plugin:** notes with many flat properties; Vulcan keeps every key verbatim
+  (fixture `vcf-contacts`).
+
+### QuickAdd
+
+- **Settings** (`src/settings.ts`): `choices`, `templateFolderPaths` (legacy
+  `templateFolderPath`), `globalVariables`, `ai` (`providers` with `apiKey` or, since the secret
+  storage migration, `apiKeyRef`), UI and input options, and a `migrations` record.
+- **Choice kinds:** `Capture`, `Template`, `Macro`, `Multi`.
+- **Format tokens** (`src/constants.ts`): `{{DATE}}`, `{{TIME}}`, `{{VDATE}}`, `{{VALUE}}`,
+  `{{NAME}}`, `{{MVALUE}}`, `{{GLOBAL_VAR}}`, `{{FIELD}}`, `{{PROPERTY}}`, `{{TITLE}}`,
+  `{{LINKCURRENT}}`, `{{FILENAMECURRENT}}`, `{{FOLDERCURRENT}}`, `{{SELECTED}}`, `{{CLIPBOARD}}`,
+  `{{MACRO}}`, `{{TEMPLATE}}`, `{{RANDOM}}`, and the periodic-note tokens.
+- **Secrets:** stored provider API keys.
+- §5 is the boundary.
+
+### Local Images Plus
+
+- **Settings** (`src/config.ts`): processing triggers (`processCreated`, `processAll`,
+  `realTimeUpdate`, `realTimeUpdateInterval`), scope patterns, `saveAttE`, `mediaRootDir`
+  (`_resources/${notename}`), `FileNameTemplate` (`${md5}_MD5`), conversion, cleanup
+  (`removeMediaFolder`, `removeOrphansCompl`), link output (`useMarkdownLinkFormat`,
+  `saveSourceUrl`). Legacy: `useMD5ForNewAtt` becomes `FileNameTemplate`.
+- **In notes:** downloaded media under the media folder, embeds with captions, optional
+  `[Source](url)` lines, frontmatter embeds.
+- **Mutation:** automatic and aggressive: downloads on create and modify, moves and renames pasted
+  attachments, trashes attachment folders when notes are deleted, removes orphans on command.
+- **Without the plugin:** ordinary attachments (fixture `local-images-plus`).
+
+### LanguageTool
+
+- **Settings** (`src/settings.ts`): endpoint and server, `username`, auto-check, picky mode,
+  languages and varieties, `dictionary`, `syncDictionary`, rule and category lists, synonyms,
+  `injectProperties`. Legacy: `apikey` (moved to secret storage), comma-separated rule strings,
+  `remoteDictionary`.
+- **Secrets:** the API key.
+- **In notes:** read only: `lt-language` (legacy `lt_language`), `lt-picky`, `lt-autoCheck`,
+  `lt-dictionary`, `lt-disabledRules`, `lt-disabledCategories`. The personal dictionary lives in
+  `data.json`.
+- **Mutation:** only when a suggestion is accepted in the editor.
+- **Without the plugin:** ordinary properties (fixture `languagetool`).
+
+### Auto Link Title
+
+- **Settings** (`settings.ts`): paste and drop toggles, `websiteBlacklist`, `maximumTitleLength`,
+  `useNewScraper`, `linkPreviewApiKey`, `useBetterPasteId`; the stored regexes are inert.
+- **Secrets:** `linkPreviewApiKey`.
+- **In notes:** standard `[Title](url)` with `|` escaped; while fetching, a placeholder
+  `[Fetching Title#abcd](url)` that stays if Obsidian closes mid-fetch.
+- **Without the plugin:** ordinary links (fixture `mixed`).
+
+### @ Symbol Linking
+
+- **Settings** (`src/settings/settings.ts`): `globalTriggerSymbol`, `includeSymbol`,
+  `limitLinkDirectories` (folder and symbol), `showAddNewNote`, `addNewNoteFolders` (folder,
+  symbol, template), `includeSymbolInNewFileName`, legacy `addNewNoteTemplateFile` and
+  `addNewNoteDirectory`, `useCompatibilityMode`, `leavePopupOpenForXSpaces`,
+  `allowedCodeBlockTypes`, `invalidCharacterRegex`, `invalidCharacterRegexFlags`,
+  `insertFileNameOnly`, `removeAccents`. No secrets.
+- **In notes:** whatever Obsidian's `generateMarkdownLink` writes for the chosen file, with the
+  alias `<symbol><alias or file name>` (§6).
+
+## 4. Public names that carry plugin names
+
+Audited 2026-12-26 across CLI groups, config sections, JSON values, daemon routes, MCP tools, and
+bundled skills. Selectors that pick an adapter or syntax are legitimate and stay: `config import
+<plugin>`, `navigation --format waypoint`, `template --engine templater`, `query --engine dql`,
+`[navigation] waypoint_marker`/`landmark_marker`, `[integrations.hedgedoc]`, `vulcan hedgedoc`
+(an external service), `vulcan calendar full-calendar` (a migration adapter), and the `excalidraw`
+document kind (a file format). Surfaces already native: `vulcan tasks`, `vulcan navigation`,
+`vulcan periodic`/`daily`, `vulcan git`, `vulcan canvas`, `vulcan template`, `vulcan contact`, and
+every MCP tool name.
+
+Native capabilities that still carry a plugin name, with the proposed native name:
+
+| Surface | Today | Proposed | Compatible step |
+|---|---|---|---|
+| CLI group | `vulcan kanban` | `vulcan board` | **done**: `board` is a visible alias (§4.1) |
+| MCP argument | `task_create.kind = "tasknote"` | `"file"`, matching `task_query.source` and `tasks list --source` | **done**: `file` is accepted (§4.1) |
+| CLI group | `vulcan dataview inline\|query\|query-js\|eval` | `query --engine dql` (exists), `vulcan fields` for inline fields, `vulcan run`/`note get --evaluate` for JS blocks | question |
+| CLI group | `vulcan numerals`, `vulcan metabind` | a calculation command and a bound-field command | question |
+| CLI flag | `--dataviewjs off\|static\|on` | `--js-blocks` (it gates all JS block evaluation) | question |
+| Config | `[tasknotes]` | `[tasks.files]` (beside `[tasks]`) | question |
+| Config | `[kanban]` | `[boards]` | question |
+| Config | `[dataview]`, which also holds the general JS limits | `[queries]`, with the JS limits under `[js_runtime]` | question |
+| Config | `[quickadd]` | `[capture]` | question |
+| Config | `[templates] templater_folder`, `obsidian_folder` | `folders = [...]` with a source per folder | question |
+| JSON value | reminder `source: "tasknote"`, hub make-task `kind: "tasknote"`, Bases source `"tasknotes"` (accepts `"file"`) | `"file"` | question (output values are a breaking change) |
+| REST routes | `/{id}/dataview/{inline\|query\|query-js\|eval}`, `/{id}/metabind/*` | `/{id}/query?engine=dql`, `/{id}/fields`, `/{id}/bound-fields/*` | question |
+| Skill | `dataview-and-bases` | `dynamic-queries-and-views` | question (installed copies refresh by name) |
+| Chat bot | `/qa` with alias `/quickadd` | `/capture`, keeping both aliases | question |
+
+**Support policy for aliases:** an alias keeps the old name working for at least one minor release
+after the native name ships and is announced in the changelog; removal is a breaking change noted
+there. Renaming config sections and output values is breaking for existing vaults, scripts, and
+REST clients, so none is done here; each "question" row waits for Eric's decision.
+
+### 4.1 Aliases added in OBS.1
+
+- `vulcan board` runs `vulcan kanban` (a visible clap alias, so help lists it).
+- MCP `task_create` accepts `kind: "file"` for a TaskNotes-format task file, as `task_query`
+  already accepts `source: "file"`; `tasknote` keeps working.
+
+## 5. The QuickAdd boundary
+
+Confirmed 2026-12-26 against QuickAdd 2.37.1 and pinned by
+`vulcan-app/tests/obsidian_plugin_boundaries.rs` over the `quickadd` fixture. Vulcan does not build
+a macro engine.
+
+**Supported.**
+
+- `vulcan config import quickadd` imports `Capture` and `Template` choices, the template folder
+  (from `templateFolderPaths` or the legacy `templateFolderPath`; only the first of several),
+  `globalVariables`, and `ai` (stored API keys are reported and must come from the environment).
+- Template discovery includes the imported folder (`quickadd.template_folder`) after
+  `.vulcan/templates`, the Templater folder, and the core Templates folder.
+- Format tokens render in `note append`, templates, and choices: `{{DATE[:format][+offset]}}`,
+  `{{TIME[:format]}}`, `{{VDATE:name,format[|default]}}`, `{{VALUE[:name][|default]}}`,
+  `{{NAME}}`, `{{GLOBAL_VAR:name}}`, `{{TITLE}}`, `{{FILE_NAME}}`/`{{FILENAMECURRENT}}`,
+  `{{FILE_PATH}}`, `{{LINKCURRENT}}`, and the template variables of 9.7.1. Agents pass values with
+  `--var`; an unanswered `{{VALUE}}` fails with `template_input_required`.
+- Capture choices run headlessly (append, prepend, or after a heading, optionally as a task,
+  creating the note if the choice says so); template choices create the note in the choice's
+  first folder. The chat bot's `/qa <choice> <value>` runs them.
+
+**Mapped elsewhere.** `Macro` and `Multi` choices are reported by the importer with their
+migration: a `vulcan run --script` script or shell automation, which can call `note append`,
+`template create`, and the other commands a macro's steps stood for. `Wait` steps are shell
+`sleep`; user scripts become `vulcan run` scripts. Choice types the importer does not know are
+reported as unsupported.
+
+**UI-only.** Choices that capture to the active file, ask for a folder or file, or open the
+created note are refused with the reason when run headlessly. `{{SELECTED}}`, `{{CLIPBOARD}}`,
+`{{MACRO:...}}`, and other tokens Vulcan does not implement stay in the text as written, never
+silently dropped. Editor commands, the command palette, the one-page input form, URI callbacks,
+and the AI assistant UI stay in Obsidian.
+
+**Known gap.** A template choice's file name prompt (`{{VALUE}}` in `fileNameFormat`) is not shared
+with the template body: a template that also uses `{{VALUE}}` fails headlessly with
+`template_input_required`, where QuickAdd reuses the answer. `{{TITLE}}` renders the new note's
+name meanwhile (§8).
+
+## 6. The @ Symbol Linking boundary
+
+Confirmed 2026-12-26 against @ Symbol Linking 2.1.0 and pinned by
+`vulcan-app/tests/obsidian_plugin_boundaries.rs` over the `at-symbol-linking` fixture. No parser
+mode is needed:
+
+- The plugin inserts whatever Obsidian's `generateMarkdownLink` writes for the chosen file with the
+  alias `<symbol><alias or file name>`: `[[Evan Bonsignori|@Evan]]`, or with Markdown links
+  `[@Evan](<Evan Bonsignori.md>)` or `[@Ünal Çelik](../People/%C3%9Cnal%20%C3%87elik.md)`,
+  following the vault's "Use [[Wikilinks]]" and "New link format" settings. Vulcan resolves these
+  as any other link; the display text keeps the symbol through moves and renames.
+- Aliases come from the target's `alias`/`aliases`; they only change the display text, which
+  Vulcan stores as written.
+- Folder limits and per-symbol folders (`$` for `References/`) only filter suggestions.
+- Notes created from the popup use a template with the core Templates variables `{{title}}`,
+  `{{date}}`, and `{{time}}`, which Vulcan's templates support (9.7.1).
+- A typed `@name` that was not picked from the popup is plain text.
+
+**Hazard:** a non-`@` trigger can collide with Markdown syntax. With `$`, two links on one line,
+`[$A](a.md) and [$B](b.md)`, read as inline math between the two dollars in Vulcan (and by
+Obsidian's math rules); a single `$` link per line is unaffected. Prefer `@` or another symbol
+with no Markdown meaning.
+
+**Deferred to the web app (Phase 14):** symbol-triggered suggestions, creating notes from the
+popup, and paste or editor interception.
+
+## 7. Fixtures
+
+Each vault in `tests/fixtures/vaults/obsidian-plugins/` is written by hand from the reviewed source,
+names its upstream version in its README, and stands alone: the tests copy one into a temporary
+directory, so no test reads a user's `.obsidian/plugins/` tree.
+
+| Vault | Covers | Tests |
+|---|---|---|
+| `quickadd` | every choice kind, legacy `templateFolderPath`, a nested Unicode folder, a stored API key | `obsidian_plugin_boundaries.rs` |
+| `at-symbol-linking` | wikilinks and Markdown links with symbols, aliases, nested folders, percent-encoded Unicode, angle brackets, a second trigger, a template-created note | `obsidian_plugin_boundaries.rs` |
+| `waypoint` | settings, a waypoint, a landmark, a pruned child waypoint, `ignorePaths`, case-insensitive ordering, Unicode | `obsidian_plugin_formats.rs` |
+| `wikilink-types` | multiple types per link, natural `@` text, e-mail addresses, code, frontmatter lists, accents | `obsidian_plugin_formats.rs` |
+| `vcf-contacts` | bracketed and dotted keys, an indexed duplicate, an inline avatar, an organization in a nested folder, a CardDAV key | `obsidian_plugin_formats.rs` |
+| `hedgesync` | every binding form, a cookie, the 0.1.x `sessionCookie` | `obsidian_plugin_formats.rs` |
+| `local-images-plus` | a localized image in a note-named folder, wiki and Markdown embeds, a frontmatter embed, a remote image | `obsidian_plugin_formats.rs` |
+| `languagetool` | `lt-*` properties, the legacy `lt_language`, legacy settings with a plain API key | `obsidian_plugin_formats.rs` |
+| `seafile-improved` | the policy file, the ignore file's managed block, a conflict copy | `obsidian_plugin_formats.rs` |
+| `mixed` | malformed settings (truncated JSON, wrong types, a duplicate registry key), legacy settings, case-variant links, Auto Link Title output, a pending waypoint trigger | `obsidian_plugin_formats.rs` |
+
+The tests assert that each vault scans and passes `doctor` without the plugins, that plugin
+markup stays ordinary Markdown, that malformed settings fail only an explicit import (QuickAdd's
+also show in `doctor`'s config section, since they seed the configuration), and that no credential
+from plugin settings reaches the cache.
+
+## 8. Explicit non-work and follow-ups
+
+**Not built, by decision:**
+
+- A QuickAdd macro engine, `{{MACRO}}`, `{{SELECTED}}`, and editor commands (§5).
+- A parser mode for @ Symbol Linking (§6).
+- Seafile synchronization, its policy file, and its ignore file (Phase 12; geth owns replication).
+- Importing any credential from plugin settings: HedgeSync cookies, Seafile tokens, the VCF
+  Contacts CardDAV key, LanguageTool and Auto Link Title API keys, QuickAdd provider keys.
+- Broken Links' tree state, Auto Link Title's paste behavior, LanguageTool's underlines, and the
+  plugins' suggestion popups (web app, Phase 14).
+- Imitating plugin side effects that lose data: Wikilink Types deleting unannotated frontmatter
+  keys, VCF Contacts re-serializing all frontmatter, Local Images Plus trashing folders.
+
+**Follow-ups found during the inventory** (not done here):
+
+1. Share a QuickAdd template choice's `{{VALUE}}` answer with the template body (§5).
+2. List Seafile `(SFConflict ...)` copies in `doctor`'s `sync_conflict_copies`, beside Syncthing's.
+3. Report leftover Auto Link Title placeholders (`[Fetching Title#....](url)`) in `doctor`.
+4. The renames marked "question" in §4.
