@@ -2248,20 +2248,26 @@ fn hydrate_note_records(
 
     // The stored binding projection, by note path: rebuilt with the scan and
     // by binding reports, never authored.
+    // Most vaults have none; skip the join then.
     let mut binding_map: HashMap<String, Vec<Value>> = HashMap::new();
-    let binding_sql = "SELECT documents.id, binding_edges.data
-         FROM binding_edges
-         JOIN documents ON documents.path = binding_edges.document_path
-         WHERE documents.id IN (SELECT value FROM json_each(?1))
-         ORDER BY binding_edges.ordinal";
-    let mut binding_stmt = connection.prepare(binding_sql)?;
-    let binding_rows = binding_stmt.query_map([&id_list], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-    })?;
-    for binding_row in binding_rows {
-        let (doc_id, data) = binding_row?;
-        if let Ok(value) = serde_json::from_str::<Value>(&data) {
-            binding_map.entry(doc_id).or_default().push(value);
+    let has_bindings: bool = connection
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM binding_edges)")?
+        .query_row([], |row| row.get(0))?;
+    if has_bindings {
+        let binding_sql = "SELECT documents.id, binding_edges.data
+             FROM binding_edges
+             JOIN documents ON documents.path = binding_edges.document_path
+             WHERE documents.id IN (SELECT value FROM json_each(?1))
+             ORDER BY binding_edges.ordinal";
+        let mut binding_stmt = connection.prepare(binding_sql)?;
+        let binding_rows = binding_stmt.query_map([&id_list], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for binding_row in binding_rows {
+            let (doc_id, data) = binding_row?;
+            if let Ok(value) = serde_json::from_str::<Value>(&data) {
+                binding_map.entry(doc_id).or_default().push(value);
+            }
         }
     }
 
