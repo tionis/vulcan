@@ -245,7 +245,6 @@ spec is a draft; spec changes are Eric's.
 - SB.3 space export and `silverbullet publish` (M–L; link and block-ref rewrites after R6). SB.5.2's
   inbound transforms and SB.8's combined fixtures are done (2026-12-25).
 - Web app milestone 3 operator views: vault status, daemon health, token generation (S–M; 13.2).
-- Emacs editor bundle, `vulcan editor emacs install` (M; 9.40.6).
 - Remote companion agenda and person views over a read-only `vat_` token (M; 15.11.4).
 - MkDocs publish-awareness diagnostic, links to files outside `docs_dir` (S–M; 9.39; scope `nav` first).
 - Passive backend: report the status of `--no-sync` vaults as external (S; 12.9, the rest is done).

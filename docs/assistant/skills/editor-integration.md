@@ -1,7 +1,7 @@
 ---
 name: editor-integration
 description: Set up and troubleshoot Vulcan's language server for Neovim, Vim, Helix, Emacs, Zed, or another LSP client. Use when the user wants link navigation, backlinks, completion, or diagnostics in a terminal editor, or asks why their editor reports an unresolved or ambiguous link.
-version: 12
+version: 13
 tools:
   - describe
   - help
@@ -45,7 +45,10 @@ and wants vault-aware features, or when editor diagnostics need explaining.
    AstroLSP's keymaps attach to the plugin's client, and do not also list `vulcan` in AstroLSP's
    `servers`. For Vim 9 with yegappan/lsp, `vulcan editor vim install`
    installs the matching `vulcan.vim` the same way (it registers the server itself; one vault per
-   Vim session); for Helix, `vulcan editor helix install` merges the `languages.toml` entries
+   Vim session); for Emacs 29+, `vulcan editor emacs install` installs the matching `vulcan.el`
+   (an Eglot layer) into `~/.emacs.d/vulcan` and prints the init-file lines (`load-path`,
+   `(require 'vulcan)`, `(vulcan-setup)`), which the user adds; `M-x vulcan-health` checks the
+   setup. Eglot cannot rename open files, so moving the open note goes through `vulcan-move`; for Helix, `vulcan editor helix install` merges the `languages.toml` entries
    and `space v` keybindings into `~/.config/helix/` without overwriting the user's settings (run
    it with `--dry-run` first and show the diff; `--force` replaces bindings the user set, so only
    pass it when they ask), and `print-config` prints them for merging by hand; `docs/guide/editors.md` covers Vim,
@@ -66,8 +69,9 @@ and wants vault-aware features, or when editor diagnostics need explaining.
    (`vulcan.template.insert`, honoring `tp.file.cursor()`), capture to the inbox
    (`vulcan.capture`), and rescan (`vulcan.scan`); `vulcan/render` returns query results for
    display beside their blocks. Semantic tokens mark links, embeds, tags, inline-field keys, and
-   block ids; for a client that draws only standard token types (yegappan/lsp in Vim), send
-   `initializationOptions.semanticTokenLegend = "standard"` (vulcan.vim does this itself).
+   block ids; for a client that draws only standard token types (yegappan/lsp in Vim, Eglot), send
+   `initializationOptions.semanticTokenLegend = "standard"` (vulcan.vim and vulcan.el do this
+   themselves).
 4. For a whole-vault view of broken links, run `vulcan doctor`. Editor diagnostics use the same
    codes (`unresolved-link`, `ambiguous-link`, `outside-vault-link`, `missing-heading`,
    `missing-block`, `malformed-subpath`, `malformed-frontmatter`);
