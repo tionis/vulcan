@@ -229,9 +229,11 @@ Outcomes of step 2:
   see `status {saved: false, error: "the file keeps changing"}`.
 - **Refused** (permission, mdbase validation, a hook's veto, I/O before the write): append
   `flush_aborted`; the document keeps its text; `status {saved: false, error}`; retried on the next
-  change, at once when a move, delete or stop asks for a flush (§9.4), and every 60 s; while the
-  document winds down (a stop or delete waits for it to let go), from 1 s doubling up to 60 s, so a
-  file another program held open for a moment does not keep the note past the requester's wait.
+  change, at once when a move, delete or stop asks for a flush (§9.4), and every 60 s; while a
+  requester waits for the flush (a move or a script's hold that asked for it, a stop or delete
+  winding the document down), from 1 s doubling up to 60 s, so a file another program held open
+  for a moment (Windows refuses to replace it) neither fails the requester nor keeps the note past
+  its wait. A refusal that lasts the whole wait fails the move or hold as before.
   The document does not park while unflushed (§6.4).
 
 With per-write auto-commit, a crash between intermediate flushes leaves uncommitted text on disk,
