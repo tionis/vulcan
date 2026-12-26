@@ -103,6 +103,7 @@ pub mod lz_string;
 pub mod maintenance;
 pub mod mdbase;
 pub mod metabind;
+pub mod mkdocs;
 pub mod move_rewrite;
 pub mod navigation;
 pub mod note;
