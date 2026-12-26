@@ -2847,7 +2847,7 @@ data: {"paths":[{"path":"Public/Inner/Deep.md","change":"modified"}],"outside":[
 
         // A connection is refused, whatever its profile.
         let token = token.unwrap();
-        for path in ["admin/vaults", "admin/health"] {
+        for path in ["admin/vaults", "admin/health", "grants"] {
             let (status, refused) = bearer_call(&driver, token.expose(), path);
             assert_eq!(status, 403, "{path}: {refused}");
             assert_eq!(refused["error"]["code"], "permission_denied");
