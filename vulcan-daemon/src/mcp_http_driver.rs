@@ -793,6 +793,7 @@ fn modern_http_response(result: Result<McpHttpProcessResult, Value>) -> McpHttpR
             .expect("MCP HTTP requests should produce a JSON-RPC response"),
         Err(error) => error,
     };
+    let message = mark_modern_result_complete(message);
     let status = match message
         .get("error")
         .and_then(|error| error.get("code"))
@@ -804,6 +805,18 @@ fn modern_http_response(result: Result<McpHttpProcessResult, Value>) -> McpHttpR
         _ => 200,
     };
     mcp_http_json_response(status, &message)
+}
+
+/// Every modern result names its type. The core marks what it answers, but
+/// the transport answers some calls itself: one still running at its
+/// deadline gets an `indeterminate` tool error, which is a complete result.
+fn mark_modern_result_complete(mut message: Value) -> Value {
+    if let Some(result) = message.get_mut("result").and_then(Value::as_object_mut) {
+        result
+            .entry("resultType")
+            .or_insert_with(|| Value::from("complete"));
+    }
+    message
 }
 
 fn mcp_http_json_response(status: u16, message: &Value) -> McpHttpResponse {
@@ -1459,6 +1472,80 @@ mod tests {
             .unwrap());
         stop.cancel();
         runner.join().unwrap().unwrap();
+    }
+
+    /// A core whose every request outlasts a short deadline.
+    #[derive(Clone)]
+    struct StalledCore(VaultPaths);
+
+    impl McpRequestCore for StalledCore {
+        fn vault_paths(&self) -> &VaultPaths {
+            &self.0
+        }
+        fn permission_grant(&self) -> vulcan_core::PermissionGrant {
+            vulcan_core::PermissionGrant::from_profile(&vulcan_core::PermissionProfile::default())
+        }
+        fn attenuate_profile(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn process_request(&mut self, _: Value) -> Vec<Value> {
+            Vec::new()
+        }
+        fn process_http_request(
+            &mut self,
+            request: &Value,
+        ) -> Result<vulcan_app::mcp_dispatch::McpHttpProcessResult, Value> {
+            std::thread::sleep(Duration::from_millis(500));
+            Ok(vulcan_app::mcp_dispatch::McpHttpProcessResult {
+                response: Some(json!({"jsonrpc": "2.0", "id": request["id"], "result": {}})),
+                notifications: Vec::new(),
+                accepted_notification: false,
+                session_stale: false,
+            })
+        }
+        fn list_changed_notifications(&mut self) -> Vec<Value> {
+            Vec::new()
+        }
+        fn offer_subscriptions(&mut self) {}
+        fn keep_operations(&mut self, _: Arc<dyn McpOperationLookup>) {}
+        fn list_changes(&mut self) -> Vec<Value> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn a_modern_call_past_its_deadline_is_a_complete_indeterminate_result() {
+        let temporary = tempfile::tempdir().unwrap();
+        let paths = VaultPaths::new(temporary.path());
+        let mut host: McpHttpHost<StalledCore> = host(&paths);
+        host.request_timeout = Duration::from_millis(20);
+        let driver = McpHttpDriver {
+            inner: &host,
+            hosted: None,
+            core_factory: |config| Ok(StalledCore(config.paths)),
+            #[cfg(feature = "oauth")]
+            indieauth_exchange: crate::mcp_oauth_authorize::default_indieauth_exchange,
+        };
+        let inbound = request(None);
+        let authority = authenticate_mcp_http_request(&driver, &inbound).unwrap();
+        let response = handle_mcp_http_post(
+            &driver,
+            &inbound,
+            &authority,
+            &modern(
+                1,
+                "tools/call",
+                json!({"name": "note_get", "arguments": {"note": "Home"}}),
+            ),
+        );
+        assert_eq!(response.status, 200);
+        let response = body(&response);
+        assert_eq!(response["result"]["resultType"], "complete", "{response}");
+        assert_eq!(response["result"]["isError"], true, "{response}");
+        assert_eq!(
+            response["result"]["structuredContent"]["error"]["code"],
+            "indeterminate"
+        );
     }
 
     #[test]
