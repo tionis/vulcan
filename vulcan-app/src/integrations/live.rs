@@ -418,7 +418,19 @@ impl LiveFile<'_> {
         });
         loop {
             if stop.requested() || claim.stop_requested() {
-                return match live.document_mut().flush(FLUSH_TIMEOUT) {
+                // A save made just before the stop is the last edit: send
+                // it (merged from the base, as at any tick) before letting
+                // go, rather than leave it for the next session to merge.
+                let flushed = self.sync(&mut live, true).and_then(|update| {
+                    if let Some(update) = update.filter(|update| update.sent) {
+                        on_event(&ShareEvent::Pushed {
+                            revision: live.document().revision(),
+                            merged: update.received,
+                        });
+                    }
+                    live.document_mut().flush(FLUSH_TIMEOUT)
+                });
+                return match flushed {
                     Err(error) if error.code() == Some(CANCELLED) => {
                         self.summary.ended = "aborted".into();
                         Ok(())
