@@ -1,8 +1,10 @@
 # Web co-editing design (R2: roadmap 14.1, 16.5)
 
 Status: design, 2026-12-25, revised after two independent adversarial reviews (§15). Steps 1 (the
-server core, no transport), 2 (the update log and crash recovery) and 3 (the daemon transport) are
-implemented; §18 records how they settled what this design left open.
+server core, no transport), 2 (the update log and crash recovery), 3 (the daemon transport) and 4
+(the client editor, 2026-12-26) are implemented, and the settled contract is in
+[`docs/specs/web-app.md`](../specs/web-app.md) §6; §18 records how the steps settled what this
+design left open.
 This is the design step of package R2 in [`docs/roadmap-ready.md`](../roadmap-ready.md); it refines
 [`docs/specs/web-app.md`](../specs/web-app.md) §6 against the code as it stands. Where it settles
 something §6 left open, the spec is updated when the matching step lands, not before. The
@@ -1036,3 +1038,76 @@ including a `localhost` page on another port and a cookie without `Origin`, anot
 seeing the note held, a profile rule edited while connected turning the editor into a reader whose
 updates are not applied, the connection limit's 503 with `Retry-After`, shutdown telling the
 editor and flushing, and `presence` filtered by read paths).
+
+### Step 4: client editor (2026-12-26)
+
+`web/src/lib/collab/provider.ts` (`VulcanProvider`), `editor.ts` (`createEditor`), `session.ts`
+(addresses, copy names, the status line's words) and `web/src/views/EditNote.svelte` at
+`/app/<vault>/e/<note path>`, loaded as its own chunk; `presence` events kept in the vault store
+(`vault.presence`). The pinned packages are §3's.
+
+What the implementation settled or changed:
+
+- **The provider (§5.3, §11).** Nothing goes out before `hello`; then its own presence. It answers
+  the server's step 1 with a step 2 computed from the document as it is, which carries every edit
+  held since the connection opened (or since the last one dropped), so held updates need no
+  queue: until that answer, local updates are simply not sent (step 1's finding). A later
+  `hello` keeps the connection's settlement unless it names another epoch (a rollover); a reader
+  turned writer reconnects, so the new socket's step 1 asks for whatever the copy holds. A reader
+  answers no step 1. A `fresh` hello for a copy that already holds text is treated as stale, so a
+  used document can never be merged into a fresh epoch. Unacknowledged changes are counted in
+  Yjs clock ticks per client id this copy authored under. `closing` without `retry` ends the
+  connection; a socket that closes before any `hello` makes the provider ask the same address
+  without upgrading (below). The browser's `offline` event drops the socket at once: Chromium's
+  offline emulation, like many real network losses, leaves an open socket unaware.
+- **Refusals reach the browser (server, small).** A browser cannot read why an upgrade failed, so
+  a plain GET of `/app/collab` now runs the join's checks without joining
+  (`CollabService::probe`) and answers 404, 409 `not_coeditable` or 503 as a join would, else 426.
+  The editor shows over-size and missing notes from that answer and retries the rest.
+- **Status on join (server, small).** `status` went out only on change, so a client that
+  reconnected after a refused flush, or after a reader-to-writer reconnect, kept a stale error.
+  The host now sends the current `status` right after every `hello`.
+- **"Recreate here" (§9.4; server, small).** An orphan used to stay blocked until discarded, so
+  recreating its note changed nothing for the editors. The host now looks at the old path while
+  orphaned (on the stat cadence) and, once the file holds exactly the document's text, logs it as
+  the base and resumes editing and flushing; other text there is someone else's note and is left
+  alone. The client recreates through the create route, which writes the body verbatim. A recheck
+  also sends a new `hello` when only the read-only reason changed.
+- **The CSP shaped the editor.** CodeMirror's style-mod injects a `<style>` element into a
+  document (it uses constructed style sheets only in shadow roots), which `style-src 'self'`
+  refuses, and y-codemirror.next's remote selections color carets and selections with inline
+  `style` attributes. The editor therefore runs in an open shadow root, its styles are a
+  CodeMirror theme over the app's custom properties (which cross the shadow boundary), and
+  `yRemoteSelections` is replaced by a plugin that publishes this person's selection and draws
+  others' by class, one per entry of the server's palette (with black or white labels chosen for
+  4.5:1 contrast). `yCollab`'s sync and undo parts are used as they are.
+- **Detached views.** With no document (`not_open`, `held`) the view shows the rendered note,
+  refreshed on `vault.changed`, and asks again when `presence` names someone in the note and
+  every 30 s (a HedgeDoc share's end is not a presence event).
+- **Stale copies (§6.5, open question Q2).** Following Q2's current answer, a stale copy is never
+  merged: with `flushed: true` and nothing unacknowledged the view reloads fresh by itself, else
+  it offers "Save my version as a copy" (`<name> (offline copy <date> <time>).md`; the time keeps
+  two copies of a day apart) and "Discard". A merge view would replace that dialog, nothing else.
+  The same copy action serves orphans, over-size documents and connections closed with unsaved
+  changes.
+- **Agents (open question Q3).** Following Q3's current answer, reads stay on the file; the
+  note-operations skill tells agents that their writes to open notes merge as outside writes and
+  that `note_get` and `expected_hash` can lag the editors by the quiet period.
+- **Edit link.** The note view always offers Edit; a person who may not write gets the editor
+  read-only with the reason, which is also what they would see if their grant changed while
+  editing. The design's "when the person may write" would need the note API to report write
+  access; not worth a field yet.
+
+Tests: Vitest for the provider against a scripted socket (`hello` first, held updates and the
+answer that carries them, acknowledgments per client id, the stale gate, rollover and mode
+changes, moves, detached joins, `retry`, the backoff, the watchdog, refusals, presence cleanup,
+going offline), the stale decision, routes and palette contrast; Rust tests for the probe
+(`collab_ws`), orphan revival and status on join (`collab::tests`); and Playwright
+`web/e2e/coedit.spec.ts` (§13's list: two contexts typing, an outside write, offline and back,
+the listener killed mid-typing and restarted, a read-only profile on the sign-in remote with
+service tokens, a HedgeDoc-held note through hedgesync's test server, axe with a peer present,
+and the console and CSP check on every case; plus an over-size note and an orphan recreated).
+
+**Not yet:** outside-rename detection by hash (§9.4: a file that disappears is an orphan even when
+it was renamed; "Recreate here" or "Save as copy" recover it) and moves made by connector routes
+themselves (step 3's note) remain. Both are server work in `vulcan-app::collab`.

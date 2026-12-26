@@ -132,7 +132,10 @@ arrives with co-editing (§6), whose sync protocol is bidirectional and binary.
   only for a profile with Git access. It comes from the process's sync host (the daemon's
   supervisor, or the running daemon or its job ledger for a separate `vulcan mcp`), so a vault
   Vulcan does not synchronize sends none.
-- `presence` (§6): who has which note open, once co-editing exists.
+- `presence` (§6): `{path, people: [{name, color, mode}]}` when someone joins or leaves a
+  co-edited note the reader may read (checked against the document's live text, so a tag that
+  hides the note hides its presence); an empty list once for a note that turned hidden. A new
+  stream reports every co-edited note again.
 - `closed`: `{reason}`, when the session ends or the person's profile changes; the client
   reconnects and so re-reads under the new authority.
 - A comment line every 5 seconds keeps proxies from closing the stream and lets the daemon
@@ -152,31 +155,80 @@ screen.
 
 ## 6. Co-editing (milestone 2)
 
-**Decided:** Yjs, with `yrs` on the server.
+**Decided:** Yjs, with `yrs` on the server. The design, its two adversarial reviews and the
+implementation notes are [`docs/design/web-coediting.md`](../design/web-coediting.md); this
+section is the contract that settled.
 
 **Vulcan decision:**
 
-- One Yjs document per note being edited, held by the daemon while anyone has the note open,
-  seeded from the file's text. Clients join over `WS <endpoint>/app/collab?vault=<id>&path=<note>`
-  speaking the y-websocket sync and awareness protocol; awareness carries cursors, selections and
-  each person's name and colour.
+- **One document per open note per process**, held by the listener (the daemon's named
+  listener or `vulcan mcp --transport http`) while anyone edits it: one root `Y.Text` named
+  `content` holding the whole file, frontmatter included, as UTF-8 text without a byte-order mark
+  and with `\n` line breaks (the file's own style is put back on every write). Each document has
+  an **epoch**, a ULID naming one Yjs history; a client syncs only with the epoch it holds.
+- **Endpoint:** `GET <endpoint>/app/collab?vault=<id>&path=<note>[&epoch=<ulid>]` with
+  `Upgrade: websocket`, authenticated like `/app/api` (§4, §8). Whenever `Origin` is present it
+  must be the listener's own, in every auth mode; a session cookie without `Origin` is refused.
+  A refusal is plain JSON before any upgrade: 401, 404 for a note that is missing or hidden (the
+  same answer), 403 for a foreign origin, 409 `not_coeditable` (over `[web]
+  collab_max_note_bytes`, 1 MiB by default, not UTF-8, or not a note), 503 with `Retry-After`
+  at a limit. A plain GET of the same address answers the refusal a join would get, else 426:
+  a browser cannot read why an upgrade failed, so the client asks this way.
+- **Protocol:** y-protocols frames (sync step 1, step 2, update; awareness; query awareness)
+  plus Vulcan's JSON messages under type `100`: `hello {epoch, mode, reason?, holder?, path,
+  maxBytes, settled, flushed?}` first on every connection, `ack {clocks}` per client id once the
+  update is in the update log, `status {saved, flushedAt?, error?}` (also right after `hello`),
+  `ping`/`pong` every 10 s, and `closing {reason, retry}` before a deliberate close. Neither side
+  syncs before `hello` settles the connection `fresh` (no epoch asked for: start empty),
+  `resume` (the same epoch) or `stale` (an epoch the server no longer has: nothing syncs, and
+  `flushed` says whether its text reached the file). y-websocket is not used: Vulcan's provider
+  (`web/src/lib/collab/provider.ts`) holds local edits until it has answered the server's sync
+  step 1, reconnects only when `closing.retry` says so (after 30 s without a frame, and with a 1 s
+  to 60 s backoff otherwise), and is the only client the gate was designed for. A reader
+  (`mode: "read"`) applies the document and sends nothing but presence; the server applies
+  nothing else from it. A connection that gets no document (`epoch: ""`: `not_open` for a
+  reader when nobody edits the note, `held` when a HedgeDoc share, an editor's live session or
+  another listener holds it, naming only the holder's connector and kind) is closed after
+  `hello`, and the client shows the rendered note until `presence` says a document exists.
+- **Presence:** awareness carries cursors and selections as Yjs relative positions; the server
+  overwrites each entry's `user.name` (the person, or the connection's client name) and
+  `user.color` (from a fixed palette by the name), and `presence` on `/app/live` (§5) lists who
+  is in each note.
 - **Flush:** the document is written to the `.md` file through the ordinary note-write workflow
-  (permission check, rescan, plugins, optional auto-commit) a short quiet period after the last
-  change, and when the last editor leaves. Auto-commit batching treats it like any write.
+  (permission check, plugins, mdbase, attribution, the auto-commit policy) 2 s after the last
+  change, at most 30 s into continuous typing, 5 s after the last editor left (that flush
+  commits), on shutdown, and before a move or delete. It runs under the most recent contributor
+  who may still write the note; a refused flush keeps the text and is retried, and editors see
+  why in `status`.
 - **Outside changes:** a change to the file from elsewhere (Obsidian, sync, an agent's
-  `note_patch`) while the note is open is applied to the Yjs document as a minimal diff, so open
-  editors see it at once and nobody's edits are lost. The daemon's Yjs document is a
-  `LiveDocument` (`vulcan-app::integrations::live`), the interface HedgeDoc live sessions
-  implement, so `LiveText`'s three-way merge keeps file and document converging; the note is
-  claimed in `integrations::sessions` like a HedgeDoc share, so a note shared to HedgeDoc is
-  read-only in the app while that share lasts, and vice versa.
-- **Agents in the room:** an agent's note write to an open note goes through the same path, so
-  people watching see it arrive as an edit.
-- **Crash recovery:** each document epoch's Yjs update log is kept in device-local state, never
-  synced; an editor's update is acknowledged only once logged. The log is compacted after each
+  `note_patch`, a connector route) is seen within 250 ms (a hash every 2 s catches same-size
+  writes) and merged into the document line-aware against the text both last shared, so open
+  editors see it arrive as an edit and nobody's typing is lost. The document is a
+  `LiveDocument` (`vulcan-app::integrations::live`), and the note is claimed in
+  `integrations::sessions` like a HedgeDoc share, so a note shared to HedgeDoc is read-only in
+  the app while that share lasts, and vice versa. A Vulcan move or delete asks the holder to
+  flush first (`flush_rekey`), and open editors follow the note to its new path. A file that
+  disappears otherwise makes the document an **orphan**: read-only, still holding its text,
+  until someone recreates the note at its path with exactly that text ("Recreate here"), which
+  makes it the note again, or it becomes a recovery record.
+- **Agents in the room:** an agent's note write to an open note is an outside change; reads and
+  `expected_hash` see the file, which lags open editors by up to the quiet period.
+- **Crash recovery:** each epoch's Yjs update log is kept in device-local state, never synced;
+  an editor's update is acknowledged only once logged, so a crashed or killed listener recovers
+  every acknowledged edit and resumed clients send the rest. The log is compacted after each
   flush and deleted when the epoch ends; text that cannot reach its note becomes a recovery record
-  (`vulcan web collab recoveries`, `vulcan doctor`). See
-  [`docs/design/web-coediting.md`](../design/web-coediting.md) §6.6 and §18.
+  (`vulcan web collab recoveries`, `vulcan doctor`). See the design's §6.6 and §18.
+- **The editor** (`/app/<vault>/e/<note path>`, the note view's Edit action; roadmap 14.1):
+  CodeMirror 6 with y-codemirror.next's sync and Yjs undo (undo reverts only your own edits),
+  the Markdown language, and the status line (saved, saving, offline with the number of
+  unacknowledged changes, read-only and why, a refused flush and its reason). It keeps editing
+  through disconnects and merges on reconnect; a copy that cannot be merged any more (a `stale`
+  connection with edits the server never acknowledged, or whose old epoch did not reach the
+  file) is offered as "Save my version as a copy" (`<name> (offline copy <date> <time>).md`
+  through the create route) or "Discard"; a stale copy with nothing to lose reloads by itself.
+  Nothing is kept in the browser across a reload, so the page warns before closing with
+  unacknowledged edits. The app's CSP holds: the editor runs in a shadow root, where CodeMirror's
+  styles are constructed style sheets, and peer colors are classes per palette entry.
 - Replaces the Automerge plan of roadmap 14.1 and 16.5. rpg-engine's Automerge documents are a
   different system and stay so; nothing crosses between them.
 
@@ -545,7 +597,12 @@ into the app, and sign-in, sign-out and the JSON API stay under `<endpoint>/hub/
   (the person's write paths, refactor and destructive grants, the remote's ceiling, same-origin
   changes, hidden notes answering as missing), restore through a person's profile, and history's
 redaction of hidden files and renames from hidden paths; the embedded-assets fallback.
-- **Web:** Vitest for stores and the live-event cache; component tests for the views.
+- **Web:** Vitest for stores and the live-event cache; component tests for the views; the
+  co-editing provider against a scripted socket (`hello` first, the gate, held updates, `ack`
+  per client id, `retry`, the watchdog, the backoff, refusals) and the stale-copy decision.
+- **Co-editing:** Rust tests in `vulcan-app::collab` (the host with a fake clock and file, the
+  update log at every crash point, fault injection across frames, property tests with restarts)
+  and through a real listener in `vulcan-daemon::collab_ws` (the design's §13 and §18).
 - **End to end:** Playwright (`web/e2e/`, `npm run e2e`) against `vulcan mcp --transport http`
   on a loopback port over the fixture vault `web/e2e/fixtures/` (`e2e/serve.mjs` copies and
   scans it; `VULCAN_BIN` names the binary, which must embed a fresh `web/dist`). A loopback
@@ -567,4 +624,11 @@ redaction of hidden files and renames from hidden paths; the embedded-assets fal
   loopback and the endpoints it names, never for an HTTPS identity's endpoints;
   it checks PKCE, client and redirect) and lands back on the page they left, then sees a note
   edited on disk and a hub post an agent sends with a service token arrive in the open page
-  without a reload. Runs in CI without retries; not part of `cargo test`.
+  without a reload. Co-editing (`e2e/coedit.spec.ts`) runs a listener of its own over another
+  copy of the vault, which it kills and restarts: two contexts typing into one note, a write to
+  the file while it is open, a context offline and back, the listener killed mid-typing, an
+  over-size note, a note deleted outside Vulcan and recreated, axe with a peer present, and a note
+  a HedgeDoc share holds (hedgesync's test server, `HEDGESYNC_TESTSERVER`, which CI builds at the
+  pinned revision); its reader case runs on the sign-in remote with service tokens (a read-only
+  one `serve-signin.mjs` makes), whose proxy passes WebSocket upgrades through. Runs in CI
+  without retries; not part of `cargo test`.
