@@ -206,3 +206,4 @@ Fix any formatting, lint, or test failures before committing. Do not skip these 
 - Reindex idempotency: index twice, assert identical state.
 - Move roundtrip: move then move back, assert original link text restored.
 - JSON output snapshot tests for CLI commands.
+- Tests never touch the real user's state. Spawn `vulcan` with `vulcan_test_support::vulcan_command()` or pass `vulcan_test_support::user_dir_env()` to the command (a test's own `env` calls after it still override), and keep in-process state in a temporary directory. `scripts/test-home-guard.sh cargo test -p <crate>` runs a suite with `HOME` and the XDG directories pointed at an empty directory and fails if anything appears there; CI runs the suites under it.
