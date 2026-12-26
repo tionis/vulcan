@@ -1,0 +1,73 @@
+{
+  "templateFolderPath": "Templates",
+  "globalVariables": { "project": "Vulcan" },
+  "choices": [
+    {
+      "id": "log",
+      "name": "Log",
+      "type": "Capture",
+      "captureTo": "Journal/Log.md",
+      "captureToActiveFile": false,
+      "createFileIfItDoesntExist": { "enabled": true, "createWithTemplate": false, "template": "" },
+      "format": { "enabled": true, "format": "- {{VALUE}} ({{GLOBAL_VAR:project}})\n" },
+      "insertAfter": { "enabled": true, "after": "## Entries", "insertAtEnd": true }
+    },
+    {
+      "id": "selection",
+      "name": "Selection",
+      "type": "Capture",
+      "captureToActiveFile": true,
+      "format": { "enabled": true, "format": "{{SELECTED}}" }
+    },
+    {
+      "id": "person",
+      "name": "Person",
+      "type": "Template",
+      "templatePath": "Templates/Person.md",
+      "fileNameFormat": { "enabled": true, "format": "{{VALUE}}" },
+      "folder": { "enabled": true, "folders": ["People/Äußere Kreise"], "chooseWhenCreatingNote": false, "createInSameFolderAsActiveFile": false }
+    },
+    {
+      "id": "pick-folder",
+      "name": "Pick folder",
+      "type": "Template",
+      "templatePath": "Templates/Person.md",
+      "folder": { "enabled": true, "folders": [], "chooseWhenCreatingNote": true }
+    },
+    {
+      "id": "weekly-review",
+      "name": "Weekly review",
+      "type": "Macro",
+      "macro": {
+        "id": "weekly-review-macro",
+        "name": "Weekly review",
+        "commands": [
+          { "id": "script", "name": "review.js", "type": "UserScript", "path": "Scripts/review.js" },
+          { "id": "command", "name": "Open graph", "type": "Obsidian", "commandId": "graph:open" },
+          { "id": "wait", "name": "Wait", "type": "Wait", "time": 100 },
+          { "id": "editor", "name": "Select line", "type": "EditorCommand", "editorCommandType": "Select line" }
+        ]
+      }
+    },
+    {
+      "id": "inbox",
+      "name": "Inbox",
+      "type": "Multi",
+      "collapsed": false,
+      "choices": [
+        { "id": "inbox-idea", "name": "Idea", "type": "Capture", "captureTo": "Inbox.md", "format": { "enabled": true, "format": "- {{VALUE}}" } }
+      ]
+    },
+    { "id": "future", "name": "Future kind", "type": "Conditional" }
+  ],
+  "ai": {
+    "defaultModel": "Ask me",
+    "defaultSystemPrompt": "Be brief.",
+    "promptTemplatesFolderPath": "Prompts",
+    "showAssistant": false,
+    "providers": [
+      { "name": "OpenAI", "endpoint": "https://api.openai.com/v1", "apiKey": "sk-fixture-not-a-key", "models": [{ "name": "gpt-4o" }] }
+    ]
+  },
+  "migrations": { "migrateToMultipleTemplateFolders": false }
+}
