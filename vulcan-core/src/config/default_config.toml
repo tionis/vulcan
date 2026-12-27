@@ -47,6 +47,31 @@ name = "{{folder_name}}"   # note stem; examples: index, README, readme, {{folde
 # timeout_seconds = 10
 # retries = 1
 
+# [language_check]
+# endpoint = "http://localhost:8081"   # LanguageTool server; no default, nothing is sent until set
+# username = "me@example.com"          # premium accounts only, with api_key_env
+# api_key_env = "LANGUAGETOOL_API_KEY"
+# language = "auto"                    # or a code such as en-US
+# preferred_variants = ["en-GB", "de-DE"]
+# picky = false
+# disabled_rules = ["WHITESPACE_RULE"]
+# disabled_categories = []
+# dictionary = ["Vulcan"]
+# dictionary_files = ["Meta/Dictionary.md"]
+# ignore_paths = ["Templates/**"]
+# ignore_patterns = []                 # regexes never checked
+# ignore_syntax = []                   # headings | blockquotes | tables | link_text | footnotes
+# language_property = "lang"
+# property_adapters = ["languagetool"] # read lt-* note properties
+# max_request_chars = 20000
+# max_note_bytes = 1048576
+# max_requests = 1000
+# concurrency = 2
+# timeout_seconds = 30
+# retries = 2
+# [language_check.profiles.german]
+# language = "de-DE"
+
 # [assets.localize]
 # folder = "_resources/{note}"   # unset: links.attachment_folder; ./sub is relative to the note
 # name = "{hash:16}"             # {hash}, {hash:N}, {source}, {note}

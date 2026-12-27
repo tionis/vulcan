@@ -10,6 +10,7 @@ pub(super) struct PartialVulcanConfig {
     pub(super) folder_notes: Option<PartialFolderNotesConfig>,
     pub(super) navigation: Option<PartialNavigationConfig>,
     pub(super) link_titles: Option<PartialLinkTitlesConfig>,
+    pub(super) language_check: Option<PartialLanguageCheckConfig>,
     pub(super) assets: Option<PartialAssetsConfig>,
     pub(super) contacts: Option<PartialContactsConfig>,
     pub(super) embedding: Option<PartialEmbeddingProviderConfig>,
@@ -243,6 +244,91 @@ impl PartialLinkTitlesConfig {
             timeout_seconds,
             retries
         );
+    }
+}
+
+#[derive(Debug, Deserialize, Default, Clone)]
+pub(super) struct PartialLanguageCheckConfig {
+    pub(super) endpoint: Option<String>,
+    pub(super) username: Option<String>,
+    pub(super) api_key_env: Option<String>,
+    pub(super) language: Option<String>,
+    pub(super) mother_tongue: Option<String>,
+    pub(super) preferred_variants: Option<Vec<String>>,
+    pub(super) picky: Option<bool>,
+    pub(super) enabled_rules: Option<Vec<String>>,
+    pub(super) disabled_rules: Option<Vec<String>>,
+    pub(super) enabled_categories: Option<Vec<String>>,
+    pub(super) disabled_categories: Option<Vec<String>>,
+    pub(super) dictionary: Option<Vec<String>>,
+    pub(super) dictionary_files: Option<Vec<String>>,
+    pub(super) ignore_paths: Option<Vec<String>>,
+    pub(super) ignore_patterns: Option<Vec<String>>,
+    pub(super) ignore_syntax: Option<Vec<String>>,
+    pub(super) language_property: Option<String>,
+    pub(super) property_adapters: Option<Vec<String>>,
+    pub(super) max_request_chars: Option<usize>,
+    pub(super) max_note_bytes: Option<usize>,
+    pub(super) max_requests: Option<usize>,
+    pub(super) concurrency: Option<usize>,
+    pub(super) timeout_seconds: Option<u64>,
+    pub(super) retries: Option<usize>,
+    pub(super) max_replacements: Option<usize>,
+    pub(super) profiles:
+        Option<std::collections::BTreeMap<String, crate::language_check::LanguageCheckProfile>>,
+}
+
+impl PartialLanguageCheckConfig {
+    /// The defaults with this layer applied, for validation.
+    pub(super) fn candidate(&self) -> crate::language_check::LanguageCheckConfig {
+        let mut config = crate::language_check::LanguageCheckConfig::default();
+        self.clone().apply_to(&mut config);
+        config
+    }
+
+    /// Profiles from this layer replace same-named ones and add the rest.
+    pub(super) fn apply_to(self, config: &mut crate::language_check::LanguageCheckConfig) {
+        macro_rules! set {
+            ($($field:ident),*) => {$(
+                if let Some(value) = self.$field {
+                    config.$field = value;
+                }
+            )*};
+        }
+        macro_rules! set_option {
+            ($($field:ident),*) => {$(
+                if let Some(value) = self.$field {
+                    config.$field = Some(value);
+                }
+            )*};
+        }
+        set_option!(endpoint, username, api_key_env, mother_tongue);
+        set!(
+            language,
+            preferred_variants,
+            picky,
+            enabled_rules,
+            disabled_rules,
+            enabled_categories,
+            disabled_categories,
+            dictionary,
+            dictionary_files,
+            ignore_paths,
+            ignore_patterns,
+            ignore_syntax,
+            language_property,
+            property_adapters,
+            max_request_chars,
+            max_note_bytes,
+            max_requests,
+            concurrency,
+            timeout_seconds,
+            retries,
+            max_replacements
+        );
+        if let Some(profiles) = self.profiles {
+            config.profiles.extend(profiles);
+        }
     }
 }
 
