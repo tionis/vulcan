@@ -6296,6 +6296,52 @@ fn parses_ls_and_refactor_group_commands() {
 }
 
 #[test]
+fn parses_link_titles_command() {
+    let cli = Cli::try_parse_from([
+        "vulcan",
+        "refactor",
+        "link-titles",
+        "from notes",
+        "--overwrite",
+        "--url",
+        "https://a.example",
+        "--url",
+        "https://b.example",
+        "--autolinks",
+        "--no-bare-urls",
+        "--dry-run",
+    ])
+    .expect("link-titles should parse");
+    assert_eq!(
+        cli.command,
+        Command::Refactor {
+            command: RefactorCommand::LinkTitles {
+                query: Some("from notes".to_string()),
+                query_json: None,
+                overwrite: true,
+                urls: vec![
+                    "https://a.example".to_string(),
+                    "https://b.example".to_string()
+                ],
+                autolinks: true,
+                no_autolinks: false,
+                no_bare_urls: true,
+                dry_run: true,
+                no_commit: false,
+            },
+        }
+    );
+    assert!(Cli::try_parse_from([
+        "vulcan",
+        "refactor",
+        "link-titles",
+        "--autolinks",
+        "--no-autolinks"
+    ])
+    .is_err());
+}
+
+#[test]
 fn parses_folder_note_conversion_command() {
     let cli = Cli::try_parse_from([
         "vulcan",

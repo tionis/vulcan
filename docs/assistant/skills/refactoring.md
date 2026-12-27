@@ -1,7 +1,7 @@
 ---
 name: refactoring
-description: Safely rename aliases, headings, block refs, properties, and tags, move notes, split large heading-structured documents into wiki trees, convert configured folder-note layouts, and keep generated folder-note navigation (Waypoint/Landmark tables of contents) current. Use when a structural change must preserve resolved links, assets, shared folder-note configuration, or generated navigation.
-version: 5
+description: Safely rename aliases, headings, block refs, properties, and tags, move notes, split large heading-structured documents into wiki trees, convert configured folder-note layouts, keep generated folder-note navigation (Waypoint/Landmark tables of contents) current, and give bare or untitled web links their page titles (link-title enrichment, as Auto Link Title writes them). Use when a structural change must preserve resolved links, assets, shared folder-note configuration, or generated navigation.
+version: 6
 tools:
   - refactor_rename_alias
   - refactor_rename_heading
@@ -35,11 +35,12 @@ Use this skill for coordinated vault-wide rewrites where link safety matters.
 - Let the folder-note refactor apply every move and update shared configuration; do not move the files separately and patch config by hand. The conversion's moves land together or not at all.
 - Inspect follow-up diagnostics or graph fallout after large rewrites.
 - Folder notes with `%% Waypoint %%` or `%% Landmark %%` hold generated tables of contents. Run `vulcan navigation plan` to see which are stale, then `vulcan navigation reconcile --dry-run` and `vulcan navigation reconcile`; never edit the lines between `%% Begin Waypoint %%` and `%% End Waypoint %%` by hand, since reconciliation replaces them.
+- To give bare URLs, `[](url)` links, links labeled with their own URL, and leftover Auto Link Title placeholders (`[Fetching Title#a1b2](url)`, `doctor` code `link-title-placeholder`) the titles of their pages, run `vulcan refactor link-titles [query] --dry-run`, review the planned `[Title](url)` rewrites and the failed URLs, then rerun without `--dry-run`. It fetches each distinct URL once under the permission profile's network rules. `--overwrite` also replaces authored link text; narrow it with a query and `--url <prefix>` and confirm with the user first. `[link_titles]` sets exclusions, the title length, concurrency, timeouts, and retries.
 - After `move`, `note move`, or `refactor folder-notes`, read the stderr notice listing generated navigation the move made stale, and reconcile it unless `[navigation] on_change = "reconcile"` already did. MCP `note_move` reports the same in its result: `navigation.affected` lists the stale notes and `navigation.reconciled` the ones it already updated (commit those with the move).
 
 ## Guardrails
 
-- Renames (alias, heading, block ref, property), `merge-tags`, `rewrite`, `link-mentions`, `move`, and `folder-notes` are all-or-nothing at any size. A `rewrite_stale` error means a note changed after planning and nothing was written: rerun the command, after checking the edit was intended. A `rewrite_rolled_back` error means a write failed and the notes already written were restored. After a crash, the next scan, move, or refactor rolls the interrupted change back; never repair it by hand, and do not delete `move-journal.json` from the operational state directory. A `refactor move --stdin` batch is one all-or-nothing change too, unless it touches an mdbase record, and so is `split-note` (its generated notes, rewritten backlinks, and trimmed source).
+- Renames (alias, heading, block ref, property), `merge-tags`, `rewrite`, `link-mentions`, `link-titles`, `move`, and `folder-notes` are all-or-nothing at any size. A `rewrite_stale` error means a note changed after planning and nothing was written: rerun the command, after checking the edit was intended. A `rewrite_rolled_back` error means a write failed and the notes already written were restored. After a crash, the next scan, move, or refactor rolls the interrupted change back; never repair it by hand, and do not delete `move-journal.json` from the operational state directory. A `refactor move --stdin` batch is one all-or-nothing change too, unless it touches an mdbase record, and so is `split-note` (its generated notes, rewritten backlinks, and trimmed source).
 - Generic text replacement is the wrong tool for link-aware edits.
 - `split-note` replaces the source by default. Use `--keep-source` only when a separate archival copy is intentional; it requires a non-colliding generated folder note.
 - `split-note` preserves asset files in place and rewrites relative Markdown destinations. Do not move or duplicate the companion asset directory separately during the refactor.
@@ -53,6 +54,7 @@ Use this skill for coordinated vault-wide rewrites where link safety matters.
 - Folder-note conversion checks for a pending ordinary-write journal before planning paths or shared config changes; each move rechecks through the core move workflow. Recover or explicitly reconcile the batch before previewing or applying a conversion.
 - When the user works in an editor with `vulcan lsp`, renames from the editor (rename on a link, a heading, or a block id, or the `vulcan.note.move` command) edit open buffers through the editor, including unsaved text. A CLI `move` or `refactor` rewrites files on disk instead, which an editor holding unsaved changes to an affected note will then conflict with. Suggest the editor rename, or ask the user to save first.
 - `navigation reconcile` refuses to write anything while a selected note has malformed markers (an unclosed or unopened region, a nested region, several regions, a trigger sharing a line with text) or is not a folder note. Report or fix those markers deliberately; do not delete marker lines to make it pass.
+- `refactor link-titles` leaves code, math, HTML, comments, images, wikilinks, reference definitions, Dataview inline field values, and `[label][]`/`[label]` references untouched, and a failed or untitled URL keeps its links as written: do not hand-write a guessed title for it. A note edited while titles were fetched fails the run with nothing written; rerun it. Network access needs a profile that allows it; the command never runs during scans or doctor.
 - Large refactors should be reviewed before commit, especially when many backlinks change.
 - If the task is really metadata cleanup, use `update`, `unset`, or `merge-tags` instead of forcing it through a rewrite.
 
@@ -65,3 +67,4 @@ Use this skill for coordinated vault-wide rewrites where link safety matters.
 - Convert `README.md` folder notes to index notes after reviewing the complete collision-safe move plan.
 - Add `%% Waypoint %%` to a folder note and expand it with `vulcan navigation reconcile`.
 - Merge two tags after confirming that the destination tag is the canonical one.
+- Title the bare links in a reading list with `vulcan refactor link-titles 'from notes where file.folder = "Reading"' --dry-run`, then apply it.

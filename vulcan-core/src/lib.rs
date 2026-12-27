@@ -99,6 +99,7 @@ pub mod kanban;
 pub mod knowledge;
 pub mod link_diagnostics;
 mod link_feedback;
+pub mod link_titles;
 pub mod lz_string;
 pub mod maintenance;
 pub mod mdbase;
@@ -307,6 +308,7 @@ pub use kanban::{
     KanbanAddReport, KanbanArchiveReport, KanbanBoardRecord, KanbanBoardSummary, KanbanCardRecord,
     KanbanColumnRecord, KanbanError, KanbanMoveReport, KanbanTaskStatus,
 };
+pub use link_titles::LinkTitlesConfig;
 pub use maintenance::{
     cache_vacuum, inspect_cache, rebuild_vault, rebuild_vault_with_progress, repair_fts,
     verify_cache, CacheInspectReport, CacheVacuumQuery, CacheVacuumReport, CacheVerifyCheck,

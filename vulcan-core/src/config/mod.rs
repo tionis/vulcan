@@ -3956,6 +3956,8 @@ pub struct VaultConfig {
     pub folder_notes: FolderNotesConfig,
     #[serde(default)]
     pub navigation: NavigationConfig,
+    #[serde(default)]
+    pub link_titles: crate::link_titles::LinkTitlesConfig,
     pub strict_line_breaks: bool,
     pub property_types: BTreeMap<String, String>,
     pub embedding: Option<EmbeddingProviderConfig>,
@@ -4217,6 +4219,7 @@ impl Default for VaultConfig {
             attachment_folder: PathBuf::from("."),
             folder_notes: FolderNotesConfig::default(),
             navigation: NavigationConfig::default(),
+            link_titles: crate::link_titles::LinkTitlesConfig::default(),
             strict_line_breaks: false,
             property_types: BTreeMap::new(),
             embedding: None,
@@ -4356,6 +4359,12 @@ fn validate_partial_vulcan_config(config: &PartialVulcanConfig) -> Result<(), Co
     if let Some(navigation) = &config.navigation {
         let candidate = navigation.candidate();
         candidate
+            .validate()
+            .map_err(ConfigImportError::InvalidConfig)?;
+    }
+    if let Some(link_titles) = &config.link_titles {
+        link_titles
+            .candidate()
             .validate()
             .map_err(ConfigImportError::InvalidConfig)?;
     }
@@ -6598,6 +6607,10 @@ fn apply_vulcan_overrides(config: &mut VaultConfig, overrides: PartialVulcanConf
 
     if let Some(navigation) = overrides.navigation {
         navigation.apply_to(&mut config.navigation);
+    }
+
+    if let Some(link_titles) = overrides.link_titles {
+        link_titles.apply_to(&mut config.link_titles);
     }
 
     if let Some(embedding) = overrides.embedding {

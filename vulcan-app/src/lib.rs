@@ -36,6 +36,8 @@ mod error;
 #[cfg(feature = "web")]
 mod http_retry;
 pub mod keyed_state;
+#[cfg(feature = "web")]
+pub mod link_titles;
 #[cfg(windows)]
 pub use vulcan_winacl as windows_acl;
 

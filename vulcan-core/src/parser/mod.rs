@@ -1,5 +1,5 @@
 pub(crate) mod block_ref;
-mod comment_scanner;
+pub(crate) mod comment_scanner;
 mod dataview;
 mod link_classifier;
 mod options;

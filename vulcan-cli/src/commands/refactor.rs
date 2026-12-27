@@ -593,6 +593,74 @@ pub(crate) fn handle_refactor_command(
             }
             crate::print_refactor_report(cli.output, &report)
         }
+        RefactorCommand::LinkTitles {
+            query,
+            query_json,
+            overwrite,
+            urls,
+            autolinks,
+            no_autolinks,
+            no_bare_urls,
+            dry_run,
+            no_commit,
+        } => {
+            #[cfg(not(feature = "web"))]
+            {
+                let _ = (
+                    query,
+                    query_json,
+                    overwrite,
+                    urls,
+                    autolinks,
+                    no_autolinks,
+                    no_bare_urls,
+                    dry_run,
+                    no_commit,
+                );
+                Err(CliError::operation(
+                    "`refactor link-titles` requires a build with the `web` feature enabled",
+                ))
+            }
+            #[cfg(feature = "web")]
+            {
+                let auto_commit = AutoCommitPolicy::for_mutation(paths, *no_commit);
+                warn_auto_commit_if_needed(&auto_commit, cli.verbosity());
+                let request = vulcan_app::link_titles::LinkTitlesRequest {
+                    query: query.clone(),
+                    query_json: query_json.clone(),
+                    overwrite: *overwrite,
+                    bare_urls: no_bare_urls.then_some(false),
+                    autolinks: if *autolinks {
+                        Some(true)
+                    } else {
+                        no_autolinks.then_some(false)
+                    },
+                    urls: urls.clone(),
+                    dry_run: *dry_run,
+                    permission_profile: cli.permissions.clone(),
+                };
+                let report = vulcan_app::link_titles::refactor_link_titles(paths, &request)
+                    .map_err(CliError::from)?;
+                if !dry_run && !report.changed_paths.is_empty() {
+                    auto_commit
+                        .commit(
+                            paths,
+                            "link-titles",
+                            &report.changed_paths,
+                            cli.permissions.as_deref(),
+                            cli.verbosity(),
+                        )
+                        .map_err(CliError::operation)?;
+                    dispatch_refactor_plugin_hooks(
+                        cli,
+                        paths,
+                        "link-titles",
+                        &report.changed_paths,
+                    );
+                }
+                print_link_titles_report(cli.output, &report)
+            }
+        }
         RefactorCommand::Suggest { command } => handle_suggest_command(
             cli,
             paths,
@@ -602,6 +670,64 @@ pub(crate) fn handle_refactor_command(
             stdout_is_tty,
             use_stdout_color,
         ),
+    }
+}
+
+#[cfg(feature = "web")]
+fn print_link_titles_report(
+    output: OutputFormat,
+    report: &vulcan_app::link_titles::LinkTitlesReport,
+) -> Result<(), CliError> {
+    use vulcan_app::link_titles::LinkTitleFetchStatus;
+    match output {
+        OutputFormat::Json => print_json(report),
+        OutputFormat::Human | OutputFormat::Markdown => {
+            let action = if report.dry_run {
+                "Would title"
+            } else {
+                "Titled"
+            };
+            for file in &report.files {
+                for change in &file.changes {
+                    println!(
+                        "{action} {}:{} {} -> {}",
+                        file.path, change.line, change.before, change.after
+                    );
+                }
+            }
+            for fetch in &report.fetches {
+                if fetch.status != LinkTitleFetchStatus::Titled {
+                    println!(
+                        "Failed {} ({} link{}): {}",
+                        fetch.url,
+                        fetch.links,
+                        if fetch.links == 1 { "" } else { "s" },
+                        fetch.error.as_deref().unwrap_or("no title")
+                    );
+                }
+            }
+            for skip in &report.skipped {
+                let reason = serde_json::to_value(skip.reason)
+                    .ok()
+                    .and_then(|value| value.as_str().map(str::to_string))
+                    .unwrap_or_default();
+                println!(
+                    "Skipped {}:{} {} ({reason})",
+                    skip.path, skip.line, skip.url
+                );
+            }
+            let summary = &report.summary;
+            println!(
+                "{} links in {} notes: {} titled, {} of {} URLs failed, {} skipped",
+                summary.links,
+                summary.notes,
+                summary.titled,
+                summary.failed,
+                summary.urls,
+                summary.skipped
+            );
+            Ok(())
+        }
     }
 }
 

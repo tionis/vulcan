@@ -1635,6 +1635,32 @@ Named connector profiles and external-content routes: topology, authority, confl
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.silverbullet.profiles.<name>.token_env <value>`
 
+### Link Titles
+
+Which web links `vulcan refactor link-titles` gives page titles and how it fetches them.
+
+- `link_titles.autolinks` — type: `boolean`; target: `shared|local|device`; default: `false`
+  Turn `<https://...>` autolinks into titled links too.
+  Example: `vulcan config set link_titles.autolinks <value>`
+- `link_titles.bare_urls` — type: `boolean`; target: `shared|local|device`; default: `true`
+  Turn bare `https://` URLs in text into titled links.
+  Example: `vulcan config set link_titles.bare_urls <value>`
+- `link_titles.concurrency` — type: `integer`; target: `shared|local|device`; default: `4`
+  Title requests in flight at once (1 to 32).
+  Example: `vulcan config set link_titles.concurrency <value>`
+- `link_titles.exclude` — type: `array`; target: `shared|local|device`; default: `[0 items]`
+  URLs never fetched or rewritten: a host (covering its subdomains) or, for an entry containing `://`, a URL prefix.
+  Example: `vulcan config set link_titles.exclude <value>`
+- `link_titles.max_length` — type: `integer`; target: `shared|local|device`; default: `0`
+  Cut titles longer than this many characters and end them in `...`; 0 keeps them whole.
+  Example: `vulcan config set link_titles.max_length <value>`
+- `link_titles.retries` — type: `integer`; target: `shared|local|device`; default: `1`
+  Further attempts after a timeout, connection error, HTTP 429, or server error (at most 5).
+  Example: `vulcan config set link_titles.retries <value>`
+- `link_titles.timeout_seconds` — type: `integer`; target: `shared|local|device`; default: `10`
+  Seconds one title request may take (1 to 300).
+  Example: `vulcan config set link_titles.timeout_seconds <value>`
+
 ### MCP
 
 How Vulcan's MCP server treats this vault's connections.

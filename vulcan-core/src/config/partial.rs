@@ -9,6 +9,7 @@ pub(super) struct PartialVulcanConfig {
     pub(super) links: Option<PartialLinksConfig>,
     pub(super) folder_notes: Option<PartialFolderNotesConfig>,
     pub(super) navigation: Option<PartialNavigationConfig>,
+    pub(super) link_titles: Option<PartialLinkTitlesConfig>,
     pub(super) embedding: Option<PartialEmbeddingProviderConfig>,
     pub(super) extraction: Option<PartialAttachmentExtractionConfig>,
     pub(super) git: Option<PartialGitConfig>,
@@ -143,6 +144,45 @@ pub(super) struct PartialBotRemindersConfig {
 pub(super) struct PartialFolderNotesConfig {
     pub(super) placement: Option<FolderNotePlacement>,
     pub(super) name: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default, Clone)]
+pub(super) struct PartialLinkTitlesConfig {
+    pub(super) exclude: Option<Vec<String>>,
+    pub(super) max_length: Option<usize>,
+    pub(super) bare_urls: Option<bool>,
+    pub(super) autolinks: Option<bool>,
+    pub(super) concurrency: Option<usize>,
+    pub(super) timeout_seconds: Option<u64>,
+    pub(super) retries: Option<usize>,
+}
+
+impl PartialLinkTitlesConfig {
+    /// The defaults with this layer applied, for validation.
+    pub(super) fn candidate(&self) -> crate::link_titles::LinkTitlesConfig {
+        let mut config = crate::link_titles::LinkTitlesConfig::default();
+        self.clone().apply_to(&mut config);
+        config
+    }
+
+    pub(super) fn apply_to(self, config: &mut crate::link_titles::LinkTitlesConfig) {
+        macro_rules! set {
+            ($($field:ident),*) => {$(
+                if let Some(value) = self.$field {
+                    config.$field = value;
+                }
+            )*};
+        }
+        set!(
+            exclude,
+            max_length,
+            bare_urls,
+            autolinks,
+            concurrency,
+            timeout_seconds,
+            retries
+        );
+    }
 }
 
 #[derive(Debug, Deserialize, Default)]

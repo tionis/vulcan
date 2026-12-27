@@ -38,6 +38,15 @@ name = "{{folder_name}}"   # note stem; examples: index, README, readme, {{folde
 # on_change = "report"         # report | reconcile
 # export = "source"            # source | require_current | warn | regenerate
 
+# [link_titles]
+# exclude = ["tiktok.com"]     # hosts (with subdomains) or URL prefixes containing ://
+# max_length = 0               # cut longer titles and end them in "..."; 0 keeps them whole
+# bare_urls = true             # title bare https:// URLs
+# autolinks = false            # also title <https://...> autolinks
+# concurrency = 4
+# timeout_seconds = 10
+# retries = 1
+
 # [embedding]
 # provider = "openai-compatible"
 # base_url = "http://localhost:11434/v1"

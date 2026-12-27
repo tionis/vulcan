@@ -586,7 +586,7 @@ fn fix_suggestions(summary: &DoctorSummary) -> Vec<String> {
     }
     if summary.link_title_placeholders > 0 {
         suggestions.push(
-            "Replace leftover `Fetching Title#…` link text with the page title, or with the URL."
+            "Replace leftover `Fetching Title#…` link text with the page title: `vulcan refactor link-titles` fills it in."
                 .to_string(),
         );
     }

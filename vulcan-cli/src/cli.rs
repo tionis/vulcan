@@ -1385,11 +1385,16 @@ Notes:
   All refactor subcommands support `--dry-run` to preview changes without writing files.
   Mutating refactor commands participate in auto-commit when git integration is enabled.
   Use `--no-commit` to suppress the auto-commit for a single invocation.
-  Renames, `merge-tags`, `rewrite`, `link-mentions`, `move`, and `folder-notes` are all-or-nothing:
-  a note edited since planning refuses the whole change, a failed write restores the notes already
-  written, and a crash is rolled back by the next scan, move, or refactor.
+  Renames, `merge-tags`, `rewrite`, `link-mentions`, `link-titles`, `move`, and `folder-notes` are
+  all-or-nothing: a note edited since planning refuses the whole change, a failed write restores
+  the notes already written, and a crash is rolled back by the next scan, move, or refactor.
   `refactor move --stdin` reads `source<TAB>destination` pairs, checks every pair before moving,
   and applies them in order as one all-or-nothing change with one auto-commit.
+  `refactor link-titles` fetches page titles for bare URLs, `[](url)` links, links labeled with
+  their own URL, and leftover `[Fetching Title#…](url)` placeholders (with `--overwrite`, authored
+  labels too), one request per distinct URL under
+  the profile's network rules; `[link_titles]` sets exclusions, title length, concurrency,
+  timeouts, and retries. Failed URLs are reported and their links left as written.
 
 Examples:
   vulcan refactor rename-heading Projects/Alpha \"## Status\" \"## Current Status\" --dry-run
@@ -1399,7 +1404,8 @@ Examples:
   printf 'Inbox/a.md\\tArchive/a.md\\n' | vulcan refactor move --stdin
   vulcan refactor split-note Rulebook.md --from-level 2 --through-level 3 --dry-run
   vulcan refactor rewrite --where 'status = draft' --find TODO --replace DONE
-  vulcan refactor link-mentions Projects/Alpha --dry-run";
+  vulcan refactor link-mentions Projects/Alpha --dry-run
+  vulcan refactor link-titles 'from notes where file.folder = \"Reading\"' --dry-run";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Default)]
 pub enum ColorMode {
@@ -8819,6 +8825,53 @@ pub enum RefactorCommand {
         #[arg(help = "Optional note path, filename, or alias to update")]
         note: Option<String>,
         #[arg(long, help = "Report planned rewrites without modifying files")]
+        dry_run: bool,
+        #[arg(long, help = "Suppress auto-commit for this invocation")]
+        no_commit: bool,
+    },
+    #[command(
+        name = "link-titles",
+        about = "Give untitled web links the titles of the pages they point to"
+    )]
+    LinkTitles {
+        #[arg(
+            help = "Native note query DSL selecting the notes to update; defaults to every note",
+            conflicts_with = "query_json"
+        )]
+        query: Option<String>,
+        #[arg(
+            long = "query-json",
+            help = "JSON note query payload; mutually exclusive with the positional query"
+        )]
+        query_json: Option<String>,
+        #[arg(
+            long,
+            help = "Also replace authored link text, not only missing titles"
+        )]
+        overwrite: bool,
+        #[arg(
+            long = "url",
+            value_name = "PREFIX",
+            help = "Only links whose URL starts with PREFIX; repeatable"
+        )]
+        urls: Vec<String>,
+        #[arg(
+            long,
+            conflicts_with = "no_autolinks",
+            help = "Also title <https://...> autolinks (overrides [link_titles].autolinks)"
+        )]
+        autolinks: bool,
+        #[arg(long, help = "Leave <https://...> autolinks as written")]
+        no_autolinks: bool,
+        #[arg(
+            long,
+            help = "Leave bare URLs as written (overrides [link_titles].bare_urls)"
+        )]
+        no_bare_urls: bool,
+        #[arg(
+            long,
+            help = "Fetch titles and report the planned rewrites without modifying files"
+        )]
         dry_run: bool,
         #[arg(long, help = "Suppress auto-commit for this invocation")]
         no_commit: bool,

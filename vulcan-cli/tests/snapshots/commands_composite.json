@@ -23550,7 +23550,7 @@
       },
       {
         "about": "Apply vault-wide refactors and suggestion passes",
-        "after_help": "Notes:\n  All refactor subcommands support `--dry-run` to preview changes without writing files.\n  Mutating refactor commands participate in auto-commit when git integration is enabled.\n  Use `--no-commit` to suppress the auto-commit for a single invocation.\n  Renames, `merge-tags`, `rewrite`, `link-mentions`, `move`, and `folder-notes` are all-or-nothing:\n  a note edited since planning refuses the whole change, a failed write restores the notes already\n  written, and a crash is rolled back by the next scan, move, or refactor.\n  `refactor move --stdin` reads `source<TAB>destination` pairs, checks every pair before moving,\n  and applies them in order as one all-or-nothing change with one auto-commit.\n\nExamples:\n  vulcan refactor rename-heading Projects/Alpha \"## Status\" \"## Current Status\" --dry-run\n  vulcan refactor rename-property status project_status --dry-run\n  vulcan refactor merge-tags \"#wip\" \"#in-progress\" --dry-run\n  vulcan refactor move Projects/Alpha.md Archive/Alpha.md --dry-run\n  printf 'Inbox/a.md\\tArchive/a.md\\n' | vulcan refactor move --stdin\n  vulcan refactor split-note Rulebook.md --from-level 2 --through-level 3 --dry-run\n  vulcan refactor rewrite --where 'status = draft' --find TODO --replace DONE\n  vulcan refactor link-mentions Projects/Alpha --dry-run",
+        "after_help": "Notes:\n  All refactor subcommands support `--dry-run` to preview changes without writing files.\n  Mutating refactor commands participate in auto-commit when git integration is enabled.\n  Use `--no-commit` to suppress the auto-commit for a single invocation.\n  Renames, `merge-tags`, `rewrite`, `link-mentions`, `link-titles`, `move`, and `folder-notes` are\n  all-or-nothing: a note edited since planning refuses the whole change, a failed write restores\n  the notes already written, and a crash is rolled back by the next scan, move, or refactor.\n  `refactor move --stdin` reads `source<TAB>destination` pairs, checks every pair before moving,\n  and applies them in order as one all-or-nothing change with one auto-commit.\n  `refactor link-titles` fetches page titles for bare URLs, `[](url)` links, links labeled with\n  their own URL, and leftover `[Fetching Title#…](url)` placeholders (with `--overwrite`, authored\n  labels too), one request per distinct URL under\n  the profile's network rules; `[link_titles]` sets exclusions, title length, concurrency,\n  timeouts, and retries. Failed URLs are reported and their links left as written.\n\nExamples:\n  vulcan refactor rename-heading Projects/Alpha \"## Status\" \"## Current Status\" --dry-run\n  vulcan refactor rename-property status project_status --dry-run\n  vulcan refactor merge-tags \"#wip\" \"#in-progress\" --dry-run\n  vulcan refactor move Projects/Alpha.md Archive/Alpha.md --dry-run\n  printf 'Inbox/a.md\\tArchive/a.md\\n' | vulcan refactor move --stdin\n  vulcan refactor split-note Rulebook.md --from-level 2 --through-level 3 --dry-run\n  vulcan refactor rewrite --where 'status = draft' --find TODO --replace DONE\n  vulcan refactor link-mentions Projects/Alpha --dry-run\n  vulcan refactor link-titles 'from notes where file.folder = \"Reading\"' --dry-run",
         "name": "refactor",
         "options": [],
         "subcommands": [
@@ -24249,6 +24249,130 @@
               },
               {
                 "help": "Report planned rewrites without modifying files",
+                "id": "dry_run",
+                "long": "dry-run",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "DRY_RUN"
+                ]
+              },
+              {
+                "help": "Suppress auto-commit for this invocation",
+                "id": "no_commit",
+                "long": "no-commit",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NO_COMMIT"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
+            "about": "Give untitled web links the titles of the pages they point to",
+            "name": "link-titles",
+            "options": [
+              {
+                "help": "Native note query DSL selecting the notes to update; defaults to every note",
+                "id": "query",
+                "long": null,
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "QUERY"
+                ]
+              },
+              {
+                "help": "JSON note query payload; mutually exclusive with the positional query",
+                "id": "query_json",
+                "long": "query-json",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "QUERY_JSON"
+                ]
+              },
+              {
+                "help": "Also replace authored link text, not only missing titles",
+                "id": "overwrite",
+                "long": "overwrite",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "OVERWRITE"
+                ]
+              },
+              {
+                "help": "Only links whose URL starts with PREFIX; repeatable",
+                "id": "urls",
+                "long": "url",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "PREFIX"
+                ]
+              },
+              {
+                "help": "Also title <https://...> autolinks (overrides [link_titles].autolinks)",
+                "id": "autolinks",
+                "long": "autolinks",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "AUTOLINKS"
+                ]
+              },
+              {
+                "help": "Leave <https://...> autolinks as written",
+                "id": "no_autolinks",
+                "long": "no-autolinks",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NO_AUTOLINKS"
+                ]
+              },
+              {
+                "help": "Leave bare URLs as written (overrides [link_titles].bare_urls)",
+                "id": "no_bare_urls",
+                "long": "no-bare-urls",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NO_BARE_URLS"
+                ]
+              },
+              {
+                "help": "Fetch titles and report the planned rewrites without modifying files",
                 "id": "dry_run",
                 "long": "dry-run",
                 "possible_values": [

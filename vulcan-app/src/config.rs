@@ -2363,6 +2363,12 @@ fn category_descriptor(display_segments: &[String]) -> CategoryDescriptor {
             description:
                 "Waypoint and landmark markers and how generated folder-note tables of contents are built.",
         },
+        Some("link_titles") => CategoryDescriptor {
+            key: "link_titles",
+            title: "Link Titles",
+            description:
+                "Which web links `vulcan refactor link-titles` gives page titles and how it fetches them.",
+        },
         Some("templates") => CategoryDescriptor {
             key: "templates",
             title: "Templates",
@@ -2587,6 +2593,13 @@ fn config_path_description(path: &str) -> String {
         "customjs.dql_functions" => "DQL function name to the `Class.method` that implements it, for example `fmt = \"Util.fmt\"`. Vulcan-only; calls run in a separate engine that sees only their arguments, and must return a value synchronously.".to_string(),
         "folder_notes.placement" => "Choose whether a folder note lives inside its folder or beside it in the parent folder.".to_string(),
         "folder_notes.name" => "Set the exact folder-note stem/template; `{{folder_name}}` expands to the folder's basename.".to_string(),
+        "link_titles.exclude" => "URLs never fetched or rewritten: a host (covering its subdomains) or, for an entry containing `://`, a URL prefix.".to_string(),
+        "link_titles.max_length" => "Cut titles longer than this many characters and end them in `...`; 0 keeps them whole.".to_string(),
+        "link_titles.bare_urls" => "Turn bare `https://` URLs in text into titled links.".to_string(),
+        "link_titles.autolinks" => "Turn `<https://...>` autolinks into titled links too.".to_string(),
+        "link_titles.concurrency" => "Title requests in flight at once (1 to 32).".to_string(),
+        "link_titles.timeout_seconds" => "Seconds one title request may take (1 to 300).".to_string(),
+        "link_titles.retries" => "Further attempts after a timeout, connection error, HTTP 429, or server error (at most 5).".to_string(),
         "navigation.waypoint_marker" => "Trigger comment that turns a folder note into a waypoint; generated trees stop at child waypoints. Must be `%%`-delimited text.".to_string(),
         "navigation.landmark_marker" => "Trigger comment for a landmark: an index that parent waypoints pass through instead of stopping at.".to_string(),
         "navigation.stop_at" => "Stop descending into a subfolder at its folder note only when that note is a waypoint (`waypoints`), or at any folder note (`folder_notes`).".to_string(),
