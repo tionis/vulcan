@@ -1034,12 +1034,17 @@ Notes:
   addresses and plain HTTP by default, and are capped by `assets.localize.max_bytes`.
   `--dry-run` sends no request and reads no secret. Scans, doctor, and exports never download.
   Configure with `[assets.localize]`; `vulcan config import local-images-plus` seeds it.
+  `duplicates` groups attachments by content hash; `dedupe` rewrites references to point at one
+  copy before moving the others to `.trash/`. `orphans` lists attachments nothing references and
+  moves them to `.trash/` only with `--trash`. Nothing is ever deleted by `localize`.
 
 Examples:
   vulcan assets localize --dry-run
   vulcan assets localize 'from notes where file.path starts_with \"Clippings/\"'
   vulcan assets localize --credentials wiki
-  vulcan --output json assets localize";
+  vulcan --output json assets localize
+  vulcan assets dedupe --dry-run
+  vulcan assets orphans --trash --dry-run";
 
 const NAVIGATION_COMMAND_AFTER_HELP: &str = "\
 Notes:
@@ -8589,6 +8594,33 @@ pub enum AssetsCommand {
         #[arg(long, help = "Suppress auto-commit for this invocation")]
         no_commit: bool,
     },
+    #[command(about = "List attachments with identical bytes and the copy each group would keep")]
+    Duplicates,
+    #[command(
+        about = "Point references to duplicate attachments at one copy, then move the others to .trash/"
+    )]
+    Dedupe {
+        #[arg(
+            long,
+            help = "Report the rewrites and removals without changing anything"
+        )]
+        dry_run: bool,
+        #[arg(long, help = "Suppress auto-commit for this invocation")]
+        no_commit: bool,
+    },
+    #[command(about = "List attachments nothing links or embeds; --trash moves them to .trash/")]
+    Orphans {
+        #[arg(long, help = "Move the orphans to the vault's .trash/ folder")]
+        trash: bool,
+        #[arg(
+            long,
+            requires = "trash",
+            help = "Report what --trash would move without moving it"
+        )]
+        dry_run: bool,
+        #[arg(long, help = "Suppress auto-commit for this invocation")]
+        no_commit: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
@@ -10557,7 +10589,7 @@ pub enum Command {
         command: KanbanCommand,
     },
     #[command(
-        about = "Localize remote and data images into vault attachments",
+        about = "Localize remote and data images into vault attachments, and merge duplicate or trash orphaned attachments",
         after_help = ASSETS_COMMAND_AFTER_HELP
     )]
     Assets {

@@ -79,6 +79,25 @@ Downloads:
 network. It is honored in `config.local.toml`, a device layer, or the shared config of a trusted
 vault (`vulcan trust`), never in the shared config of an untrusted one.
 
+## Duplicates and orphans
+
+Localization never deletes anything. Two separate commands clean up afterwards:
+
+```bash
+vulcan assets duplicates            # groups of attachments with identical bytes
+vulcan assets dedupe --dry-run      # the rewrites and removals it would make
+vulcan assets dedupe
+vulcan assets orphans               # attachments nothing links or embeds
+vulcan assets orphans --trash --dry-run
+vulcan assets orphans --trash
+```
+
+`dedupe` keeps, per group, the most referenced copy (then the shortest path), rewrites every link
+and embed of the other copies to it the way a move rewrites links, and only then moves those
+copies to `.trash/`, the vault-local trash Obsidian also uses. `orphans --trash` moves
+unreferenced attachments there too. Files in `.trash/` are not indexed; restore one by moving it
+back. A commit (unless `--no-commit`) records the removals, not the trash copies.
+
 ## Authenticated downloads
 
 Images behind a login can be fetched with a named credential profile in `config.local.toml`:

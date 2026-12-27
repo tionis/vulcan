@@ -10,6 +10,7 @@
 
 #[cfg(feature = "web")]
 pub mod fetch;
+pub mod maintenance;
 
 use crate::export::execute_export_query;
 use crate::note_writes::{apply_planned_note_write, PlannedNoteWrite};

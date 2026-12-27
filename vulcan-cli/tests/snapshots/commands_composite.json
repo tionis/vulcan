@@ -4107,8 +4107,8 @@
         ]
       },
       {
-        "about": "Localize remote and data images into vault attachments",
-        "after_help": "Notes:\n  `localize` finds remote images (`![](https://...)`, `![[https://...]]`, `<img src>` and\n  `srcset`, and the frontmatter fields in `assets.localize.frontmatter_fields`) and `data:`\n  images, stores each as an attachment, and rewrites only the references whose file was written\n  and verified. Failed downloads keep their remote references. Files are named by content hash\n  unless `assets.localize.name` says otherwise, and never overwrite a different file.\n  Downloads check the permission profile's network grant on every redirect, refuse private\n  addresses and plain HTTP by default, and are capped by `assets.localize.max_bytes`.\n  `--dry-run` sends no request and reads no secret. Scans, doctor, and exports never download.\n  Configure with `[assets.localize]`; `vulcan config import local-images-plus` seeds it.\n\nExamples:\n  vulcan assets localize --dry-run\n  vulcan assets localize 'from notes where file.path starts_with \"Clippings/\"'\n  vulcan assets localize --credentials wiki\n  vulcan --output json assets localize",
+        "about": "Localize remote and data images into vault attachments, and merge duplicate or trash orphaned attachments",
+        "after_help": "Notes:\n  `localize` finds remote images (`![](https://...)`, `![[https://...]]`, `<img src>` and\n  `srcset`, and the frontmatter fields in `assets.localize.frontmatter_fields`) and `data:`\n  images, stores each as an attachment, and rewrites only the references whose file was written\n  and verified. Failed downloads keep their remote references. Files are named by content hash\n  unless `assets.localize.name` says otherwise, and never overwrite a different file.\n  Downloads check the permission profile's network grant on every redirect, refuse private\n  addresses and plain HTTP by default, and are capped by `assets.localize.max_bytes`.\n  `--dry-run` sends no request and reads no secret. Scans, doctor, and exports never download.\n  Configure with `[assets.localize]`; `vulcan config import local-images-plus` seeds it.\n  `duplicates` groups attachments by content hash; `dedupe` rewrites references to point at one\n  copy before moving the others to `.trash/`. `orphans` lists attachments nothing references and\n  moves them to `.trash/` only with `--trash`. Nothing is ever deleted by `localize`.\n\nExamples:\n  vulcan assets localize --dry-run\n  vulcan assets localize 'from notes where file.path starts_with \"Clippings/\"'\n  vulcan assets localize --credentials wiki\n  vulcan --output json assets localize\n  vulcan assets dedupe --dry-run\n  vulcan assets orphans --trash --dry-run",
         "name": "assets",
         "options": [],
         "subcommands": [
@@ -4151,6 +4151,96 @@
               },
               {
                 "help": "Plan without downloading or writing: data images are decoded, remote images are listed",
+                "id": "dry_run",
+                "long": "dry-run",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "DRY_RUN"
+                ]
+              },
+              {
+                "help": "Suppress auto-commit for this invocation",
+                "id": "no_commit",
+                "long": "no-commit",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NO_COMMIT"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
+            "about": "List attachments with identical bytes and the copy each group would keep",
+            "name": "duplicates",
+            "options": [],
+            "subcommands": []
+          },
+          {
+            "about": "Point references to duplicate attachments at one copy, then move the others to .trash/",
+            "name": "dedupe",
+            "options": [
+              {
+                "help": "Report the rewrites and removals without changing anything",
+                "id": "dry_run",
+                "long": "dry-run",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "DRY_RUN"
+                ]
+              },
+              {
+                "help": "Suppress auto-commit for this invocation",
+                "id": "no_commit",
+                "long": "no-commit",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NO_COMMIT"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
+            "about": "List attachments nothing links or embeds; --trash moves them to .trash/",
+            "name": "orphans",
+            "options": [
+              {
+                "help": "Move the orphans to the vault's .trash/ folder",
+                "id": "trash",
+                "long": "trash",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "TRASH"
+                ]
+              },
+              {
+                "help": "Report what --trash would move without moving it",
                 "id": "dry_run",
                 "long": "dry-run",
                 "possible_values": [

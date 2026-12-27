@@ -228,3 +228,53 @@ fn local_images_plus_settings_seed_the_localizer() {
         .to_string();
     assert!(path.starts_with("Notes/_resources/Trip/"), "{path}");
 }
+
+#[test]
+fn dedupe_and_orphans_only_remove_after_rewriting_or_when_asked() {
+    let temp = TempDir::new().expect("temp dir");
+    let vault = temp.path();
+    write(vault, "A.md", "![[img/a.png]]\n![[img/a.png]]\n");
+    write(vault, "B.md", "![[copy/a.png]]\n");
+    write(vault, "img/a.png", "same");
+    write(vault, "copy/a.png", "same");
+    write(vault, "lonely.png", "x");
+    scan(vault);
+
+    let duplicates = vulcan(vault)
+        .args(["--output", "json", "assets", "duplicates"])
+        .assert()
+        .success();
+    let duplicates = json(&duplicates);
+    assert_eq!(duplicates["groups"][0]["keep"], "img/a.png");
+    assert_eq!(
+        duplicates["groups"][0]["duplicates"],
+        serde_json::json!(["copy/a.png"])
+    );
+
+    vulcan(vault)
+        .args(["assets", "dedupe", "--dry-run"])
+        .assert()
+        .success();
+    assert!(vault.join("copy/a.png").exists());
+    let dedupe = vulcan(vault)
+        .args(["--output", "json", "assets", "dedupe", "--no-commit"])
+        .assert()
+        .success();
+    assert_eq!(json(&dedupe)["updated"], serde_json::json!(["B.md"]));
+    assert!(!vault.join("copy/a.png").exists());
+    assert!(vault.join(".trash/copy/a.png").exists());
+    assert!(!read(vault, "B.md").contains("copy/"));
+
+    let listed = vulcan(vault)
+        .args(["--output", "json", "assets", "orphans"])
+        .assert()
+        .success();
+    assert_eq!(json(&listed)["orphans"], serde_json::json!(["lonely.png"]));
+    assert!(vault.join("lonely.png").exists());
+    vulcan(vault)
+        .args(["assets", "orphans", "--trash", "--no-commit"])
+        .assert()
+        .success();
+    assert!(!vault.join("lonely.png").exists());
+    assert!(vault.join(".trash/lonely.png").exists());
+}

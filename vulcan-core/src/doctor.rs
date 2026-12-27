@@ -1394,7 +1394,10 @@ fn load_orphan_assets(
     Ok(orphan_assets)
 }
 
-fn is_attachment_target_candidate(target: &str) -> bool {
+/// Whether `target` names a media attachment (image, audio, video, PDF), the
+/// files `doctor` reports as orphans when nothing links them.
+#[must_use]
+pub fn is_attachment_target_candidate(target: &str) -> bool {
     target
         .rsplit('.')
         .next()

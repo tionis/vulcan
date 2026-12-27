@@ -4,9 +4,14 @@ use crate::{
     selected_read_permission_filter, warn_auto_commit_if_needed, AssetsCommand, Cli, CliError,
     OutputFormat,
 };
+use vulcan_app::assets::maintenance::{
+    dedupe_assets, find_duplicate_assets, orphan_assets, AssetMaintenanceRequest,
+    DuplicateAssetGroup, TrashedAsset,
+};
 use vulcan_app::assets::{localize_assets, AssetLocalizeReport, AssetLocalizeRequest, AssetStatus};
 use vulcan_core::VaultPaths;
 
+#[allow(clippy::too_many_lines)]
 pub(crate) fn handle_assets_command(
     cli: &Cli,
     paths: &VaultPaths,
@@ -49,6 +54,164 @@ pub(crate) fn handle_assets_command(
                     .map_err(CliError::operation)?;
             }
             print_localize_report(cli.output, &report)
+        }
+        AssetsCommand::Duplicates => {
+            let report =
+                find_duplicate_assets(paths, filter.as_ref()).map_err(CliError::operation)?;
+            match cli.output {
+                OutputFormat::Json => print_json(&report),
+                OutputFormat::Human | OutputFormat::Markdown => {
+                    if report.groups.is_empty() {
+                        println!("No duplicate attachments.");
+                    }
+                    print_groups(&report.groups);
+                    if !report.groups.is_empty() {
+                        println!(
+                            "{} groups; {} bytes in duplicates",
+                            report.groups.len(),
+                            report.reclaimable_bytes
+                        );
+                    }
+                    Ok(())
+                }
+            }
+        }
+        AssetsCommand::Dedupe { dry_run, no_commit } => {
+            let auto_commit = AutoCommitPolicy::for_mutation(paths, *no_commit);
+            warn_auto_commit_if_needed(&auto_commit, cli.verbosity());
+            let report = dedupe_assets(
+                paths,
+                &AssetMaintenanceRequest {
+                    dry_run: *dry_run,
+                    permission_profile: cli.permissions.clone(),
+                },
+                filter.as_ref(),
+            )
+            .map_err(CliError::operation)?;
+            if !dry_run && (!report.updated.is_empty() || !report.trashed.is_empty()) {
+                commit_changes(
+                    cli,
+                    paths,
+                    &auto_commit,
+                    "assets-dedupe",
+                    &report.updated,
+                    &report.trashed,
+                )?;
+            }
+            match cli.output {
+                OutputFormat::Json => print_json(&report),
+                OutputFormat::Human | OutputFormat::Markdown => {
+                    if report.groups.is_empty() {
+                        println!("No duplicate attachments.");
+                        return Ok(());
+                    }
+                    print_groups(&report.groups);
+                    let (update, trash) = if report.dry_run {
+                        ("Would update", "Would move")
+                    } else {
+                        ("Updated", "Moved")
+                    };
+                    for path in &report.updated {
+                        println!("{update} {path}");
+                    }
+                    for trashed in &report.trashed {
+                        println!("{trash} {} -> {}", trashed.path, trashed.trash_path);
+                    }
+                    for skipped in &report.skipped {
+                        println!("Kept {}: {}", skipped.path, skipped.reason);
+                    }
+                    Ok(())
+                }
+            }
+        }
+        AssetsCommand::Orphans {
+            trash,
+            dry_run,
+            no_commit,
+        } => {
+            let auto_commit = AutoCommitPolicy::for_mutation(paths, *no_commit);
+            if *trash {
+                warn_auto_commit_if_needed(&auto_commit, cli.verbosity());
+            }
+            let report = orphan_assets(
+                paths,
+                &AssetMaintenanceRequest {
+                    dry_run: *dry_run,
+                    permission_profile: cli.permissions.clone(),
+                },
+                *trash,
+                filter.as_ref(),
+            )
+            .map_err(CliError::operation)?;
+            if *trash && !dry_run && !report.trashed.is_empty() {
+                commit_changes(
+                    cli,
+                    paths,
+                    &auto_commit,
+                    "assets-orphans",
+                    &[],
+                    &report.trashed,
+                )?;
+            }
+            match cli.output {
+                OutputFormat::Json => print_json(&report),
+                OutputFormat::Human | OutputFormat::Markdown => {
+                    if report.orphans.is_empty() {
+                        println!("No orphaned attachments.");
+                        return Ok(());
+                    }
+                    if report.trashed.is_empty() {
+                        for path in &report.orphans {
+                            println!("{path}");
+                        }
+                    }
+                    let verb = if report.dry_run {
+                        "Would move"
+                    } else {
+                        "Moved"
+                    };
+                    for trashed in &report.trashed {
+                        println!("{verb} {} -> {}", trashed.path, trashed.trash_path);
+                    }
+                    Ok(())
+                }
+            }
+        }
+    }
+}
+
+fn commit_changes(
+    cli: &Cli,
+    paths: &VaultPaths,
+    auto_commit: &AutoCommitPolicy,
+    action: &str,
+    updated: &[String],
+    trashed: &[TrashedAsset],
+) -> Result<(), CliError> {
+    // The removals are committed; the copies in `.trash/` are not.
+    let mut changed = updated.to_vec();
+    changed.extend(trashed.iter().map(|asset| asset.path.clone()));
+    auto_commit
+        .commit(
+            paths,
+            action,
+            &changed,
+            cli.permissions.as_deref(),
+            cli.verbosity(),
+        )
+        .map(|_| ())
+        .map_err(CliError::operation)
+}
+
+fn print_groups(groups: &[DuplicateAssetGroup]) {
+    for group in groups {
+        println!("keep {} ({} bytes)", group.keep, group.bytes);
+        for duplicate in &group.duplicates {
+            println!(
+                "  duplicate {} ({} references)",
+                duplicate,
+                group.references.get(duplicate).copied().unwrap_or_default()
+            );
         }
     }
 }

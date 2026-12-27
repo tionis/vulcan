@@ -1,6 +1,6 @@
 ---
 name: refactoring
-description: Safely rename aliases, headings, block refs, properties, and tags, move notes, split large heading-structured documents into wiki trees, convert configured folder-note layouts, keep generated folder-note navigation (Waypoint/Landmark tables of contents) current, give bare or untitled web links their page titles (link-title enrichment, as Auto Link Title writes them), and localize remote or data images into vault attachments. Use when a structural change must preserve resolved links, assets, shared folder-note configuration, or generated navigation.
+description: Safely rename aliases, headings, block refs, properties, and tags, move notes, split large heading-structured documents into wiki trees, convert configured folder-note layouts, keep generated folder-note navigation (Waypoint/Landmark tables of contents) current, give bare or untitled web links their page titles (link-title enrichment, as Auto Link Title writes them), localize remote or data images into vault attachments, and merge duplicate or trash orphaned attachments. Use when a structural change must preserve resolved links, assets, shared folder-note configuration, or generated navigation.
 version: 7
 tools:
   - refactor_rename_alias
@@ -38,6 +38,7 @@ Use this skill for coordinated vault-wide rewrites where link safety matters.
 - To give bare URLs, `[](url)` links, links labeled with their own URL, and leftover Auto Link Title placeholders (`[Fetching Title#a1b2](url)`, `doctor` code `link-title-placeholder`) the titles of their pages, run `vulcan refactor link-titles [query] --dry-run`, review the planned `[Title](url)` rewrites and the failed URLs, then rerun without `--dry-run`. It fetches each distinct URL once under the permission profile's network rules. `--overwrite` also replaces authored link text; narrow it with a query and `--url <prefix>` and confirm with the user first. `[link_titles]` sets exclusions, the title length, concurrency, timeouts, and retries.
 - After `move`, `note move`, or `refactor folder-notes`, read the stderr notice listing generated navigation the move made stale, and reconcile it unless `[navigation] on_change = "reconcile"` already did. MCP `note_move` reports the same in its result: `navigation.affected` lists the stale notes and `navigation.reconciled` the ones it already updated (commit those with the move).
 - To make notes independent of remote images (clippings, pasted HTML, `data:` images), run `vulcan assets localize [query] --dry-run`, review the listed sources and target folder, then run it without `--dry-run`. Each image is stored once as an attachment and only the references whose file was written are rewritten; check the report's `failed` assets (with error codes) and `diagnostics`, which keep their remote references.
+- For duplicate attachments, run `vulcan assets duplicates`, then `vulcan assets dedupe --dry-run` and `vulcan assets dedupe`; it rewrites references to the kept copy before moving the others to `.trash/`. List unreferenced attachments with `vulcan assets orphans`, and move them to `.trash/` with `--trash` only when the user asks for cleanup.
 
 ## Guardrails
 

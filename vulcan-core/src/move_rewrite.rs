@@ -379,6 +379,64 @@ fn prepare_note_move(
     ))
 }
 
+/// The note changes that point every link to the vault file `from` at the
+/// existing file `to` instead, keeping each link's authored form, as a move
+/// of `from` onto `to` would rewrite them. Nothing is written; the caller
+/// applies the changes (whose `before` guards against later edits) and then
+/// deals with `from`. Used to merge duplicate attachments.
+///
+/// # Errors
+///
+/// When the cache cannot be read, either path is not indexed, or a cached
+/// link no longer matches its note.
+pub fn plan_link_retarget(
+    paths: &VaultPaths,
+    from: &str,
+    to: &str,
+) -> Result<Vec<crate::ordinary_write::OrdinaryWriteChange>, MoveError> {
+    let connection = open_existing_cache(paths)?;
+    let source = resolve_move_source(paths, &connection, from)?;
+    let target = resolve_move_source(paths, &connection, to)?;
+    if source.path == target.path {
+        return Ok(Vec::new());
+    }
+    let config = load_vault_config(paths).config;
+    let links = load_move_links(&connection, &source.id)?
+        .into_iter()
+        .filter(|link| link.target_path == source.path && link.source_path != source.path)
+        .collect::<Vec<_>>();
+    let document_paths_after = load_document_paths(&connection)?
+        .into_iter()
+        .filter(|path| *path != source.path)
+        .collect::<Vec<_>>();
+    let space_after = space_links_after_move(
+        &connection,
+        &config,
+        &source.path,
+        &target.path,
+        &document_paths_after,
+    )?;
+    let plans = plan_rewrites(
+        paths,
+        &source.path,
+        &target.path,
+        &links,
+        &document_paths_after,
+        &config,
+        config.link_resolution,
+        space_after.as_ref(),
+    )?;
+    Ok(plans
+        .into_iter()
+        .filter(|plan| plan.updated_contents != plan.original_contents)
+        .map(|plan| crate::ordinary_write::OrdinaryWriteChange {
+            path: plan.original_path,
+            before: Some(plan.original_contents),
+            after: Some(plan.updated_contents),
+        })
+        .collect())
+}
+
 /// Every file a move of `source_identifier` could write: the source, the
 /// destination, and each note with a link to or from the source, read from
 /// the link cache without opening any of them. Callers use it to decide how
