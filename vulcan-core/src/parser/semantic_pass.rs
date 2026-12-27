@@ -66,6 +66,10 @@ where
     .map_err(|payload| format_panic_payload(payload.as_ref()))
 }
 
+/// The diagnostic message of a link inside a `%%` comment; typed
+/// relationships match it to leave such links out.
+pub(crate) const LINK_IN_COMMENT_MESSAGE: &str = "Link appears inside an Obsidian comment";
+
 pub(crate) fn catch_unwind_quietly<F, T>(operation: F) -> std::thread::Result<T>
 where
     F: FnOnce() -> T,
@@ -544,7 +548,7 @@ impl<'a> SemanticProcessor<'a> {
         if overlaps_comment(&(link.byte_offset..byte_offset_end), self.comment_regions) {
             self.parsed.diagnostics.push(ParseDiagnostic {
                 kind: ParseDiagnosticKind::LinkInComment,
-                message: "Link appears inside an Obsidian comment".to_string(),
+                message: LINK_IN_COMMENT_MESSAGE.to_string(),
                 byte_range: Some(link.byte_offset..byte_offset_end),
             });
         }

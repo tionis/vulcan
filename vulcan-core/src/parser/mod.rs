@@ -4,6 +4,7 @@ mod dataview;
 mod link_classifier;
 mod options;
 mod semantic_pass;
+pub(crate) use semantic_pass::LINK_IN_COMMENT_MESSAGE;
 mod tag_extractor;
 pub mod tree;
 pub mod types;

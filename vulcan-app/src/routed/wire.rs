@@ -41,6 +41,8 @@ pub struct NoteRecordWire {
     pub property_order: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bindings: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relationships: Vec<Value>,
 }
 
 impl From<NoteRecord> for NoteRecordWire {
@@ -69,6 +71,7 @@ impl From<NoteRecord> for NoteRecordWire {
             inline_expressions: note.inline_expressions,
             property_order: note.property_order,
             bindings: note.bindings,
+            relationships: note.relationships,
         }
     }
 }
@@ -101,6 +104,7 @@ impl NoteRecordWire {
             inline_expressions: Vec::new(),
             property_order: Vec::new(),
             bindings: Vec::new(),
+            relationships: Vec::new(),
         }
     }
 }
@@ -109,6 +113,7 @@ impl From<NoteRecordWire> for NoteRecord {
     fn from(note: NoteRecordWire) -> Self {
         Self {
             bindings: note.bindings,
+            relationships: note.relationships,
             derived: vulcan_core::properties::NoteDerived::default(),
             document_id: note.document_id,
             document_path: note.document_path,
@@ -229,6 +234,7 @@ mod tests {
         };
         let note = NoteRecord {
             bindings: vec![serde_json::json!({"edge": "published_to", "remote_id": "doc"})],
+            relationships: vec![serde_json::json!({"type": "supersedes", "origin": "alias"})],
             derived: vulcan_core::properties::NoteDerived::default(),
             document_id: "id".into(),
             document_path: "A.md".into(),

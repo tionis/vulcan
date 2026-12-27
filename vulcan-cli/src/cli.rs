@@ -2049,6 +2049,37 @@ stale-binding, pending-conflict, ...). Running it refreshes the stored projectio
         #[command(flatten)]
         export: ExportArgs,
     },
+    #[command(
+        about = "List typed relationships between notes (registry types on links)",
+        long_about = "List the typed relationships notes declare with the `[relationships]` registry: \
+`@type` annotations in wikilink aliases (`[[ADR 1|@supersedes ADR 1]]`) and links in frontmatter \
+properties named after a type (`supersedes: [\"[[ADR 1]]\"]`). Each edge carries its type, origin \
+(alias or frontmatter), the link as written, and its resolved target. The edges are derived from the \
+index and the registry when the command runs; the untyped link graph is unchanged. Filter by type, \
+source note, target note, or origin, and group by type, source, or target."
+    )]
+    Relationships {
+        #[arg(
+            long = "type",
+            value_name = "TYPE",
+            help = "Only edges of this registry type"
+        )]
+        relationship_type: Option<String>,
+        #[arg(long, help = "Only edges from this note (path, filename, or alias)")]
+        note: Option<String>,
+        #[arg(long, help = "Only edges to this note (path, filename, or alias)")]
+        target: Option<String>,
+        #[arg(long, help = "Only edges from this origin: alias, frontmatter")]
+        origin: Option<String>,
+        #[arg(
+            long,
+            value_name = "KEY",
+            help = "List groups of edges by type, source, or target instead of edges"
+        )]
+        group_by: Option<String>,
+        #[command(flatten)]
+        export: ExportArgs,
+    },
     #[command(about = "Export the resolved link graph for visualization in external tools")]
     Export {
         #[arg(

@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 fn note(properties: Value, path: &str, name: &str, ext: &str) -> NoteRecord {
     NoteRecord {
         bindings: Vec::new(),
+        relationships: Vec::new(),
         derived: crate::properties::NoteDerived::default(),
         document_id: "id".to_string(),
         document_path: path.to_string(),

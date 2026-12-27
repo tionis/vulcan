@@ -1751,6 +1751,93 @@
             "subcommands": []
           },
           {
+            "about": "List typed relationships between notes (registry types on links)",
+            "name": "relationships",
+            "options": [
+              {
+                "help": "Only edges of this registry type",
+                "id": "relationship_type",
+                "long": "type",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "TYPE"
+                ]
+              },
+              {
+                "help": "Only edges from this note (path, filename, or alias)",
+                "id": "note",
+                "long": "note",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NOTE"
+                ]
+              },
+              {
+                "help": "Only edges to this note (path, filename, or alias)",
+                "id": "target",
+                "long": "target",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "TARGET"
+                ]
+              },
+              {
+                "help": "Only edges from this origin: alias, frontmatter",
+                "id": "origin",
+                "long": "origin",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "ORIGIN"
+                ]
+              },
+              {
+                "help": "List groups of edges by type, source, or target instead of edges",
+                "id": "group_by",
+                "long": "group-by",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "KEY"
+                ]
+              },
+              {
+                "help": "Write query rows to a CSV or JSONL file",
+                "id": "export",
+                "long": "export",
+                "possible_values": [
+                  "csv",
+                  "jsonl"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "EXPORT"
+                ]
+              },
+              {
+                "help": "Destination file for CSV or JSONL exports",
+                "id": "export_path",
+                "long": "export-path",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "EXPORT_PATH"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
             "about": "Export the resolved link graph for visualization in external tools",
             "name": "export",
             "options": [
