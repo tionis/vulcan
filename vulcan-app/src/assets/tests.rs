@@ -264,6 +264,38 @@ mod remote {
         .expect_err("unknown profile");
         assert!(unknown.to_string().contains("missing"));
     }
+
+    #[test]
+    fn credential_values_reach_their_host_but_never_the_report() {
+        let server = serve(vec![ok("image/png", PNG)]);
+        let note = format!("![x]({}/a.png?sig=abc)\n", server.base);
+        let env = "VULCAN_TEST_ASSET_COOKIE_91C2";
+        let (_temp, paths) = vault(
+            &[("N.md", &note)],
+            &format!(
+                "{LOCAL}\n[assets.localize.credentials.wiki]\ndomains = [\"127.0.0.1\"]\ncookie = {{ env = \"{env}\" }}\n"
+            ),
+        );
+        std::env::set_var(env, "session=t0p-s3cret");
+        let report = localize_assets(
+            &paths,
+            &AssetLocalizeRequest {
+                credentials: Some("wiki".into()),
+                ..AssetLocalizeRequest::default()
+            },
+            None,
+        )
+        .expect("localize");
+        std::env::remove_var(env);
+        assert_eq!(report.summary.written, 1);
+        assert!(server.requests.lock().expect("lock")[0]
+            .to_ascii_lowercase()
+            .contains("cookie: session=t0p-s3cret"));
+        let json = serde_json::to_string(&report).expect("json");
+        assert!(!json.contains("t0p-s3cret"));
+        assert!(!json.contains("sig=abc"), "queries are redacted: {json}");
+        assert_eq!(report.credentials.as_deref(), Some("wiki"));
+    }
 }
 
 #[test]
