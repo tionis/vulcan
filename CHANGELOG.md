@@ -60,6 +60,16 @@
   overlapping edits. `vulcan config import languagetool` imports the plugin's settings but never
   its API key.
 
+- **Typed relationships.** A `[relationships]` registry names link types, and an `@type`
+  annotation in a wikilink's alias (as the Wikilink Types plugin writes it) or a link in a
+  frontmatter property named after a type makes a typed edge. Edges are derived when read, so
+  registry changes need no rescan. `vulcan graph relationships` filters and groups them by type,
+  source and target, `file.relationships` exposes them to DQL and Bases, and `doctor` reports
+  unknown or malformed annotations, unresolved targets and drift. `vulcan refactor relationships
+  reconcile` reports where annotations and frontmatter disagree and, with `--direction`, adds the
+  missing side without removing anything. `vulcan config import wikilink-types` imports the
+  plugin's registry.
+
 ### Fixes
 
 - The MCP HTTP server no longer hangs when a request arrives as its index watcher starts a scan.
