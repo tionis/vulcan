@@ -1456,6 +1456,14 @@ pub fn web_fetch_output_schema() -> Value {
             ("content_type", schema_string("Response content type.")),
             ("mode", schema_string("Extraction mode.")),
             ("content", schema_string("Fetched content.")),
+            (
+                "title",
+                schema_string("Normalized page title of an HTML response, when it has one."),
+            ),
+            (
+                "title_source",
+                schema_string("Where the title came from: title, open_graph, or twitter."),
+            ),
         ],
         &["url", "content"],
     )

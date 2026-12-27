@@ -9,6 +9,12 @@ use std::time::Duration;
 
 const WEB_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_WEB_RESPONSE_BYTES: usize = 10 * 1024 * 1024;
+/// A page title sits in the document head, so a title fetch reads at most
+/// this much of the body and parses what it got.
+const MAX_TITLE_RESPONSE_BYTES: usize = 1024 * 1024;
+/// How far into a document a `<meta charset>` declaration counts, as in
+/// the HTML encoding sniffing algorithm.
+const CHARSET_SNIFF_BYTES: usize = 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WebSearchResult {
@@ -31,8 +37,92 @@ pub struct WebFetchReport {
     pub content_type: String,
     pub mode: String,
     pub content: String,
+    /// The page's title for an HTML response, normalized as in
+    /// [`html_page_title`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Where [`WebFetchReport::title`] came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_source: Option<PageTitleSource>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub saved: Option<String>,
+}
+
+/// Where a page title came from, in the order they are tried.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PageTitleSource {
+    /// The document's `<title>` element.
+    Title,
+    /// `<meta property="og:title">`, for a page without a usable `<title>`.
+    OpenGraph,
+    /// `<meta name="twitter:title">`, after Open Graph.
+    Twitter,
+    /// The URL's last path segment, for a response that is not HTML (a PDF
+    /// or an image), as Auto Link Title does.
+    FileName,
+}
+
+/// A normalized page title: whitespace runs (line breaks included) folded
+/// to one space, control characters dropped, trimmed, never empty.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageTitle {
+    pub title: String,
+    pub source: PageTitleSource,
+}
+
+/// Limits for [`fetch_page_title`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PageTitleOptions {
+    /// The whole request, per hop.
+    pub timeout: Duration,
+    /// Redirects followed before giving up; each target is checked again.
+    pub max_redirects: usize,
+}
+
+impl Default for PageTitleOptions {
+    fn default() -> Self {
+        Self {
+            timeout: Duration::from_secs(10),
+            max_redirects: 5,
+        }
+    }
+}
+
+/// What a title fetch found. `title` is `None` for an HTML page without
+/// any usable title.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageTitleFetch {
+    pub url: String,
+    /// The URL that answered, after redirects.
+    pub final_url: String,
+    pub status: u16,
+    pub content_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<PageTitle>,
+}
+
+/// A failed title fetch. `retryable` marks failures worth another attempt:
+/// timeouts, connection errors, HTTP 429, and server errors.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageTitleError {
+    pub message: String,
+    pub retryable: bool,
+}
+
+impl PageTitleError {
+    fn fatal(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            retryable: false,
+        }
+    }
+}
+
+impl std::fmt::Display for PageTitleError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -410,6 +500,9 @@ pub fn fetch_web_content(
         ));
     }
 
+    let title = is_html(&content_type)
+        .then(|| html_page_title(&decode_html(&bytes, &content_type)))
+        .flatten();
     Ok(FetchedWebContent {
         report: WebFetchReport {
             url: url.to_string(),
@@ -417,10 +510,236 @@ pub fn fetch_web_content(
             content_type: content_type.clone(),
             mode: mode.to_string(),
             content: render_fetched_content(&bytes, &content_type, url, mode)?,
+            title_source: title.as_ref().map(|title| title.source),
+            title: title.map(|title| title.title),
             saved: None,
         },
         raw_bytes: bytes,
     })
+}
+
+/// The title of an HTML document: its `<title>`, else its Open Graph title,
+/// else its Twitter card title, each normalized by [`normalize_page_title`].
+/// Entities are decoded and markup inside the element is read as text.
+#[must_use]
+pub fn html_page_title(html: &str) -> Option<PageTitle> {
+    let document = dom_query::Document::from(html);
+    let element_text = |selector: &str| {
+        let selection = document.select(selector).first();
+        selection
+            .exists()
+            .then(|| normalize_page_title(&selection.text()))
+            .flatten()
+    };
+    let meta_content = |selector: &str| {
+        document
+            .select(selector)
+            .first()
+            .attr("content")
+            .and_then(|content| normalize_page_title(&content))
+    };
+    // `head > title` leaves out SVG `<title>` elements, which name a
+    // drawing, not the page; html5ever moves a stray early `<title>` into
+    // the head as browsers do.
+    [
+        (element_text("head > title"), PageTitleSource::Title),
+        (
+            meta_content(r#"meta[property="og:title"]"#),
+            PageTitleSource::OpenGraph,
+        ),
+        (
+            meta_content(r#"meta[name="twitter:title"]"#),
+            PageTitleSource::Twitter,
+        ),
+    ]
+    .into_iter()
+    .find_map(|(title, source)| title.map(|title| PageTitle { title, source }))
+}
+
+/// Fold whitespace runs (line breaks and no-break spaces included) to one
+/// space, drop control characters, and trim; `None` when nothing is left.
+#[must_use]
+pub fn normalize_page_title(raw: &str) -> Option<String> {
+    let mut title = String::with_capacity(raw.len());
+    let mut pending_space = false;
+    for character in raw.chars() {
+        if character.is_whitespace() {
+            pending_space = !title.is_empty();
+        } else if !character.is_control() {
+            if pending_space {
+                title.push(' ');
+                pending_space = false;
+            }
+            title.push(character);
+        }
+    }
+    (!title.is_empty()).then_some(title)
+}
+
+/// Fetch a page's title. Unlike [`fetch_web_content`], this follows up to
+/// `options.max_redirects` redirects, because most link targets redirect
+/// somewhere (`http` to `https`, a short link to its page); every URL it
+/// requests, the first included, goes through `check_url` (the caller's
+/// network permissions) and the robots.txt check first, only `http` and
+/// `https` are requested, and a redirect from HTTPS to plain HTTP is
+/// refused. The body is read up to a 1 MiB cap and decoded by its declared
+/// charset.
+///
+/// # Errors
+///
+/// Returns a [`PageTitleError`] for a refused or failed request or a
+/// non-success status.
+pub fn fetch_page_title(
+    config: &WebConfig,
+    url: &str,
+    options: &PageTitleOptions,
+    check_url: &dyn Fn(&str) -> Result<(), String>,
+) -> Result<PageTitleFetch, PageTitleError> {
+    let client = Client::builder()
+        .user_agent(&config.user_agent)
+        .timeout(options.timeout)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|error| PageTitleError::fatal(error.to_string()))?;
+    let mut current = reqwest::Url::parse(url)
+        .map_err(|error| PageTitleError::fatal(format!("invalid URL: {error}")))?;
+    let mut redirects = 0;
+    let response = loop {
+        if !matches!(current.scheme(), "http" | "https") {
+            return Err(PageTitleError::fatal(format!(
+                "unsupported URL scheme `{}`",
+                current.scheme()
+            )));
+        }
+        check_url(current.as_str()).map_err(PageTitleError::fatal)?;
+        if !robots_allow_fetch(&client, current.as_str(), &config.user_agent) {
+            return Err(PageTitleError::fatal(
+                "fetch blocked by robots.txt (best-effort check)",
+            ));
+        }
+        let response = client
+            .get(current.clone())
+            .header(
+                reqwest::header::ACCEPT,
+                "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
+            )
+            .send()
+            .map_err(|error| PageTitleError {
+                retryable: error.is_timeout() || error.is_connect(),
+                message: error.to_string(),
+            })?;
+        let status = response.status();
+        if !status.is_redirection() {
+            break response;
+        }
+        if redirects == options.max_redirects {
+            return Err(PageTitleError::fatal(format!(
+                "too many redirects (limit {})",
+                options.max_redirects
+            )));
+        }
+        let location = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .ok_or_else(|| {
+                PageTitleError::fatal(format!("HTTP {status} redirect without a Location"))
+            })?;
+        let next = current.join(location).map_err(|error| {
+            PageTitleError::fatal(format!("invalid redirect Location `{location}`: {error}"))
+        })?;
+        if current.scheme() == "https" && next.scheme() == "http" {
+            return Err(PageTitleError::fatal(format!(
+                "refused redirect from HTTPS to plain HTTP ({next})"
+            )));
+        }
+        current = next;
+        redirects += 1;
+    };
+
+    let status = response.status();
+    if !status.is_success() {
+        return Err(PageTitleError {
+            message: format!("HTTP {status}"),
+            retryable: status.as_u16() == 429 || status.is_server_error(),
+        });
+    }
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("application/octet-stream")
+        .to_string();
+    let title = if is_html(&content_type) {
+        let mut bytes = Vec::new();
+        response
+            .take(MAX_TITLE_RESPONSE_BYTES as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|error| PageTitleError {
+                message: error.to_string(),
+                retryable: true,
+            })?;
+        html_page_title(&decode_html(&bytes, &content_type))
+    } else {
+        url_file_name(&current).map(|title| PageTitle {
+            title,
+            source: PageTitleSource::FileName,
+        })
+    };
+    Ok(PageTitleFetch {
+        url: url.to_string(),
+        final_url: current.to_string(),
+        status: status.as_u16(),
+        content_type,
+        title,
+    })
+}
+
+fn is_html(content_type: &str) -> bool {
+    let essence = content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    essence == "text/html" || essence == "application/xhtml+xml"
+}
+
+/// Decode an HTML body: a byte order mark wins, then the Content-Type
+/// charset, then a `<meta charset>` or `http-equiv` declaration in the
+/// first 1024 bytes, then UTF-8. Undecodable bytes become U+FFFD.
+fn decode_html(bytes: &[u8], content_type: &str) -> String {
+    let declared = content_type
+        .split(';')
+        .skip(1)
+        .find_map(|parameter| {
+            let (key, value) = parameter.split_once('=')?;
+            key.trim()
+                .eq_ignore_ascii_case("charset")
+                .then(|| value.trim().trim_matches(['"', '\'']).to_string())
+        })
+        .or_else(|| {
+            let head = String::from_utf8_lossy(&bytes[..bytes.len().min(CHARSET_SNIFF_BYTES)]);
+            Regex::new(r#"(?i)<meta[^>]*?charset\s*=\s*["']?\s*([A-Za-z0-9_.:-]+)"#)
+                .expect("regex should compile")
+                .captures(&head)
+                .map(|captures| captures[1].to_string())
+        });
+    let encoding = declared
+        .and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes()))
+        .unwrap_or(encoding_rs::UTF_8);
+    encoding.decode(bytes).0.into_owned()
+}
+
+/// The last non-empty path segment, percent-decoded.
+fn url_file_name(url: &reqwest::Url) -> Option<String> {
+    let segment = url
+        .path_segments()?
+        .rev()
+        .find(|segment| !segment.is_empty())?;
+    let decoded =
+        crate::link_diagnostics::percent_decode(segment).unwrap_or_else(|| segment.to_string());
+    normalize_page_title(&decoded)
 }
 
 fn extract_markdown(html: &str, url: Option<&str>) -> Result<String, String> {
@@ -674,8 +993,9 @@ fn robots_allows_path(robots: &str, path: &str, user_agent: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        fetch_web_content, html_to_markdown, normalize_duckduckgo_result_url,
-        prepare_search_backend, MAX_WEB_RESPONSE_BYTES,
+        decode_html, fetch_page_title, fetch_web_content, html_page_title, html_to_markdown,
+        normalize_duckduckgo_result_url, normalize_page_title, prepare_search_backend,
+        PageTitleOptions, PageTitleSource, MAX_WEB_RESPONSE_BYTES,
     };
     use crate::config::{SearchBackendKind, WebConfig, WebSearchConfig};
     use std::io::{Read, Write};
@@ -952,5 +1272,291 @@ mod tests {
         handle.join().expect("server thread should finish");
 
         assert!(error.contains("exceeds maximum size"));
+    }
+
+    #[test]
+    fn page_titles_decode_entities_and_fold_whitespace() {
+        let title = html_page_title(
+            "<html><head><title>\n  Caf&eacute; &amp; Bar &#8212; &#x1F600;\t<b>x</b>\n</title></head></html>",
+        )
+        .expect("title");
+        assert_eq!(title.title, "Café & Bar — 😀 <b>x</b>");
+        assert_eq!(title.source, PageTitleSource::Title);
+        assert_eq!(
+            normalize_page_title("a\u{a0}\u{a0}b\u{7}\r\nc  "),
+            Some("a b c".to_string())
+        );
+        assert_eq!(normalize_page_title(" \n\t "), None);
+    }
+
+    #[test]
+    fn page_titles_fall_back_to_open_graph_then_twitter() {
+        let og = html_page_title(
+            r#"<html><head><title>  </title><meta property="og:title" content="OG &quot;T&quot;"><meta name="twitter:title" content="TW"></head></html>"#,
+        )
+        .expect("og title");
+        assert_eq!(
+            (og.title.as_str(), og.source),
+            ("OG \"T\"", PageTitleSource::OpenGraph)
+        );
+        let twitter = html_page_title(
+            r#"<html><head><meta name="twitter:title" content="TW"></head></html>"#,
+        )
+        .expect("twitter title");
+        assert_eq!(twitter.source, PageTitleSource::Twitter);
+        assert_eq!(
+            html_page_title("<html><body><p>none</p></body></html>"),
+            None
+        );
+        assert_eq!(
+            html_page_title(
+                "<html><head></head><body><svg><title>drawing</title></svg></body></html>"
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn html_bodies_decode_by_declared_charset() {
+        let latin1 = b"<html><head><title>Caf\xe9</title></head></html>";
+        assert_eq!(
+            html_page_title(&decode_html(latin1, "text/html; charset=ISO-8859-1"))
+                .expect("title")
+                .title,
+            "Café"
+        );
+        let sniffed =
+            b"<html><head><meta charset=\"windows-1252\"><title>\x93Hi\x94</title></head></html>";
+        assert_eq!(
+            html_page_title(&decode_html(sniffed, "text/html"))
+                .expect("title")
+                .title,
+            "\u{201c}Hi\u{201d}"
+        );
+    }
+
+    /// Serves one canned response per path: `(status line, headers, body)`.
+    fn serve_routes(
+        routes: Vec<(&'static str, &'static str, String, Vec<u8>)>,
+        connections: usize,
+    ) -> (String, thread::JoinHandle<Vec<String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listener should bind");
+        let base = format!("http://{}", listener.local_addr().expect("address"));
+        let handle = thread::spawn(move || {
+            let mut seen = Vec::new();
+            for _ in 0..connections {
+                let (mut stream, _) = listener.accept().expect("connection should be accepted");
+                let mut buffer = [0_u8; 4096];
+                let read = stream
+                    .read(&mut buffer)
+                    .expect("request should be readable");
+                let request = String::from_utf8_lossy(&buffer[..read]).to_string();
+                let path = request
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("/")
+                    .to_string();
+                let (status, headers, body) = routes
+                    .iter()
+                    .find(|(route, ..)| *route == path)
+                    .map_or_else(
+                        || ("404 Not Found", String::new(), Vec::new()),
+                        |(_, status, headers, body)| (*status, headers.clone(), body.clone()),
+                    );
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\n{headers}Connection: close\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all(head.as_bytes()).expect("head");
+                stream.write_all(&body).expect("body");
+                seen.push(path);
+            }
+            seen
+        });
+        (base, handle)
+    }
+
+    fn html_route(path: &'static str, body: &str) -> (&'static str, &'static str, String, Vec<u8>) {
+        (
+            path,
+            "200 OK",
+            "Content-Type: text/html; charset=utf-8\r\n".to_string(),
+            body.as_bytes().to_vec(),
+        )
+    }
+
+    #[test]
+    fn page_title_fetch_follows_checked_redirects() {
+        let (base, handle) = serve_routes(
+            vec![
+                (
+                    "/short",
+                    "301 Moved Permanently",
+                    "Location: /page\r\n".to_string(),
+                    Vec::new(),
+                ),
+                html_route("/page", "<title>Landed</title>"),
+            ],
+            // robots.txt and the page, for each of two hops
+            4,
+        );
+        let checked = Mutex::new(Vec::new());
+        let fetched = fetch_page_title(
+            &WebConfig::default(),
+            &format!("{base}/short"),
+            &PageTitleOptions::default(),
+            &|url| {
+                checked.lock().unwrap().push(url.to_string());
+                Ok(())
+            },
+        )
+        .expect("title fetch");
+        let seen = handle.join().expect("server");
+        assert_eq!(fetched.final_url, format!("{base}/page"));
+        assert_eq!(fetched.title.expect("title").title, "Landed");
+        assert_eq!(
+            *checked.lock().unwrap(),
+            vec![format!("{base}/short"), format!("{base}/page")]
+        );
+        assert_eq!(seen, ["/robots.txt", "/short", "/robots.txt", "/page"]);
+    }
+
+    #[test]
+    fn page_title_fetch_stops_at_a_denied_redirect_target() {
+        let (base, handle) = serve_routes(
+            vec![(
+                "/start",
+                "302 Found",
+                "Location: http://127.0.0.1:9/denied\r\n".to_string(),
+                Vec::new(),
+            )],
+            2,
+        );
+        let error = fetch_page_title(
+            &WebConfig::default(),
+            &format!("{base}/start"),
+            &PageTitleOptions::default(),
+            &|url| {
+                if url.contains("/denied") {
+                    Err(format!("network access to {url} is not permitted"))
+                } else {
+                    Ok(())
+                }
+            },
+        )
+        .expect_err("denied redirect");
+        handle.join().expect("server");
+        assert!(error.message.contains("not permitted"), "{error}");
+        assert!(!error.retryable);
+    }
+
+    #[test]
+    fn page_title_fetch_limits_redirects_and_reports_statuses() {
+        let (base, handle) = serve_routes(
+            vec![(
+                "/loop",
+                "302 Found",
+                "Location: /loop\r\n".to_string(),
+                Vec::new(),
+            )],
+            4,
+        );
+        let error = fetch_page_title(
+            &WebConfig::default(),
+            &format!("{base}/loop"),
+            &PageTitleOptions {
+                max_redirects: 1,
+                ..PageTitleOptions::default()
+            },
+            &|_| Ok(()),
+        )
+        .expect_err("redirect loop");
+        handle.join().expect("server");
+        assert!(error.message.contains("too many redirects"), "{error}");
+
+        let (base, handle) = serve_routes(
+            vec![(
+                "/busy",
+                "503 Service Unavailable",
+                String::new(),
+                Vec::new(),
+            )],
+            4,
+        );
+        let busy = fetch_page_title(
+            &WebConfig::default(),
+            &format!("{base}/busy"),
+            &PageTitleOptions::default(),
+            &|_| Ok(()),
+        )
+        .expect_err("server error");
+        let missing = fetch_page_title(
+            &WebConfig::default(),
+            &format!("{base}/gone"),
+            &PageTitleOptions::default(),
+            &|_| Ok(()),
+        )
+        .expect_err("not found");
+        handle.join().expect("server");
+        assert!(busy.retryable && busy.message.contains("503"), "{busy}");
+        assert!(
+            !missing.retryable && missing.message.contains("404"),
+            "{missing}"
+        );
+    }
+
+    #[test]
+    fn page_title_fetch_names_non_html_responses_by_file_name() {
+        let (base, handle) = serve_routes(
+            vec![(
+                "/papers/Final%20Report.pdf",
+                "200 OK",
+                "Content-Type: application/pdf\r\n".to_string(),
+                b"%PDF".to_vec(),
+            )],
+            2,
+        );
+        let fetched = fetch_page_title(
+            &WebConfig::default(),
+            &format!("{base}/papers/Final%20Report.pdf"),
+            &PageTitleOptions::default(),
+            &|_| Ok(()),
+        )
+        .expect("title fetch");
+        handle.join().expect("server");
+        let title = fetched.title.expect("file name");
+        assert_eq!(title.title, "Final Report.pdf");
+        assert_eq!(title.source, PageTitleSource::FileName);
+    }
+
+    #[test]
+    fn page_title_fetch_refuses_other_schemes() {
+        let error = fetch_page_title(
+            &WebConfig::default(),
+            "ftp://example.com/file",
+            &PageTitleOptions::default(),
+            &|_| Ok(()),
+        )
+        .expect_err("ftp");
+        assert!(error.message.contains("unsupported URL scheme"));
+    }
+
+    #[test]
+    fn web_fetch_reports_the_page_title() {
+        let (base, handle) = serve_routes(
+            vec![html_route(
+                "/article",
+                "<html><head><title>Release &amp; Notes</title></head><body><article><h1>Release</h1><p>This is a substantial article paragraph with enough detail to cross the extraction confidence threshold.</p></article></body></html>",
+            )],
+            2,
+        );
+        let fetched = fetch_web_content(&WebConfig::default(), &format!("{base}/article"), "html")
+            .expect("fetch");
+        handle.join().expect("server");
+        assert_eq!(fetched.report.title.as_deref(), Some("Release & Notes"));
+        assert_eq!(fetched.report.title_source, Some(PageTitleSource::Title));
+        let json = serde_json::to_value(&fetched.report).expect("json");
+        assert_eq!(json["title_source"], "title");
     }
 }

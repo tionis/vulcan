@@ -1967,6 +1967,14 @@
             "description": "HTTP status.",
             "type": "integer"
           },
+          "title": {
+            "description": "Normalized page title of an HTML response, when it has one.",
+            "type": "string"
+          },
+          "title_source": {
+            "description": "Where the title came from: title, open_graph, or twitter.",
+            "type": "string"
+          },
           "url": {
             "description": "Fetched URL.",
             "type": "string"

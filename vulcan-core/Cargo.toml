@@ -9,7 +9,7 @@ license.workspace = true
 default = ["oauth", "vectors", "web"]
 oauth = ["dep:base64", "dep:jsonwebtoken", "dep:reqwest"]
 vectors = ["dep:vulcan-embed"]
-web = ["dep:reqwest", "dep:rs-trafilatura"]
+web = ["dep:dom_query", "dep:encoding_rs", "dep:reqwest", "dep:rs-trafilatura"]
 
 [dependencies]
 aho-corasick = "1"
@@ -21,6 +21,8 @@ jiff.workspace = true
 iana-time-zone.workspace = true
 cel.workspace = true
 csv.workspace = true
+dom_query = { workspace = true, optional = true }
+encoding_rs = { workspace = true, optional = true }
 fs2.workspace = true
 globset.workspace = true
 ignore.workspace = true

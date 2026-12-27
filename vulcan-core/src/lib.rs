@@ -458,9 +458,10 @@ pub use verbosity::Verbosity;
 pub use watch::{watch_vault, watch_vault_until, WatchError, WatchOptions, WatchReport};
 #[cfg(feature = "web")]
 pub use web::{
-    fetch_web, fetch_web_content, html_to_markdown as convert_web_html_to_markdown,
-    prepare_search_backend, search_web, FetchedWebContent, PreparedWebSearchBackend,
-    WebFetchReport, WebSearchReport, WebSearchResult,
+    fetch_page_title, fetch_web, fetch_web_content, html_page_title,
+    html_to_markdown as convert_web_html_to_markdown, normalize_page_title, prepare_search_backend,
+    search_web, FetchedWebContent, PageTitle, PageTitleError, PageTitleFetch, PageTitleOptions,
+    PageTitleSource, PreparedWebSearchBackend, WebFetchReport, WebSearchReport, WebSearchResult,
 };
 
 const FIXED_NOW_ENV: &str = "VULCAN_FIXED_NOW";
