@@ -317,6 +317,69 @@ pub(crate) fn handle_refactor_command(
             }
             crate::print_refactor_report(cli.output, &report)
         }
+        RefactorCommand::Relationships(crate::cli::RefactorRelationshipsCommand::Reconcile {
+            query,
+            query_json,
+            direction,
+            format,
+            dry_run,
+            no_commit,
+        }) => {
+            use vulcan_app::relationships::{
+                reconcile_relationships, RelationshipFormat, RelationshipReconcileDirection,
+                RelationshipReconcileRequest,
+            };
+            let auto_commit = AutoCommitPolicy::for_mutation(paths, *no_commit);
+            if direction.is_some() {
+                warn_auto_commit_if_needed(&auto_commit, cli.verbosity());
+            }
+            let filter = crate::selected_read_permission_filter(cli, paths)?;
+            let request = RelationshipReconcileRequest {
+                query: query.clone(),
+                query_json: query_json.clone(),
+                direction: direction.map(|direction| match direction {
+                    crate::cli::RelationshipDirectionArg::AliasToFrontmatter => {
+                        RelationshipReconcileDirection::AliasToFrontmatter
+                    }
+                    crate::cli::RelationshipDirectionArg::FrontmatterToAlias => {
+                        RelationshipReconcileDirection::FrontmatterToAlias
+                    }
+                }),
+                format: match format {
+                    crate::cli::RelationshipFormatArg::Native => RelationshipFormat::Native,
+                    crate::cli::RelationshipFormatArg::WikilinkTypes => {
+                        RelationshipFormat::WikilinkTypes
+                    }
+                },
+                dry_run: *dry_run,
+                permission_profile: cli.permissions.clone(),
+            };
+            let report = reconcile_relationships(
+                paths,
+                &crate::load_vault_config(paths).config,
+                &request,
+                filter.as_ref(),
+            )
+            .map_err(CliError::operation)?;
+            if !report.dry_run && !report.updated.is_empty() {
+                auto_commit
+                    .commit(
+                        paths,
+                        "relationships-reconcile",
+                        &report.updated,
+                        cli.permissions.as_deref(),
+                        cli.verbosity(),
+                    )
+                    .map_err(CliError::operation)?;
+                dispatch_refactor_plugin_hooks(
+                    cli,
+                    paths,
+                    "relationships-reconcile",
+                    &report.updated,
+                );
+            }
+            print_relationship_reconcile_report(cli.output, &report)
+        }
         RefactorCommand::RenameProperty {
             old,
             new,
@@ -968,6 +1031,40 @@ pub(crate) fn handle_suggest_command(
                 use_stdout_color,
                 export.as_ref(),
             )
+        }
+    }
+}
+
+fn print_relationship_reconcile_report(
+    output: OutputFormat,
+    report: &vulcan_app::relationships::RelationshipReconcileReport,
+) -> Result<(), CliError> {
+    match output {
+        OutputFormat::Json => print_json(report),
+        OutputFormat::Human | OutputFormat::Markdown => {
+            if report.notes.is_empty() {
+                println!("Alias annotations and frontmatter relationships agree.");
+                return Ok(());
+            }
+            for note in &report.notes {
+                println!("{}", note.path);
+                for addition in &note.additions {
+                    let verb = if report.dry_run { "would add" } else { "added" };
+                    println!(
+                        "  + {verb} {} `{}` -> {}: {}",
+                        addition.form, addition.relationship, addition.target, addition.text
+                    );
+                }
+                for conflict in &note.conflicts {
+                    println!("  ! {}: {}", conflict.code, conflict.message);
+                }
+            }
+            if report.direction.is_none() && report.summary.conflicts > 0 {
+                println!(
+                    "Nothing written; pass --direction alias-to-frontmatter or frontmatter-to-alias to add what one side lacks."
+                );
+            }
+            Ok(())
         }
     }
 }

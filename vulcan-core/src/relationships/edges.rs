@@ -368,6 +368,48 @@ fn report_non_link_values(
     }
 }
 
+/// A body wikilink (not an embed, not in a `%%` comment): what
+/// `frontmatter-to-alias` reconciliation can annotate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BodyWikilink {
+    pub source_path: String,
+    pub raw_text: String,
+    pub byte_offset: usize,
+    pub target_path: Option<String>,
+}
+
+/// The body wikilinks of the notes at `source_paths`, by position.
+pub fn load_body_wikilinks(
+    connection: &Connection,
+    source_paths: &[String],
+) -> Result<Vec<BodyWikilink>, RelationshipEdgeError> {
+    let paths = serde_json::to_string(source_paths).expect("paths serialize");
+    let mut statement = connection.prepare(&format!(
+        "SELECT src.path, links.raw_text, links.byte_offset, tgt.path
+         FROM links
+         JOIN documents src ON src.id = links.source_document_id
+         LEFT JOIN documents tgt ON tgt.id = links.resolved_target_id
+         WHERE links.origin_context = 'body' AND links.raw_text LIKE '[[%'
+           AND src.path IN (SELECT value FROM json_each(?1))
+           AND NOT EXISTS (
+               SELECT 1 FROM diagnostics
+               WHERE diagnostics.document_id = links.source_document_id
+                 AND diagnostics.message = '{IN_COMMENT}'
+                 AND json_extract(diagnostics.detail, '$.byte_range.start') = links.byte_offset
+           )
+         ORDER BY src.path, links.byte_offset"
+    ))?;
+    let rows = statement.query_map([&paths], |row| {
+        Ok(BodyWikilink {
+            source_path: row.get(0)?,
+            raw_text: row.get(1)?,
+            byte_offset: usize::try_from(row.get::<_, i64>(2)?).unwrap_or_default(),
+            target_path: row.get(3)?,
+        })
+    })?;
+    rows.collect()
+}
+
 /// The byte span of each top-level key's entry in a YAML mapping: from its
 /// key line to the next top-level key line.
 fn top_level_key_spans(yaml: &str) -> Vec<(String, std::ops::Range<usize>)> {

@@ -24093,6 +24093,99 @@
             "subcommands": []
           },
           {
+            "about": "Reconcile typed relationships between alias annotations and frontmatter",
+            "name": "relationships",
+            "options": [],
+            "subcommands": [
+              {
+                "about": "Compare `@type` alias annotations with frontmatter relationship properties and add what one side lacks",
+                "after_help": "Notes:\n  Without --direction, the disagreements are reported and nothing is written.\n  A direction only adds: entries or annotations the other side lacks are reported, never\n  removed, and no other YAML key or body text changes. frontmatter-to-alias annotates an\n  existing wikilink to the target; it never adds links.\n\nExamples:\n  vulcan refactor relationships reconcile\n  vulcan refactor relationships reconcile --direction alias-to-frontmatter --dry-run\n  vulcan refactor relationships reconcile 'from notes where file.folder = \"Decisions\"' --direction frontmatter-to-alias --format wikilink-types",
+                "name": "reconcile",
+                "options": [
+                  {
+                    "help": "Native note query DSL selecting the notes to reconcile; defaults to every note",
+                    "id": "query",
+                    "long": null,
+                    "possible_values": [],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "QUERY"
+                    ]
+                  },
+                  {
+                    "help": "JSON note query payload; mutually exclusive with the positional query",
+                    "id": "query_json",
+                    "long": "query-json",
+                    "possible_values": [],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "QUERY_JSON"
+                    ]
+                  },
+                  {
+                    "help": "Which side to complete; without it, only report disagreements",
+                    "id": "direction",
+                    "long": "direction",
+                    "possible_values": [
+                      "alias-to-frontmatter",
+                      "frontmatter-to-alias"
+                    ],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "DIRECTION"
+                    ]
+                  },
+                  {
+                    "help": "Layout of written frontmatter properties",
+                    "id": "format",
+                    "long": "format",
+                    "possible_values": [
+                      "native",
+                      "wikilink-types"
+                    ],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "FORMAT"
+                    ]
+                  },
+                  {
+                    "help": "Report planned changes without writing them",
+                    "id": "dry_run",
+                    "long": "dry-run",
+                    "possible_values": [
+                      "true",
+                      "false"
+                    ],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "DRY_RUN"
+                    ]
+                  },
+                  {
+                    "help": "Suppress auto-commit for this invocation",
+                    "id": "no_commit",
+                    "long": "no-commit",
+                    "possible_values": [
+                      "true",
+                      "false"
+                    ],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "NO_COMMIT"
+                    ]
+                  }
+                ],
+                "subcommands": []
+              }
+            ]
+          },
+          {
             "about": "Merge one tag into another across frontmatter and note bodies",
             "name": "merge-tags",
             "options": [

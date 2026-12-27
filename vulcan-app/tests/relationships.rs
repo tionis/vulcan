@@ -448,3 +448,202 @@ fn doctor_reports_unusable_registry_entries_and_plugin_disagreement() {
         .iter()
         .any(|(_, code)| code == "conflicting-relationship-definition"));
 }
+
+mod reconcile {
+    use super::*;
+    use vulcan_app::relationships::{
+        reconcile_relationships, RelationshipFormat, RelationshipReconcileDirection,
+        RelationshipReconcileReport, RelationshipReconcileRequest,
+    };
+
+    const NOTE: &str = concat!(
+        "---\n",
+        "title:   Kept   # spacing and comment kept\n",
+        "references: \"[[Café]]\"\n",
+        "supersedes:\n  - \"[[ADR 1]]\"\n",
+        "tags: [b, a]\n",
+        "---\n",
+        "See [[Library|@depends_on @references lib]], [[ADR 1]], and [[Library]].\n",
+    );
+
+    fn note_vault() -> (TempDir, VaultPaths) {
+        vault(
+            &["supersedes", "depends_on", "references"],
+            &[
+                ("ADR 1.md", "# ADR 1\n"),
+                ("Library.md", "# Library\n"),
+                ("Café.md", "# Café\n"),
+                ("N.md", NOTE),
+            ],
+        )
+    }
+
+    fn run(
+        paths: &VaultPaths,
+        direction: Option<RelationshipReconcileDirection>,
+        format: RelationshipFormat,
+        dry_run: bool,
+    ) -> RelationshipReconcileReport {
+        reconcile_relationships(
+            paths,
+            &load_vault_config(paths).config,
+            &RelationshipReconcileRequest {
+                direction,
+                format,
+                dry_run,
+                ..RelationshipReconcileRequest::default()
+            },
+            None,
+        )
+        .unwrap()
+    }
+
+    fn read(paths: &VaultPaths) -> String {
+        fs::read_to_string(paths.vault_root().join("N.md")).unwrap()
+    }
+
+    fn codes(report: &RelationshipReconcileReport) -> Vec<&str> {
+        report
+            .notes
+            .iter()
+            .flat_map(|note| note.conflicts.iter().map(|conflict| conflict.code))
+            .collect()
+    }
+
+    #[test]
+    fn without_a_direction_it_reports_conflicts_and_writes_nothing() {
+        let (_dir, paths) = note_vault();
+        let report = run(&paths, None, RelationshipFormat::Native, false);
+        assert!(report.dry_run);
+        assert!(report.updated.is_empty());
+        assert_eq!(
+            codes(&report),
+            [
+                "missing-in-frontmatter",
+                "missing-in-frontmatter",
+                "missing-in-alias",
+                "missing-in-alias"
+            ]
+        );
+        assert_eq!(read(&paths), NOTE);
+    }
+
+    #[test]
+    fn alias_to_frontmatter_adds_entries_only_and_dry_runs_change_nothing() {
+        let (_dir, paths) = note_vault();
+        let planned = run(
+            &paths,
+            Some(RelationshipReconcileDirection::AliasToFrontmatter),
+            RelationshipFormat::Native,
+            true,
+        );
+        assert_eq!(planned.updated, ["N.md"]);
+        assert_eq!(read(&paths), NOTE);
+
+        let applied = run(
+            &paths,
+            Some(RelationshipReconcileDirection::AliasToFrontmatter),
+            RelationshipFormat::Native,
+            false,
+        );
+        assert_eq!(applied.summary.additions, 2);
+        let text = read(&paths);
+        // A new property with one link is a value; an existing scalar grows
+        // into a list; everything else is byte-for-byte.
+        assert!(
+            text.starts_with("---\ntitle:   Kept   # spacing and comment kept\n"),
+            "{text}"
+        );
+        assert!(text.contains("supersedes:\n  - \"[[ADR 1]]\"\n"), "{text}");
+        assert!(text.contains("tags: [b, a]\n"), "{text}");
+        assert!(text.contains("depends_on: \"[[Library]]\"\n"), "{text}");
+        assert!(
+            text.contains("references:\n  - \"[[Café]]\"\n  - \"[[Library]]\"\n"),
+            "{text}"
+        );
+        assert!(text.ends_with(
+            "---\nSee [[Library|@depends_on @references lib]], [[ADR 1]], and [[Library]].\n"
+        ));
+        // The frontmatter-only entries are kept and still reported.
+        assert_eq!(codes(&applied), ["missing-in-alias", "missing-in-alias"]);
+
+        let again = run(
+            &paths,
+            Some(RelationshipReconcileDirection::AliasToFrontmatter),
+            RelationshipFormat::Native,
+            false,
+        );
+        assert!(again.updated.is_empty());
+        assert_eq!(read(&paths), text);
+    }
+
+    #[test]
+    fn wikilink_types_format_always_writes_lists() {
+        let (_dir, paths) = note_vault();
+        run(
+            &paths,
+            Some(RelationshipReconcileDirection::AliasToFrontmatter),
+            RelationshipFormat::WikilinkTypes,
+            false,
+        );
+        assert!(read(&paths).contains("depends_on:\n  - \"[[Library]]\"\n"));
+    }
+
+    #[test]
+    fn frontmatter_to_alias_annotates_existing_links_and_never_adds_links() {
+        let (_dir, paths) = note_vault();
+        let report = run(
+            &paths,
+            Some(RelationshipReconcileDirection::FrontmatterToAlias),
+            RelationshipFormat::Native,
+            false,
+        );
+        let text = read(&paths);
+        assert!(
+            text.ends_with("See [[Library|@depends_on @references lib]], [[ADR 1|ADR 1 @supersedes]], and [[Library]].\n"),
+            "{text}"
+        );
+        assert!(text.starts_with(&NOTE[..NOTE.find("\n---\n").unwrap()]));
+        assert_eq!(
+            codes(&report),
+            [
+                "missing-in-frontmatter",
+                "missing-in-frontmatter",
+                "no-link-to-annotate"
+            ]
+        );
+        let again = run(
+            &paths,
+            Some(RelationshipReconcileDirection::FrontmatterToAlias),
+            RelationshipFormat::Native,
+            false,
+        );
+        assert!(again.updated.is_empty());
+        let edges = edges(&paths);
+        assert!(edges.iter().any(|(key, raw, origin, _)| key == "supersedes"
+            && raw == "[[ADR 1|ADR 1 @supersedes]]"
+            && *origin == RelationshipOrigin::Alias));
+    }
+
+    #[test]
+    fn properties_holding_non_links_are_left_alone() {
+        let (_dir, paths) = vault(
+            &["depends_on"],
+            &[
+                ("Library.md", "# Library\n"),
+                (
+                    "N.md",
+                    "---\ndepends_on: someday\n---\n[[Library|@depends_on]]\n",
+                ),
+            ],
+        );
+        let report = run(
+            &paths,
+            Some(RelationshipReconcileDirection::AliasToFrontmatter),
+            RelationshipFormat::Native,
+            false,
+        );
+        assert_eq!(codes(&report), ["property-not-links"]);
+        assert!(report.updated.is_empty());
+    }
+}

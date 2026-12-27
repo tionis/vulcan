@@ -299,6 +299,7 @@ These three also take a canvas, named by its path (`Boards/Plan.canvas`) or its 
 - `vulcan graph components`: weakly connected components.
 - `vulcan graph stats`: note-graph and vault analytics summary. Canvases and `.excalidraw` drawings are graph nodes, counted in `note_count` and, when there are any, in `canvas_count` and `excalidraw_count`, not as attachments; `.excalidraw.md` drawings are notes and counted once.
 - `vulcan graph trends [--limit <N>]`: trends across saved scan checkpoints.
+- `vulcan refactor relationships reconcile [query] [--query-json <json>] [--direction alias-to-frontmatter|frontmatter-to-alias] [--format native|wikilink-types] [--dry-run] [--no-commit]`: compare `@type` alias annotations with the frontmatter relationship properties of the selected notes. Without `--direction` it reports each disagreement (`missing-in-frontmatter`, `missing-in-alias`) and writes nothing. `alias-to-frontmatter` adds annotated targets to the properties (`--format wikilink-types` always writes lists of `"[[Target]]"`; `native` writes a new single-link property as a value); `frontmatter-to-alias` appends `@type` to an existing wikilink to each listed target and never adds links. Both only add: what the other side lacks is reported, never removed, and no other YAML or body text changes. Conflicts it leaves: `property-not-links`, `no-link-to-annotate`, `stale-index`.
 - `vulcan graph relationships [--type <key>] [--note <note>] [--target <note>] [--origin alias|frontmatter] [--group-by type|source|target]`: typed relationships from the `[relationships]` registry: `@type` annotations in wikilink aliases and links in frontmatter properties named after a type. Each edge has `type`, `label`, `origin`, `raw_text`, `target` (as written), `target_path` (resolved, or null), and `byte_offset`; with `--group-by` the rows are groups (`key`, `count`, `edges`). Edges are derived from the index and registry on each run, so registry changes need no rescan; the untyped link graph is unchanged. See the [typed relationships guide](guide/relationships.md).
 - `vulcan search <query> [--regex <pattern>] ...`: full-text search with optional typed property filters, explicit result sorting, and explicit regex mode.
 - `vulcan query [QUERY] [--where <filter>] [--sort <field>] [--desc] [--language <auto|vulcan|dql>] ...`: run the human DSL, Dataview DQL, or JSON query payload with `--format table|paths|detail|count` and optional `--glob`.
@@ -1045,6 +1046,7 @@ Common mutating commands:
 - `refactor split-note`
 - `refactor folder-notes`
 - `navigation reconcile`
+- `refactor relationships reconcile`
 - `refactor link-mentions`
 - `refactor link-titles`
 - `refactor rewrite`
