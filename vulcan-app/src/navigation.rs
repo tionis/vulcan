@@ -390,7 +390,9 @@ fn write_plans(
     }
     apply_planned_note_write(
         paths,
-        &PlannedNoteWrite::new(&changes, permission_profile).dry_run(dry_run),
+        &PlannedNoteWrite::new(&changes, permission_profile)
+            .dry_run(dry_run)
+            .rewrite_journal(),
     )?;
     Ok(changes.into_iter().map(|change| change.path).collect())
 }
@@ -829,6 +831,32 @@ mod tests {
             "%% Begin Waypoint %%\n"
         );
         assert!(reconcile_after_changes(&paths).expect("again").is_empty());
+    }
+
+    /// More notes than an ordinary write batch holds (32) reconcile as one
+    /// journaled change.
+    #[test]
+    fn reconciling_many_notes_writes_them_in_one_change() {
+        let files = (0..40)
+            .flat_map(|index| {
+                [
+                    (format!("F{index:02}/F{index:02}.md"), "%% Waypoint %%\n"),
+                    (format!("F{index:02}/x{index:02}.md"), "x"),
+                ]
+            })
+            .collect::<Vec<_>>();
+        let files = files
+            .iter()
+            .map(|(path, text)| (path.as_str(), *text))
+            .collect::<Vec<_>>();
+        let (temp, paths) = vault(&files);
+        let report =
+            reconcile_navigation(&paths, &NavigationRequest::default(), None).expect("reconcile");
+        assert_eq!(report.updated.len(), 40, "{report:?}");
+        assert_eq!(
+            fs::read_to_string(temp.path().join("F39/F39.md")).expect("read"),
+            "%% Begin Waypoint %%\n- [[x39]]\n\n%% End Waypoint %%\n"
+        );
     }
 
     #[test]

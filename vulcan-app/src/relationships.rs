@@ -477,7 +477,8 @@ fn write_reconciled(
     crate::note_writes::apply_planned_note_write(
         paths,
         &crate::note_writes::PlannedNoteWrite::new(changes, request.permission_profile.as_deref())
-            .dry_run(request.dry_run),
+            .dry_run(request.dry_run)
+            .rewrite_journal(),
     )?;
     Ok(())
 }

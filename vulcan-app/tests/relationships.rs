@@ -528,6 +528,34 @@ mod reconcile {
         assert_eq!(read(&paths), NOTE);
     }
 
+    /// More notes than an ordinary write batch holds (32) reconcile as one
+    /// journaled change.
+    #[test]
+    fn reconciling_many_notes_writes_them_in_one_change() {
+        let mut notes = vec![("Library.md".to_string(), "# Library\n".to_string())];
+        notes.extend((0..40).map(|index| {
+            (
+                format!("N{index:02}.md"),
+                "Uses [[Library|@depends_on]].\n".to_string(),
+            )
+        }));
+        let notes = notes
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.as_str()))
+            .collect::<Vec<_>>();
+        let (_dir, paths) = vault(&["depends_on"], &notes);
+        let report = run(
+            &paths,
+            Some(RelationshipReconcileDirection::AliasToFrontmatter),
+            RelationshipFormat::Native,
+            false,
+        );
+        assert_eq!(report.updated.len(), 40);
+        assert!(fs::read_to_string(paths.vault_root().join("N39.md"))
+            .unwrap()
+            .starts_with("---\ndepends_on: \"[[Library]]\"\n---\n"),);
+    }
+
     #[test]
     fn alias_to_frontmatter_adds_entries_only_and_dry_runs_change_nothing() {
         let (_dir, paths) = note_vault();

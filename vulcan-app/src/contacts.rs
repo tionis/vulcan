@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::path::Path;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -953,19 +954,49 @@ pub fn import_contacts(
     for path in &report.written {
         guard.check_write_path(path).map_err(AppError::operation)?;
     }
-    for write in &avatar_writes {
-        let absolute = paths.vault_root().join(&write.path);
-        if let Some(parent) = absolute.parent() {
-            fs::create_dir_all(parent).map_err(AppError::operation)?;
-        }
-        vulcan_core::paths::write_file_atomic(&absolute, &write.bytes)
-            .map_err(AppError::operation)?;
-    }
+    write_avatars(paths, &avatar_writes)?;
     apply_planned_note_write(
         paths,
-        &PlannedNoteWrite::new(&changes, request.permission_profile.as_deref()),
+        &PlannedNoteWrite::new(&changes, request.permission_profile.as_deref()).rewrite_journal(),
     )?;
     Ok(report)
+}
+
+/// Create the planned avatar files under the vault write lock, before the
+/// notes that link them. A file that appeared since planning is accepted
+/// only when it holds the same bytes; anything else is refused rather than
+/// overwritten.
+fn write_avatars(paths: &VaultPaths, writes: &[AvatarWrite]) -> Result<(), AppError> {
+    if writes.is_empty() {
+        return Ok(());
+    }
+    let _lock = vulcan_core::write_lock::acquire_write_lock(paths).map_err(AppError::operation)?;
+    for write in writes {
+        let path = Path::new(&write.path);
+        match vulcan_core::paths::secure_create_atomic(paths.vault_root(), path, &write.bytes) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                let stored = vulcan_core::paths::secure_read(paths.vault_root(), path)
+                    .map_err(AppError::operation)?;
+                if stored != write.bytes {
+                    return Err(AppError::operation_with_code(
+                        "contact_avatar_conflict",
+                        format!(
+                            "`{}` appeared with different content during the import",
+                            write.path
+                        ),
+                    ));
+                }
+            }
+            Err(error) => {
+                return Err(AppError::operation(format!(
+                    "failed to write `{}`: {error}",
+                    write.path
+                )))
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1061,6 +1092,42 @@ mod tests {
         // The export imports back onto the same notes without changes.
         let round = import(&paths, &config, &export.vcf, false);
         assert_eq!(round.summary.unchanged, 2, "{:?}", round.cards);
+    }
+
+    /// More cards than an ordinary write batch holds (32) import as one
+    /// journaled change.
+    #[test]
+    fn imports_more_cards_than_one_ordinary_batch_holds() {
+        let (temp, paths) = vault();
+        scan_vault(&paths, ScanMode::Full).expect("scan");
+        let cards = (0..40).fold(String::new(), |mut cards, index| {
+            use std::fmt::Write as _;
+            let _ = write!(
+                cards,
+                "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Person {index:02}\r\nUID:urn:uuid:p-{index}\r\nEND:VCARD\r\n"
+            );
+            cards
+        });
+        let report = import(&paths, &ContactsConfig::default(), &cards, false);
+        assert_eq!(report.summary.created, 40);
+        assert!(temp.path().join("Contacts/Person 39.md").is_file());
+    }
+
+    #[test]
+    fn avatar_writes_never_overwrite_a_file_that_appeared_meanwhile() {
+        let (temp, paths) = vault();
+        let write = |bytes: &[u8]| AvatarWrite {
+            path: "Contacts/Avatars/A.png".to_string(),
+            bytes: bytes.to_vec(),
+        };
+        write_avatars(&paths, &[write(b"one")]).expect("created");
+        write_avatars(&paths, &[write(b"one")]).expect("same bytes are accepted");
+        let error = write_avatars(&paths, &[write(b"two")]).expect_err("different bytes");
+        assert!(error.to_string().contains("appeared"), "{error}");
+        assert_eq!(
+            fs::read(temp.path().join("Contacts/Avatars/A.png")).expect("read"),
+            b"one"
+        );
     }
 
     #[test]
