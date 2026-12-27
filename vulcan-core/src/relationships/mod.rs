@@ -12,12 +12,18 @@
 //! rescan and nothing about relationships is stored in the cache.
 
 pub mod annotations;
+pub mod edges;
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 pub use annotations::{
     parse_alias_annotations, wikilink_alias, wikilink_target, AliasAnnotation, AliasAnnotations,
+};
+pub use edges::{
+    load_relationship_edges, note_relationship_values, scan_relationships,
+    FrontmatterRelationshipValue, RelationshipEdge, RelationshipEdgeError, RelationshipOrigin,
+    RelationshipScan, StrayAnnotation,
 };
 
 /// Frontmatter keys a relationship type may not take: Obsidian reserves them

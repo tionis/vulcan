@@ -223,6 +223,11 @@ pub struct NoteRecord {
     /// ([`crate::binding_graph`]), as `file.bindings` lists them.
     #[serde(skip)]
     pub bindings: Vec<Value>,
+    /// The note's typed relationships ([`crate::relationships`]), as
+    /// `file.relationships` lists them: derived from its links and the
+    /// configured registry when the record is loaded.
+    #[serde(skip)]
+    pub relationships: Vec<Value>,
     /// Values derived from the record, computed on first use; a host's
     /// note session keeps them as long as it keeps the record.
     #[serde(skip)]
@@ -1945,6 +1950,7 @@ fn stored_note_record(
         document_id.clone(),
         NoteRecord {
             bindings: Vec::new(),
+            relationships: Vec::new(),
             derived: crate::properties::NoteDerived::default(),
             document_id,
             document_path: path.clone(),
@@ -2271,6 +2277,23 @@ fn hydrate_note_records(
         }
     }
 
+    // Typed relationships, by note path: derived from the links read above
+    // and the registry, never stored.
+    let mut relationship_map = if config.relationships.is_empty() {
+        HashMap::new()
+    } else {
+        let ids = doc_ids_and_notes
+            .iter()
+            .map(|(doc_id, _)| doc_id.clone())
+            .collect::<Vec<_>>();
+        crate::relationships::note_relationship_values(
+            connection,
+            &config.relationships,
+            &ids,
+            filter,
+        )?
+    };
+
     let mut inlink_map: HashMap<String, Vec<String>> = HashMap::new();
     // Incoming sources must be readable, but need not match the user's query.
     // A caller's readable universe filters them below; otherwise the filter
@@ -2429,6 +2452,9 @@ fn hydrate_note_records(
         }
         if let Some(bindings) = binding_map.remove(doc_id.as_str()) {
             note.bindings = bindings;
+        }
+        if let Some(relationships) = relationship_map.remove(note.document_path.as_str()) {
+            note.relationships = relationships;
         }
         if let Some(mut inlinks) = inlink_map.remove(doc_id.as_str()) {
             // Ordered by source, so the order does not depend on how the

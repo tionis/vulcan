@@ -1268,6 +1268,7 @@ mod tests {
     fn test_note() -> NoteRecord {
         NoteRecord {
             bindings: Vec::new(),
+            relationships: Vec::new(),
             derived: crate::properties::NoteDerived::default(),
             document_id: "note-id".to_string(),
             document_path: "note.md".to_string(),
@@ -1298,6 +1299,7 @@ mod tests {
         let expr = Parser::new(input).unwrap().parse().unwrap();
         let note = NoteRecord {
             bindings: Vec::new(),
+            relationships: Vec::new(),
             derived: crate::properties::NoteDerived::default(),
             document_id: "note-id".to_string(),
             document_path: "folder/note.md".to_string(),
@@ -1343,6 +1345,7 @@ mod tests {
         let expr = Parser::new(input).unwrap().parse().unwrap();
         let note = NoteRecord {
             bindings: Vec::new(),
+            relationships: Vec::new(),
             derived: crate::properties::NoteDerived::default(),
             document_id: "note-id".to_string(),
             document_path: "folder/note.md".to_string(),
@@ -1812,6 +1815,7 @@ mod tests {
         let expr = Parser::new("formula.total").unwrap().parse().unwrap();
         let note = NoteRecord {
             bindings: Vec::new(),
+            relationships: Vec::new(),
             derived: crate::properties::NoteDerived::default(),
             document_id: "test-id".to_string(),
             document_path: "test.md".to_string(),
@@ -1927,6 +1931,7 @@ mod tests {
         let expr = Parser::new(input).unwrap().parse().unwrap();
         let note = NoteRecord {
             bindings: Vec::new(),
+            relationships: Vec::new(),
             derived: crate::properties::NoteDerived::default(),
             document_id: "note-id".to_string(),
             document_path: "folder/note.md".to_string(),
@@ -1960,6 +1965,7 @@ mod tests {
     fn link_equality_resolves_links_to_their_notes() {
         let note = |path: &str| NoteRecord {
             bindings: Vec::new(),
+            relationships: Vec::new(),
             derived: crate::properties::NoteDerived::default(),
             document_id: path.to_string(),
             document_path: path.to_string(),
@@ -2044,6 +2050,7 @@ mod tests {
     fn eval_as_file_and_links_to() {
         let alice = NoteRecord {
             bindings: Vec::new(),
+            relationships: Vec::new(),
             derived: crate::properties::NoteDerived::default(),
             document_id: "alice-id".to_string(),
             document_path: "people/alice.md".to_string(),
@@ -2113,6 +2120,7 @@ mod tests {
     fn eval_link_indexing_and_alias_resolution() {
         let alice = NoteRecord {
             bindings: Vec::new(),
+            relationships: Vec::new(),
             derived: crate::properties::NoteDerived::default(),
             document_id: "alice-id".to_string(),
             document_path: "people/alice.md".to_string(),

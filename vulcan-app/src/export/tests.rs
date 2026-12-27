@@ -994,6 +994,7 @@ fn epub_tag_targets_are_slugged_and_unique() {
         ExportedNoteDocument {
             note: NoteRecord {
                 bindings: Vec::new(),
+                relationships: Vec::new(),
                 derived: vulcan_core::properties::NoteDerived::default(),
                 document_id: "1".to_string(),
                 document_path: "Home.md".to_string(),
@@ -1023,6 +1024,7 @@ fn epub_tag_targets_are_slugged_and_unique() {
         ExportedNoteDocument {
             note: NoteRecord {
                 bindings: Vec::new(),
+                relationships: Vec::new(),
                 derived: vulcan_core::properties::NoteDerived::default(),
                 document_id: "2".to_string(),
                 document_path: "Nested/Deep.md".to_string(),
@@ -1098,6 +1100,7 @@ fn write_sqlite_export_writes_expected_schema_and_rows() {
     let output_path = temp_dir.path().join("export.db");
     let note = NoteRecord {
         bindings: Vec::new(),
+        relationships: Vec::new(),
         derived: vulcan_core::properties::NoteDerived::default(),
         document_id: "doc-1".to_string(),
         document_path: "Tasks/Alpha.md".to_string(),

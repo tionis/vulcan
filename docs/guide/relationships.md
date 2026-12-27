@@ -50,3 +50,57 @@ and sets `frontmatter = "mirror"`. Entries with unsafe or repeated keys are repo
 the later of two repeats as the plugin drops it. When `relationshipTypes` is missing or any entry
 is malformed, the plugin uses its 24 default types; the import does the same and says so, with
 labels derived from the keys and empty descriptions. Use `--dry-run` to preview.
+
+## Annotations
+
+An annotation is `@` at the start of a wikilink's alias or after whitespace, followed by a key of
+ASCII letters, digits, `_`, and `-`, as Wikilink Types reads it. One alias may hold several, and
+the rest of the alias is ordinary display text:
+
+```markdown
+This [[ADR 1|@supersedes the first decision]] and [[Library|@depends_on @references]] it.
+```
+
+Only keys in the registry are relationships, matched exactly. Everything else stays alias text:
+`[[Library|meet @noon]]` (no `noon` type), `[[Café|mail ops@example.com]]` (no whitespace before
+`@`), `\@supersedes`, and Markdown link text. Links in code and inside `%%` comments are never
+relationships. Embeds (`![[photo.png|@depicts]]`) are read like links.
+
+## Frontmatter properties
+
+A frontmatter property named after a registry key declares a relationship to each link it holds,
+as a single value or a list, in wikilink or Markdown link form:
+
+```yaml
+supersedes:
+  - "[[ADR 1]]"
+depends_on: "[Library](Library.md)"
+```
+
+The property stays an ordinary property: Dataview, Bases, and `vulcan query` read it as before.
+
+## The relationship graph
+
+Relationships are derived from the index and the registry whenever they are read, never stored, so
+changing the registry needs no rescan. Each relationship belongs to one link, and the untyped link
+graph (`links`, `backlinks`, `graph path`) is unchanged.
+
+```sh
+vulcan graph relationships                          # every typed relationship
+vulcan graph relationships --type supersedes        # one type
+vulcan graph relationships --note "ADR 2" --origin alias
+vulcan graph relationships --target Library --group-by type
+vulcan --output json graph relationships            # one JSON object per edge
+```
+
+Each edge has its `type` and `label`, its `origin` (`alias` or `frontmatter`), the link as written
+(`raw_text`), its `target` as written and `target_path` as resolved (null when the link resolves to
+nothing), and its `byte_offset` in the source note. Under a permission profile, edges from or to
+notes the profile cannot read are left out.
+
+In Dataview queries and Bases formulas, `file.relationships` lists a note's relationships as
+objects with `type`, `origin`, `target` (the resolved path, else the target as written), and `link`:
+
+```dataview
+LIST WHERE any(map(file.relationships, (r) => r.type = "supersedes"))
+```

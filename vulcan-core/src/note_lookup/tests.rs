@@ -9,6 +9,7 @@ fn note(path: &str) -> NoteRecord {
     let name = path.trim_end_matches(".md").to_string();
     NoteRecord {
         bindings: Vec::new(),
+        relationships: Vec::new(),
         derived: crate::properties::NoteDerived::default(),
         document_id: format!("id-{name}"),
         document_path: path.to_string(),

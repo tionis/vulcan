@@ -113,6 +113,71 @@ fn print_binding_graph_report(
     }
 }
 
+fn print_relationship_graph_report(
+    output: OutputFormat,
+    report: &vulcan_app::relationships::RelationshipGraphReport,
+    list_controls: &ListOutputControls,
+    export: Option<&ResolvedExport>,
+) -> Result<(), CliError> {
+    // Grouped reports list groups; others list edges.
+    let rows: Vec<Value> = if report.group_by.is_some() {
+        paginated_items(&report.groups, list_controls)
+            .iter()
+            .map(|group| serde_json::to_value(group).unwrap_or(Value::Null))
+            .collect()
+    } else {
+        paginated_items(&report.edges, list_controls)
+            .iter()
+            .map(|edge| serde_json::to_value(edge).unwrap_or(Value::Null))
+            .collect()
+    };
+    match output {
+        OutputFormat::Human | OutputFormat::Markdown => {
+            if report.types.is_empty() {
+                println!("No relationship types are configured; add them to [relationships].");
+                return Ok(());
+            }
+            if rows.is_empty() {
+                println!("No typed relationships.");
+                return Ok(());
+            }
+            let describe = |edge: &vulcan_core::relationships::RelationshipEdge| {
+                format!(
+                    "{} --{}--> {} ({})",
+                    edge.source_path,
+                    edge.relationship,
+                    edge.target_path
+                        .clone()
+                        .unwrap_or_else(|| format!("{} (unresolved)", edge.target)),
+                    edge.origin.as_str(),
+                )
+            };
+            if let Some(fields) = list_controls.fields.as_deref() {
+                for row in &rows {
+                    print_selected_human_fields(row, fields);
+                }
+            } else if report.group_by.is_some() {
+                for group in paginated_items(&report.groups, list_controls) {
+                    println!("{} ({})", group.key, group.count);
+                    for edge in &group.edges {
+                        println!("  - {}", describe(edge));
+                    }
+                }
+            } else {
+                for edge in paginated_items(&report.edges, list_controls) {
+                    println!("- {}", describe(edge));
+                }
+            }
+            export_rows(&rows, list_controls.fields.as_deref(), export)?;
+            Ok(())
+        }
+        OutputFormat::Json => {
+            export_rows(&rows, list_controls.fields.as_deref(), export)?;
+            print_json_lines(rows, list_controls.fields.as_deref())
+        }
+    }
+}
+
 fn print_graph_path_report(output: OutputFormat, report: &GraphPathReport) -> Result<(), CliError> {
     match output {
         OutputFormat::Human | OutputFormat::Markdown => {
@@ -901,6 +966,62 @@ pub(crate) fn handle_graph_command(
             .map_err(CliError::operation)?;
             let export = crate::resolve_cli_export(export)?;
             print_binding_graph_report(cli.output, &report, list_controls, export.as_ref())
+        }
+        GraphCommand::Relationships {
+            relationship_type,
+            note,
+            target,
+            origin,
+            group_by,
+            export,
+        } => {
+            let read_filter = selected_read_permission_filter(cli, paths)?;
+            let resolve = |reference: &str| {
+                vulcan_core::resolve_note_reference_with_filter(
+                    paths,
+                    reference,
+                    read_filter.as_ref(),
+                )
+                .map(|reference| reference.path)
+                .map_err(CliError::operation)
+            };
+            let query =
+                vulcan_app::relationships::RelationshipGraphQuery {
+                    relationship: relationship_type.clone(),
+                    note: note.as_deref().map(resolve).transpose()?,
+                    target: target.as_deref().map(resolve).transpose()?,
+                    origin: origin
+                        .as_deref()
+                        .map(|origin| {
+                            vulcan_core::relationships::RelationshipOrigin::parse(origin)
+                                .ok_or_else(|| {
+                                    CliError::operation(format!(
+                                        "unknown origin `{origin}` (alias, frontmatter)"
+                                    ))
+                                })
+                        })
+                        .transpose()?,
+                    group_by: group_by
+                        .as_deref()
+                        .map(|group_by| {
+                            vulcan_app::relationships::RelationshipGroupBy::parse(group_by)
+                                .ok_or_else(|| {
+                                    CliError::operation(format!(
+                                        "unknown grouping `{group_by}` (type, source, target)"
+                                    ))
+                                })
+                        })
+                        .transpose()?,
+                };
+            let report = vulcan_app::relationships::relationship_graph_report(
+                paths,
+                &crate::load_vault_config(paths).config,
+                read_filter.as_ref(),
+                &query,
+            )
+            .map_err(CliError::operation)?;
+            let export = crate::resolve_cli_export(export)?;
+            print_relationship_graph_report(cli.output, &report, list_controls, export.as_ref())
         }
         GraphCommand::Export { format } => {
             let read_filter = selected_read_permission_filter(cli, paths)?;

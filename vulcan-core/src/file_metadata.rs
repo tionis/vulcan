@@ -27,6 +27,7 @@ impl FileMetadataResolver {
             "inlinks" => json_string_array(note.inlinks.clone()),
             "aliases" => json_string_array(note.aliases.clone()),
             "bindings" => Value::Array(note.bindings.clone()),
+            "relationships" => Value::Array(note.relationships.clone()),
             "tasks" => Value::Array(Self::tasks(note).as_ref().clone()),
             "lists" => Value::Array(list_item_objects(note)),
             "frontmatter" => note.frontmatter.clone(),
@@ -916,6 +917,7 @@ mod tests {
     fn note_record() -> NoteRecord {
         NoteRecord {
             bindings: Vec::new(),
+            relationships: Vec::new(),
             derived: crate::properties::NoteDerived::default(),
             document_id: "note-id".to_string(),
             document_path: "projects/2026-04-18-note.md".to_string(),

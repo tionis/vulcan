@@ -215,6 +215,7 @@ mod tests {
         ExportedNoteDocument {
             note: NoteRecord {
                 bindings: Vec::new(),
+                relationships: Vec::new(),
                 derived: vulcan_core::properties::NoteDerived::default(),
                 document_id: format!("id-{path}"),
                 document_path: path.to_string(),
