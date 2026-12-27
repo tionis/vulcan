@@ -9906,7 +9906,9 @@ Dashboards must keep working on a lifetime of daily notes (50 years, about 18,25
 
 #### OBS.5 Contact records and vCard interchange with a VCF Contacts adapter
 
-- [ ] Pin the supported VCF Contacts Markdown/frontmatter schema and vCard 4.0 mapping. Model contact identity, names, organization, email/phone collections, addresses, URLs, birthdays, notes, categories/groups, UID, avatars, and plugin extension fields without flattening unknown properties.
+**Promoted 2026-12-27:** Eric: "you can start the OBS.4-10 Obsidian tracks as sprite tasks tonight".
+
+- [x] Pin the supported VCF Contacts Markdown/frontmatter schema and vCard 4.0 mapping. Model contact identity, names, organization, email/phone collections, addresses, URLs, birthdays, notes, categories/groups, UID, avatars, and plugin extension fields without flattening unknown properties. (2026-12-27: `vulcan-core/src/contacts/`: `ContactRecord` is the format-neutral model (typed values keep `TYPE`, preference, label, and every other parameter; unknown properties stay whole content lines in `extensions`); `docs/guide/contacts.md` pins the native plain keys and the VCF Contacts 2.4.2 (`2046d284`) `KEY[index:TYPE].SUBKEY` keys, including the plugin's duplicate-index rule and its raw, still-escaped values, and the vCard 3.0/4.0 mapping over the lossless `pim::contentline` layer.)
 - [ ] Define native contact configuration for folders, templates, avatar paths, enabled/default fields, and safe filename policy, then explicitly import reviewed VCF Contacts settings into it. Never import CardDAV credentials from plugin data into shared config.
 - [ ] Add reusable `vulcan-app` workflows and thin CLI commands for `vulcan contacts import-vcf`, `export-vcf`, `validate`, and `query`, with full-vault/query selection, deterministic plans, structured reports, collision handling, and dry-run for Markdown mutations.
 - [ ] Preserve vCard parameter/value escaping, folding, repeated properties, Unicode, stable UID, timezone/date distinctions, unknown `X-` properties, and round-trip information where the Markdown schema can represent it. Report lossy mappings before writing.
