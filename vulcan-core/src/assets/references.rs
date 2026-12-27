@@ -420,6 +420,40 @@ fn frontmatter_value(value: &str, base: usize) -> Option<AssetReference> {
     })
 }
 
+/// The local files HTML `<img>` and `<source>` elements in `source` name
+/// (not remote or `data:` URLs), as written but HTML-decoded and without
+/// query or fragment. Vulcan does not track HTML links in the graph, so
+/// maintenance that removes files checks these separately.
+#[must_use]
+pub fn html_local_references(source: &str) -> Vec<String> {
+    if !source.contains("<img") && !source.contains("<source") && !source.contains("<IMG") {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    let mut html = Vec::<Range<usize>>::new();
+    for (event, range) in Parser::new_ext(source, parser_options()).into_offset_iter() {
+        if matches!(event, Event::Html(_) | Event::InlineHtml(_)) {
+            match html.last_mut() {
+                Some(last) if last.end == range.start => last.end = range.end,
+                _ => html.push(range),
+            }
+        }
+    }
+    for range in html {
+        for reference in html_references(source, range) {
+            let url = reference.url;
+            if url.is_empty() || is_remote_url(&url) || is_data_url(&url) || url.contains("://") {
+                continue;
+            }
+            let path = url.split(['?', '#']).next().unwrap_or_default();
+            if !path.is_empty() {
+                found.push(path.to_string());
+            }
+        }
+    }
+    found
+}
+
 /// The text that replaces a reference's span once its asset is the vault
 /// file `asset_path`, for the note `note_path`.
 #[must_use]
@@ -557,6 +591,15 @@ mod tests {
             ]
         );
         assert_eq!(references[0].2, "https://h/a.png?a=1&amp;b=2");
+    }
+
+    #[test]
+    fn html_local_references_skip_remote_and_data_urls() {
+        let source = "<img src=\"img/a%20b.png?x=1\" srcset=\"img/c.png 2x, https://h/d.png 3x\">\n\n<img src=\"data:image/png;base64,AA\">\n";
+        assert_eq!(
+            html_local_references(source),
+            vec!["img/a%20b.png".to_string(), "img/c.png".to_string()]
+        );
     }
 
     #[test]

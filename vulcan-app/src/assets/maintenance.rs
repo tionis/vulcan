@@ -113,6 +113,79 @@ fn indexed_assets(
     Ok(assets)
 }
 
+/// The vault files notes reference from HTML `<img>`/`<source>` elements,
+/// which the link index does not track: resolved against the note's folder,
+/// or the vault root for a leading `/`, percent-decoded.
+fn html_referenced_files(paths: &VaultPaths) -> Result<BTreeSet<String>, AppError> {
+    let connection = vulcan_core::open_cache_connection(paths).map_err(AppError::operation)?;
+    let mut statement = connection
+        .prepare("SELECT path FROM documents ORDER BY path")
+        .map_err(AppError::operation)?;
+    let notes = statement
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(AppError::operation)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(AppError::operation)?;
+    let mut referenced = BTreeSet::new();
+    for note in notes.iter().filter(|path| {
+        Path::new(path)
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
+    }) {
+        let Ok(text) =
+            vulcan_core::paths::secure_read_to_string(paths.vault_root(), Path::new(note))
+        else {
+            continue;
+        };
+        let folder = note.rsplit_once('/').map_or("", |(folder, _)| folder);
+        for reference in vulcan_core::assets::html_local_references(&text) {
+            let decoded = percent_decode(&reference);
+            let joined = match decoded.strip_prefix('/') {
+                Some(rooted) => rooted.to_string(),
+                None => vulcan_core::assets::naming::join(folder, &decoded),
+            };
+            if let Some(path) = normalize(&joined) {
+                referenced.insert(path);
+            }
+        }
+    }
+    Ok(referenced)
+}
+
+/// `a/./b/../c` as `a/c`; `None` when it climbs out of the vault.
+fn normalize(path: &str) -> Option<String> {
+    let mut parts = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            part => parts.push(part),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            let hex = |byte: u8| char::from(byte).to_digit(16);
+            if let (Some(high), Some(low)) = (hex(bytes[index + 1]), hex(bytes[index + 2])) {
+                out.push(u8::try_from(high * 16 + low).unwrap_or_default());
+                index += 3;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 fn file_hash(paths: &VaultPaths, path: &str) -> Option<String> {
     vulcan_core::paths::secure_read(paths.vault_root(), Path::new(path))
         .ok()
@@ -206,8 +279,18 @@ pub fn dedupe_assets(
     };
     let mut updated = BTreeSet::new();
     let mut claimed = BTreeSet::new();
+    let html = html_referenced_files(paths)?;
     for group in &found.groups {
         for duplicate in &group.duplicates {
+            if html.contains(duplicate) {
+                report.skipped.push(SkippedAsset {
+                    path: duplicate.clone(),
+                    reason:
+                        "an HTML <img> references it; link rewrites do not cover HTML, so it stays"
+                            .to_string(),
+                });
+                continue;
+            }
             if let Err(error) = guard.check_write_path(duplicate) {
                 report.skipped.push(SkippedAsset {
                     path: duplicate.clone(),
@@ -260,7 +343,8 @@ pub fn dedupe_assets(
     Ok(report)
 }
 
-/// Attachments nothing links or embeds, as `doctor` reports them; with
+/// Attachments nothing links or embeds, as `doctor` reports them, less
+/// those an HTML `<img>` names (which the link index does not track); with
 /// `trash`, moved to `.trash/`.
 ///
 /// # Errors
@@ -273,9 +357,11 @@ pub fn orphan_assets(
     filter: Option<&PermissionFilter>,
 ) -> Result<OrphanAssetsReport, AppError> {
     let doctor = vulcan_core::doctor_vault(paths).map_err(AppError::operation)?;
+    let html = html_referenced_files(paths)?;
     let orphans = doctor
         .orphan_assets
         .into_iter()
+        .filter(|path| !html.contains(path))
         .filter(|path| filter.is_none_or(|filter| filter.is_allowed(path)))
         .collect::<Vec<_>>();
     let mut report = OrphanAssetsReport {
@@ -458,6 +544,8 @@ mod tests {
     fn orphans_are_listed_and_trashed_only_when_asked() {
         let (temp, paths) = vault(&[
             ("A.md", b"![[used.png]]\n"),
+            ("sub/H.md", b"<img src=\"../img/html%20only.png\">\n"),
+            ("img/html only.png", b"h"),
             ("used.png", b"u"),
             ("unused.png", b"x"),
             (".trash/unused.png", b"older"),
@@ -465,6 +553,8 @@ mod tests {
         let request = AssetMaintenanceRequest::default();
         let listed = orphan_assets(&paths, &request, false, None).expect("orphans");
         assert_eq!(listed.orphans, vec!["unused.png".to_string()]);
+        // Referenced only from HTML: not an orphan here.
+        assert!(!listed.orphans.contains(&"img/html only.png".to_string()));
         assert!(listed.trashed.is_empty());
         assert!(temp.path().join("unused.png").exists());
 
@@ -476,5 +566,21 @@ mod tests {
             b"older"
         );
         assert!(temp.path().join("used.png").exists());
+        assert!(temp.path().join("img/html only.png").exists());
+    }
+
+    #[test]
+    fn duplicates_referenced_from_html_are_kept() {
+        let (temp, paths) = vault(&[
+            ("A.md", b"![[img/a.png]]\n![[img/a.png]]\n"),
+            ("B.md", b"<img src=\"copy/a.png\">\n"),
+            ("img/a.png", b"same"),
+            ("copy/a.png", b"same"),
+        ]);
+        let report =
+            dedupe_assets(&paths, &AssetMaintenanceRequest::default(), None).expect("dedupe");
+        assert!(report.trashed.is_empty());
+        assert_eq!(report.skipped[0].path, "copy/a.png");
+        assert!(temp.path().join("copy/a.png").exists());
     }
 }

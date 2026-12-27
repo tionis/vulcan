@@ -16,8 +16,8 @@ pub use naming::{
     sanitize_file_stem, sniff_image_type, source_name_from_url_path, NameContext,
 };
 pub use references::{
-    apply_reference_rewrites, discover_asset_references, is_data_url, is_remote_url,
-    local_reference_text, AssetReference, AssetReferenceKind, FrontmatterForm,
+    apply_reference_rewrites, discover_asset_references, html_local_references, is_data_url,
+    is_remote_url, local_reference_text, AssetReference, AssetReferenceKind, FrontmatterForm,
 };
 
 use serde::Serialize;

@@ -278,3 +278,74 @@ fn dedupe_and_orphans_only_remove_after_rewriting_or_when_asked() {
     assert!(!vault.join("lonely.png").exists());
     assert!(vault.join(".trash/lonely.png").exists());
 }
+
+#[test]
+fn localized_assets_follow_moves_and_reach_exports() {
+    let temp = TempDir::new().expect("temp dir");
+    let vault = temp.path();
+    let note = format!(
+        "---\ncover: data:image/png;base64,{PNG_BASE64}\n---\n![dot](data:image/png;base64,{PNG_BASE64})\n"
+    );
+    write(vault, "Notes/Trip.md", &note);
+    write(
+        vault,
+        ".vulcan/config.toml",
+        "[assets.localize]\nfolder = \"./img\"\nname = \"dot\"\n",
+    );
+    scan(vault);
+    vulcan(vault)
+        .args(["assets", "localize", "--no-commit"])
+        .assert()
+        .success();
+    assert_eq!(
+        read(vault, "Notes/Trip.md"),
+        "---\ncover: \"[[Notes/img/dot.png]]\"\n---\n![dot](img/dot.png)\n"
+    );
+
+    // A move of the asset rewrites both references.
+    vulcan(vault)
+        .args([
+            "refactor",
+            "move",
+            "Notes/img/dot.png",
+            "Assets/dot.png",
+            "--no-commit",
+        ])
+        .assert()
+        .success();
+    let moved = read(vault, "Notes/Trip.md");
+    assert!(!moved.contains("img/"), "{moved}");
+    let links = vulcan(vault)
+        .args(["--output", "json", "links", "Notes/Trip.md"])
+        .assert()
+        .success();
+    let targets = String::from_utf8_lossy(&links.get_output().stdout)
+        .lines()
+        .map(|line| {
+            serde_json::from_str::<Value>(line).expect("link")["resolved_target_path"].clone()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(targets, vec![serde_json::json!("Assets/dot.png"); 2]);
+
+    // A ZIP export carries the attachment.
+    let archive = vault.join("export.zip");
+    vulcan(vault)
+        .args(["export", "zip", "--path"])
+        .arg(&archive)
+        .assert()
+        .success();
+    let mut zip = zip::ZipArchive::new(fs::File::open(&archive).expect("archive")).expect("zip");
+    let names = (0..zip.len())
+        .map(|index| {
+            zip.by_index(index)
+                .expect("entry")
+                .name()
+                .expect("name")
+                .to_string()
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        names.iter().any(|name| name.ends_with("Assets/dot.png")),
+        "{names:?}"
+    );
+}

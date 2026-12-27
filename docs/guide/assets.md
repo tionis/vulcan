@@ -79,6 +79,15 @@ Downloads:
 network. It is honored in `config.local.toml`, a device layer, or the shared config of a trusted
 vault (`vulcan trust`), never in the shared config of an untrusted one.
 
+## After localization
+
+Localized images are ordinary attachments: `doctor` checks their embeds, moves and renames
+rewrite the Markdown, embed, and frontmatter references to them, and exports, site builds,
+Outline publishing, and attachment extraction pick them up like any other attachment. Vulcan does
+not track HTML links in the graph (a parse diagnostic says so), so a move does not rewrite an
+`<img src>`, and `doctor` may list an image only HTML uses as an orphan; `assets orphans` and
+`assets dedupe` check HTML references themselves and leave such files alone.
+
 ## Duplicates and orphans
 
 Localization never deletes anything. Two separate commands clean up afterwards:
