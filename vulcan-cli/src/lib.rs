@@ -441,25 +441,26 @@ pub use cli::{
     ExportQueryArgs, ExportTransformArgs, FolderNotePlacementArg, GeneratedContentPolicyArg,
     GitChangesetCommand, GitCommand, GraphCommand, GraphExportFormat, HedgedocCommand,
     IndexCommand, InitArgs, IntegrationBindingCommand, IntegrationCommand, KanbanCommand,
-    LoginModeArg, McpCommand, McpConnectionsCommand, McpRemoteCommand, McpRequestFilters,
-    McpRequestsCommand, McpTransportArg, MdbaseCommand, MdbaseWriteRepairCommand, MetabindCommand,
-    NavigationCommand, NavigationFormatArg, NoteAppendPeriodicArg, NoteCheckboxState, NoteCommand,
-    NoteGetMode, NumeralsCommand, OrdinaryWriteRepairCommand, OutlineBlockReferencePolicyArg,
-    OutlineCollectionPermissionArg, OutlineCollectionsCommand, OutlineCommand,
-    OutlineExcludedTargetPolicyArg, OutputFormat, PeriodicOpenArgs, PeriodicSubcommand,
-    PinTargetArg, PluginCommand, PluginEventArg, PluginSandboxArg, PropertySortArg, PublishCommand,
-    PullCommand, QueryEngineArg, QueryFormatArg, RefactorCommand, RefreshMode, RenderArgs,
-    RenderMode, RepairCommand, SavedCommand, SavedCreateCommand, ScheduleCommand, SearchBackendArg,
-    SearchMode, SearchSortArg, SiteCommand, SkillCommand, SpaceExcludedTargetPolicyArg,
-    SpaceRuntimePolicyArg, SuggestCommand, SuggestLinkStatusArg, SyncCommand, SyncDeviceCommand,
-    SyncForgeCommand, SyncScheduleCommand, SyncSelectionArgs, SyncTargetArgs, SyncTransportCommand,
-    TagSortArg, TasksCommand, TasksListSourceArg, TasksPomodoroCommand, TasksReminderCommand,
-    TasksTrackCommand, TasksTrackSummaryPeriodArg, TasksViewCommand, TemplateEngineArg,
-    TemplateRenderArgs, TemplateSubcommand, TermuxNetworkArg, TextBundleCommand, ToolCommand,
-    ToolInitTemplateArg, TransportPolicyArg, TrustCommand, UpdateChannelArg, UpdateChannelArgs,
-    UpdateCommand, UpdateNetworkArg, UpdatePolicyArgs, UpdateScheduleCommand, VaultCommand,
-    VectorQueueCommand, VectorsCommand, WbCommand, WebCollabCommand, WebCommand, WebFetchMode,
-    WikiPackageCommand, WikiSourceLocatorsArg,
+    LintCommand, LoginModeArg, McpCommand, McpConnectionsCommand, McpRemoteCommand,
+    McpRequestFilters, McpRequestsCommand, McpTransportArg, MdbaseCommand,
+    MdbaseWriteRepairCommand, MetabindCommand, NavigationCommand, NavigationFormatArg,
+    NoteAppendPeriodicArg, NoteCheckboxState, NoteCommand, NoteGetMode, NumeralsCommand,
+    OrdinaryWriteRepairCommand, OutlineBlockReferencePolicyArg, OutlineCollectionPermissionArg,
+    OutlineCollectionsCommand, OutlineCommand, OutlineExcludedTargetPolicyArg, OutputFormat,
+    PeriodicOpenArgs, PeriodicSubcommand, PinTargetArg, PluginCommand, PluginEventArg,
+    PluginSandboxArg, PropertySortArg, PublishCommand, PullCommand, QueryEngineArg, QueryFormatArg,
+    RefactorCommand, RefreshMode, RenderArgs, RenderMode, RepairCommand, SavedCommand,
+    SavedCreateCommand, ScheduleCommand, SearchBackendArg, SearchMode, SearchSortArg, SiteCommand,
+    SkillCommand, SpaceExcludedTargetPolicyArg, SpaceRuntimePolicyArg, SuggestCommand,
+    SuggestLinkStatusArg, SyncCommand, SyncDeviceCommand, SyncForgeCommand, SyncScheduleCommand,
+    SyncSelectionArgs, SyncTargetArgs, SyncTransportCommand, TagSortArg, TasksCommand,
+    TasksListSourceArg, TasksPomodoroCommand, TasksReminderCommand, TasksTrackCommand,
+    TasksTrackSummaryPeriodArg, TasksViewCommand, TemplateEngineArg, TemplateRenderArgs,
+    TemplateSubcommand, TermuxNetworkArg, TextBundleCommand, ToolCommand, ToolInitTemplateArg,
+    TransportPolicyArg, TrustCommand, UpdateChannelArg, UpdateChannelArgs, UpdateCommand,
+    UpdateNetworkArg, UpdatePolicyArgs, UpdateScheduleCommand, VaultCommand, VectorQueueCommand,
+    VectorsCommand, WbCommand, WebCollabCommand, WebCommand, WebFetchMode, WikiPackageCommand,
+    WikiSourceLocatorsArg,
 };
 use vulcan_core::Verbosity;
 
@@ -654,6 +655,16 @@ impl CliError {
             exit_code: 2,
             code: "issues_detected",
             message: message.into(),
+        }
+    }
+
+    /// Exit code 2, no message: a report that lists its issues was already
+    /// printed.
+    pub(crate) fn issues_reported() -> Self {
+        Self {
+            exit_code: 2,
+            code: "issues_detected",
+            message: String::new(),
         }
     }
 
@@ -4099,6 +4110,7 @@ fn command_uses_auto_refresh(command: &Command) -> bool {
         | Command::Kanban { .. }
         | Command::Navigation { .. }
         | Command::Assets { .. }
+        | Command::Lint { .. }
         | Command::Canvas { .. }
         | Command::Numerals { .. }
         | Command::Metabind { .. }
@@ -6159,6 +6171,7 @@ fn dispatch(cli: &Cli) -> Result<(), CliError> {
         Command::Assets { ref command } => {
             commands::assets::handle_assets_command(cli, &paths, command)
         }
+        Command::Lint { ref command } => commands::lint::handle_lint_command(cli, &paths, command),
         Command::Numerals { ref command } => {
             commands::numerals::handle_numerals_command(cli, &paths, command)
         }

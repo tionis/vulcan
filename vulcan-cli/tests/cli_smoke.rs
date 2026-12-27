@@ -19681,6 +19681,22 @@ fn init_agent_files_writes_agents_template_and_default_skills() {
     assert!(diagnostics_skill.contains("`silverbullet_links`"));
     assert!(diagnostics_skill.contains("`missing-anchor`"));
     assert!(diagnostics_skill.contains("`position-out-of-range`"));
+    assert!(diagnostics_skill.contains("vulcan --output json lint language [query]"));
+    assert!(
+        diagnostics_skill.contains("vulcan lint apply report.json --accept <id>[=<n>] --dry-run")
+    );
+    assert!(diagnostics_skill.contains("language_check.api_key_env"));
+    vulcan_command()
+        .args(["lint", "apply", "--help"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("--accept"))
+        .stdout(predicate::str::contains("--dry-run"));
+    vulcan_command()
+        .args(["lint", "language", "--help"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("--profile"));
     vulcan_command()
         .args(["doctor", "--help"])
         .assert()

@@ -1023,6 +1023,31 @@ Examples:
   vulcan today
   vulcan today --no-edit";
 
+const LINT_COMMAND_AFTER_HELP: &str = "\
+Notes:
+  `lint language` sends the selected notes' prose to the language checker configured in
+  `[language_check]` (a LanguageTool server; there is no default endpoint) and reports each
+  issue with its byte range, line, column, rule, and replacements. Frontmatter, code, math,
+  HTML, comments, URLs, tags, block ids, inline field keys, callout markers, template
+  expressions, wikilink targets, and generated navigation regions are never sent as prose;
+  `ignore_syntax`, `ignore_patterns`, and `ignore_paths` exclude more. Notes may set their
+  language with the `lang` property or LanguageTool's `lt-*` properties. Checking never writes,
+  and scans, doctor, exports, and the daemon never check.
+  `lint apply` applies accepted suggestions from a saved `lint language --output json` report
+  without asking the checker. A note changed since the report, a range that no longer reads its
+  text, overlapping edits, and ranges touching Markdown syntax are refused; the rest are written
+  together. Preview with `--dry-run`.
+  Exit codes: `lint language` exits 1 when a request failed and, with `--exit-code`, 2 when it
+  found issues.
+
+Examples:
+  vulcan lint language
+  vulcan lint language 'from notes where file.folder = \"Drafts\"' --profile german
+  vulcan --output json lint language Drafts/Post.md > report.json
+  vulcan lint apply report.json --accept 1f2e3d4c5b6a --accept 0a9b8c7d6e5f=2 --dry-run
+  vulcan lint apply report.json --all
+";
+
 const ASSETS_COMMAND_AFTER_HELP: &str = "\
 Notes:
   `localize` finds remote images (`![](https://...)`, `![[https://...]]`, `<img src>` and
@@ -8567,6 +8592,77 @@ pub enum NavigationCommand {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum LintCommand {
+    #[command(
+        about = "Check the prose of notes with the configured language checker (LanguageTool)"
+    )]
+    Language {
+        #[arg(
+            help = "Native note query DSL selecting the notes to check; defaults to every note",
+            conflicts_with = "query_json"
+        )]
+        query: Option<String>,
+        #[arg(
+            long = "query-json",
+            help = "JSON note query payload; mutually exclusive with the positional query"
+        )]
+        query_json: Option<String>,
+        #[arg(
+            long,
+            value_name = "NAME",
+            help = "Apply this [language_check.profiles] entry"
+        )]
+        profile: Option<String>,
+        #[arg(
+            long,
+            value_name = "CODE",
+            help = "Language code for every note, such as en-US, or auto; overrides note properties"
+        )]
+        language: Option<String>,
+        #[arg(long, conflicts_with = "no_picky", help = "Use the picky level")]
+        picky: bool,
+        #[arg(
+            long,
+            help = "Use the default level even where config or a note asks for picky"
+        )]
+        no_picky: bool,
+        #[arg(
+            long = "disable-rule",
+            value_name = "RULE",
+            help = "Leave out this rule id too; repeatable"
+        )]
+        disable_rules: Vec<String>,
+        #[arg(
+            long = "disable-category",
+            value_name = "CATEGORY",
+            help = "Leave out this category id too; repeatable"
+        )]
+        disable_categories: Vec<String>,
+        #[arg(long, help = "Exit with status 2 when any issue is found")]
+        exit_code: bool,
+    },
+    #[command(about = "Apply accepted suggestions from a saved `lint language` JSON report")]
+    Apply {
+        #[arg(
+            help = "The report: a file written by `vulcan --output json lint language`, or - for stdin"
+        )]
+        report: std::path::PathBuf,
+        #[arg(
+            long,
+            value_name = "ID[=N]",
+            help = "Accept this diagnostic with its first replacement, or its Nth; repeatable"
+        )]
+        accept: Vec<String>,
+        #[arg(long, help = "Accept every fixable diagnostic's first replacement")]
+        all: bool,
+        #[arg(long, help = "Preview the patches without writing")]
+        dry_run: bool,
+        #[arg(long, help = "Suppress auto-commit for this invocation")]
+        no_commit: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum AssetsCommand {
     #[command(
         about = "Download remote images and decode data images into vault attachments, then rewrite their references"
@@ -10744,6 +10840,14 @@ pub enum Command {
     Assets {
         #[command(subcommand)]
         command: AssetsCommand,
+    },
+    #[command(
+        about = "Check notes' language with a configured checker and apply accepted suggestions",
+        after_help = LINT_COMMAND_AFTER_HELP
+    )]
+    Lint {
+        #[command(subcommand)]
+        command: LintCommand,
     },
     #[command(
         about = "Plan and reconcile generated folder-note navigation (Waypoint and Landmark)",
