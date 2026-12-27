@@ -520,11 +520,13 @@ class ReleasePackagingTests(unittest.TestCase):
         }
         return release, source_commit, version
 
-    def stable_release_fixture(self) -> tuple[dict, str, str, str]:
+    def stable_release_fixture(
+        self, version: str = "1.2.3"
+    ) -> tuple[dict, str, str, str]:
         source_commit = "b" * 40
-        version = "1.2.3"
         tag = f"v{version}"
-        for target in manifest_script.EXPECTED_TARGETS:
+        targets = set(update_channel_script.target_formats(version))
+        for target in manifest_script.EXPECTED_TARGETS & targets:
             package_script.package(
                 self.binary,
                 self.assets,
@@ -544,7 +546,13 @@ class ReleasePackagingTests(unittest.TestCase):
                 version,
             )
         manifest, _ = manifest_script.aggregate(
-            self.output, version, manifest_script.EXPECTED_ARTIFACTS
+            self.output,
+            version,
+            {
+                (kind, target)
+                for kind, target in manifest_script.EXPECTED_ARTIFACTS
+                if kind != "archive" or target in targets
+            },
         )
         update_channel_script.generate(
             manifest,
@@ -1002,6 +1010,27 @@ class ReleasePackagingTests(unittest.TestCase):
                 prerelease=False,
                 release_kind="stable",
             )
+
+    def test_stable_signer_validates_a_release_from_before_the_musl_targets(self) -> None:
+        self.assertNotIn(
+            "x86_64-unknown-linux-musl", update_channel_script.target_formats("0.6.1")
+        )
+        self.assertIn(
+            "x86_64-unknown-linux-musl",
+            update_channel_script.target_formats("0.6.2-dev.20261227.1.gaaaaaaaa"),
+        )
+        release, source_commit, version, tag = self.stable_release_fixture("0.6.1")
+        validated = rolling_signer_script.validate_downloaded_release(
+            self.output,
+            release,
+            source_commit,
+            "tionis/vulcan",
+            tag=tag,
+            channel="stable",
+            prerelease=False,
+            release_kind="stable",
+        )
+        self.assertEqual(validated.version, "0.6.1")
 
     def test_stable_signer_requires_explicit_tag_commit_approval(self) -> None:
         update_command = (

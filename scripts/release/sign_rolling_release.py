@@ -363,7 +363,7 @@ def validate_artifact_record(record: object, version: str) -> tuple[str, str]:
     ):
         raise ValueError("release manifest contains invalid artifact integrity metadata")
     if kind == "archive":
-        expected_format = TARGET_FORMATS.get(target)
+        expected_format = update_channel.target_formats(version).get(target)
         if (
             record["format"] != expected_format
             or record["top_level_directory"] != f"vulcan-{version}-{target}"
@@ -448,7 +448,7 @@ def validate_downloaded_release(
         raise ValueError("release manifest artifact order is not canonical")
     identities = set(validated_identities)
     expected_identities = {
-        ("archive", target) for target in TARGET_FORMATS
+        ("archive", target) for target in update_channel.target_formats(version)
     } | {("debian", target) for target in DEBIAN_TARGETS}
     if identities != expected_identities or len(artifacts) != len(expected_identities):
         raise ValueError("release manifest does not contain the exact supported artifact set")

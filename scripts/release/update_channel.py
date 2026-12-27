@@ -8,6 +8,7 @@ import base64
 import datetime
 import json
 import pathlib
+import re
 import subprocess
 import tempfile
 
@@ -27,6 +28,27 @@ TARGET_FORMATS = {
     "x86_64-unknown-linux-gnu": "tar.gz",
     "x86_64-unknown-linux-musl": "tar.gz",
 }
+
+# Targets added later, by the first X.Y.Z that publishes them. Older releases
+# keep their smaller set, so revalidating an earlier stable release (the
+# scheduled Apt repository run) still passes.
+TARGETS_SINCE = {
+    "aarch64-unknown-linux-musl": (0, 6, 2),
+    "x86_64-unknown-linux-musl": (0, 6, 2),
+}
+
+
+def target_formats(version: str) -> dict[str, str]:
+    """The portable archive targets a release of `version` must publish."""
+    match = re.match(r"([0-9]+)\.([0-9]+)\.([0-9]+)", version)
+    if match is None:
+        raise ValueError(f"release version is not X.Y.Z-based: {version}")
+    base = tuple(int(part) for part in match.groups())
+    return {
+        target: archive_format
+        for target, archive_format in TARGET_FORMATS.items()
+        if base >= TARGETS_SINCE.get(target, (0, 0, 0))
+    }
 
 
 def canonical_payload(payload: dict) -> bytes:
@@ -102,16 +124,17 @@ def generate(
         for artifact in manifest["artifacts"]
         if artifact.get("kind", "archive") == "archive"
     ]
-    if len(archives) != len(TARGET_FORMATS):
+    expected_formats = target_formats(version)
+    if len(archives) != len(expected_formats):
         raise ValueError(
-            f"update channels require exactly {len(TARGET_FORMATS)} portable archives"
+            f"update channels require exactly {len(expected_formats)} portable archives"
         )
-    if {artifact["target"] for artifact in archives} != set(TARGET_FORMATS):
+    if {artifact["target"] for artifact in archives} != set(expected_formats):
         raise ValueError("update channel archive targets do not match the supported target set")
     artifacts = []
     for artifact in sorted(archives, key=lambda record: record["target"]):
         target = artifact["target"]
-        if artifact["format"] != TARGET_FORMATS[target]:
+        if artifact["format"] != expected_formats[target]:
             raise ValueError(f"update archive format does not match target {target}")
         if artifact["top_level_directory"] != f"vulcan-{version}-{target}":
             raise ValueError(f"update archive layout does not match target {target}")
