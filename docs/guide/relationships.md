@@ -123,3 +123,33 @@ LIST WHERE any(map(file.relationships, (r) => r.type = "supersedes"))
 
 Doctor only reports. Wikilink Types deletes a registry property that no annotation backs, a
 hand-written `references:` list included; Vulcan never does, and reports the drift instead.
+
+## Reconciling annotations and frontmatter
+
+`vulcan refactor relationships reconcile [query]` compares the two forms in the selected notes
+(every note without a query):
+
+```sh
+vulcan refactor relationships reconcile                       # report only, writes nothing
+vulcan refactor relationships reconcile --direction alias-to-frontmatter --dry-run
+vulcan refactor relationships reconcile --direction frontmatter-to-alias
+vulcan refactor relationships reconcile 'from notes where file.folder = "Decisions"' \
+  --direction alias-to-frontmatter --format wikilink-types
+```
+
+- Without `--direction`, each disagreement is reported (`missing-in-frontmatter`,
+  `missing-in-alias`) and nothing is written: Vulcan never picks a side on its own.
+- `alias-to-frontmatter` adds each annotated target to the type's property as `"[[Target]]"`
+  (the target as written in the link, subpath included). With `--format native` (the default) a
+  new property holding one link is written as a single value; `--format wikilink-types` always
+  writes a list, as the plugin does. An existing single value becomes a list when one is added.
+- `frontmatter-to-alias` appends `@type` to the alias of an existing body wikilink to each listed
+  target (`[[ADR 1]]` becomes `[[ADR 1|ADR 1 @supersedes]]`, keeping the text it shows). It never
+  adds links; a target the body does not link to is reported as `no-link-to-annotate`.
+
+A direction only adds. What the other side has beyond it is reported and kept, so running the
+command twice changes nothing the second time. Only the written property (re-laid out as Obsidian
+writes it) and the annotated links change; other YAML keys keep their order and formatting. A
+property holding non-links is left alone (`property-not-links`), and a link that moved since the
+last scan is skipped (`stale-index`). Writes are one batch, checked against the permission
+profile, with `--dry-run`, `--no-commit`, and JSON output.

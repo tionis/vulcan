@@ -168,3 +168,70 @@ fn import_then_list_filter_and_group_typed_relationships() {
         .assert()
         .failure();
 }
+
+#[test]
+fn reconcile_reports_by_default_and_writes_only_with_a_direction() {
+    let temp = fixture();
+    let vault = temp.path();
+    vulcan(vault)
+        .args(["config", "import", "wikilink-types", "--apply"])
+        .assert()
+        .success();
+    let before = read(vault, "ADR 2.md");
+
+    let report = json(
+        &vulcan(vault)
+            .args(["--output", "json", "refactor", "relationships", "reconcile"])
+            .assert()
+            .success(),
+    );
+    assert_eq!(report["direction"], Value::Null);
+    assert_eq!(report["dry_run"], true);
+    assert_eq!(
+        report["notes"][0]["conflicts"][0]["code"],
+        "missing-in-frontmatter"
+    );
+    assert_eq!(read(vault, "ADR 2.md"), before);
+
+    let planned = json(
+        &vulcan(vault)
+            .args([
+                "--output",
+                "json",
+                "refactor",
+                "relationships",
+                "reconcile",
+                "--direction",
+                "alias-to-frontmatter",
+                "--format",
+                "wikilink-types",
+                "--dry-run",
+            ])
+            .assert()
+            .success(),
+    );
+    assert_eq!(planned["updated"][0], "ADR 2.md");
+    assert_eq!(planned["notes"][0]["additions"][0]["text"], "[[Library]]");
+    assert_eq!(read(vault, "ADR 2.md"), before);
+
+    vulcan(vault)
+        .args([
+            "refactor",
+            "relationships",
+            "reconcile",
+            "--direction",
+            "alias-to-frontmatter",
+            "--format",
+            "wikilink-types",
+        ])
+        .assert()
+        .success();
+    assert!(read(vault, "ADR 2.md").starts_with(
+        "---\nsupersedes:\n  - \"[[ADR 1]]\"\nreferences:\n  - \"[[Library]]\"\n---\n"
+    ));
+    let clean = vulcan(vault)
+        .args(["refactor", "relationships", "reconcile"])
+        .assert()
+        .success();
+    assert!(String::from_utf8_lossy(&clean.get_output().stdout).contains("agree"));
+}

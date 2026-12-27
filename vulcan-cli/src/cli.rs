@@ -8679,6 +8679,60 @@ pub enum TasksListSourceArg {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum RelationshipFormatArg {
+    /// Vulcan's layout: a new property with one link is a single value.
+    #[default]
+    Native,
+    /// Always a list of `"[[Target]]"`, as the Wikilink Types plugin writes it.
+    WikilinkTypes,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum RelationshipDirectionArg {
+    /// Add annotated targets to the frontmatter properties.
+    AliasToFrontmatter,
+    /// Annotate existing body links to the targets the properties list.
+    FrontmatterToAlias,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum RefactorRelationshipsCommand {
+    #[command(
+        about = "Compare `@type` alias annotations with frontmatter relationship properties and add what one side lacks",
+        after_help = "Notes:\n  Without --direction, the disagreements are reported and nothing is written.\n  A direction only adds: entries or annotations the other side lacks are reported, never\n  removed, and no other YAML key or body text changes. frontmatter-to-alias annotates an\n  existing wikilink to the target; it never adds links.\n\nExamples:\n  vulcan refactor relationships reconcile\n  vulcan refactor relationships reconcile --direction alias-to-frontmatter --dry-run\n  vulcan refactor relationships reconcile 'from notes where file.folder = \"Decisions\"' --direction frontmatter-to-alias --format wikilink-types"
+    )]
+    Reconcile {
+        #[arg(
+            help = "Native note query DSL selecting the notes to reconcile; defaults to every note",
+            conflicts_with = "query_json"
+        )]
+        query: Option<String>,
+        #[arg(
+            long = "query-json",
+            help = "JSON note query payload; mutually exclusive with the positional query"
+        )]
+        query_json: Option<String>,
+        #[arg(
+            long,
+            value_enum,
+            help = "Which side to complete; without it, only report disagreements"
+        )]
+        direction: Option<RelationshipDirectionArg>,
+        #[arg(
+            long,
+            value_enum,
+            default_value_t,
+            help = "Layout of written frontmatter properties"
+        )]
+        format: RelationshipFormatArg,
+        #[arg(long, help = "Report planned changes without writing them")]
+        dry_run: bool,
+        #[arg(long, help = "Suppress auto-commit for this invocation")]
+        no_commit: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
 pub enum NavigationFormatArg {
     /// Waypoint and Landmark markers, the only persisted format.
     #[default]
@@ -9018,6 +9072,11 @@ pub enum RefactorCommand {
         #[arg(long, help = "Suppress auto-commit for this invocation")]
         no_commit: bool,
     },
+    #[command(
+        about = "Reconcile typed relationships between alias annotations and frontmatter",
+        subcommand
+    )]
+    Relationships(RefactorRelationshipsCommand),
     #[command(about = "Merge one tag into another across frontmatter and note bodies")]
     MergeTags {
         #[arg(help = "Source tag to replace")]

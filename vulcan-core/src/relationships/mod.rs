@@ -22,9 +22,9 @@ pub use annotations::{
     parse_alias_annotations, wikilink_alias, wikilink_target, AliasAnnotation, AliasAnnotations,
 };
 pub use edges::{
-    load_relationship_edges, note_relationship_values, scan_relationships,
-    FrontmatterRelationshipValue, RelationshipEdge, RelationshipEdgeError, RelationshipOrigin,
-    RelationshipScan, StrayAnnotation,
+    load_body_wikilinks, load_relationship_edges, note_relationship_values, scan_relationships,
+    BodyWikilink, FrontmatterRelationshipValue, RelationshipEdge, RelationshipEdgeError,
+    RelationshipOrigin, RelationshipScan, StrayAnnotation,
 };
 
 /// Frontmatter keys a relationship type may not take: Obsidian reserves them
