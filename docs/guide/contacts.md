@@ -96,6 +96,47 @@ These keys cannot carry custom labels, preferences other than 1, parameters othe
 groups, or avatars that are vault attachments (the plugin shows only URLs and `data:` URIs): writing
 a contact that has them in this format reports each as a loss first.
 
+## Commands
+
+```sh
+vulcan contact import-vcf ~/Downloads/contacts.vcf --dry-run   # plan: create, update, unchanged, skip, losses
+vulcan contact import-vcf ~/Downloads/contacts.vcf             # write; add --accept-loss when the plan is lossy
+vulcan contact export-vcf --to contacts.vcf                    # every contact note as vCard 4.0
+vulcan contact export-vcf 'from notes where organization = "Acme"' --to acme.vcf
+vulcan contact validate --fail-on-issues
+vulcan contact query
+```
+
+`vulcan contacts` is an alias of `vulcan contact`.
+
+**Importing** plans the whole import before writing anything. A card whose `UID` matches a contact
+note updates that note: only its contact keys and its notes section change, everything else
+(other properties, other sections, key order) stays, and the note keeps its format. A note that
+already says what the card says is left untouched, even when its keys are spelled differently.
+Other cards become new notes in `[contacts] folder`; when the file name is taken by another note,
+`--on-conflict suffix` (the default) uses the next free name (`Ada Lovelace 2.md`), `skip` leaves
+the card out, and `fail` refuses the import. A repeated `UID` within one import is skipped.
+`--no-update` imports only new contacts. Malformed lines and cards are reported as diagnostics
+and do not stop the other cards.
+
+Each card lists its `losses`: what the target format cannot hold, such as an Apple label in the
+VCF Contacts format or a value in an unsupported character set. The import refuses to write while
+any card is lossy until `--accept-loss` is given, so review them with `--dry-run` first.
+
+**Avatars** are ordinary attachments. `--avatars extract` (the default `[contacts] avatars`) writes
+an inline photo to `[contacts] avatar_folder` as `<note name>.<ext>`, reusing a file with the same
+bytes and numbering a different one, and links it from `avatar`; `keep` keeps the URL or `data:`
+URI; `omit` leaves the photo out (an updated note keeps its avatar). Since the link is an ordinary
+frontmatter link, moves, exports, and publication treat it like any other attachment.
+`export-vcf` embeds avatar attachments as `data:` URIs (`--avatars omit` leaves them out);
+`validate` reports avatars that do not exist or point outside the vault.
+
+**Validation** reports, per note, `missing-name`, `invalid-email`, `invalid-date`, `duplicate-uid`
+(against every readable contact), `missing-avatar`, `avatar-outside-vault`, `unreadable-avatar`,
+`malformed-key` (a VCF Contacts key with an unclosed bracket), `unknown-subkey`, `mixed-formats`
+(both key formats in one note), `number-value`, `unknown-kind`, `members-without-group`,
+`invalid-extension`, and the warning `missing-uid`.
+
 ## Configuration
 
 ```toml

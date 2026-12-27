@@ -56,6 +56,7 @@ pub mod checkbox;
 pub mod collab;
 pub mod commit;
 pub mod config;
+pub mod contacts;
 pub mod customjs;
 pub mod daemon_config_file;
 pub mod decomposition;

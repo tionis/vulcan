@@ -103,6 +103,10 @@ pub const BUNDLED_SKILL_FILES: &[BundledSkillFile] = &[
         contents: include_str!("../../docs/assistant/skills/templates-and-capture.md"),
     },
     BundledSkillFile {
+        path: "contacts/SKILL.md",
+        contents: include_str!("../../docs/assistant/skills/contacts.md"),
+    },
+    BundledSkillFile {
         path: "mdbase-collections/SKILL.md",
         contents: include_str!("../../docs/assistant/skills/mdbase-collections.md"),
     },
