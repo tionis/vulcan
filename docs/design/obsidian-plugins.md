@@ -34,7 +34,7 @@ watchers; **web app** = behavior that needs an editor and belongs to the web app
 | LanguageTool | language diagnostics (OBS.8, candidate) | today: `lt-*` properties are ordinary properties (fixture); planned: read as per-note check options | planned: rules, categories, dictionary; never the API key | none | planned: the LanguageTool HTTP API | planned: `vulcan lint language` | none | inline underlines, hover, accept/reject |
 | Auto Link Title | link-title enrichment, `vulcan-core/src/link_titles.rs`, `vulcan-app/src/link_titles.rs` (OBS.9) | done: `[Title](url)` with its escaping and `...` truncation; leftover `Fetching Title#` placeholders are missing titles | done: `vulcan config import auto-link-title` (`websiteBlacklist`, `maximumTitleLength`; never the API key) | none | done: `fetch_page_title`, the guarded fetch with checked redirects | done: `vulcan refactor link-titles` | none (scans and doctor never fetch) | paste/drop interception |
 | @ Symbol Linking | ordinary link semantics (no adapter; boundary confirmed in §6) | done: its output needs no parser mode | none: its settings drive the suggestion popup only | none | none | none needed | none | the trigger-symbol suggestion popup |
-| Wayback Archiver (listed, not in OBS.1's list) | web archival (OBS.7, candidate) | planned | planned | none | planned: archive provider adapters | planned: `vulcan web archive` | none | none |
+| Wayback Archiver (listed, not in OBS.1's list) | web archival, `vulcan-core/src/web_archive/`, `vulcan-app/src/web_archive/` (OBS.7) | done: annotation links after the original (`[(Archived on …)](snapshot)`, `<a>` after HTML), replaced destinations, `archive_<key>` properties | none yet: the guide maps the settings by hand; never the SPN keys | none | done: `wayback` (CDX lookup, Save Page Now 2 capture) and `archive_today` (`TimeMap` lookup only); Web Gyotaku recognized, no adapter | done: `vulcan web archive` | none (scans and doctor never contact an archive) | editor commands, context menus, progress modal, failed-archive log |
 
 ## 2. Reviewed upstream versions
 
@@ -216,6 +216,40 @@ Vulcan's shared configuration, notes, cache, or logs.
   subdomains rather than any substring of the URL; path entries without a scheme are reported)
   and `maximumTitleLength`.
 
+### Wayback Archiver
+
+- **Settings** (`src/core/settings.ts`): `activeProfileId` and `profiles` (per profile:
+  `archiveLinkMode` `append`/`replace`, `archiveLinkText` with `{date}` and `{provider}`,
+  `dateFormat` (date-fns), `ignorePatterns` (defaults to the archive hosts), `ignoredDomains`,
+  `archiveBareUrls`, `archiveProperties`, `substitutionRules`, `apiDelay`, `maxRetries`,
+  `archiveFreshnessDays`, `fallbackToLatestSnapshot`, throttle settings, `pathPatterns`,
+  `urlPatterns`, `wordPatterns`, the SPN2 capture options, archive.today experimental-submit
+  settings, `defaultArchiveProviders` and `archivePolicies` per URL pattern), plus
+  `failedArchives` and `pendingArchives` queues.
+- **Secrets:** the Save Page Now access and secret keys (SecretStorage, or `spnAccessKey` and
+  `spnSecretKey` in `data.json` as a legacy fallback).
+- **In notes** (`src/utils/LinkUtils.ts`, `contentManipulator.ts`, `propertyLinks.ts`): append
+  mode inserts ` [(Archived on <date>)](<snapshot>)` after a Markdown link or bare URL and
+  ` <a href="<snapshot>">…</a>` after an HTML link; an annotation counts as present when an
+  archive link follows within 300 characters, separated only by whitespace. Replace mode swaps the
+  destination for the snapshot and drops an adjacent annotation of the same page. Property URLs
+  get `archive_<key>` (a list for list values). Snapshot URLs: `web.archive.org/web/<14 digits>/`,
+  `archive.<today|is|md|ph|vn|li|fo>/<14 digits>/` (normalized to `archive.md`), and
+  `megalodon.jp/YYYY-MMDD-hhmm-ss/`.
+- **Mutation:** editor and file commands, context menus, and a batch over the vault, with a
+  pending queue for archive.today submissions and a failed-archive log in `data.json`.
+- **Without the plugin:** ordinary links and properties.
+- **Vulcan (OBS.7, 2026-12-27):** `vulcan web archive` reads and writes the same forms, with
+  three differences: an annotation must follow on the same line (separated by spaces or tabs),
+  so a link on the next line is never taken for one; the `{date}` is the snapshot's date rather
+  than the day of the run; and an annotation for another URL, several matching annotations, or
+  a conflicting property value is reported instead of being appended to or replaced. Captures
+  use Save Page Now 2 as the plugin does (`skip_first_archive`, `if_not_archived_within` from the
+  freshness window); lookups use the CDX server and archive.today's Memento `TimeMap` rather than
+  its `/latest/` redirect. archive.today submission (a CAPTCHA-guarded browser flow) and Web
+  Gyotaku captures are not attempted. No queue or log is kept: the notes are the state, and a
+  rerun continues from them.
+
 ### @ Symbol Linking
 
 - **Settings** (`src/settings/settings.ts`): `globalTriggerSymbol`, `includeSymbol`,
@@ -349,6 +383,7 @@ directory, so no test reads a user's `.obsidian/plugins/` tree.
 | `local-images-plus` | a localized image in a note-named folder, wiki and Markdown embeds, a frontmatter embed, a remote image | `obsidian_plugin_formats.rs` |
 | `languagetool` | `lt-*` properties, the legacy `lt_language`, legacy settings with a plain API key | `obsidian_plugin_formats.rs` |
 | `seafile-improved` | the policy file, the ignore file's managed block, a conflict copy | `obsidian_plugin_formats.rs` |
+| `wayback-archiver` | append annotations after Markdown, bare, and HTML links, a replaced destination, archive.today on `archive.md`, `archive_<key>` lists, an edited link, a pending link, Unicode, plaintext Save Page Now keys | `obsidian_plugin_formats.rs` |
 | `mixed` | malformed settings (truncated JSON, wrong types, a duplicate registry key), legacy settings, case-variant links, Auto Link Title output, a pending waypoint trigger | `obsidian_plugin_formats.rs` |
 
 The tests assert that each vault scans and passes `doctor` without the plugins, that plugin
@@ -364,7 +399,8 @@ from plugin settings reaches the cache.
 - A parser mode for @ Symbol Linking (§6).
 - Seafile synchronization, its policy file, and its ignore file (Phase 12; geth owns replication).
 - Importing any credential from plugin settings: HedgeSync cookies, Seafile tokens, the VCF
-  Contacts CardDAV key, LanguageTool and Auto Link Title API keys, QuickAdd provider keys.
+  Contacts CardDAV key, LanguageTool and Auto Link Title API keys, QuickAdd provider keys, Wayback
+  Archiver's Save Page Now keys.
 - Broken Links' tree state, Auto Link Title's paste behavior, LanguageTool's underlines, and the
   plugins' suggestion popups (web app, Phase 14).
 - Imitating plugin side effects that lose data: Wikilink Types deleting unannotated frontmatter

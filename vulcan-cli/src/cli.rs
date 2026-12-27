@@ -680,6 +680,32 @@ Examples:
   vulcan daemon stop
   vulcan daemon uninstall --dry-run";
 
+const WEB_ARCHIVE_AFTER_HELP: &str = "\
+Notes:
+  Finds external http(s) URLs in Markdown links, reference links, autolinks, HTML <a> elements,
+  bare URLs, and (when the profile enables them) images and frontmatter properties, then records
+  an archive snapshot for each: an annotation link after the original (`append`, the default),
+  the destination swapped for the snapshot (`replace`), or a frontmatter list (`frontmatter`).
+  URLs in frontmatter properties are recorded in `archive_<key>`, as Wayback Archiver does.
+  A URL already followed by a snapshot of it is current; repeated runs change nothing. A link
+  followed by a snapshot of another URL, several matching snapshots during --recapture, or a
+  recording target that holds something else is reported for review and left alone.
+  Profiles live in `[web.archive.profiles.<name>]` (shared); provider endpoints, credential
+  variable names, timeouts, and retries in `[web.archive.providers]` in `.vulcan/config.local.toml`.
+  Wayback captures need Save Page Now keys in the environment (VULCAN_WAYBACK_ACCESS_KEY and
+  VULCAN_WAYBACK_SECRET_KEY unless configured); archive.today only looks snapshots up.
+  --dry-run plans from the notes alone: no provider is contacted and nothing is written.
+  Each note is written once its URLs are resolved, so an interrupted run keeps its progress and
+  the next run continues; URLs over the budget (`max_urls`, --max-urls) are reported as deferred.
+
+Examples:
+  vulcan web archive --dry-run
+  vulcan web archive --note Reading/Article.md
+  vulcan web archive 'from notes where file.tags contains \"sources\"' --profile research
+  vulcan web archive --mode lookup --record frontmatter --url https://example.com/
+  vulcan web archive --recapture --max-urls 20
+";
+
 const WEB_COLLAB_RECOVERIES_AFTER_HELP: &str = "\
 Notes:
   A recovery record holds a co-edited note's text that could not be saved to the note: the note
@@ -7463,11 +7489,87 @@ pub enum WebCommand {
         #[arg(long, help = "Write fetched output to this path")]
         save: Option<PathBuf>,
     },
+    #[command(
+        about = "Record web archive snapshots of the external URLs notes link to",
+        after_help = WEB_ARCHIVE_AFTER_HELP
+    )]
+    Archive(Box<WebArchiveArgs>),
     #[command(about = "Inspect the web app's co-editing state on this device")]
     Collab {
         #[command(subcommand)]
         command: WebCollabCommand,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct WebArchiveArgs {
+    #[arg(
+        help = "Native note query DSL selecting the notes; defaults to every note",
+        conflicts_with = "query_json"
+    )]
+    pub query: Option<String>,
+    #[arg(
+        long = "query-json",
+        help = "JSON note query payload; mutually exclusive with the positional query"
+    )]
+    pub query_json: Option<String>,
+    #[arg(
+        long = "note",
+        value_name = "PATH",
+        help = "Archive this note (repeatable); with a query, only named notes it selects"
+    )]
+    pub notes: Vec<String>,
+    #[arg(
+        long,
+        value_name = "NAME",
+        help = "Archive profile from [web.archive.profiles]; defaults to [web.archive].default_profile"
+    )]
+    pub profile: Option<String>,
+    #[arg(
+        long = "url",
+        value_name = "PREFIX",
+        help = "Only URLs starting with PREFIX; repeatable"
+    )]
+    pub urls: Vec<String>,
+    #[arg(long, value_enum, help = "Override the profile's recording policy")]
+    pub record: Option<ArchiveRecordArg>,
+    #[arg(
+        long,
+        value_enum,
+        help = "Override the profile's mode: capture new snapshots or only look existing ones up"
+    )]
+    pub mode: Option<ArchiveModeArg>,
+    #[arg(
+        long,
+        help = "Recapture URLs whose recorded snapshot is older than the profile's freshness_days and replace it"
+    )]
+    pub recapture: bool,
+    #[arg(
+        long,
+        value_name = "N",
+        help = "Distinct URLs to send to providers in this run (overrides max_urls)"
+    )]
+    pub max_urls: Option<usize>,
+    #[arg(
+        long,
+        help = "Plan from the notes without contacting providers or writing files"
+    )]
+    pub dry_run: bool,
+    #[arg(long, help = "Suppress auto-commit for this invocation")]
+    pub no_commit: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ArchiveRecordArg {
+    Append,
+    Replace,
+    Frontmatter,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ArchiveModeArg {
+    Capture,
+    Lookup,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]

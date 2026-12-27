@@ -38,6 +38,8 @@ mod http_retry;
 pub mod keyed_state;
 #[cfg(feature = "web")]
 pub mod link_titles;
+#[cfg(feature = "web")]
+pub mod web_archive;
 #[cfg(windows)]
 pub use vulcan_winacl as windows_acl;
 

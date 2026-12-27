@@ -1070,6 +1070,9 @@ pub struct WebConfig {
     pub collab_park_hours: u64,
     /// Co-editing logs and recovery records this vault may keep, in MiB.
     pub collab_quota_mib: u64,
+    /// `vulcan web archive`: archive profiles and device-local providers.
+    #[serde(default)]
+    pub archive: crate::web_archive::WebArchiveConfig,
 }
 
 impl Default for WebConfig {
@@ -1082,6 +1085,7 @@ impl Default for WebConfig {
             collab_max_connections: 128,
             collab_park_hours: 24,
             collab_quota_mib: 256,
+            archive: crate::web_archive::WebArchiveConfig::default(),
         }
     }
 }
@@ -4371,6 +4375,18 @@ fn validate_partial_vulcan_config(config: &PartialVulcanConfig) -> Result<(), Co
             .validate()
             .map_err(ConfigImportError::InvalidConfig)?;
     }
+    if let Some(profiles) = config
+        .web
+        .as_ref()
+        .and_then(|web| web.archive.as_ref())
+        .and_then(|archive| archive.profiles.as_ref())
+    {
+        for (name, profile) in profiles {
+            profile
+                .validate(name)
+                .map_err(ConfigImportError::InvalidConfig)?;
+        }
+    }
     if let Some(link_titles) = &config.link_titles {
         link_titles
             .candidate()
@@ -4445,12 +4461,7 @@ fn load_vault_config_uncached(paths: &VaultPaths) -> ConfigLoadResult {
             paths.config_file(),
             &mut loaded.diagnostics,
         );
-        remove_shared_hub_store(
-            &mut vulcan_config,
-            paths.config_file(),
-            &mut loaded.diagnostics,
-        );
-        remove_shared_asset_credentials(
+        remove_shared_device_settings(
             &mut vulcan_config,
             paths.config_file(),
             &mut loaded.diagnostics,
@@ -4633,6 +4644,40 @@ fn remove_shared_asset_credentials(
             kind: ConfigDiagnosticKind::Message,
             path: path.to_path_buf(),
             message: "ignored assets.localize.credentials: credential profiles are device-local; move them to config.local.toml".to_string(),
+        });
+    }
+}
+
+/// Drops the settings that are each device's own from the shared config:
+/// the hub store, asset credentials, and archive providers.
+fn remove_shared_device_settings(
+    config: &mut PartialVulcanConfig,
+    path: &Path,
+    diagnostics: &mut Vec<ConfigDiagnostic>,
+) {
+    remove_shared_hub_store(config, path, diagnostics);
+    remove_shared_asset_credentials(config, path, diagnostics);
+    remove_shared_archive_providers(config, path, diagnostics);
+}
+
+/// Drops `[web.archive.providers]` from the shared config: endpoints,
+/// credential variable names, timeouts, and retries are each device's own.
+fn remove_shared_archive_providers(
+    config: &mut PartialVulcanConfig,
+    path: &Path,
+    diagnostics: &mut Vec<ConfigDiagnostic>,
+) {
+    if config
+        .web
+        .as_mut()
+        .and_then(|web| web.archive.as_mut())
+        .and_then(|archive| archive.providers.take())
+        .is_some()
+    {
+        diagnostics.push(ConfigDiagnostic {
+            kind: ConfigDiagnosticKind::Message,
+            path: path.to_path_buf(),
+            message: "ignored web.archive.providers: archive provider endpoints, credential variables, timeouts, and retries are device-local; move them to config.local.toml".to_string(),
         });
     }
 }
@@ -7430,6 +7475,17 @@ fn apply_vulcan_overrides(config: &mut VaultConfig, overrides: PartialVulcanConf
         }
         if let Some(value) = web.collab_quota_mib {
             config.web.collab_quota_mib = value;
+        }
+        if let Some(archive) = web.archive {
+            if let Some(default_profile) = archive.default_profile {
+                config.web.archive.default_profile = default_profile;
+            }
+            if let Some(profiles) = archive.profiles {
+                config.web.archive.profiles.extend(profiles);
+            }
+            if let Some(providers) = archive.providers {
+                providers.apply_to(&mut config.web.archive.providers);
+            }
         }
         if let Some(search) = web.search {
             if let Some(backend) = search.backend {

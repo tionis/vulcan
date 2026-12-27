@@ -74,6 +74,23 @@ name = "{{folder_name}}"   # note stem; examples: index, README, readme, {{folde
 # notes_heading = "Notes"
 # assign_uids = true
 
+# [web.archive]
+# default_profile = "default"  # profile `vulcan web archive` uses without --profile
+#
+# [web.archive.profiles.default]
+# providers = ["wayback"]      # tried in order: wayback, archive_today
+# mode = "capture"             # capture | lookup
+# record = "append"            # append | replace | frontmatter
+# link_text = "(Archived on {date})"
+# exclude_domains = []         # hosts (with subdomains) never archived
+# freshness_days = 0           # reuse snapshots younger than this; 0 always captures
+# max_urls = 50                # distinct URLs one run sends to providers
+#
+# Device-local, in config.local.toml only:
+# [web.archive.providers.wayback]
+# access_key_env = "VULCAN_WAYBACK_ACCESS_KEY"
+# secret_key_env = "VULCAN_WAYBACK_SECRET_KEY"
+
 # [embedding]
 # provider = "openai-compatible"
 # base_url = "http://localhost:11434/v1"

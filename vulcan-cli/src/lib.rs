@@ -426,10 +426,10 @@ mod app_config {
 
 pub use cli::{
     AgentCommand, AgentImportArgs, AgentInstallArgs, AgentPrintConfigArgs, AgentRuntimeArg,
-    ArtifactCommand, ArtifactHierarchyArg, AssetsCommand, AutomationCommand, BasesCommand,
-    CacheCommand, CalendarCommand, CalendarFullCalendarCommand, CalendarTypesCommand,
-    CanvasCommand, CheckpointCommand, Cli, ClonePlatformArg, ColorMode, Command,
-    ConfigAliasCommand, ConfigCommand, ConfigImportArgs, ConfigImportCommand,
+    ArchiveModeArg, ArchiveRecordArg, ArtifactCommand, ArtifactHierarchyArg, AssetsCommand,
+    AutomationCommand, BasesCommand, CacheCommand, CalendarCommand, CalendarFullCalendarCommand,
+    CalendarTypesCommand, CanvasCommand, CheckpointCommand, Cli, ClonePlatformArg, ColorMode,
+    Command, ConfigAliasCommand, ConfigCommand, ConfigImportArgs, ConfigImportCommand,
     ConfigImportSelection, ConfigLocalCommand, ConfigPermissionsCommand,
     ConfigPermissionsProfileCommand, ConfigTargetArg, ConflictOperationArg, ContactCommand,
     ContactConflictArg, ContactExportAvatarsArg, ContactFormatArg, ContactImportAvatarsArg,
@@ -458,8 +458,8 @@ pub use cli::{
     TemplateRenderArgs, TemplateSubcommand, TermuxNetworkArg, TextBundleCommand, ToolCommand,
     ToolInitTemplateArg, TransportPolicyArg, TrustCommand, UpdateChannelArg, UpdateChannelArgs,
     UpdateCommand, UpdateNetworkArg, UpdatePolicyArgs, UpdateScheduleCommand, VaultCommand,
-    VectorQueueCommand, VectorsCommand, WbCommand, WebCollabCommand, WebCommand, WebFetchMode,
-    WikiPackageCommand, WikiSourceLocatorsArg,
+    VectorQueueCommand, VectorsCommand, WbCommand, WebArchiveArgs, WebCollabCommand, WebCommand,
+    WebFetchMode, WikiPackageCommand, WikiSourceLocatorsArg,
 };
 use vulcan_core::Verbosity;
 
@@ -4142,6 +4142,7 @@ fn command_uses_auto_refresh(command: &Command) -> bool {
                 | ContactCommand::Validate { .. }
                 | ContactCommand::Query { .. }
         ),
+        Command::Web { command } => matches!(command, WebCommand::Archive(_)),
         Command::Vectors { command } => matches!(
             command,
             VectorsCommand::Cluster { .. }

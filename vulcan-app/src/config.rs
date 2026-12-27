@@ -1054,6 +1054,14 @@ fn dynamic_config_descriptors() -> Vec<ConfigDescriptor> {
         &[],
     );
     push(
+        "web.archive.profiles.<name>",
+        ConfigValueKind::Object,
+        ConfigTargetSupport::SharedAndLocal,
+        Some("vulcan web archive --profile <name>"),
+        None,
+        &[],
+    );
+    push(
         "folder_notes.placement",
         ConfigValueKind::Enum,
         ConfigTargetSupport::SharedOnly,
@@ -2236,6 +2244,11 @@ fn config_target_support_for_key(key: &str) -> ConfigTargetSupport {
         // there, is that device's decision; the shared file is synced.
         return ConfigTargetSupport::LocalOnly;
     }
+    if key.starts_with("web.archive.providers") {
+        // Archive endpoints, credential variable names, timeouts, and
+        // retries are each device's own.
+        return ConfigTargetSupport::LocalOnly;
+    }
     if key == "assets.localize.allow_private_addresses"
         || key.starts_with("assets.localize.credentials")
     {
@@ -2448,7 +2461,7 @@ fn category_descriptor(display_segments: &[String]) -> CategoryDescriptor {
         Some("web") => CategoryDescriptor {
             key: "web",
             title: "Web",
-            description: "Web search backend selection and API endpoint configuration.",
+            description: "Web search backend selection, API endpoints, co-editing limits, and web archive profiles and providers.",
         },
         Some("sync") => sync_category_descriptor(),
         Some("plugins") => CategoryDescriptor {
@@ -2561,6 +2574,22 @@ fn sites_path_description(path: &str) -> Option<&'static str> {
         "sites.<name>.publish.output_dir" => "Static target: where a build writes the site. A device may override it. Not used yet.",
         _ => return None,
     })
+}
+
+/// The description of one field of an archive profile, keyed by its last
+/// segment.
+fn archive_profile_field_description(path: &str) -> String {
+    match path.rsplit('.').next().unwrap_or_default() {
+        "providers" => "Archive providers tried in order: `wayback` (lookups and captures) and `archive_today` (lookups only).",
+        "mode" => "`capture` asks providers for a new snapshot where they can; `lookup` only records snapshots they already have.",
+        "record" => "`append` adds an annotation link after the original, `replace` points the link at the snapshot, `frontmatter` lists snapshots in `frontmatter_key`.",
+        "link_text" => "Annotation text; `{date}` is the snapshot's date in `date_format`, `{provider}` the provider's name.",
+        "exclude_domains" => "Hosts (and their subdomains) whose URLs are never archived.",
+        "freshness_days" => "Reuse a snapshot younger than this many days instead of capturing; `--recapture` replaces older annotations. 0 always captures.",
+        "max_urls" => "Distinct URLs one run sends to providers; the rest are deferred to the next run.",
+        _ => "An archive profile setting; see `web.archive.profiles.<name>`.",
+    }
+    .to_string()
 }
 
 #[allow(clippy::too_many_lines)] // one description per key
@@ -2735,6 +2764,17 @@ fn config_path_description(path: &str) -> String {
         "web.collab_max_connections" => "Co-editing connections one listener process serves at once, across its vaults; read from the first vault it serves.".to_string(),
         "web.collab_park_hours" => "How long a co-edited note nobody has open keeps its editing history, so an editor that comes back resumes where it left off.".to_string(),
         "web.collab_quota_mib" => "Co-editing logs and recovery records this vault may keep, in MiB; past it new co-edited notes are refused and `vulcan doctor` says why.".to_string(),
+        "web.archive.default_profile" => "The archive profile `vulcan web archive` uses without `--profile`; `default` is built in when no profile of that name is configured.".to_string(),
+        "web.archive.profiles.<name>" => "An archive profile: `providers` (`wayback`, `archive_today`, tried in order), `mode` (`capture` or `lookup`), `record` (`append`, `replace`, or `frontmatter`), `link_text` with `{date}` and `{provider}`, `date_format`, `frontmatter_key`, `properties`, `bare_urls`, `images`, `include`/`exclude` regexes, `domains`/`exclude_domains`, `exclude_paths`, `substitutions` (`find`, `replace`, `regex`), `freshness_days`, `max_urls`, and `concurrency`. No secrets.".to_string(),
+        _ if path.starts_with("web.archive.profiles.") => archive_profile_field_description(path),
+        "web.archive.providers.wayback.endpoint" => "Where Wayback Machine API requests go (CDX lookups, Save Page Now captures); snapshot URLs are written with `https://web.archive.org` regardless. Device-local.".to_string(),
+        "web.archive.providers.wayback.access_key_env" => "The environment variable holding the Save Page Now access key. Device-local; the key itself never goes in config.".to_string(),
+        "web.archive.providers.wayback.secret_key_env" => "The environment variable holding the Save Page Now secret key. Device-local; the key itself never goes in config.".to_string(),
+        "web.archive.providers.wayback.timeout_seconds" | "web.archive.providers.archive_today.timeout_seconds" => "Seconds one archive provider request may take (1 to 600). Device-local.".to_string(),
+        "web.archive.providers.wayback.retries" | "web.archive.providers.archive_today.retries" => "Further attempts after a timeout, connection error, HTTP 429, or server error (at most 10). Device-local.".to_string(),
+        "web.archive.providers.wayback.poll_interval_seconds" => "Seconds between Save Page Now capture status checks (1 to 300). Device-local.".to_string(),
+        "web.archive.providers.wayback.max_wait_seconds" => "Seconds one capture may stay pending before it counts as timed out (1 to 3600). Device-local.".to_string(),
+        "web.archive.providers.archive_today.endpoint" => "Where archive.today `TimeMap` lookups go. Device-local.".to_string(),
         _ if path.starts_with("web.search.") => {
             "Configure the preferred web search provider, API key env var, and base URL.".to_string()
         }

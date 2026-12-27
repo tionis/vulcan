@@ -663,6 +663,72 @@ pub(super) struct PartialWebConfig {
     pub(super) collab_max_connections: Option<usize>,
     pub(super) collab_park_hours: Option<u64>,
     pub(super) collab_quota_mib: Option<u64>,
+    pub(super) archive: Option<PartialWebArchiveConfig>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub(super) struct PartialWebArchiveConfig {
+    pub(super) default_profile: Option<String>,
+    pub(super) profiles: Option<BTreeMap<String, crate::web_archive::ArchiveProfile>>,
+    pub(super) providers: Option<PartialArchiveProvidersConfig>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub(super) struct PartialArchiveProvidersConfig {
+    pub(super) wayback: Option<PartialWaybackProviderConfig>,
+    pub(super) archive_today: Option<PartialArchiveTodayProviderConfig>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub(super) struct PartialWaybackProviderConfig {
+    pub(super) endpoint: Option<String>,
+    pub(super) access_key_env: Option<String>,
+    pub(super) secret_key_env: Option<String>,
+    pub(super) timeout_seconds: Option<u64>,
+    pub(super) retries: Option<u32>,
+    pub(super) poll_interval_seconds: Option<u64>,
+    pub(super) max_wait_seconds: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub(super) struct PartialArchiveTodayProviderConfig {
+    pub(super) endpoint: Option<String>,
+    pub(super) timeout_seconds: Option<u64>,
+    pub(super) retries: Option<u32>,
+}
+
+impl PartialArchiveProvidersConfig {
+    pub(super) fn apply_to(self, config: &mut crate::web_archive::ArchiveProvidersConfig) {
+        macro_rules! set {
+            ($source:expr, $target:expr, $($field:ident),*) => {$(
+                if let Some(value) = $source.$field {
+                    $target.$field = value;
+                }
+            )*};
+        }
+        if let Some(wayback) = self.wayback {
+            set!(
+                wayback,
+                config.wayback,
+                endpoint,
+                access_key_env,
+                secret_key_env,
+                timeout_seconds,
+                retries,
+                poll_interval_seconds,
+                max_wait_seconds
+            );
+        }
+        if let Some(archive_today) = self.archive_today {
+            set!(
+                archive_today,
+                config.archive_today,
+                endpoint,
+                timeout_seconds,
+                retries
+            );
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Default)]

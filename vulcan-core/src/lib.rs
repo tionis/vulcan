@@ -158,6 +158,7 @@ pub mod verbosity;
 pub mod watch;
 #[cfg(feature = "web")]
 pub mod web;
+pub mod web_archive;
 pub mod wiki_package;
 pub(crate) mod work_counters;
 pub mod worldbuilding;

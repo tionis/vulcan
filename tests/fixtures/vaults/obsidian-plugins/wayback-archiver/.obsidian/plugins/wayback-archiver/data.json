@@ -1,0 +1,24 @@
+{
+  "activeProfileId": "default",
+  "profiles": {
+    "default": {
+      "dateFormat": "yyyy-MM-dd",
+      "archiveLinkMode": "append",
+      "archiveLinkText": "(Archived on {date})",
+      "ignorePatterns": ["web.archive.org/", "archive.md/"],
+      "ignoredDomains": ["intranet.example"],
+      "archiveBareUrls": true,
+      "archiveProperties": true,
+      "substitutionRules": [],
+      "maxRetries": 3,
+      "archiveFreshnessDays": 0,
+      "defaultArchiveProviders": ["wayback", "archiveToday"],
+      "archivePolicies": []
+    }
+  },
+  "spnCredentialStorageMode": "plaintext",
+  "spnAccessKey": "WAYBACK-FIXTURE-ACCESS",
+  "spnSecretKey": "WAYBACK-FIXTURE-SECRET",
+  "failedArchives": [],
+  "pendingArchives": []
+}
