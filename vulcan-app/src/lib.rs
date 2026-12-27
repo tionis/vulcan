@@ -36,6 +36,7 @@ mod error;
 #[cfg(feature = "web")]
 mod http_retry;
 pub mod keyed_state;
+pub mod language_check;
 #[cfg(feature = "web")]
 pub mod link_titles;
 #[cfg(windows)]
