@@ -56,7 +56,25 @@ fn call_ok(
     let result = call_hub_tool(paths, profile, "writer", client, name, &args(&arguments))
         .expect("a hub tool")
         .unwrap_or_else(|error| panic!("{name} failed: {error:?}"));
-    result["structuredContent"].clone()
+    let structured = result["structuredContent"].clone();
+    assert_matches_output_schema(name, &structured);
+    structured
+}
+
+/// Fails unless `structured` validates against the output schema tool
+/// `name` declares: clients such as the MCP SDKs reject results that do not.
+pub(super) fn assert_matches_output_schema(name: &str, structured: &Value) {
+    let tool = HUB_TOOLS.iter().find(|tool| tool.name == name).unwrap();
+    let schema = (tool.output_schema)();
+    let validator = jsonschema::draft202012::new(&schema).unwrap();
+    let errors: Vec<String> = validator
+        .iter_errors(structured)
+        .map(|error| error.to_string())
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "{name} result does not match its output schema: {errors:?}\n{structured:#}"
+    );
 }
 
 #[test]
@@ -780,4 +798,89 @@ fn thread_set_changes_a_thread_and_post_starts_one_with_a_project() {
         format!("{misspelt:?}").contains("unknown thread field `pined`"),
         "{misspelt:?}"
     );
+}
+
+#[test]
+fn every_inbox_and_thread_variant_matches_its_output_schema() {
+    let (_temporary, paths) = vault(HUB);
+    let writer = PermissionProfile::writer();
+    let alice = client("01ALICE", "claude-code@normandy");
+    let sprite = client("01SPRITE", "hub-sprite");
+    // `call_ok` checks each result against the tool's output schema.
+    call_ok(&paths, &writer, &sprite, "inbox", json!({}));
+    let posted = call_ok(
+        &paths,
+        &writer,
+        &alice,
+        "post",
+        json!({"to": "grant:hub-sprite", "body": "Which branch?", "expects_reply": true,
+            "task": "fix-login"}),
+    );
+    let thread = posted["thread"]["id"].as_str().unwrap().to_string();
+    let asked = call_ok(
+        &paths,
+        &writer,
+        &alice,
+        "ask",
+        json!({"to": "@dispatcher", "type": "question", "title": "Which port?"}),
+    );
+
+    let awaiting = call_ok(
+        &paths,
+        &writer,
+        &sprite,
+        "inbox",
+        json!({"expects_reply": true}),
+    );
+    assert_eq!(awaiting["items"][0]["body"], "Which branch?", "{awaiting}");
+    assert_eq!(awaiting["asks"][0]["id"], asked["ask"]["id"], "{awaiting}");
+    call_ok(
+        &paths,
+        &writer,
+        &sprite,
+        "inbox",
+        json!({"expects_reply": true, "limit": 1}),
+    );
+    let unread = call_ok(&paths, &writer, &sprite, "inbox", json!({"limit": 1}));
+    assert_eq!(unread["has_more"], true, "{unread}");
+    call_ok(
+        &paths,
+        &writer,
+        &sprite,
+        "inbox",
+        json!({"mark_read_through": unread["next_position"]}),
+    );
+
+    call_ok(
+        &paths,
+        &writer,
+        &sprite,
+        "thread",
+        json!({"thread": thread}),
+    );
+    call_ok(&paths, &writer, &sprite, "thread", json!({}));
+    call_ok(
+        &paths,
+        &writer,
+        &sprite,
+        "thread",
+        json!({"topic": "coordination", "state": "all"}),
+    );
+    let by_task = call_ok(
+        &paths,
+        &writer,
+        &alice,
+        "thread",
+        json!({"task": "fix-login"}),
+    );
+    assert_eq!(by_task["threads"][0]["thread"]["id"], thread, "{by_task}");
+
+    call_ok(
+        &paths,
+        &writer,
+        &sprite,
+        "ask_forward",
+        json!({"ask": asked["ask"]["id"], "to": "human:eric"}),
+    );
+    call_ok(&paths, &writer, &sprite, "wait", json!({"timeout": 0}));
 }

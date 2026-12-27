@@ -341,9 +341,9 @@ All hub tools need hub access (§8). They are listed only when the vault's hub i
 
 | Tool | Requirement | Annotations | Does |
 |---|---|---|---|
-| `inbox` | hub read | – (moves the read position) | Unread items after the position, paged (`limit` default 20, max 100); `mark_read_through`; `session`; returns items, `next_position`, `unread`, `has_more`, `topics` |
+| `inbox` | hub read | – (moves the read position) | Unread items after the position, paged (`limit` default 20, max 100); `mark_read_through`; `session`; returns items, `position`, `next_position`, `unread`, `has_more`, `topics`, `roles`. `expects_reply: true` instead returns what waits on the caller's reply, `items` and `asks` with `has_more` and `unread`, and marks nothing read; one output schema covers both, requiring only `items`, `has_more` and `unread` |
 | `post` | hub post | – | `to` or `thread`; `kind`; `body`; `expects_reply`; `priority`; `reply_to`; `resolve`; `title`; `attachments` (`sha256:<hex>` from `upload`); `session`; `idempotency_key`; `not_before`. Returns the post and thread |
-| `thread` | hub read | ro, idem | `thread` (read one, posts paged by position) or `topic` (list threads; `state` open/resolved/all, default open; paged) |
+| `thread` | hub read | ro, idem | `thread` (read one, posts paged by position), `topic` (list threads; `state` open/resolved/all, default open; paged) or `task` alone (the task's threads, each `{thread, asks, loggable, mine}`, with the `task` reference and `has_more: false`) |
 | `subscribe` | hub read | idem | `paths` (globs), `topics`, `threads`, `principals` add a subscription (`id` replaces one), `remove` drops one; always returns the caller's subscriptions |
 | `upload` | hub post | idem | `content` (text) or `content_base64`; `type` (default text or `application/octet-stream`); `name`; `session`. Stores the file and returns its descriptor and the `attach` value |
 | `ask` | hub post, `asks` | – | Asks a person, role or grant ([hub-attention.md](hub-attention.md) §4): `to`, `type`, `title`, `body`, `choices`, `scope`, `deadline`, `notify`, `thread`, `priority`, `idempotency_key`, `session`. `permission` asks need `ask_permission`. Returns the ask and its post |

@@ -48,7 +48,7 @@ fn client(name: &str) -> McpClientAttribution {
 #[allow(clippy::needless_pass_by_value)] // call sites pass `json!` literals
 fn call(paths: &VaultPaths, client: &McpClientAttribution, name: &str, arguments: Value) -> Value {
     let arguments: Map<String, Value> = arguments.as_object().unwrap().clone();
-    call_hub_tool(
+    let structured = call_hub_tool(
         paths,
         &PermissionProfile::writer(),
         "writer",
@@ -58,7 +58,9 @@ fn call(paths: &VaultPaths, client: &McpClientAttribution, name: &str, arguments
     )
     .expect("a hub tool")
     .unwrap_or_else(|error| panic!("{name} failed: {error:?}"))["structuredContent"]
-        .clone()
+        .clone();
+    super::tests::assert_matches_output_schema(name, &structured);
+    structured
 }
 
 /// The posts among feed or wait events.

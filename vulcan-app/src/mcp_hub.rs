@@ -709,6 +709,8 @@ fn thread_call(hub: &HubClient, arguments: &Map<String, Value>) -> Result<Value,
             ));
         }
         let mut value = to_value(&hub.task_threads(task).map_err(hub_error)?)?;
+        // Every thread that references the task, in one page.
+        value["has_more"] = json!(false);
         value["unread"] = json!(hub.unread().map_err(hub_error)?);
         return Ok(value);
     }
@@ -1338,11 +1340,22 @@ fn thread_schema() -> Value {
     })
 }
 
+/// One shape for both listings: unread messages carry the positions,
+/// topics and roles; `expects_reply` carries `asks` instead.
 fn inbox_output_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "items": { "type": "array", "items": post_schema() },
+            "items": {
+                "type": "array",
+                "description": "Unread posts; with `expects_reply`, the posts waiting on your reply.",
+                "items": post_schema()
+            },
+            "asks": {
+                "type": "array",
+                "description": "With `expects_reply` only: the pending asks you may answer.",
+                "items": ask_view_schema()
+            },
             "events": {
                 "type": "array",
                 "description": "Vault changes your path subscriptions matched, interleaved with items by position.",
@@ -1371,12 +1384,13 @@ fn inbox_output_schema() -> Value {
                     "required": ["position", "id", "type", "time", "subscription", "changes"]
                 }
             },
-            "position": { "type": "integer" },
-            "next_position": { "type": "integer" },
+            "position": { "type": "integer", "description": "Absent with `expects_reply`." },
+            "next_position": { "type": "integer", "description": "Pass as `mark_read_through` once handled; absent with `expects_reply`, which marks nothing read." },
             "has_more": { "type": "boolean" },
             "unread": { "type": "integer" },
             "topics": {
                 "type": "array",
+                "description": "Topics you may read; absent with `expects_reply`.",
                 "items": {
                     "type": "object",
                     "properties": {
@@ -1400,7 +1414,7 @@ fn inbox_output_schema() -> Value {
                 }
             }
         },
-        "required": ["items", "position", "next_position", "has_more", "unread", "topics"]
+        "required": ["items", "has_more", "unread"]
     })
 }
 
@@ -1667,23 +1681,27 @@ fn thread_set_output_schema() -> Value {
     })
 }
 
+fn ask_view_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "The ask: its state (`pending`, `answered`, `expired`, `withdrawn`), answer, outcome and deadline.",
+        "properties": {
+            "id": { "type": "string" },
+            "thread": { "type": "string" },
+            "type": { "type": "string" },
+            "state": { "type": "string" },
+            "settled": { "type": "boolean" },
+            "deadline": { "type": "string" }
+        },
+        "required": ["id", "thread", "type", "state"]
+    })
+}
+
 fn ask_output_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "ask": {
-                "type": "object",
-                "description": "The ask: its state (`pending`, `answered`, `expired`, `withdrawn`), answer, outcome and deadline.",
-                "properties": {
-                    "id": { "type": "string" },
-                    "thread": { "type": "string" },
-                    "type": { "type": "string" },
-                    "state": { "type": "string" },
-                    "settled": { "type": "boolean" },
-                    "deadline": { "type": "string" }
-                },
-                "required": ["id", "thread", "type", "state"]
-            },
+            "ask": ask_view_schema(),
             "post": post_schema(),
             "replayed": { "type": "boolean" },
             "hints": { "type": "array", "items": { "type": "string" } },
@@ -1708,6 +1726,9 @@ fn post_output_schema() -> Value {
     })
 }
 
+/// One shape for its three listings: a thread's posts (`thread`, `posts`,
+/// `next_after`), a thread list (`threads`, `next_before`), and a task's
+/// threads (`task`, and `threads` whose items wrap each thread with its asks).
 fn thread_output_schema() -> Value {
     json!({
         "type": "object",
@@ -1715,7 +1736,40 @@ fn thread_output_schema() -> Value {
             "thread": thread_schema(),
             "posts": { "type": "array", "items": post_schema() },
             "next_after": { "type": ["integer", "null"] },
-            "threads": { "type": "array", "items": thread_schema() },
+            "task": {
+                "type": "object",
+                "description": "With `task`: the task note, `hidden` when you may not read it.",
+                "properties": {
+                    "state": { "type": "string" },
+                    "slug": { "type": "string" },
+                    "title": { "type": "string" },
+                    "path": { "type": "string" },
+                    "status": { "type": "string" },
+                    "closed": { "type": "boolean" },
+                    "project": { "type": "string" },
+                    "claimant": { "type": "string" }
+                },
+                "required": ["state"]
+            },
+            "threads": {
+                "type": "array",
+                "description": "The threads listed; with `task`, each thread with its asks.",
+                "items": {
+                    "anyOf": [
+                        thread_schema(),
+                        {
+                            "type": "object",
+                            "properties": {
+                                "thread": thread_schema(),
+                                "asks": { "type": "array", "items": ask_view_schema() },
+                                "loggable": { "type": "boolean" },
+                                "mine": { "type": "boolean" }
+                            },
+                            "required": ["thread"]
+                        }
+                    ]
+                }
+            },
             "next_before": { "type": ["integer", "null"] },
             "has_more": { "type": "boolean" },
             "unread": { "type": "integer" }

@@ -159,7 +159,7 @@ holders = ["grant:hub-sprite"]
         arguments: Value,
     ) -> Value {
         let arguments: Map<String, Value> = arguments.as_object().unwrap().clone();
-        call_hub_tool(
+        let structured = call_hub_tool(
             paths,
             &PermissionProfile::writer(),
             "writer",
@@ -169,7 +169,9 @@ holders = ["grant:hub-sprite"]
         )
         .expect("a hub tool")
         .unwrap_or_else(|error| panic!("{name} failed: {error:?}"))["structuredContent"]
-            .clone()
+            .clone();
+        crate::mcp_hub::tests::assert_matches_output_schema(name, &structured);
+        structured
     }
 
     #[test]
