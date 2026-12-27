@@ -4425,12 +4425,9 @@ fn validate_partial_vulcan_config(config: &PartialVulcanConfig) -> Result<(), Co
             .validate()
             .map_err(ConfigImportError::InvalidConfig)?;
     }
-    if let Some(relationships) = &config.relationships {
-        relationships
-            .candidate()
-            .validate()
-            .map_err(ConfigImportError::InvalidConfig)?;
-    }
+    // An unusable relationship type is ignored and reported by doctor
+    // rather than failing the whole file: the rest of the registry, and of
+    // the configuration, still applies.
     Ok(())
 }
 

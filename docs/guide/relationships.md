@@ -40,7 +40,7 @@ label = "Depends on"
 
 A local `config.local.toml` that sets `types` replaces the whole registry rather than adding to it.
 An entry with an unsafe key, or a key defined twice (compared without case), is ignored and
-reported by `vulcan doctor`.
+reported by `vulcan doctor`; the rest of the registry and the configuration still apply.
 
 ## Importing Wikilink Types settings
 
@@ -104,3 +104,22 @@ objects with `type`, `origin`, `target` (the resolved path, else the target as w
 ```dataview
 LIST WHERE any(map(file.relationships, (r) => r.type = "supersedes"))
 ```
+
+## Diagnostics
+
+`vulcan doctor` lists relationship problems in its `relationships` section, each with a code:
+
+| Code | Meaning |
+|---|---|
+| `unsafe-relationship-key` | A registry key that cannot be an annotation word or is a reserved frontmatter key; the entry is ignored. |
+| `duplicate-relationship-type` | A key defined twice (compared without case); the later entry is ignored. |
+| `conflicting-relationship-definition` | `.obsidian/plugins/wikilink-types/data.json` defines other types than `[relationships]`, so the plugin would keep other frontmatter keys than Vulcan reads. |
+| `unknown-relationship-type` | An `@word` that names no registry type, in an alias made only of annotations or beside a known type. `meet @noon` in running text is not reported. |
+| `malformed-relationship-annotation` | A lone `@` beside annotations, or an annotation that differs from a type only in case (`@Supersedes`). |
+| `relationship-property-mismatch` | A relationship property, or one of its list items, that holds something other than a link. |
+| `duplicate-typed-target` | A relationship property listing the same target twice. |
+| `unresolved-relationship-target` | A typed link that resolves to no note. |
+| `relationship-drift` | With `frontmatter = "mirror"` only: an annotated target missing from the property, or a property entry with no annotated link. |
+
+Doctor only reports. Wikilink Types deletes a registry property that no annotation backs, a
+hand-written `references:` list included; Vulcan never does, and reports the drift instead.
