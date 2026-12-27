@@ -65,6 +65,7 @@ pub mod canvas;
 pub mod canvas_query;
 pub mod chunking;
 pub mod config;
+pub mod contacts;
 pub mod content_transforms;
 pub mod customjs;
 pub mod dataview_js;

@@ -1,0 +1,119 @@
+# Contacts
+
+A contact is an ordinary Markdown note about a person, an organization, a group, or a place. Its
+details live in frontmatter, its free-text notes under a `## Notes` heading, and everything else in
+the note is yours. Query, Bases, Dataview, search, export, and the graph see contact notes like any
+other note; nothing about them needs a special runtime or plugin.
+
+Vulcan reads and writes vCard files (`.vcf`, vCard 3.0 and 4.0 in, vCard 4.0 out) to move contacts
+between the vault and address books, phones, and mail clients. Address books on a CardDAV server are
+a different thing: they are read as reference sources (`vulcan contact search`, see
+`docs/specs/calendars-and-contacts.md`) and never written into the vault implicitly.
+
+## Note formats
+
+Two frontmatter layouts carry the same contact record. `[contacts] format` picks the one new and
+imported notes use; reading accepts either, deciding per note.
+
+### Native keys (`format = "native"`, the default)
+
+```yaml
+---
+name: Ada Lovelace
+name_prefix: Countess
+given_name: Ada
+family_name: Lovelace
+nickname: Enchantress
+email:
+  - ada@example.com
+  - value: countess@example.org
+    type: work
+    pref: 1
+phone:
+  value: "+44 20 7946 0000"
+  type: cell
+address:
+  street: 12 St James's Square
+  locality: London
+  country: United Kingdom
+  type: home
+birthday: 1815-12-10
+organization: Analytical Engines Ltd
+department: Research
+title: Countess
+categories: [Mathematics, Computing]
+avatar: "[[Contacts/Avatars/Ada Lovelace.png]]"
+uid: urn:uuid:0b8e2a6e-6f3f-4c43-9d5c-2f1a1e0d9a11
+vcard:
+  - "X-SOCIALPROFILE;TYPE=twitter:https://x.com/ada"
+tags: [contact]
+---
+## Notes
+
+Wrote the first published algorithm.
+```
+
+| Key | vCard | Value |
+|---|---|---|
+| `name` | `FN` | text |
+| `name_prefix`, `given_name`, `additional_names`, `family_name`, `name_suffix` | `N` | text, or a list when a part has several values |
+| `nickname` | `NICKNAME` | text or list |
+| `kind` | `KIND` | `individual` (the default when absent), `org`, `group`, `location` |
+| `email`, `phone`, `url` | `EMAIL`, `TEL`, `URL` | text, or an object `{value, type, pref, label, params}`, or a list of either |
+| `address` | `ADR` | an object `{street, extended, po_box, locality, region, postal_code, country, type, pref, label, params}`, or a list of them |
+| `birthday`, `anniversary` | `BDAY`, `ANNIVERSARY` | `YYYY-MM-DD`, `--MM-DD` without a year, a date-time as written, or `{text: …}` for free text |
+| `organization`, `department` | `ORG` | the organization, then its units (text or list) |
+| `title`, `role` | `TITLE`, `ROLE` | text |
+| `categories` | `CATEGORIES` | list |
+| `members` | `MEMBER` | list of URIs, for `kind: group` |
+| `avatar` | `PHOTO` | an attachment link or path, a URL, or a `data:` URI |
+| `uid` | `UID` | text, normally `urn:uuid:…` |
+| `vcard` | any other property | list of unfolded vCard content lines, escapes and parameters as written |
+| body section `## Notes` | `NOTE` | text |
+
+`type` is a lower-cased vCard `TYPE` (`home`, `work`, `cell`, …), `pref` the preference from 1
+(most preferred) to 100, `label` a custom label (Apple's grouped `X-ABLabel`), and `params` any
+other parameter by name, such as `VALUE: uri` on a `tel:` phone number. Quote phone numbers:
+unquoted, YAML reads `0301234` as a number and drops the leading zero (validation warns).
+
+### VCF Contacts keys (`format = "vcf-contacts"`)
+
+The persisted format of the [VCF Contacts](https://github.com/broekema41/obsidian-vcf-contacts)
+Obsidian plugin, pinned at 2.4.2 (`2046d284`): one frontmatter key per vCard value, named
+`KEY[index:TYPE].SUBKEY`.
+
+| vCard | Keys |
+|---|---|
+| `N` | `N.PREFIX`, `N.GN` (given), `N.MN` (additional), `N.FN` (**family**), `N.SUFFIX` |
+| `ADR` | `ADR[TYPE].PO`, `.EXT`, `.STREET`, `.LOCALITY`, `.REGION`, `.POSTAL`, `.COUNTRY` |
+| typed values | `EMAIL[HOME]`, `TEL[CELL]`, `URL[WORK]`; `TYPE=pref` or `PREF=1` adds `PREF` to the type list |
+| repeats | the plugin's rule: a key already present gets the lowest free index, `TEL[1:CELL]`, `EMAIL[1:]`, `ADR[1:HOME].STREET` |
+| others | `FN`, `ORG` (`Org;Unit`), `BDAY` (`YYYY-MM-DD`), `UID`, `KIND`, `NICKNAME`, `CATEGORIES` (comma-separated), `TITLE`, `ROLE`, `MEMBER`, `PHOTO` (URL or `data:` URI), `X-…`, and any other property by name; `VERSION: "4.0"` |
+| `NOTE` | the body section `#### Notes`, followed by the contact tag and the categories as hashtags |
+
+Values are kept vCard-escaped (`Doe\, John`), as the plugin does, so its own export stays correct.
+These keys cannot carry custom labels, preferences other than 1, parameters other than `TYPE`, vCard
+groups, or avatars that are vault attachments (the plugin shows only URLs and `data:` URIs): writing
+a contact that has them in this format reports each as a loss first.
+
+## vCard interchange
+
+Reading keeps what the record can represent and reports the rest as losses before anything is
+written:
+
+- vCard 3.0 and 4.0, folded lines, CRLF or LF, several cards per file, and Unicode.
+- Text escapes (`\,`, `\;`, `\n`, `\\`) and RFC 6868 parameter escapes.
+- `QUOTED-PRINTABLE` values in UTF-8, US-ASCII, or ISO-8859-1. Other character sets keep the line
+  undecoded among the extensions and report a loss. vCard 2.1's soft line breaks are not supported.
+- Inline base64 photos (`PHOTO;ENCODING=b;TYPE=JPEG:` in 3.0, `data:` URIs in 4.0) and photo URLs.
+- Apple's grouped labels (`item1.EMAIL` with `item1.X-ABLabel`), `X-ADDRESSBOOKSERVER-KIND` and
+  `-MEMBER`, `X-ANNIVERSARY`, and `X-APPLE-OMIT-YEAR` birthdays.
+- Partial dates (`--1210`), date-times, and `VALUE=text` dates, each kept as the kind it is.
+- Every other property, `X-` or not, as an extension line with its parameters, group, and escapes.
+- Malformed lines and unclosed cards are diagnostics; the rest of the card is still read.
+
+Writing produces vCard 4.0 with CRLF line breaks, folded at 75 octets without splitting a
+character, in a fixed property order, so the same contacts always give the same file. `FN` is
+always written (from the name parts, the organization, the first email address, or the note name).
+A card without a `UID` gets a stable one derived from its content on import (`[contacts]
+assign_uids`), so importing the same file twice matches the same notes.
