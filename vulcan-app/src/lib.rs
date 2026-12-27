@@ -43,6 +43,7 @@ pub use vulcan_winacl as windows_acl;
 
 pub mod agenda;
 pub mod artifact;
+pub mod assets;
 pub mod background_policy;
 pub mod bases;
 pub mod batch_commit;
