@@ -3817,6 +3817,10 @@ pub enum ConfigImportCommand {
         about = "Import Obsidian LanguageTool plugin settings into language diagnostics"
     )]
     Languagetool,
+    #[command(
+        about = "Import Obsidian Wikilink Types plugin settings into the relationship registry"
+    )]
+    WikilinkTypes,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

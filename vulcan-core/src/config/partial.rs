@@ -13,6 +13,7 @@ pub(super) struct PartialVulcanConfig {
     pub(super) language_check: Option<PartialLanguageCheckConfig>,
     pub(super) assets: Option<PartialAssetsConfig>,
     pub(super) contacts: Option<PartialContactsConfig>,
+    pub(super) relationships: Option<PartialRelationshipsConfig>,
     pub(super) embedding: Option<PartialEmbeddingProviderConfig>,
     pub(super) extraction: Option<PartialAttachmentExtractionConfig>,
     pub(super) git: Option<PartialGitConfig>,
@@ -444,6 +445,36 @@ impl PartialContactsConfig {
         );
         if let Some(template) = self.template {
             config.template = (!template.trim().is_empty()).then_some(template);
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub(super) struct PartialRelationshipsConfig {
+    pub(super) types: Option<Vec<RelationshipType>>,
+    pub(super) frontmatter: Option<RelationshipFrontmatter>,
+}
+
+impl PartialRelationshipsConfig {
+    /// The defaults with this layer applied, for validation.
+    pub(super) fn candidate(&self) -> RelationshipsConfig {
+        let mut config = RelationshipsConfig::default();
+        Self {
+            types: self.types.clone(),
+            frontmatter: self.frontmatter,
+        }
+        .apply_to(&mut config);
+        config
+    }
+
+    /// A layer's `types` replaces the whole registry, so a local file can
+    /// redefine it without merging entries.
+    pub(super) fn apply_to(self, config: &mut RelationshipsConfig) {
+        if let Some(types) = self.types {
+            config.types = types;
+        }
+        if let Some(frontmatter) = self.frontmatter {
+            config.frontmatter = frontmatter;
         }
     }
 }

@@ -46,6 +46,12 @@ name = "{{folder_name}}"   # note stem; examples: index, README, readme, {{folde
 # concurrency = 4
 # timeout_seconds = 10
 # retries = 1
+# [relationships]
+# frontmatter = "independent"  # independent | mirror
+# [[relationships.types]]
+# key = "supersedes"           # the `@supersedes` alias annotation and the frontmatter property
+# label = "Supersedes"
+# description = "Replaces an earlier note"
 
 # [language_check]
 # endpoint = "http://localhost:8081"   # LanguageTool server; no default, nothing is sent until set

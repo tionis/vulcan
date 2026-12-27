@@ -24,7 +24,7 @@ use vulcan_core::{
     ImportTarget, KanbanImporter, LanguageToolImporter, LocalImagesPlusImporter, MetaBindImporter,
     NumeralsImporter, PeriodicNotesImporter, PermissionGuard, PermissionProfile, PluginImporter,
     TaskNotesImporter, TasksImporter, TemplaterImporter, VaultPaths, VcfContactsImporter,
-    WaypointImporter,
+    WaypointImporter, WikilinkTypesImporter,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -265,6 +265,7 @@ fn importer_for_command(command: &ConfigImportCommand) -> Box<dyn PluginImporter
         ConfigImportCommand::AutoLinkTitle => Box::new(AutoLinkTitleImporter),
         ConfigImportCommand::LocalImagesPlus => Box::new(LocalImagesPlusImporter),
         ConfigImportCommand::Languagetool => Box::new(LanguageToolImporter),
+        ConfigImportCommand::WikilinkTypes => Box::new(WikilinkTypesImporter),
     }
 }
 

@@ -11199,6 +11199,12 @@
                 "name": "languagetool",
                 "options": [],
                 "subcommands": []
+              },
+              {
+                "about": "Import Obsidian Wikilink Types plugin settings into the relationship registry",
+                "name": "wikilink-types",
+                "options": [],
+                "subcommands": []
               }
             ]
           }
