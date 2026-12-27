@@ -18,7 +18,7 @@ pub use types::{
 };
 
 use crate::config::VaultConfig;
-use comment_scanner::scan_comment_regions;
+pub use comment_scanner::scan_comment_regions;
 use pulldown_cmark::Parser;
 use semantic_pass::process_events;
 

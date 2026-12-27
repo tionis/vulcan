@@ -3959,6 +3959,8 @@ pub struct VaultConfig {
     pub navigation: NavigationConfig,
     #[serde(default)]
     pub link_titles: crate::link_titles::LinkTitlesConfig,
+    #[serde(default)]
+    pub assets: crate::assets::AssetsConfig,
     pub strict_line_breaks: bool,
     pub property_types: BTreeMap<String, String>,
     pub embedding: Option<EmbeddingProviderConfig>,
@@ -4221,6 +4223,7 @@ impl Default for VaultConfig {
             folder_notes: FolderNotesConfig::default(),
             navigation: NavigationConfig::default(),
             link_titles: crate::link_titles::LinkTitlesConfig::default(),
+            assets: crate::assets::AssetsConfig::default(),
             strict_line_breaks: false,
             property_types: BTreeMap::new(),
             embedding: None,
@@ -4369,6 +4372,17 @@ fn validate_partial_vulcan_config(config: &PartialVulcanConfig) -> Result<(), Co
             .validate()
             .map_err(ConfigImportError::InvalidConfig)?;
     }
+    if let Some(localize) = config
+        .assets
+        .as_ref()
+        .and_then(|assets| assets.localize.as_ref())
+    {
+        let mut candidate = crate::assets::AssetLocalizeConfig::default();
+        localize.clone().apply_to(&mut candidate);
+        candidate
+            .validate()
+            .map_err(ConfigImportError::InvalidConfig)?;
+    }
     Ok(())
 }
 
@@ -4421,6 +4435,11 @@ fn load_vault_config_uncached(paths: &VaultPaths) -> ConfigLoadResult {
             &mut loaded.diagnostics,
         );
         remove_shared_hub_store(
+            &mut vulcan_config,
+            paths.config_file(),
+            &mut loaded.diagnostics,
+        );
+        remove_shared_asset_credentials(
             &mut vulcan_config,
             paths.config_file(),
             &mut loaded.diagnostics,
@@ -4581,6 +4600,29 @@ fn remove_shared_integration_credentials(
                 ),
             });
         }
+    }
+}
+
+/// Drops `[assets.localize.credentials]` from the shared config: which
+/// secrets a device sends where is that device's decision, so the profiles
+/// live in `config.local.toml` or a device layer.
+fn remove_shared_asset_credentials(
+    config: &mut PartialVulcanConfig,
+    path: &Path,
+    diagnostics: &mut Vec<ConfigDiagnostic>,
+) {
+    if config
+        .assets
+        .as_mut()
+        .and_then(|assets| assets.localize.as_mut())
+        .and_then(|localize| localize.credentials.take())
+        .is_some()
+    {
+        diagnostics.push(ConfigDiagnostic {
+            kind: ConfigDiagnosticKind::Message,
+            path: path.to_path_buf(),
+            message: "ignored assets.localize.credentials: credential profiles are device-local; move them to config.local.toml".to_string(),
+        });
     }
 }
 
@@ -4788,6 +4830,15 @@ fn remove_untrusted_network_overrides(
         .is_some()
     {
         removed.push("web.search");
+    }
+    if config
+        .assets
+        .as_mut()
+        .and_then(|assets| assets.localize.as_mut())
+        .and_then(|localize| localize.allow_private_addresses.take())
+        .is_some()
+    {
+        removed.push("assets.localize.allow_private_addresses");
     }
     if !removed.is_empty() {
         diagnostics.push(ConfigDiagnostic {
@@ -6612,6 +6663,10 @@ fn apply_vulcan_overrides(config: &mut VaultConfig, overrides: PartialVulcanConf
 
     if let Some(link_titles) = overrides.link_titles {
         link_titles.apply_to(&mut config.link_titles);
+    }
+
+    if let Some(localize) = overrides.assets.and_then(|assets| assets.localize) {
+        localize.apply_to(&mut config.assets.localize);
     }
 
     if let Some(embedding) = overrides.embedding {

@@ -49,6 +49,7 @@
 //! ```
 
 pub mod artifact;
+pub mod assets;
 pub mod assistant;
 pub mod bases;
 pub mod bases_calendar;
@@ -107,6 +108,7 @@ pub mod metabind;
 pub mod mkdocs;
 pub mod move_rewrite;
 pub mod navigation;
+pub mod net_address;
 pub mod note;
 pub mod note_lookup;
 pub mod note_session;

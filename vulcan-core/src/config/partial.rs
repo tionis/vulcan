@@ -10,6 +10,7 @@ pub(super) struct PartialVulcanConfig {
     pub(super) folder_notes: Option<PartialFolderNotesConfig>,
     pub(super) navigation: Option<PartialNavigationConfig>,
     pub(super) link_titles: Option<PartialLinkTitlesConfig>,
+    pub(super) assets: Option<PartialAssetsConfig>,
     pub(super) embedding: Option<PartialEmbeddingProviderConfig>,
     pub(super) extraction: Option<PartialAttachmentExtractionConfig>,
     pub(super) git: Option<PartialGitConfig>,
@@ -42,6 +43,65 @@ pub(super) struct PartialVulcanConfig {
     pub(super) mcp: Option<PartialMcpConfig>,
     pub(super) hub: Option<PartialHubConfig>,
     pub(super) silverbullet: Option<PartialSilverBulletConfig>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PartialAssetsConfig {
+    pub(super) localize: Option<PartialAssetLocalizeConfig>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PartialAssetLocalizeConfig {
+    pub(super) folder: Option<String>,
+    pub(super) name: Option<String>,
+    pub(super) frontmatter_fields: Option<Vec<String>>,
+    pub(super) data_images: Option<bool>,
+    pub(super) https_only: Option<bool>,
+    pub(super) allowed_domains: Option<Vec<String>>,
+    pub(super) exclude_urls: Option<Vec<String>>,
+    pub(super) exclude_paths: Option<Vec<String>>,
+    pub(super) max_bytes: Option<u64>,
+    pub(super) max_redirects: Option<u32>,
+    pub(super) timeout_seconds: Option<u64>,
+    pub(super) retries: Option<u32>,
+    pub(super) concurrency: Option<usize>,
+    pub(super) allow_private_addresses: Option<bool>,
+    pub(super) credentials: Option<BTreeMap<String, crate::assets::AssetCredentialProfile>>,
+}
+
+impl PartialAssetLocalizeConfig {
+    pub(super) fn apply_to(self, config: &mut crate::assets::AssetLocalizeConfig) {
+        macro_rules! set {
+            ($($field:ident),*) => {$(
+                if let Some(value) = self.$field {
+                    config.$field = value;
+                }
+            )*};
+        }
+        if let Some(folder) = self.folder {
+            config.folder = Some(folder);
+        }
+        if let Some(credentials) = self.credentials {
+            config.credentials.extend(credentials);
+        }
+        set!(
+            name,
+            frontmatter_fields,
+            data_images,
+            https_only,
+            allowed_domains,
+            exclude_urls,
+            exclude_paths,
+            max_bytes,
+            max_redirects,
+            timeout_seconds,
+            retries,
+            concurrency,
+            allow_private_addresses
+        );
+    }
 }
 
 #[derive(Debug, Deserialize, Default)]
