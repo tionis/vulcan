@@ -91,16 +91,15 @@ pub(crate) fn handle_lint_command(
                 },
             )
             .map_err(CliError::from)?;
-            if !dry_run && !result.changed_paths.is_empty() {
-                auto_commit
-                    .commit(
-                        paths,
-                        "lint-apply",
-                        &result.changed_paths,
-                        cli.permissions.as_deref(),
-                        cli.verbosity(),
-                    )
-                    .map_err(CliError::operation)?;
+            if !dry_run {
+                crate::commands::refactor::finish_mutation(
+                    cli,
+                    paths,
+                    &auto_commit,
+                    "lint-apply",
+                    &result.changed_paths,
+                    None,
+                )?;
             }
             print_apply_report(cli.output, &result)
         }

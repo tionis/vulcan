@@ -64,6 +64,8 @@ pub(crate) fn handle_contact_note_command(
             }
             let auto_commit = AutoCommitPolicy::for_mutation(paths, *no_commit);
             warn_auto_commit_if_needed(&auto_commit, cli.verbosity());
+            let navigation_before =
+                crate::commands::navigation::navigation_before_changes(paths, *dry_run);
             let report = import_contacts(
                 paths,
                 &config(),
@@ -90,16 +92,15 @@ pub(crate) fn handle_contact_note_command(
                 },
             )
             .map_err(CliError::operation)?;
-            if !dry_run && !report.written.is_empty() {
-                auto_commit
-                    .commit(
-                        paths,
-                        "contact-import",
-                        &report.written,
-                        cli.permissions.as_deref(),
-                        cli.verbosity(),
-                    )
-                    .map_err(CliError::operation)?;
+            if !dry_run {
+                crate::commands::refactor::finish_mutation(
+                    cli,
+                    paths,
+                    &auto_commit,
+                    "contact-import",
+                    &report.written,
+                    navigation_before,
+                )?;
             }
             print_import_report(cli.output, &report)
         })(),

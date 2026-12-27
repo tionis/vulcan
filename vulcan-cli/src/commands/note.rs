@@ -492,15 +492,14 @@ pub(crate) fn handle_note_command(
                 *dry_run,
             ));
             if !*dry_run {
-                auto_commit
-                    .commit(
-                        paths,
-                        "note-rename",
-                        &changed_paths,
-                        cli.permissions.as_deref(),
-                        cli.verbosity(),
-                    )
-                    .map_err(CliError::operation)?;
+                crate::commands::refactor::finish_mutation(
+                    cli,
+                    paths,
+                    &auto_commit,
+                    "note-rename",
+                    &changed_paths,
+                    None,
+                )?;
             }
             crate::print_move_summary(cli.output, &summary)
         }

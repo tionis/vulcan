@@ -4,9 +4,11 @@ use crate::{
     selected_read_permission_filter, warn_auto_commit_if_needed, Cli, CliError, NavigationCommand,
     NavigationFormatArg, OutputFormat,
 };
+use std::collections::BTreeSet;
 use vulcan_app::navigation::{
-    follow_up_navigation_moves, navigation_move_impact, plan_navigation, reconcile_navigation,
-    NavigationFormat, NavigationReport, NavigationRequest,
+    follow_up_navigation_moves, navigation_change_impact, navigation_move_impact,
+    navigation_not_current, plan_navigation, reconcile_navigation, NavigationFormat,
+    NavigationMoveImpact, NavigationReport, NavigationRequest,
 };
 use vulcan_core::navigation::NavigationStatus;
 use vulcan_core::VaultPaths;
@@ -64,16 +66,15 @@ pub(crate) fn handle_navigation_command(
                 filter.as_ref(),
             )
             .map_err(CliError::operation)?;
-            if !dry_run && !report.updated.is_empty() {
-                auto_commit
-                    .commit(
-                        paths,
-                        "navigation-reconcile",
-                        &report.updated,
-                        cli.permissions.as_deref(),
-                        cli.verbosity(),
-                    )
-                    .map_err(CliError::operation)?;
+            if !dry_run {
+                crate::commands::refactor::finish_mutation(
+                    cli,
+                    paths,
+                    &auto_commit,
+                    "navigation-reconcile",
+                    &report.updated,
+                    None,
+                )?;
             }
             print_navigation_report(cli.output, &report, true)
         }
@@ -154,6 +155,48 @@ pub(crate) fn follow_up_moves(
             follow_up_navigation_moves(paths, impact, cli.permissions.as_deref())
         }
     });
+    report_follow_up(result, dry_run, "the move")
+}
+
+/// Before a command that adds or removes files writes anything: the notes
+/// whose generated navigation is already not current, for
+/// [`follow_up_changes`]. `None` on dry runs, which do not follow up, and
+/// when navigation cannot be read (reported as a warning).
+pub(crate) fn navigation_before_changes(
+    paths: &VaultPaths,
+    dry_run: bool,
+) -> Option<BTreeSet<String>> {
+    if dry_run {
+        return None;
+    }
+    match navigation_not_current(paths) {
+        Ok(before) => Some(before),
+        Err(error) => {
+            eprintln!("warning: could not read generated navigation: {error}");
+            None
+        }
+    }
+}
+
+/// After a command added or removed files and refreshed the cache: reconcile
+/// the generated navigation it left stale when
+/// `[navigation] on_change = "reconcile"`, and report the rest on stderr.
+/// Returns the notes reconciled, for the command's commit.
+pub(crate) fn follow_up_changes(
+    cli: &Cli,
+    paths: &VaultPaths,
+    before: &BTreeSet<String>,
+) -> Vec<String> {
+    let result = navigation_change_impact(paths, before)
+        .and_then(|impact| follow_up_navigation_moves(paths, impact, cli.permissions.as_deref()));
+    report_follow_up(result, false, "the change")
+}
+
+fn report_follow_up(
+    result: Result<NavigationMoveImpact, vulcan_app::AppError>,
+    dry_run: bool,
+    what: &str,
+) -> Vec<String> {
     match result {
         Ok(impact) => {
             let pending = impact
@@ -178,7 +221,7 @@ pub(crate) fn follow_up_moves(
             impact.reconciled
         }
         Err(error) => {
-            eprintln!("warning: could not check generated navigation after the move: {error}");
+            eprintln!("warning: could not check generated navigation after {what}: {error}");
             Vec::new()
         }
     }

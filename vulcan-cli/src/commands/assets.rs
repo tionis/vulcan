@@ -1,9 +1,12 @@
+use crate::commands::navigation::navigation_before_changes;
+use crate::commands::refactor::finish_mutation;
 use crate::commit::AutoCommitPolicy;
 use crate::output::print_json;
 use crate::{
     selected_read_permission_filter, warn_auto_commit_if_needed, AssetsCommand, Cli, CliError,
     OutputFormat,
 };
+use std::collections::BTreeSet;
 use vulcan_app::assets::maintenance::{
     dedupe_assets, find_duplicate_assets, orphan_assets, AssetMaintenanceRequest,
     DuplicateAssetGroup, TrashedAsset,
@@ -28,6 +31,7 @@ pub(crate) fn handle_assets_command(
         } => {
             let auto_commit = AutoCommitPolicy::for_mutation(paths, *no_commit);
             warn_auto_commit_if_needed(&auto_commit, cli.verbosity());
+            let navigation_before = navigation_before_changes(paths, *dry_run);
             let report = localize_assets(
                 paths,
                 &AssetLocalizeRequest {
@@ -40,18 +44,17 @@ pub(crate) fn handle_assets_command(
                 filter.as_ref(),
             )
             .map_err(CliError::operation)?;
-            if !dry_run && (!report.updated.is_empty() || !report.written.is_empty()) {
+            if !dry_run {
                 let mut changed = report.written.clone();
                 changed.extend(report.updated.iter().cloned());
-                auto_commit
-                    .commit(
-                        paths,
-                        "assets-localize",
-                        &changed,
-                        cli.permissions.as_deref(),
-                        cli.verbosity(),
-                    )
-                    .map_err(CliError::operation)?;
+                finish_mutation(
+                    cli,
+                    paths,
+                    &auto_commit,
+                    "assets-localize",
+                    &changed,
+                    navigation_before,
+                )?;
             }
             print_localize_report(cli.output, &report)
         }
@@ -79,6 +82,7 @@ pub(crate) fn handle_assets_command(
         AssetsCommand::Dedupe { dry_run, no_commit } => {
             let auto_commit = AutoCommitPolicy::for_mutation(paths, *no_commit);
             warn_auto_commit_if_needed(&auto_commit, cli.verbosity());
+            let navigation_before = navigation_before_changes(paths, *dry_run);
             let report = dedupe_assets(
                 paths,
                 &AssetMaintenanceRequest {
@@ -88,7 +92,7 @@ pub(crate) fn handle_assets_command(
                 filter.as_ref(),
             )
             .map_err(CliError::operation)?;
-            if !dry_run && (!report.updated.is_empty() || !report.trashed.is_empty()) {
+            if !dry_run {
                 commit_changes(
                     cli,
                     paths,
@@ -96,6 +100,7 @@ pub(crate) fn handle_assets_command(
                     "assets-dedupe",
                     &report.updated,
                     &report.trashed,
+                    navigation_before,
                 )?;
             }
             match cli.output {
@@ -133,6 +138,7 @@ pub(crate) fn handle_assets_command(
             if *trash {
                 warn_auto_commit_if_needed(&auto_commit, cli.verbosity());
             }
+            let navigation_before = navigation_before_changes(paths, *dry_run || !*trash);
             let report = orphan_assets(
                 paths,
                 &AssetMaintenanceRequest {
@@ -143,7 +149,7 @@ pub(crate) fn handle_assets_command(
                 filter.as_ref(),
             )
             .map_err(CliError::operation)?;
-            if *trash && !dry_run && !report.trashed.is_empty() {
+            if *trash && !dry_run {
                 commit_changes(
                     cli,
                     paths,
@@ -151,6 +157,7 @@ pub(crate) fn handle_assets_command(
                     "assets-orphans",
                     &[],
                     &report.trashed,
+                    navigation_before,
                 )?;
             }
             match cli.output {
@@ -187,20 +194,12 @@ fn commit_changes(
     action: &str,
     updated: &[String],
     trashed: &[TrashedAsset],
+    navigation_before: Option<BTreeSet<String>>,
 ) -> Result<(), CliError> {
     // The removals are committed; the copies in `.trash/` are not.
     let mut changed = updated.to_vec();
     changed.extend(trashed.iter().map(|asset| asset.path.clone()));
-    auto_commit
-        .commit(
-            paths,
-            action,
-            &changed,
-            cli.permissions.as_deref(),
-            cli.verbosity(),
-        )
-        .map(|_| ())
-        .map_err(CliError::operation)
+    finish_mutation(cli, paths, auto_commit, action, &changed, navigation_before)
 }
 
 fn print_groups(groups: &[DuplicateAssetGroup]) {

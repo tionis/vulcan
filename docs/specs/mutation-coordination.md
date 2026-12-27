@@ -143,6 +143,63 @@ Repeated moves collapse to the final destination. New-note creation refuses movi
 note at its requested path. Generic standalone rendering and plugin/system-command effects remain
 outside this transaction; ordinary batches still have their explicit 32-path bound.
 
+## Operations spanning several capabilities
+
+Roadmap OBS.10 fixes the order in which one command that touches several native capabilities
+(asset localization, contact import, generated navigation, typed relationships, web archival,
+language suggestions, link titles, moves and refactors) runs its steps. Each step happens at most
+once per command, in this order:
+
+1. **Permission checks and planning, outside the vault write lock.** Resolve the permission profile;
+   check read access for the selection and write access for every path the plan may touch, before
+   any network request or file write, so a denied path never leaves half an operation behind
+   (`assets localize` checks every note it may rewrite before it downloads). Plan from the indexed
+   cache and the notes on disk, recording each note's text as the preimage. Network work (downloads,
+   archive captures, title fetches, language checks) happens here, never while a lock is held.
+   Dry runs stop after planning: they make no provider-side change and write nothing, though a dry
+   run may read from the network where its report needs it (`refactor link-titles` fetches titles
+   so the preview shows them; `assets localize` and `web archive` do not contact the network at all).
+2. **Secure filesystem mutation.** New non-note files (localized assets, contact avatars) are created
+   first, under the vault write lock, with `secure_create_atomic` (staged, synced, never replacing
+   a file that appeared since planning) and verified. Then every note change of the command,
+   including link rewrites, typed-relationship additions, folder-note conversions, and attachment
+   reference updates, is published as one journaled batch through `apply_planned_note_write` with
+   the rewrite journal (no batch size limit), which refuses notes edited since planning
+   (`rewrite_stale`). Moves use the journaled move-and-rewrite of `move_rewrite`. Files removed by
+   a command are moved to `.trash/` only after the notes referring to them have been rewritten
+   (`assets dedupe`). Blocking `on_note_write` hooks run inside this step and may refuse it.
+3. **Scan refresh.** The cache is brought up to date with an incremental (or rename-aware) scan as
+   part of the write, so every later step reads the vault as written.
+4. **Generated navigation.** Regions the command made stale are found by comparing navigation
+   before and after: moves through `navigation_move_impact`, commands that add or remove files
+   through `navigation_not_current` and `navigation_change_impact`. With `[navigation]
+   on_change = "reconcile"` they are reconciled as a second journaled write; otherwise they are
+   reported on stderr. A navigation problem never fails a write that already happened.
+5. **Doctor diagnostics** are not run by mutating commands. Diagnostics the change creates (broken
+   links, stale regions, relationship drift, avatar problems) are reported by the next `doctor`
+   or `note ... --check`, which read the refreshed cache; reports name the paths written so callers
+   can check them.
+6. **Optional Git commit.** Auto-commit is opt-in (`[git] auto_commit`) and suppressed by
+   `--no-commit`; it commits every path of steps 2 and 4 together and runs the blocking
+   `on_pre_commit` and post `on_post_commit` hooks around the commit.
+7. **Post hooks.** `on_refactor` (with the command's action name: `navigation-reconcile`,
+   `relationships-reconcile`, `contact-import`, `assets-localize`, `assets-dedupe`,
+   `assets-orphans`, `web-archive`, `lint-apply`, `link-titles`, `move`, `note-rename`, …) fires
+   last, once the operation, its commit included, has succeeded, with every path it changed.
+   Hooks are post hooks (`docs/reference/js-api/plugins.md`): their errors are warnings and roll
+   nothing back.
+
+The roadmap item listed hooks before the commit; that holds for the blocking hooks
+(`on_note_write`, `on_pre_commit`), which can still refuse the operation. Post hooks follow the
+commit, as `move` and the other refactors have always done, so a hook sees the finished operation.
+`finish_mutation` in `vulcan-cli/src/commands/refactor.rs` runs steps 4, 6, and 7 for the OBS
+commands; `vulcan-cli/tests/obs_integration_cli.rs` tests the order.
+
+Two OBS workflows do not publish one batch for the whole run, by design. `web archive` resolves
+and writes one note at a time, so an interrupted batch keeps every note already archived and a
+retry continues from note content; `assets dedupe` handles one duplicate group at a time. Both
+still refresh the cache after each write and commit and hook once at the end.
+
 ## Hosted scheduler
 
 `vulcan_daemon::mutation_scheduler::MutationScheduler` is the process-wide admission layer owned by

@@ -46,6 +46,47 @@ pub(crate) fn dispatch_refactor_plugin_hooks(
     );
 }
 
+/// The tail every vault-mutating command shares, in the order
+/// `docs/specs/mutation-coordination.md` ("Operations spanning several
+/// capabilities") fixes: once the writes and their scan are done, reconcile
+/// or report the generated navigation they changed (`navigation_before`, from
+/// [`crate::commands::navigation::navigation_before_changes`], for commands
+/// that add or remove files), then the optional auto-commit, which runs the
+/// blocking `on_pre_commit` hook, then the post hook `on_refactor` with
+/// `action`. Navigation problems never fail a write that already happened;
+/// they are reported.
+pub(crate) fn finish_mutation(
+    cli: &Cli,
+    paths: &VaultPaths,
+    auto_commit: &AutoCommitPolicy,
+    action: &str,
+    changed_paths: &[String],
+    navigation_before: Option<std::collections::BTreeSet<String>>,
+) -> Result<(), CliError> {
+    let mut changed = changed_paths.to_vec();
+    if let Some(before) = navigation_before {
+        if !changed.is_empty() {
+            changed.extend(crate::commands::navigation::follow_up_changes(
+                cli, paths, &before,
+            ));
+        }
+    }
+    if changed.is_empty() {
+        return Ok(());
+    }
+    auto_commit
+        .commit(
+            paths,
+            action,
+            &changed,
+            cli.permissions.as_deref(),
+            cli.verbosity(),
+        )
+        .map_err(CliError::operation)?;
+    dispatch_refactor_plugin_hooks(cli, paths, action, &changed);
+    Ok(())
+}
+
 /// Runs `move` / `refactor move`: one pair from arguments, or a batch of
 /// `source<TAB>destination` pairs from stdin. A batch checks every pair
 /// before moving anything and applies them in order as one journaled

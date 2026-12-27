@@ -232,6 +232,35 @@ mod remote {
         assert!(server.requests.lock().expect("lock").is_empty());
     }
 
+    /// A note the profile may not write fails the run before anything is
+    /// downloaded or written, so no asset is left behind for it.
+    #[test]
+    fn a_note_the_profile_cannot_write_fails_before_any_download() {
+        let server = serve(vec![ok("image/png", PNG)]);
+        let note = format!("![x]({}/a.png)\n", server.base);
+        let (temp, paths) = vault(
+            &[("N.md", &note)],
+            &format!("{LOCAL}\n[permissions.profiles.assets]\nread = \"all\"\nwrite = {{ allow = [\"folder:Other/**\"] }}\nnetwork = \"allow\"\n"),
+        );
+        let error = localize_assets(
+            &paths,
+            &AssetLocalizeRequest {
+                permission_profile: Some("assets".into()),
+                ..AssetLocalizeRequest::default()
+            },
+            None,
+        )
+        .expect_err("the note is not writable");
+        assert!(error.to_string().contains("N.md"), "{error}");
+        assert!(server.requests.lock().expect("lock").is_empty());
+        assert_eq!(read(&temp, "N.md"), note);
+        let files = fs::read_dir(temp.path())
+            .expect("dir")
+            .map(|entry| entry.expect("entry").file_name())
+            .collect::<Vec<_>>();
+        assert_eq!(files.len(), 2, "{files:?}");
+    }
+
     #[test]
     fn credentials_come_from_the_environment_only_when_named() {
         let server = serve(vec![ok("image/png", PNG)]);

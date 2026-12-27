@@ -227,6 +227,13 @@ pub fn localize_assets(
     };
 
     let notes = select_notes(paths, request, filter, &config, &folder_setting)?;
+    // Every note a run may rewrite is checked before anything is downloaded
+    // or written, so a denied note cannot leave assets behind.
+    for note in notes.iter().filter(|note| !note.references.is_empty()) {
+        guard
+            .check_write_path(&note.path)
+            .map_err(AppError::operation)?;
+    }
     let mut diagnostics = Vec::new();
 
     // Group references by destination folder and source.

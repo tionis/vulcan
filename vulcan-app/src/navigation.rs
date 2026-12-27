@@ -522,6 +522,40 @@ pub fn navigation_move_impact(
     })
 }
 
+/// The notes whose generated navigation is not current, recorded before an
+/// operation that adds or removes files so that
+/// [`navigation_change_impact`] can tell which regions it made stale.
+pub fn navigation_not_current(paths: &VaultPaths) -> Result<BTreeSet<String>, AppError> {
+    let vault = NavigationVault::load(paths)?;
+    if vault.texts.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    Ok(vault
+        .plan(None)
+        .into_iter()
+        .filter(|plan| plan.status != NavigationStatus::Current)
+        .map(|plan| plan.path)
+        .collect())
+}
+
+/// After an operation added or removed files and refreshed the cache: the
+/// generated regions it left stale, leaving out those already not current
+/// before it (`before`, from [`navigation_not_current`]). Pass the impact
+/// to [`follow_up_navigation_moves`] to reconcile it when configured.
+pub fn navigation_change_impact(
+    paths: &VaultPaths,
+    before: &BTreeSet<String>,
+) -> Result<NavigationMoveImpact, AppError> {
+    let affected = navigation_not_current(paths)?
+        .into_iter()
+        .filter(|path| !before.contains(path))
+        .collect();
+    Ok(NavigationMoveImpact {
+        affected,
+        reconciled: Vec::new(),
+    })
+}
+
 /// After moves have been applied: reconcile the regions they left stale when
 /// `on_change = "reconcile"`, else only report them. Returns the impact with
 /// `reconciled` filled in.
@@ -831,6 +865,40 @@ mod tests {
             "%% Begin Waypoint %%\n"
         );
         assert!(reconcile_after_changes(&paths).expect("again").is_empty());
+    }
+
+    #[test]
+    fn added_and_removed_files_report_only_the_regions_they_make_stale() {
+        let stale = "%% Begin Waypoint %%\n- [[gone]]\n%% End Waypoint %%\n";
+        let (temp, paths) = vault(&[
+            ("A/A.md", CURRENT),
+            ("A/x.md", "x"),
+            ("B/B.md", stale),
+            ("B/b.md", "b"),
+        ]);
+        let before = navigation_not_current(&paths).expect("before");
+        assert_eq!(before, BTreeSet::from(["B/B.md".to_string()]));
+        fs::write(temp.path().join("A/new.md"), "new").expect("add");
+        fs::write(temp.path().join("B/other.md"), "other").expect("add");
+        scan_vault(&paths, ScanMode::Incremental).expect("scan");
+        let impact = navigation_change_impact(&paths, &before).expect("impact");
+        assert_eq!(impact.affected, ["A/A.md"]);
+
+        fs::write(
+            temp.path().join(".vulcan/config.toml"),
+            "[navigation]\non_change = \"reconcile\"\n",
+        )
+        .expect("config");
+        let impact = follow_up_navigation_moves(&paths, impact, None).expect("follow up");
+        assert_eq!(impact.reconciled, ["A/A.md"]);
+        assert_eq!(
+            fs::read_to_string(temp.path().join("A/A.md")).expect("read"),
+            "%% Begin Waypoint %%\n- [[new]]\n- [[x]]\n\n%% End Waypoint %%\n"
+        );
+        assert_eq!(
+            fs::read_to_string(temp.path().join("B/B.md")).expect("read"),
+            stale
+        );
     }
 
     /// More notes than an ordinary write batch holds (32) reconcile as one
