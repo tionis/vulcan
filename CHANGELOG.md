@@ -33,6 +33,15 @@
   that only HTML `<img>` references are left alone. `[assets.localize]` configures it, and
   `vulcan config import local-images-plus` imports Local Images Plus settings.
 
+- **Contact notes and vCard.** `vulcan contact` (alias `contacts`) imports vCard 3.0 and 4.0
+  files into contact notes, exports them as vCard 4.0, validates them and queries them. An import
+  is planned whole before it writes: a card updates the note with its UID, new cards become notes
+  named by `[contacts]`, and a card that would lose data is refused unless `--accept-loss`. Inline
+  photos become attachments and are embedded again on export. Notes use Vulcan's plain keys or the
+  VCF Contacts plugin's format; `[contacts]` configures the folder, names, avatars and fields, and
+  `vulcan config import vcf-contacts` imports the plugin's settings but never its CardDAV
+  credentials. A bundled `contacts` skill and `docs/guide/contacts.md` describe it.
+
 ### Fixes
 
 - The MCP HTTP server no longer hangs when a request arrives as its index watcher starts a scan.
