@@ -3962,6 +3962,8 @@ pub struct VaultConfig {
     #[serde(default)]
     pub link_titles: crate::link_titles::LinkTitlesConfig,
     #[serde(default)]
+    pub language_check: crate::language_check::LanguageCheckConfig,
+    #[serde(default)]
     pub assets: crate::assets::AssetsConfig,
     #[serde(default)]
     pub contacts: ContactsConfig,
@@ -4227,6 +4229,7 @@ impl Default for VaultConfig {
             folder_notes: FolderNotesConfig::default(),
             navigation: NavigationConfig::default(),
             link_titles: crate::link_titles::LinkTitlesConfig::default(),
+            language_check: crate::language_check::LanguageCheckConfig::default(),
             assets: crate::assets::AssetsConfig::default(),
             contacts: ContactsConfig::default(),
             strict_line_breaks: false,
@@ -4373,6 +4376,12 @@ fn validate_partial_vulcan_config(config: &PartialVulcanConfig) -> Result<(), Co
     }
     if let Some(link_titles) = &config.link_titles {
         link_titles
+            .candidate()
+            .validate()
+            .map_err(ConfigImportError::InvalidConfig)?;
+    }
+    if let Some(language_check) = &config.language_check {
+        language_check
             .candidate()
             .validate()
             .map_err(ConfigImportError::InvalidConfig)?;
@@ -6674,6 +6683,10 @@ fn apply_vulcan_overrides(config: &mut VaultConfig, overrides: PartialVulcanConf
 
     if let Some(link_titles) = overrides.link_titles {
         link_titles.apply_to(&mut config.link_titles);
+    }
+
+    if let Some(language_check) = overrides.language_check {
+        language_check.apply_to(&mut config.language_check);
     }
 
     if let Some(localize) = overrides.assets.and_then(|assets| assets.localize) {

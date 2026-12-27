@@ -1723,6 +1723,89 @@ Named connector profiles and external-content routes: topology, authority, confl
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.silverbullet.profiles.<name>.token_env <value>`
 
+### Language Check
+
+The language checker `vulcan lint language` asks, and what of each note it checks.
+
+- `language_check.api_key_env` — type: `string`; target: `shared|local|device`; unset by default; example: `LANGUAGETOOL_API_KEY`
+  Environment variable holding the LanguageTool API key; the key never appears in config or reports.
+  Example: `vulcan config set language_check.api_key_env <value>`
+- `language_check.concurrency` — type: `integer`; target: `shared|local|device`; default: `2`
+  Requests in flight at once (1 to 16).
+  Example: `vulcan config set language_check.concurrency <value>`
+- `language_check.dictionary` — type: `array`; target: `shared|local|device`; default: `[0 items]`
+  Words never reported as misspelled.
+  Example: `vulcan config set language_check.dictionary <value>`
+- `language_check.dictionary_files` — type: `array`; target: `shared|local|device`; default: `[0 items]`
+  Vault files with more dictionary words, one per line or as `- word` list items.
+  Example: `vulcan config set language_check.dictionary_files <value>`
+- `language_check.disabled_categories` — type: `array`; target: `shared|local|device`; default: `[0 items]`
+  LanguageTool category ids never reported.
+  Example: `vulcan config set language_check.disabled_categories <value>`
+- `language_check.disabled_rules` — type: `array`; target: `shared|local|device`; default: `[0 items]`
+  LanguageTool rule ids never reported.
+  Example: `vulcan config set language_check.disabled_rules <value>`
+- `language_check.enabled_categories` — type: `array`; target: `shared|local|device`; default: `[0 items]`
+  LanguageTool category ids to turn on.
+  Example: `vulcan config set language_check.enabled_categories <value>`
+- `language_check.enabled_rules` — type: `array`; target: `shared|local|device`; default: `[0 items]`
+  LanguageTool rule ids to turn on.
+  Example: `vulcan config set language_check.enabled_rules <value>`
+- `language_check.endpoint` — type: `string`; target: `shared|local|device`; unset by default; example: `http://localhost:8081`
+  LanguageTool server to ask, such as `http://localhost:8081` for a self-hosted one. No default: nothing is sent anywhere until this is set.
+  Example: `vulcan config set language_check.endpoint <value>`
+- `language_check.ignore_paths` — type: `array`; target: `shared|local|device`; default: `[0 items]`
+  Globs over vault paths of notes never checked.
+  Example: `vulcan config set language_check.ignore_paths <value>`
+- `language_check.ignore_patterns` — type: `array`; target: `shared|local|device`; default: `[0 items]`
+  Regular expressions whose matches are never checked.
+  Example: `vulcan config set language_check.ignore_patterns <value>`
+- `language_check.ignore_syntax` — type: `enum`; target: `shared|local|device`; default: `[0 items]`; values: `headings`, `blockquotes`, `tables`, `link_text`, `footnotes`
+  Block kinds left unchecked on top of the fixed exclusions: `headings`, `blockquotes`, `tables`, `link_text`, `footnotes`.
+  Example: `vulcan config set language_check.ignore_syntax <value>`
+- `language_check.language` — type: `string`; target: `shared|local|device`; default: `auto`
+  Language code such as `en-US`, or `auto` to let the server detect it per request.
+  Example: `vulcan config set language_check.language <value>`
+- `language_check.language_property` — type: `string`; target: `shared|local|device`; default: `lang`
+  Frontmatter property naming a note's language; empty to ignore.
+  Example: `vulcan config set language_check.language_property <value>`
+- `language_check.max_note_bytes` — type: `integer`; target: `shared|local|device`; default: `1048576`
+  Notes larger than this many bytes are skipped and reported.
+  Example: `vulcan config set language_check.max_note_bytes <value>`
+- `language_check.max_replacements` — type: `integer`; target: `shared|local|device`; default: `5`
+  Replacements kept per diagnostic.
+  Example: `vulcan config set language_check.max_replacements <value>`
+- `language_check.max_request_chars` — type: `integer`; target: `shared|local|device`; default: `20000`
+  Longest request in UTF-16 code units; longer notes are split at paragraph boundaries.
+  Example: `vulcan config set language_check.max_request_chars <value>`
+- `language_check.max_requests` — type: `integer`; target: `shared|local|device`; default: `1000`
+  Most requests one run sends; 0 for no limit.
+  Example: `vulcan config set language_check.max_requests <value>`
+- `language_check.picky` — type: `boolean`; target: `shared|local|device`; default: `false`
+  Use LanguageTool's picky level, with more style and typography rules.
+  Example: `vulcan config set language_check.picky <value>`
+- `language_check.preferred_variants` — type: `array`; target: `shared|local|device`; default: `[0 items]`
+  Variants preferred when the language is detected, such as `en-GB` or `de-AT`.
+  Example: `vulcan config set language_check.preferred_variants <value>`
+- `language_check.profiles.<name>` — type: `object`; target: `shared|local|device`
+  A named language-check profile for `vulcan lint language --profile <name>`: any of endpoint, username, api_key_env, language, mother_tongue, preferred_variants, picky, the rule and category lists, dictionary, dictionary_files, ignore_paths, ignore_patterns, and ignore_syntax, replacing the base settings.
+  Example: `vulcan config set language_check.profiles.<name> <value>`
+- `language_check.profiles.german.language` — type: `string`; target: `shared|local|device`; unset by default; example: `de-DE`
+  Edit `language_check.profiles.german.language` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
+  Example: `vulcan config set language_check.profiles.german.language <value>`
+- `language_check.property_adapters` — type: `array`; target: `shared|local|device`; default: `[1 item]`
+  Plugin note properties read as per-note options; `languagetool` reads `lt-language`, `lt-picky`, `lt-dictionary`, `lt-disabledRules`, and `lt-disabledCategories`.
+  Example: `vulcan config set language_check.property_adapters <value>`
+- `language_check.retries` — type: `integer`; target: `shared|local|device`; default: `2`
+  Further attempts per request after a timeout, connection error, HTTP 429, or server error (at most 5).
+  Example: `vulcan config set language_check.retries <value>`
+- `language_check.timeout_seconds` — type: `integer`; target: `shared|local|device`; default: `30`
+  Seconds one request may take (1 to 600).
+  Example: `vulcan config set language_check.timeout_seconds <value>`
+- `language_check.username` — type: `string`; target: `shared|local|device`; unset by default; example: `me@example.com`
+  Account name for a premium LanguageTool server; sent only together with the API key.
+  Example: `vulcan config set language_check.username <value>`
+
 ### Link Titles
 
 Which web links `vulcan refactor link-titles` gives page titles and how it fetches them.

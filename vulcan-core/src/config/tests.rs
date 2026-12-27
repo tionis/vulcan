@@ -7494,3 +7494,39 @@ fn import_vcf_contacts_plugin_config_maps_settings_and_never_imports_credentials
         .import(&paths, ImportTarget::Local)
         .is_err());
 }
+
+#[test]
+fn language_check_config_defaults_overrides_and_profiles() {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let vault_root = temp_dir.path();
+    let defaults = load_vault_config(&VaultPaths::new(vault_root)).config;
+    assert_eq!(defaults.language_check.endpoint, None);
+    assert_eq!(defaults.language_check.language, "auto");
+    assert_eq!(defaults.language_check.max_request_chars, 20_000);
+    assert_eq!(
+        defaults.language_check.property_adapters,
+        vec!["languagetool".to_string()]
+    );
+
+    write_test_file(
+        &vault_root.join(".vulcan/config.toml"),
+        "[language_check]\nendpoint = \"http://localhost:8081\"\ndisabled_rules = [\"WHITESPACE_RULE\"]\nconcurrency = 4\n\n[language_check.profiles.german]\nlanguage = \"de-DE\"\n\n[language_check.profiles.picky]\npicky = true\n",
+    );
+    write_test_file(
+        &vault_root.join(".vulcan/config.local.toml"),
+        "[language_check]\nendpoint = \"https://lt.example.com\"\n\n[language_check.profiles.german]\nlanguage = \"de-AT\"\n",
+    );
+    let loaded = load_vault_config(&VaultPaths::new(vault_root));
+    assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+    let config = loaded.config.language_check;
+    assert_eq!(config.endpoint.as_deref(), Some("https://lt.example.com"));
+    assert_eq!(config.disabled_rules, vec!["WHITESPACE_RULE".to_string()]);
+    assert_eq!(config.concurrency, 4);
+    assert_eq!(config.profiles.len(), 2);
+    assert_eq!(
+        config.profiles["german"].language.as_deref(),
+        Some("de-AT"),
+        "the local layer replaces a same-named profile"
+    );
+    assert_eq!(config.profiles["picky"].picky, Some(true));
+}

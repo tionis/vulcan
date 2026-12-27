@@ -99,6 +99,7 @@ pub mod js_transform;
 pub mod json_schema;
 pub mod kanban;
 pub mod knowledge;
+pub mod language_check;
 pub mod link_diagnostics;
 mod link_feedback;
 pub mod link_titles;
