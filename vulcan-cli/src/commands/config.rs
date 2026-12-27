@@ -23,7 +23,7 @@ use vulcan_core::{
     ConfigImportReport, CoreImporter, CustomJsImporter, DataviewImporter, FolderNotesImporter,
     ImportTarget, KanbanImporter, LocalImagesPlusImporter, MetaBindImporter, NumeralsImporter,
     PeriodicNotesImporter, PermissionGuard, PermissionProfile, PluginImporter, TaskNotesImporter,
-    TasksImporter, TemplaterImporter, VaultPaths, WaypointImporter,
+    TasksImporter, TemplaterImporter, VaultPaths, VcfContactsImporter, WaypointImporter,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -259,6 +259,7 @@ fn importer_for_command(command: &ConfigImportCommand) -> Box<dyn PluginImporter
         ConfigImportCommand::PeriodicNotes => Box::new(PeriodicNotesImporter),
         ConfigImportCommand::TaskNotes => Box::new(TaskNotesImporter),
         ConfigImportCommand::Tasks => Box::new(TasksImporter),
+        ConfigImportCommand::VcfContacts => Box::new(VcfContactsImporter),
         ConfigImportCommand::Waypoint => Box::new(WaypointImporter),
         ConfigImportCommand::AutoLinkTitle => Box::new(AutoLinkTitleImporter),
         ConfigImportCommand::LocalImagesPlus => Box::new(LocalImagesPlusImporter),

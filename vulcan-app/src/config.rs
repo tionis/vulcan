@@ -2378,6 +2378,11 @@ fn category_descriptor(display_segments: &[String]) -> CategoryDescriptor {
             description:
                 "Where `vulcan assets localize` stores downloaded and decoded images, how it names them, and the limits and credentials its downloads run under.",
         },
+        Some("contacts") => CategoryDescriptor {
+            key: "contacts",
+            title: "Contacts",
+            description: "Where contact notes live, their frontmatter format, and how vCard imports write them.",
+        },
         Some("navigation") => CategoryDescriptor {
             key: "navigation",
             title: "Generated Navigation",
@@ -2636,6 +2641,16 @@ fn config_path_description(path: &str) -> String {
         "assets.localize.concurrency" => "Downloads in flight at once (1 to 32).".to_string(),
         "assets.localize.allow_private_addresses" => "Allow hosts that resolve to loopback, private, or link-local addresses. Device-local: an untrusted shared config cannot set it.".to_string(),
         "assets.localize.credentials.<name>" => "A credential profile for `vulcan assets localize --credentials <name>`: `domains` it may be sent to, and `headers` or a `cookie`, each `{ env = \"VAR\" }`. Device-local; values are read at run time and never stored.".to_string(),
+        "contacts.folder" => "Folder that holds contact notes; empty means the whole vault. Imports write new contacts here.".to_string(),
+        "contacts.format" => "Frontmatter layout for new and imported contact notes: Vulcan's plain keys (`native`) or the VCF Contacts plugin's bracketed vCard keys (`vcf-contacts`). Reading accepts both.".to_string(),
+        "contacts.filename" => "Note stem for new contacts; `{{name}}`, `{{given_name}}`, `{{family_name}}`, `{{organization}}`, and `{{uid}}` expand, and the result is made file-name safe.".to_string(),
+        "contacts.template" => "A note whose frontmatter and body new contact notes start from.".to_string(),
+        "contacts.avatar_folder" => "Folder that extracted contact photos are written to.".to_string(),
+        "contacts.avatars" => "What importing does with a card's inline photo: write it as a file under `avatar_folder` (`extract`), keep the URL or `data:` URI (`keep`), or leave it out (`omit`).".to_string(),
+        "contacts.tag" => "Tag that marks contact notes: in `tags` for the native format, a body hashtag for VCF Contacts. Empty for none.".to_string(),
+        "contacts.default_fields" => "Keys written empty into new contact notes, in the configured format.".to_string(),
+        "contacts.notes_heading" => "Heading of the body section that holds a contact's vCard NOTE.".to_string(),
+        "contacts.assign_uids" => "Give imported cards without a UID a stable one derived from the card, so re-imports match.".to_string(),
         "navigation.waypoint_marker" => "Trigger comment that turns a folder note into a waypoint; generated trees stop at child waypoints. Must be `%%`-delimited text.".to_string(),
         "navigation.landmark_marker" => "Trigger comment for a landmark: an index that parent waypoints pass through instead of stopping at.".to_string(),
         "navigation.stop_at" => "Stop descending into a subfolder at its folder note only when that note is a waypoint (`waypoints`), or at any folder note (`folder_notes`).".to_string(),

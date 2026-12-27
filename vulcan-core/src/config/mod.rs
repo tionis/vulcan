@@ -1,4 +1,5 @@
 use crate::bases::inspect_base_file;
+use crate::contacts::{ContactAvatarPolicy, ContactNoteFormat, ContactsConfig};
 pub use crate::content_transforms::{
     ContentReplacementRuleConfig, ContentTransformConfig, ContentTransformRuleConfig,
 };
@@ -52,13 +53,13 @@ pub use importers::{
     import_core_plugin_config, import_dataview_plugin_config, import_folder_notes_plugin_config,
     import_kanban_plugin_config, import_periodic_notes_plugin_config,
     import_quickadd_plugin_config, import_tasknotes_plugin_config, import_tasks_plugin_config,
-    import_templater_plugin_config, import_waypoint_plugin_config, AutoLinkTitleImporter,
-    ConfigImportError, ConfigImportMapping, ConfigImportReport, CoreImporter, CustomJsImporter,
-    DataviewImporter, FolderNotesImporter, ImportConflict, ImportMigratedFile,
-    ImportMigratedFileAction, ImportSkippedSetting, ImportTarget, KanbanImporter,
-    LocalImagesPlusImporter, MetaBindImporter, NumeralsImporter, PeriodicNotesImporter,
-    PluginImporter, QuickAddImporter, TaskNotesImporter, TasksImporter, TemplaterImporter,
-    WaypointImporter,
+    import_templater_plugin_config, import_vcf_contacts_plugin_config,
+    import_waypoint_plugin_config, AutoLinkTitleImporter, ConfigImportError, ConfigImportMapping,
+    ConfigImportReport, CoreImporter, CustomJsImporter, DataviewImporter, FolderNotesImporter,
+    ImportConflict, ImportMigratedFile, ImportMigratedFileAction, ImportSkippedSetting,
+    ImportTarget, KanbanImporter, LocalImagesPlusImporter, MetaBindImporter, NumeralsImporter,
+    PeriodicNotesImporter, PluginImporter, QuickAddImporter, TaskNotesImporter, TasksImporter,
+    TemplaterImporter, VcfContactsImporter, WaypointImporter,
 };
 mod obsidian;
 
@@ -3962,6 +3963,8 @@ pub struct VaultConfig {
     pub link_titles: crate::link_titles::LinkTitlesConfig,
     #[serde(default)]
     pub assets: crate::assets::AssetsConfig,
+    #[serde(default)]
+    pub contacts: ContactsConfig,
     pub strict_line_breaks: bool,
     pub property_types: BTreeMap<String, String>,
     pub embedding: Option<EmbeddingProviderConfig>,
@@ -4225,6 +4228,7 @@ impl Default for VaultConfig {
             navigation: NavigationConfig::default(),
             link_titles: crate::link_titles::LinkTitlesConfig::default(),
             assets: crate::assets::AssetsConfig::default(),
+            contacts: ContactsConfig::default(),
             strict_line_breaks: false,
             property_types: BTreeMap::new(),
             embedding: None,
@@ -4381,6 +4385,12 @@ fn validate_partial_vulcan_config(config: &PartialVulcanConfig) -> Result<(), Co
         let mut candidate = crate::assets::AssetLocalizeConfig::default();
         localize.clone().apply_to(&mut candidate);
         candidate
+            .validate()
+            .map_err(ConfigImportError::InvalidConfig)?;
+    }
+    if let Some(contacts) = &config.contacts {
+        contacts
+            .candidate()
             .validate()
             .map_err(ConfigImportError::InvalidConfig)?;
     }
@@ -6668,6 +6678,10 @@ fn apply_vulcan_overrides(config: &mut VaultConfig, overrides: PartialVulcanConf
 
     if let Some(localize) = overrides.assets.and_then(|assets| assets.localize) {
         localize.apply_to(&mut config.assets.localize);
+    }
+
+    if let Some(contacts) = overrides.contacts {
+        contacts.apply_to(&mut config.contacts);
     }
 
     if let Some(embedding) = overrides.embedding {

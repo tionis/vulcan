@@ -62,6 +62,18 @@ name = "{{folder_name}}"   # note stem; examples: index, README, readme, {{folde
 # retries = 2
 # concurrency = 4
 
+# [contacts]
+# folder = "Contacts"          # empty for the whole vault
+# format = "native"            # native | vcf-contacts
+# filename = "{{name}}"        # {{name}} {{given_name}} {{family_name}} {{organization}} {{uid}}
+# template = "Templates/Person.md"
+# avatar_folder = "Contacts/Avatars"
+# avatars = "extract"          # extract | keep | omit
+# tag = "contact"
+# default_fields = []
+# notes_heading = "Notes"
+# assign_uids = true
+
 # [embedding]
 # provider = "openai-compatible"
 # base_url = "http://localhost:11434/v1"

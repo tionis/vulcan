@@ -196,8 +196,8 @@ pub use config::{
     import_auto_link_title_plugin_config, import_core_plugin_config, import_dataview_plugin_config,
     import_folder_notes_plugin_config, import_kanban_plugin_config,
     import_periodic_notes_plugin_config, import_tasknotes_plugin_config,
-    import_tasks_plugin_config, import_templater_plugin_config, import_waypoint_plugin_config,
-    load_device_permission_profiles, load_permission_profiles,
+    import_tasks_plugin_config, import_templater_plugin_config, import_vcf_contacts_plugin_config,
+    import_waypoint_plugin_config, load_device_permission_profiles, load_permission_profiles,
     load_permission_profiles_with_overrides, load_vault_config, load_vault_config_with_overrides,
     valid_hub_name, validate_vulcan_overrides_toml, AssistantConfig, AttachmentExtractionConfig,
     AutoLinkTitleImporter, AutoScanMode, ChunkingConfig, ChunkingStrategy, ConfigDiagnostic,
@@ -227,7 +227,7 @@ pub use config::{
     TaskNotesUserFieldConfig, TaskNotesUserFieldType, TasksImporter, TemplaterCommandPairConfig,
     TemplaterFileCreationMode, TemplaterFileTemplateConfig, TemplaterFolderTemplateConfig,
     TemplaterIgnoredFolderConfig, TemplaterImporter, TemplatesConfig, VaultConfig,
-    WaypointImporter, DEFAULT_GIT_BATCH_INTERVAL_SECONDS,
+    VcfContactsImporter, WaypointImporter, DEFAULT_GIT_BATCH_INTERVAL_SECONDS,
 };
 pub use content_transforms::apply_content_transforms;
 pub use dataview_js::{
