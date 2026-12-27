@@ -9194,11 +9194,74 @@ Examples:
   vulcan contact search kim
   vulcan contact search 030123 --source family
   vulcan contact show 5F2A3B1C-0D4E-4F5A-9B8C-7D6E5F4A3B2C
+  vulcan contact import-vcf ~/Downloads/contacts.vcf --dry-run
+  vulcan contact export-vcf 'from notes where organization = \"Acme\"' --to acme.vcf
+  vulcan contact validate --fail-on-issues
+  vulcan contact query
 
-Contacts come from the vault's contact sources (`[integrations.routes]` with a
-`carddav` connector), read from their device-local replicas: run `vulcan calendar
-refresh` first. Nothing is written to the vault. `search` matches names,
-nicknames, organizations, and email addresses, and phone numbers by digits.";
+`search` and `show` read the vault's contact sources (`[integrations.routes]` with a
+`carddav` connector) from their device-local replicas: run `vulcan calendar
+refresh` first; they write nothing. `search` matches names, nicknames,
+organizations, and email addresses, and phone numbers by digits.
+
+`import-vcf`, `export-vcf`, `validate`, and `query` work on contact notes: ordinary
+notes in `[contacts] folder` with contact keys, in Vulcan's plain keys or the VCF
+Contacts plugin's (see docs/guide/contacts.md). `vulcan contacts` is an alias.";
+
+pub(crate) const CONTACT_IMPORT_AFTER_HELP: &str = "\
+Reads vCard 3.0 and 4.0 files and writes one note per card in `[contacts] folder`.
+A card whose UID matches a contact note updates that note: only its contact keys
+and its notes section change, and it keeps its format. Other cards become new
+notes named by `[contacts] filename`, in `--format` or `[contacts] format`; a name
+already taken gets the next free one (`Ada Lovelace 2.md`) unless `--on-conflict`
+says otherwise. Cards without a UID get a stable one derived from the card when
+`[contacts] assign_uids` is on, so importing the same file again matches the same
+notes. Inline photos become files under `[contacts] avatar_folder` with
+`--avatars extract`.
+
+Everything is planned before anything is written. A card that would lose
+information (a label the format cannot hold, an unsupported character set)
+is reported under `losses`, and the import refuses to write until you pass
+`--accept-loss`. Use `--dry-run` to review the plan.";
+
+/// The frontmatter layout of contact notes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ContactFormatArg {
+    /// Vulcan's plain keys: `name`, `email`, `phone`, `birthday`, ...
+    Native,
+    /// The VCF Contacts plugin's `KEY[index:TYPE].SUBKEY` keys.
+    VcfContacts,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ContactImportAvatarsArg {
+    /// Write inline photos as files under `[contacts] avatar_folder`.
+    Extract,
+    /// Keep the photo's URL or `data:` URI in the note.
+    Keep,
+    /// Leave photos out.
+    Omit,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum ContactExportAvatarsArg {
+    /// Embed avatar attachments as `data:` URIs.
+    #[default]
+    Embed,
+    /// Leave photos out.
+    Omit,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum ContactConflictArg {
+    /// Use the next free file name.
+    #[default]
+    Suffix,
+    /// Leave the card out.
+    Skip,
+    /// Refuse the whole import.
+    Fail,
+}
 
 /// Address lookup output for mail clients.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -9243,6 +9306,90 @@ pub enum ContactCommand {
             help = "Answer from the replica without refreshing sources older than their `max_age_seconds`"
         )]
         offline: bool,
+    },
+    #[command(
+        about = "Import vCard files into contact notes",
+        after_help = CONTACT_IMPORT_AFTER_HELP
+    )]
+    ImportVcf {
+        #[arg(
+            required = true,
+            value_name = "FILE",
+            help = "vCard files to import; `-` reads standard input"
+        )]
+        files: Vec<PathBuf>,
+        #[arg(
+            long,
+            value_enum,
+            help = "Format of new notes (default: `[contacts] format`)"
+        )]
+        format: Option<ContactFormatArg>,
+        #[arg(
+            long,
+            value_enum,
+            help = "What to do with inline photos (default: `[contacts] avatars`)"
+        )]
+        avatars: Option<ContactImportAvatarsArg>,
+        #[arg(
+            long,
+            value_enum,
+            default_value_t = ContactConflictArg::Suffix,
+            help = "When a new contact's file name is taken by another note"
+        )]
+        on_conflict: ContactConflictArg,
+        #[arg(long, help = "Leave notes whose UID matches a card unchanged")]
+        no_update: bool,
+        #[arg(long, help = "Write even though some cards lose information")]
+        accept_loss: bool,
+        #[arg(long, help = "Report the plan without writing")]
+        dry_run: bool,
+        #[arg(long, help = "Do not auto-commit the written notes")]
+        no_commit: bool,
+    },
+    #[command(about = "Export contact notes as one vCard 4.0 file")]
+    ExportVcf {
+        #[arg(
+            help = "Note query DSL selecting notes; contacts among them are exported (default: every contact)",
+            conflicts_with = "query_json"
+        )]
+        query: Option<String>,
+        #[arg(long = "query-json", help = "JSON note query payload")]
+        query_json: Option<String>,
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Write the vCard file here instead of standard output"
+        )]
+        to: Option<PathBuf>,
+        #[arg(
+            long,
+            value_enum,
+            default_value_t = ContactExportAvatarsArg::Embed,
+            help = "What to do with avatar attachments"
+        )]
+        avatars: ContactExportAvatarsArg,
+    },
+    #[command(about = "Check contact notes: names, emails, dates, UIDs, avatars, and keys")]
+    Validate {
+        #[arg(
+            help = "Note query DSL selecting notes to check (default: every contact)",
+            conflicts_with = "query_json"
+        )]
+        query: Option<String>,
+        #[arg(long = "query-json", help = "JSON note query payload")]
+        query_json: Option<String>,
+        #[arg(long, help = "Return exit code 2 when an error is found")]
+        fail_on_issues: bool,
+    },
+    #[command(about = "List contact notes with their contact details")]
+    Query {
+        #[arg(
+            help = "Note query DSL selecting notes (default: every contact)",
+            conflicts_with = "query_json"
+        )]
+        query: Option<String>,
+        #[arg(long = "query-json", help = "JSON note query payload")]
+        query_json: Option<String>,
     },
 }
 
@@ -11356,7 +11503,8 @@ Examples:
         command: CalendarCommand,
     },
     #[command(
-        about = "Search and show contacts from the vault's contact sources",
+        about = "Contact notes and vCard import and export; search and show the vault's contact sources",
+        visible_alias = "contacts",
         after_help = CONTACT_COMMAND_AFTER_HELP
     )]
     Contact {

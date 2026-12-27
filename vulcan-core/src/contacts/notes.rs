@@ -106,6 +106,21 @@ pub struct ContactNoteIssue {
 }
 
 impl ContactNoteIssue {
+    #[must_use]
+    pub fn new(
+        code: &str,
+        severity: &'static str,
+        key: Option<&str>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            code: code.to_string(),
+            severity,
+            key: key.map(str::to_string),
+            message: message.into(),
+        }
+    }
+
     fn error(code: &str, key: Option<&str>, message: impl Into<String>) -> Self {
         Self {
             code: code.to_string(),

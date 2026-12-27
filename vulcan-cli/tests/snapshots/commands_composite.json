@@ -25730,8 +25730,8 @@
         ]
       },
       {
-        "about": "Search and show contacts from the vault's contact sources",
-        "after_help": "Examples:\n  vulcan contact search kim\n  vulcan contact search 030123 --source family\n  vulcan contact show 5F2A3B1C-0D4E-4F5A-9B8C-7D6E5F4A3B2C\n\nContacts come from the vault's contact sources (`[integrations.routes]` with a\n`carddav` connector), read from their device-local replicas: run `vulcan calendar\nrefresh` first. Nothing is written to the vault. `search` matches names,\nnicknames, organizations, and email addresses, and phone numbers by digits.",
+        "about": "Contact notes and vCard import and export; search and show the vault's contact sources",
+        "after_help": "Examples:\n  vulcan contact search kim\n  vulcan contact search 030123 --source family\n  vulcan contact show 5F2A3B1C-0D4E-4F5A-9B8C-7D6E5F4A3B2C\n  vulcan contact import-vcf ~/Downloads/contacts.vcf --dry-run\n  vulcan contact export-vcf 'from notes where organization = \"Acme\"' --to acme.vcf\n  vulcan contact validate --fail-on-issues\n  vulcan contact query\n\n`search` and `show` read the vault's contact sources (`[integrations.routes]` with a\n`carddav` connector) from their device-local replicas: run `vulcan calendar\nrefresh` first; they write nothing. `search` matches names, nicknames,\norganizations, and email addresses, and phone numbers by digits.\n\n`import-vcf`, `export-vcf`, `validate`, and `query` work on contact notes: ordinary\nnotes in `[contacts] folder` with contact keys, in Vulcan's plain keys or the VCF\nContacts plugin's (see docs/guide/contacts.md). `vulcan contacts` is an alias.",
         "name": "contact",
         "options": [],
         "subcommands": [
@@ -25841,6 +25841,251 @@
                 "short": null,
                 "value_names": [
                   "OFFLINE"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
+            "about": "Import vCard files into contact notes",
+            "after_help": "Reads vCard 3.0 and 4.0 files and writes one note per card in `[contacts] folder`.\nA card whose UID matches a contact note updates that note: only its contact keys\nand its notes section change, and it keeps its format. Other cards become new\nnotes named by `[contacts] filename`, in `--format` or `[contacts] format`; a name\nalready taken gets the next free one (`Ada Lovelace 2.md`) unless `--on-conflict`\nsays otherwise. Cards without a UID get a stable one derived from the card when\n`[contacts] assign_uids` is on, so importing the same file again matches the same\nnotes. Inline photos become files under `[contacts] avatar_folder` with\n`--avatars extract`.\n\nEverything is planned before anything is written. A card that would lose\ninformation (a label the format cannot hold, an unsupported character set)\nis reported under `losses`, and the import refuses to write until you pass\n`--accept-loss`. Use `--dry-run` to review the plan.",
+            "name": "import-vcf",
+            "options": [
+              {
+                "help": "vCard files to import; `-` reads standard input",
+                "id": "files",
+                "long": null,
+                "possible_values": [],
+                "required": true,
+                "short": null,
+                "value_names": [
+                  "FILE"
+                ]
+              },
+              {
+                "help": "Format of new notes (default: `[contacts] format`)",
+                "id": "format",
+                "long": "format",
+                "possible_values": [
+                  "native",
+                  "vcf-contacts"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "FORMAT"
+                ]
+              },
+              {
+                "help": "What to do with inline photos (default: `[contacts] avatars`)",
+                "id": "avatars",
+                "long": "avatars",
+                "possible_values": [
+                  "extract",
+                  "keep",
+                  "omit"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "AVATARS"
+                ]
+              },
+              {
+                "help": "When a new contact's file name is taken by another note",
+                "id": "on_conflict",
+                "long": "on-conflict",
+                "possible_values": [
+                  "suffix",
+                  "skip",
+                  "fail"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "ON_CONFLICT"
+                ]
+              },
+              {
+                "help": "Leave notes whose UID matches a card unchanged",
+                "id": "no_update",
+                "long": "no-update",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NO_UPDATE"
+                ]
+              },
+              {
+                "help": "Write even though some cards lose information",
+                "id": "accept_loss",
+                "long": "accept-loss",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "ACCEPT_LOSS"
+                ]
+              },
+              {
+                "help": "Report the plan without writing",
+                "id": "dry_run",
+                "long": "dry-run",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "DRY_RUN"
+                ]
+              },
+              {
+                "help": "Do not auto-commit the written notes",
+                "id": "no_commit",
+                "long": "no-commit",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NO_COMMIT"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
+            "about": "Export contact notes as one vCard 4.0 file",
+            "name": "export-vcf",
+            "options": [
+              {
+                "help": "Note query DSL selecting notes; contacts among them are exported (default: every contact)",
+                "id": "query",
+                "long": null,
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "QUERY"
+                ]
+              },
+              {
+                "help": "JSON note query payload",
+                "id": "query_json",
+                "long": "query-json",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "QUERY_JSON"
+                ]
+              },
+              {
+                "help": "Write the vCard file here instead of standard output",
+                "id": "to",
+                "long": "to",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "FILE"
+                ]
+              },
+              {
+                "help": "What to do with avatar attachments",
+                "id": "avatars",
+                "long": "avatars",
+                "possible_values": [
+                  "embed",
+                  "omit"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "AVATARS"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
+            "about": "Check contact notes: names, emails, dates, UIDs, avatars, and keys",
+            "name": "validate",
+            "options": [
+              {
+                "help": "Note query DSL selecting notes to check (default: every contact)",
+                "id": "query",
+                "long": null,
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "QUERY"
+                ]
+              },
+              {
+                "help": "JSON note query payload",
+                "id": "query_json",
+                "long": "query-json",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "QUERY_JSON"
+                ]
+              },
+              {
+                "help": "Return exit code 2 when an error is found",
+                "id": "fail_on_issues",
+                "long": "fail-on-issues",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "FAIL_ON_ISSUES"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
+            "about": "List contact notes with their contact details",
+            "name": "query",
+            "options": [
+              {
+                "help": "Note query DSL selecting notes (default: every contact)",
+                "id": "query",
+                "long": null,
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "QUERY"
+                ]
+              },
+              {
+                "help": "JSON note query payload",
+                "id": "query_json",
+                "long": "query-json",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "QUERY_JSON"
                 ]
               }
             ],

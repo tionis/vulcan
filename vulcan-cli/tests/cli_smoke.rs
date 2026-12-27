@@ -19345,6 +19345,7 @@ fn init_agent_files_writes_agents_template_and_default_skills() {
     assert!(vault_root
         .join(".agents/skills/portable-exchange/SKILL.md")
         .exists());
+    assert!(vault_root.join(".agents/skills/contacts/SKILL.md").exists());
     assert!(vault_root
         .join(".agents/skills/diagnostics-and-repair/SKILL.md")
         .exists());
@@ -20061,6 +20062,7 @@ fn skill_list_and_get_surface_bundled_skills() {
         "portable-exchange",
         "sync-workflow",
         "agent-hub",
+        "contacts",
     ] {
         assert!(
             list_json["skills"]
@@ -20273,6 +20275,14 @@ fn skill_list_and_get_surface_bundled_skills() {
     assert!(portable_exchange.contains("--dry-run"));
     assert!(portable_exchange.contains("annotated_notes"));
     assert!(portable_exchange.contains("`unreviewed` claims"));
+
+    let contacts = fs::read_to_string(installed_skills.join("contacts/SKILL.md"))
+        .expect("contacts skill should be installed");
+    assert!(contacts.contains("contact import-vcf <file.vcf> --dry-run"));
+    assert!(contacts.contains("--accept-loss"));
+    assert!(contacts.contains("contact export-vcf"));
+    assert!(contacts.contains("contact validate"));
+    assert!(contacts.contains("duplicate-uid"));
 
     let configuration =
         fs::read_to_string(installed_skills.join("configuration-and-permissions/SKILL.md"))

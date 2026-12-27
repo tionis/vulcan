@@ -783,6 +783,7 @@ fn find_contacts(
             }
             found
         }
+        _ => Vec::new(),
     })
 }
 
@@ -872,6 +873,9 @@ pub(crate) fn handle_contact_command(
     paths: &VaultPaths,
     command: &ContactCommand,
 ) -> Result<(), CliError> {
+    if let Some(result) = super::contacts::handle_contact_note_command(cli, paths, command) {
+        return result;
+    }
     let guard = crate::selected_permission_guard(cli, paths)?;
     let config = load_config(paths)?;
     let contacts = find_contacts(paths, &config, &guard, command)?;

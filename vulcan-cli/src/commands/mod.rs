@@ -9,6 +9,7 @@ pub(crate) mod calendar;
 pub(crate) mod canvas;
 pub(crate) mod completions;
 pub(crate) mod config;
+pub(crate) mod contacts;
 pub(crate) mod daemon;
 pub(crate) mod daemon_apply;
 pub(crate) mod dataview;

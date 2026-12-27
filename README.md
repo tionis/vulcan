@@ -26,7 +26,7 @@ Start with the [query guide](docs/guide/query-dsl.md), [filter reference](docs/g
 
 ### Use Markdown as a database
 
-Keep tasks, projects, contacts, and other records in readable Markdown with structured metadata. Vulcan supports inline tasks, TaskNotes task files, recurring tasks, dependencies, Kanban boards, periodic notes, templates, and capture workflows.
+Keep tasks, projects, contacts, and other records in readable Markdown with structured metadata. Vulcan supports inline tasks, TaskNotes task files, recurring tasks, dependencies, Kanban boards, periodic notes, templates, and capture workflows. Contact notes import from and export to vCard files, in Vulcan's plain keys or the VCF Contacts plugin's ([guide](docs/guide/contacts.md)).
 
 The explicit `mdbase` commands add typed collection discovery, schema validation, record reads, CEL queries, link semantics, effective-schema reports, and saved views (including Obsidian `.base` sources) against a pinned mdbase v0.3 specification. Writes to collection records go through one validated, journaled pipeline. Compatibility is scoped to tested profiles and features, which `vulcan mdbase conformance` reports; the Collection Studio App backend remains planned. Ordinary vaults do not need mdbase schemas.
 

@@ -432,6 +432,7 @@ pub use cli::{
     ConfigAliasCommand, ConfigCommand, ConfigImportArgs, ConfigImportCommand,
     ConfigImportSelection, ConfigLocalCommand, ConfigPermissionsCommand,
     ConfigPermissionsProfileCommand, ConfigTargetArg, ConflictOperationArg, ContactCommand,
+    ContactConflictArg, ContactExportAvatarsArg, ContactFormatArg, ContactImportAvatarsArg,
     ContactLookupFormat, CustomJsCommand, DaemonAgentKindArg, DaemonCommand,
     DaemonCompanionCommand, DaemonConfigCommand, DaemonWebhookFormatArg, DailyCommand,
     DataviewCommand, DataviewJsArg, DescribeFormatArg, DeviceConfigCommand, DoctorFilterArgs,
@@ -4134,6 +4135,13 @@ fn command_uses_auto_refresh(command: &Command) -> bool {
             BasesCommand::Eval { .. } | BasesCommand::Tui { .. }
         ),
         Command::Saved { command } => matches!(command, SavedCommand::Run { .. }),
+        Command::Contact { command } => matches!(
+            command,
+            ContactCommand::ImportVcf { .. }
+                | ContactCommand::ExportVcf { .. }
+                | ContactCommand::Validate { .. }
+                | ContactCommand::Query { .. }
+        ),
         Command::Vectors { command } => matches!(
             command,
             VectorsCommand::Cluster { .. }
