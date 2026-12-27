@@ -83,6 +83,7 @@ Examples:
       tasknotes        Import Obsidian TaskNotes plugin settings
       tasks            Import Obsidian Tasks plugin settings
       waypoint         Import Obsidian Waypoint plugin settings into generated navigation
+      auto-link-title  Import Obsidian Auto Link Title plugin settings into link-title enrichment
 
 ## Generated Config Reference
 

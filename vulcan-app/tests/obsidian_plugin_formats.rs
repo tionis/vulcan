@@ -11,7 +11,10 @@ use std::path::Path;
 use tempfile::TempDir;
 use vulcan_app::hedgedoc::read_binding;
 use vulcan_app::navigation::navigation_doctor_issues;
-use vulcan_core::config::{import_quickadd_plugin_config, import_waypoint_plugin_config};
+use vulcan_core::config::{
+    import_auto_link_title_plugin_config, import_quickadd_plugin_config,
+    import_waypoint_plugin_config,
+};
 use vulcan_core::{doctor_vault, query_links, scan_vault, DoctorReport, ScanMode, VaultPaths};
 
 fn copy_dir(source: &Path, destination: &Path) {
@@ -345,5 +348,25 @@ fn malformed_and_legacy_plugin_settings_never_break_the_vault() {
             .any(|issue| issue.document_path.as_deref() == Some("Projects/Projects.md")),
         "{navigation:?}"
     );
+    assert_cache_lacks(&paths, &["0123456789abcdef0123456789abcdef"]);
+}
+
+#[test]
+fn auto_link_title_settings_import_without_the_api_key() {
+    let (_dir, paths) = fixture("mixed");
+    let report = import_auto_link_title_plugin_config(&paths).unwrap();
+    assert_eq!(
+        vulcan_core::load_vault_config(&paths)
+            .config
+            .link_titles
+            .exclude,
+        vec!["example.net".to_string()]
+    );
+    assert!(report
+        .skipped
+        .iter()
+        .any(|setting| setting.source == "linkPreviewApiKey"));
+    let config = std::fs::read_to_string(paths.vault_root().join(".vulcan/config.toml")).unwrap();
+    assert!(!config.contains("0123456789abcdef"));
     assert_cache_lacks(&paths, &["0123456789abcdef0123456789abcdef"]);
 }

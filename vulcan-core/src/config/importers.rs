@@ -233,6 +233,9 @@ pub struct TemplaterImporter;
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WaypointImporter;
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AutoLinkTitleImporter;
+
 #[must_use]
 pub fn all_importers() -> Vec<Box<dyn PluginImporter>> {
     vec![
@@ -249,7 +252,14 @@ pub fn all_importers() -> Vec<Box<dyn PluginImporter>> {
         Box::new(TasksImporter),
         Box::new(TemplaterImporter),
         Box::new(WaypointImporter),
+        Box::new(AutoLinkTitleImporter),
     ]
+}
+
+pub fn import_auto_link_title_plugin_config(
+    paths: &VaultPaths,
+) -> Result<ConfigImportReport, ConfigImportError> {
+    AutoLinkTitleImporter.import(paths, ImportTarget::Shared)
 }
 
 pub fn import_waypoint_plugin_config(
@@ -4129,6 +4139,186 @@ impl PluginImporter for WaypointImporter {
             return Err(ConfigImportError::InvalidConfig(
                 "Waypoint's waypoint and landmark flags must differ".to_string(),
             ));
+        }
+
+        let settings = import_settings_from_mappings(mappings);
+        let mut report = apply_import_settings(
+            paths,
+            self.name(),
+            source_path.clone(),
+            vec![source_path],
+            &settings,
+            target,
+            dry_run,
+        )?;
+        report.skipped = skipped;
+        Ok(report)
+    }
+}
+
+/// Auto Link Title settings with no Vulcan meaning, and why.
+const AUTO_LINK_TITLE_SKIPPED_KEYS: [(&str, &str); 11] = [
+    (
+        "enhanceDefaultPaste",
+        "not imported: paste interception is editor behavior (Phase 14)",
+    ),
+    (
+        "enhanceDropEvents",
+        "not imported: drop interception is editor behavior (Phase 14)",
+    ),
+    (
+        "shouldPreserveSelectionAsTitle",
+        "not imported: selection-sensitive pasting is editor behavior (Phase 14)",
+    ),
+    (
+        "useBetterPasteId",
+        "not imported: Vulcan writes no placeholder while it fetches",
+    ),
+    (
+        "useNewScraper",
+        "not imported: Vulcan has one title fetcher, the guarded web fetch",
+    ),
+    (
+        "linkPreviewApiKey",
+        "never imported: a credential; Vulcan does not call LinkPreview",
+    ),
+    (
+        "regex",
+        "not imported: the plugin's stored regexes are inert",
+    ),
+    (
+        "lineRegex",
+        "not imported: the plugin's stored regexes are inert",
+    ),
+    (
+        "linkRegex",
+        "not imported: the plugin's stored regexes are inert",
+    ),
+    (
+        "linkLineRegex",
+        "not imported: the plugin's stored regexes are inert",
+    ),
+    (
+        "imageRegex",
+        "not imported: the plugin's stored regexes are inert",
+    ),
+];
+
+impl PluginImporter for AutoLinkTitleImporter {
+    fn name(&self) -> &'static str {
+        "auto-link-title"
+    }
+
+    fn display_name(&self) -> &'static str {
+        "Auto Link Title plugin"
+    }
+
+    fn source_paths(&self, paths: &VaultPaths) -> Vec<PathBuf> {
+        vec![importer_source_path(
+            paths,
+            ".obsidian/plugins/obsidian-auto-link-title/data.json",
+        )]
+    }
+
+    /// Maps `websiteBlacklist` onto `link_titles.exclude` and
+    /// `maximumTitleLength` onto `link_titles.max_length`, reviewed against
+    /// Auto Link Title 1.5.5 (`zolrath/obsidian-auto-link-title` `6b9da366`).
+    /// The plugin matches a blacklist entry anywhere in the URL; a bare host
+    /// entry becomes a host exclusion (the host and its subdomains), an
+    /// entry with a scheme a URL prefix, and an entry with a path but no
+    /// scheme is reported, since no exclusion means the same.
+    fn import_with_mode(
+        &self,
+        paths: &VaultPaths,
+        target: ImportTarget,
+        dry_run: bool,
+    ) -> Result<ConfigImportReport, ConfigImportError> {
+        let source_path = self
+            .source_paths(paths)
+            .into_iter()
+            .next()
+            .expect("source path");
+        if !source_path.exists() {
+            return Err(ConfigImportError::MissingSource(source_path));
+        }
+        let raw = serde_json::from_str::<Value>(&fs::read_to_string(&source_path)?)?;
+        let Value::Object(raw) = raw else {
+            return Err(ConfigImportError::InvalidConfig(
+                "Auto Link Title settings must be a JSON object".to_string(),
+            ));
+        };
+        let mut skipped = Vec::new();
+        let mut mappings = Vec::new();
+        let mut skip = |source: &str, reason: String| {
+            skipped.push(ImportSkippedSetting {
+                source: source.to_string(),
+                reason,
+            });
+        };
+
+        match raw.get("websiteBlacklist") {
+            Some(Value::String(list)) => {
+                let mut exclude = Vec::new();
+                let mut lossy = Vec::new();
+                for entry in list
+                    .split([',', '\n'])
+                    .map(str::trim)
+                    .filter(|entry| !entry.is_empty())
+                {
+                    if entry.contains("://") || !entry.contains('/') {
+                        exclude.push(Value::String(entry.to_string()));
+                    } else {
+                        lossy.push(entry);
+                    }
+                }
+                if !lossy.is_empty() {
+                    skip(
+                        "websiteBlacklist",
+                        format!(
+                            "not imported: {} (a path without a scheme; add a `https://` URL prefix to `link_titles.exclude` by hand)",
+                            lossy.join(", ")
+                        ),
+                    );
+                }
+                mappings.push(ConfigImportMapping {
+                    source: "websiteBlacklist".to_string(),
+                    target: "link_titles.exclude".to_string(),
+                    value: Value::Array(exclude),
+                });
+            }
+            Some(value) => skip(
+                "websiteBlacklist",
+                format!("unsupported value: expected a string, got {value}"),
+            ),
+            None => {}
+        }
+        match raw.get("maximumTitleLength") {
+            Some(Value::Number(number)) if number.as_u64().is_some() => {
+                mappings.push(ConfigImportMapping {
+                    source: "maximumTitleLength".to_string(),
+                    target: "link_titles.max_length".to_string(),
+                    value: Value::Number(number.clone()),
+                });
+            }
+            Some(value) => skip(
+                "maximumTitleLength",
+                format!("unsupported value: expected a non-negative integer, got {value}"),
+            ),
+            None => {}
+        }
+        for (key, reason) in AUTO_LINK_TITLE_SKIPPED_KEYS {
+            if raw.contains_key(key) {
+                skip(key, reason.to_string());
+            }
+        }
+        for key in raw.keys() {
+            if !matches!(key.as_str(), "websiteBlacklist" | "maximumTitleLength")
+                && !AUTO_LINK_TITLE_SKIPPED_KEYS
+                    .iter()
+                    .any(|(known, _)| known == key)
+            {
+                skip(key, "unknown Auto Link Title setting".to_string());
+            }
         }
 
         let settings = import_settings_from_mappings(mappings);

@@ -32,7 +32,7 @@ watchers; **web app** = behavior that needs an editor and belongs to the web app
 | QuickAdd | templates, capture, and automation (9.13, done; boundary confirmed in §5) | done: capture and template format tokens | done: `vulcan config import quickadd` | none | none (its AI settings map to `quickadd.ai` with keys from the environment) | done: `note append` tokens, `template` commands, the chat bot's `/qa` | the chat bot | editor selection, command palette, Macro/Multi UI |
 | Local Images Plus | asset localization (OBS.6, candidate) | today: its output is ordinary attachments and embeds (fixture) | planned: settings that map cleanly | none | planned: guarded HTTP downloads | planned: `vulcan assets localize` | none (scans never download) | paste/drop interception |
 | LanguageTool | language diagnostics (OBS.8, candidate) | today: `lt-*` properties are ordinary properties (fixture); planned: read as per-note check options | planned: rules, categories, dictionary; never the API key | none | planned: the LanguageTool HTTP API | planned: `vulcan lint language` | none | inline underlines, hover, accept/reject |
-| Auto Link Title | link-title enrichment (OBS.9, candidate) | its output is ordinary Markdown links | none planned (paste settings only) | none | planned: titles from the guarded `web fetch` | planned: `vulcan refactor link-titles` | none | paste/drop interception |
+| Auto Link Title | link-title enrichment, `vulcan-core/src/link_titles.rs`, `vulcan-app/src/link_titles.rs` (OBS.9) | done: `[Title](url)` with its escaping and `...` truncation; leftover `Fetching Title#` placeholders are missing titles | done: `vulcan config import auto-link-title` (`websiteBlacklist`, `maximumTitleLength`; never the API key) | none | done: `fetch_page_title`, the guarded fetch with checked redirects | done: `vulcan refactor link-titles` | none (scans and doctor never fetch) | paste/drop interception |
 | @ Symbol Linking | ordinary link semantics (no adapter; boundary confirmed in §6) | done: its output needs no parser mode | none: its settings drive the suggestion popup only | none | none | none needed | none | the trigger-symbol suggestion popup |
 | Wayback Archiver (listed, not in OBS.1's list) | web archival (OBS.7, candidate) | planned | planned | none | planned: archive provider adapters | planned: `vulcan web archive` | none | none |
 
@@ -200,6 +200,16 @@ Vulcan's shared configuration, notes, cache, or logs.
   `[Fetching Title#abcd](url)` that stays if Obsidian closes mid-fetch.
 - **Without the plugin:** ordinary links (fixture `mixed`). `doctor` lists leftover placeholders in
   `link_title_placeholders` (code `link-title-placeholder`, 2026-12-26).
+- **Vulcan (OBS.9, 2026-12-27):** `vulcan refactor link-titles` writes the plugin's format: the
+  title escaped as `escapeMarkdown` escapes it (plus `$` and a tag-starting `#`, which Vulcan would
+  otherwise read as math or a tag) and cut as `shortTitle` cuts it, except that the cut comes
+  before escaping so it never splits an escape. Like the plugin's new scraper it takes the
+  `<title>` (then Open Graph and Twitter titles, which the plugin ignores) and names a non-HTML
+  response by its file name; unlike it, a page without a title or a failed request leaves the link
+  as written instead of writing the URL or "Title Unavailable". Placeholders count as missing
+  titles. `vulcan config import auto-link-title` maps `websiteBlacklist` (a host entry covers
+  subdomains rather than any substring of the URL; path entries without a scheme are reported)
+  and `maximumTitleLength`.
 
 ### @ Symbol Linking
 

@@ -1,7 +1,7 @@
 ---
 name: configuration-and-permissions
 description: Configure Vulcan safely, manage device-local wiki registrations and groups, inspect settings, manage permission profiles, schedule vault jobs, and understand trust boundaries. Use when the user asks about registered vaults, daemon.toml, setting up a device (`daemon plan`/`apply`), config, permissions, profiles, access control, sandboxing, trust, scheduled or recurring jobs, the Telegram chat bot, setup, or why a command/tool is denied.
-version: 62
+version: 63
 tools:
   - config_get
   - config_get
@@ -139,6 +139,7 @@ permission profiles, or diagnoses permission and trust failures.
 - Trust is an execution gate, not a permission profile. A trusted vault can still be denied by a profile.
 - Importing folder-note settings configures the convention; it does not auto-detect or move existing folder notes. Use `vulcan refactor folder-notes --dry-run` for a layout conversion.
 - `vulcan config import waypoint` seeds `[navigation]` and, from Waypoint's folder-note type, `[folder_notes]`; it writes no notes. Review its `skipped` entries (JavaScript-only regexes, invalid flags) with the user, then run `vulcan navigation plan`.
+- `vulcan config import auto-link-title` seeds `[link_titles]` (exclusions and the title length) for `vulcan refactor link-titles`; it never imports the plugin's LinkPreview API key. Review its `skipped` entries (paste settings, blacklist entries with a path but no scheme) with the user.
 - `vulcan sync status` and `vulcan sync run` both inspect repository and remote state and therefore require the selected profile's Git permission; `--dry-run` prevents mutation but does not bypass that permission boundary.
 - MCP's `sync_*` tools additionally require full-vault read access. Repository-wide status, doctor, plans, and conflict records can contain paths outside a partial read allowlist, so Vulcan hides them all instead of returning a misleading or leaky partially filtered safety report.
 - A device's own limits (`--permissions`, a registration's `--permissions-profile`, a named MCP remote's ceiling, the schedule ceiling) resolve only from built-ins (`readonly`, `researcher`, `daily-wiki-agent`, `writer`, `maintainer`, `unrestricted`) and device-local profiles in `daemon.toml` or `.vulcan/config.local.toml`; prefer a built-in when one fits. If one is refused as "defined only in the vault's synced configuration" or "beyond this device's definition", show the user `vulcan config permissions profile pin <name> --dry-run` and let them decide; never run `pin` or `vulcan config permissions profile create <name> --target local` yourself to make a refusal go away, and never edit shared profiles to widen a device's limit.

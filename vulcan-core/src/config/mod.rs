@@ -48,15 +48,16 @@ use defaults::{
 };
 
 pub use importers::{
-    all_importers, annotate_import_conflicts, import_core_plugin_config,
-    import_dataview_plugin_config, import_folder_notes_plugin_config, import_kanban_plugin_config,
-    import_periodic_notes_plugin_config, import_quickadd_plugin_config,
-    import_tasknotes_plugin_config, import_tasks_plugin_config, import_templater_plugin_config,
-    import_waypoint_plugin_config, ConfigImportError, ConfigImportMapping, ConfigImportReport,
-    CoreImporter, CustomJsImporter, DataviewImporter, FolderNotesImporter, ImportConflict,
-    ImportMigratedFile, ImportMigratedFileAction, ImportSkippedSetting, ImportTarget,
-    KanbanImporter, MetaBindImporter, NumeralsImporter, PeriodicNotesImporter, PluginImporter,
-    QuickAddImporter, TaskNotesImporter, TasksImporter, TemplaterImporter, WaypointImporter,
+    all_importers, annotate_import_conflicts, import_auto_link_title_plugin_config,
+    import_core_plugin_config, import_dataview_plugin_config, import_folder_notes_plugin_config,
+    import_kanban_plugin_config, import_periodic_notes_plugin_config,
+    import_quickadd_plugin_config, import_tasknotes_plugin_config, import_tasks_plugin_config,
+    import_templater_plugin_config, import_waypoint_plugin_config, AutoLinkTitleImporter,
+    ConfigImportError, ConfigImportMapping, ConfigImportReport, CoreImporter, CustomJsImporter,
+    DataviewImporter, FolderNotesImporter, ImportConflict, ImportMigratedFile,
+    ImportMigratedFileAction, ImportSkippedSetting, ImportTarget, KanbanImporter, MetaBindImporter,
+    NumeralsImporter, PeriodicNotesImporter, PluginImporter, QuickAddImporter, TaskNotesImporter,
+    TasksImporter, TemplaterImporter, WaypointImporter,
 };
 mod obsidian;
 

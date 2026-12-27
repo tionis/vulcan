@@ -5468,7 +5468,8 @@ fn importer_registry_dispatches_existing_importers_in_priority_order() {
             "tasknotes",
             "tasks",
             "templater",
-            "waypoint"
+            "waypoint",
+            "auto-link-title"
         ]
     );
 }
@@ -7192,4 +7193,77 @@ fn silverbullet_spaces_default_off_and_local_overrides_shared() {
     let loaded = load_vault_config(&paths).config.silverbullet;
     assert_eq!(loaded.spaces, ["Spaces/Notes"]);
     assert!(!loaded.routes);
+}
+
+#[test]
+fn import_auto_link_title_plugin_config_maps_exclusions_and_never_the_api_key() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path();
+    fs::create_dir_all(vault_root.join(".obsidian/plugins/obsidian-auto-link-title"))
+        .expect("plugin dir");
+    fs::create_dir_all(vault_root.join(".vulcan")).expect("vulcan dir");
+    fs::write(
+        vault_root.join(".obsidian/plugins/obsidian-auto-link-title/data.json"),
+        r#"{
+            "enhanceDefaultPaste": true,
+            "websiteBlacklist": "localhost, tiktok.com\nhttps://docs.example/private\nexample.org/path",
+            "maximumTitleLength": 40,
+            "linkPreviewApiKey": "0123456789abcdef0123456789abcdef",
+            "regex": {},
+            "futureSetting": 1
+        }"#,
+    )
+    .expect("plugin config");
+    let paths = VaultPaths::new(vault_root);
+
+    let preview = AutoLinkTitleImporter
+        .dry_run(&paths)
+        .expect("preview should succeed");
+    assert!(preview.dry_run);
+    assert_eq!(load_vault_config(&paths).config.link_titles.max_length, 0);
+
+    let report = import_auto_link_title_plugin_config(&paths).expect("import should succeed");
+    assert_eq!(report.plugin, "auto-link-title");
+    let link_titles = load_vault_config(&paths).config.link_titles;
+    assert_eq!(
+        link_titles.exclude,
+        vec![
+            "localhost".to_string(),
+            "tiktok.com".to_string(),
+            "https://docs.example/private".to_string()
+        ]
+    );
+    assert_eq!(link_titles.max_length, 40);
+    let skipped = report
+        .skipped
+        .iter()
+        .map(|setting| setting.source.as_str())
+        .collect::<Vec<_>>();
+    for key in [
+        "websiteBlacklist",
+        "enhanceDefaultPaste",
+        "linkPreviewApiKey",
+        "regex",
+        "futureSetting",
+    ] {
+        assert!(
+            skipped.contains(&key),
+            "{key} should be reported: {skipped:?}"
+        );
+    }
+    let written = fs::read_to_string(vault_root.join(".vulcan/config.toml")).expect("config");
+    assert!(!written.contains("0123456789abcdef"));
+    assert!(serde_json::to_string(&report)
+        .expect("report json")
+        .find("0123456789abcdef")
+        .is_none());
+
+    fs::write(
+        vault_root.join(".obsidian/plugins/obsidian-auto-link-title/data.json"),
+        r#"{"maximumTitleLength": -1, "websiteBlacklist": 3}"#,
+    )
+    .expect("plugin config");
+    let report = import_auto_link_title_plugin_config(&paths).expect("import should succeed");
+    assert_eq!(report.skipped.len(), 2);
+    assert!(report.mappings.is_empty());
 }

@@ -10815,6 +10815,12 @@
                 "name": "waypoint",
                 "options": [],
                 "subcommands": []
+              },
+              {
+                "about": "Import Obsidian Auto Link Title plugin settings into link-title enrichment",
+                "name": "auto-link-title",
+                "options": [],
+                "subcommands": []
               }
             ]
           }

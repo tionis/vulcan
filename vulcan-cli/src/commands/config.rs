@@ -19,11 +19,11 @@ use toml::Value as TomlValue;
 use vulcan_core::config::QuickAddImporter;
 use vulcan_core::Verbosity;
 use vulcan_core::{
-    all_importers, annotate_import_conflicts, load_permission_profiles, ConfigImportReport,
-    CoreImporter, CustomJsImporter, DataviewImporter, FolderNotesImporter, ImportTarget,
-    KanbanImporter, MetaBindImporter, NumeralsImporter, PeriodicNotesImporter, PermissionGuard,
-    PermissionProfile, PluginImporter, TaskNotesImporter, TasksImporter, TemplaterImporter,
-    VaultPaths, WaypointImporter,
+    all_importers, annotate_import_conflicts, load_permission_profiles, AutoLinkTitleImporter,
+    ConfigImportReport, CoreImporter, CustomJsImporter, DataviewImporter, FolderNotesImporter,
+    ImportTarget, KanbanImporter, MetaBindImporter, NumeralsImporter, PeriodicNotesImporter,
+    PermissionGuard, PermissionProfile, PluginImporter, TaskNotesImporter, TasksImporter,
+    TemplaterImporter, VaultPaths, WaypointImporter,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -260,6 +260,7 @@ fn importer_for_command(command: &ConfigImportCommand) -> Box<dyn PluginImporter
         ConfigImportCommand::TaskNotes => Box::new(TaskNotesImporter),
         ConfigImportCommand::Tasks => Box::new(TasksImporter),
         ConfigImportCommand::Waypoint => Box::new(WaypointImporter),
+        ConfigImportCommand::AutoLinkTitle => Box::new(AutoLinkTitleImporter),
     }
 }
 

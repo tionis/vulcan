@@ -3726,6 +3726,11 @@ pub enum ConfigImportCommand {
     Tasks,
     #[command(about = "Import Obsidian Waypoint plugin settings into generated navigation")]
     Waypoint,
+    #[command(
+        name = "auto-link-title",
+        about = "Import Obsidian Auto Link Title plugin settings into link-title enrichment"
+    )]
+    AutoLinkTitle,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
