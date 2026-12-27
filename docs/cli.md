@@ -708,6 +708,17 @@ It finds `![alt](https://...)`, `![[https://...]]`, `<img src>` and each `srcset
 
 `duplicates` groups indexed attachments with identical bytes (compared by size, then BLAKE3) and names the copy each group keeps: the most referenced, then the shortest path. `dedupe` points every link and embed to a duplicate at the kept copy, keeping each link's form as a move would, and only then moves the duplicate to the vault's `.trash/` folder (copied through a synced staging file and checked before the original is removed); a duplicate with references left is kept and reported. `orphans` lists the attachments `doctor` reports under `orphan_assets` and moves them to `.trash/` only with `--trash`. Localization itself never removes a file.
 
+## Language diagnostics
+
+`vulcan lint language` checks notes' prose with the LanguageTool server configured in `[language_check]`, and `vulcan lint apply` applies accepted suggestions from a saved report. The [language diagnostics guide](guide/language-check.md) describes the configuration, what is excluded, and the report.
+
+```bash
+vulcan lint language [query] [--query-json JSON] [--profile NAME] [--language CODE] [--picky|--no-picky] [--disable-rule RULE]... [--disable-category CATEGORY]... [--exit-code]
+vulcan lint apply <report.json|-> (--accept ID[=N]... | --all) [--dry-run] [--no-commit]
+```
+
+There is no default endpoint, and nothing is sent until one is configured; the permission profile must allow its host. Notes are turned into LanguageTool annotated text from parser spans: frontmatter, code, math, HTML, comments, URLs, tags, block ids, inline field keys, callout markers, template expressions, wikilinks without an alias, and generated navigation regions are sent as markup, never as prose, so every diagnostic maps back to the note's exact bytes (`start`, `end`, `line`, `column`). Long notes are split at paragraph boundaries into bounded requests, sent `concurrency` at a time with timeouts and retries. Failed requests are listed under `failures` and make the command exit 1; `--exit-code` exits 2 when issues were found. `lint apply` never asks the server: it refuses suggestions whose note changed since the report, whose range no longer reads its text, that overlap another accepted one, or that touch Markdown syntax, and writes the rest as one change. Notes' `lang` property and the LanguageTool plugin's `lt-*` properties set per-note options.
+
 ## Splitting large documents into note trees
 
 `vulcan refactor split-note` materializes a heading range from one large Markdown note as a folder-note-aware wiki tree. This is intended for sources such as PDF-derived rulebooks whose images and other assets already live in a companion vault directory.

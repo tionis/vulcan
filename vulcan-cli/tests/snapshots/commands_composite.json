@@ -4273,6 +4273,200 @@
         ]
       },
       {
+        "about": "Check notes' language with a configured checker and apply accepted suggestions",
+        "after_help": "Notes:\n  `lint language` sends the selected notes' prose to the language checker configured in\n  `[language_check]` (a LanguageTool server; there is no default endpoint) and reports each\n  issue with its byte range, line, column, rule, and replacements. Frontmatter, code, math,\n  HTML, comments, URLs, tags, block ids, inline field keys, callout markers, template\n  expressions, wikilink targets, and generated navigation regions are never sent as prose;\n  `ignore_syntax`, `ignore_patterns`, and `ignore_paths` exclude more. Notes may set their\n  language with the `lang` property or LanguageTool's `lt-*` properties. Checking never writes,\n  and scans, doctor, exports, and the daemon never check.\n  `lint apply` applies accepted suggestions from a saved `lint language --output json` report\n  without asking the checker. A note changed since the report, a range that no longer reads its\n  text, overlapping edits, and ranges touching Markdown syntax are refused; the rest are written\n  together. Preview with `--dry-run`.\n  Exit codes: `lint language` exits 1 when a request failed and, with `--exit-code`, 2 when it\n  found issues.\n\nExamples:\n  vulcan lint language\n  vulcan lint language 'from notes where file.folder = \"Drafts\"' --profile german\n  vulcan --output json lint language Drafts/Post.md > report.json\n  vulcan lint apply report.json --accept 1f2e3d4c5b6a --accept 0a9b8c7d6e5f=2 --dry-run\n  vulcan lint apply report.json --all\n",
+        "name": "lint",
+        "options": [],
+        "subcommands": [
+          {
+            "about": "Check the prose of notes with the configured language checker (LanguageTool)",
+            "name": "language",
+            "options": [
+              {
+                "help": "Native note query DSL selecting the notes to check; defaults to every note",
+                "id": "query",
+                "long": null,
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "QUERY"
+                ]
+              },
+              {
+                "help": "JSON note query payload; mutually exclusive with the positional query",
+                "id": "query_json",
+                "long": "query-json",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "QUERY_JSON"
+                ]
+              },
+              {
+                "help": "Apply this [language_check.profiles] entry",
+                "id": "profile",
+                "long": "profile",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NAME"
+                ]
+              },
+              {
+                "help": "Language code for every note, such as en-US, or auto; overrides note properties",
+                "id": "language",
+                "long": "language",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "CODE"
+                ]
+              },
+              {
+                "help": "Use the picky level",
+                "id": "picky",
+                "long": "picky",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "PICKY"
+                ]
+              },
+              {
+                "help": "Use the default level even where config or a note asks for picky",
+                "id": "no_picky",
+                "long": "no-picky",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NO_PICKY"
+                ]
+              },
+              {
+                "help": "Leave out this rule id too; repeatable",
+                "id": "disable_rules",
+                "long": "disable-rule",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "RULE"
+                ]
+              },
+              {
+                "help": "Leave out this category id too; repeatable",
+                "id": "disable_categories",
+                "long": "disable-category",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "CATEGORY"
+                ]
+              },
+              {
+                "help": "Exit with status 2 when any issue is found",
+                "id": "exit_code",
+                "long": "exit-code",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "EXIT_CODE"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
+            "about": "Apply accepted suggestions from a saved `lint language` JSON report",
+            "name": "apply",
+            "options": [
+              {
+                "help": "The report: a file written by `vulcan --output json lint language`, or - for stdin",
+                "id": "report",
+                "long": null,
+                "possible_values": [],
+                "required": true,
+                "short": null,
+                "value_names": [
+                  "REPORT"
+                ]
+              },
+              {
+                "help": "Accept this diagnostic with its first replacement, or its Nth; repeatable",
+                "id": "accept",
+                "long": "accept",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "ID[=N]"
+                ]
+              },
+              {
+                "help": "Accept every fixable diagnostic's first replacement",
+                "id": "all",
+                "long": "all",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "ALL"
+                ]
+              },
+              {
+                "help": "Preview the patches without writing",
+                "id": "dry_run",
+                "long": "dry-run",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "DRY_RUN"
+                ]
+              },
+              {
+                "help": "Suppress auto-commit for this invocation",
+                "id": "no_commit",
+                "long": "no-commit",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NO_COMMIT"
+                ]
+              }
+            ],
+            "subcommands": []
+          }
+        ]
+      },
+      {
         "about": "Plan and reconcile generated folder-note navigation (Waypoint and Landmark)",
         "after_help": "Notes:\n  A folder note with a `%% Waypoint %%` or `%% Landmark %%` trigger gets a generated table of\n  contents between `%% Begin Waypoint %%` and `%% End Waypoint %%` (Waypoint plugin format).\n  `plan` only reports; `reconcile` rewrites stale regions and expands triggers in one batch,\n  and refuses while any selected note has malformed markers or is not a folder note.\n  Configure with `[navigation]`; `vulcan config import waypoint` seeds it from Obsidian.\n\nExamples:\n  vulcan navigation plan\n  vulcan navigation plan 'from notes where file.path starts_with \"Projects/\"'\n  vulcan navigation reconcile --dry-run\n  vulcan --output json navigation reconcile",
         "name": "navigation",
