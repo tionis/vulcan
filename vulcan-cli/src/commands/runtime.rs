@@ -479,9 +479,132 @@ pub(crate) fn handle_web_command(
                 let report = run_web_fetch_command(paths, url, *mode, save.as_ref(), Some(&guard))?;
                 print_web_fetch_report(cli.output, &report, stdout_is_tty, use_stdout_color)
             }
+            WebCommand::Archive(args) => handle_web_archive_command(cli, paths, args),
             WebCommand::Collab { .. } => unreachable!("handled above"),
         }
     }
+}
+
+/// `vulcan web archive`: record archive snapshots of the selected notes'
+/// external URLs, then auto-commit and tell plugins what changed.
+#[cfg(feature = "web")]
+fn handle_web_archive_command(
+    cli: &Cli,
+    paths: &VaultPaths,
+    args: &crate::WebArchiveArgs,
+) -> Result<(), CliError> {
+    use crate::{ArchiveModeArg, ArchiveRecordArg};
+    use vulcan_core::web_archive::{ArchiveMode, ArchiveRecord};
+    let auto_commit = crate::commit::AutoCommitPolicy::for_mutation(paths, args.no_commit);
+    crate::warn_auto_commit_if_needed(&auto_commit, cli.verbosity());
+    let request = vulcan_app::web_archive::WebArchiveRequest {
+        query: args.query.clone(),
+        query_json: args.query_json.clone(),
+        notes: args.notes.clone(),
+        profile: args.profile.clone(),
+        urls: args.urls.clone(),
+        record: args.record.map(|record| match record {
+            ArchiveRecordArg::Append => ArchiveRecord::Append,
+            ArchiveRecordArg::Replace => ArchiveRecord::Replace,
+            ArchiveRecordArg::Frontmatter => ArchiveRecord::Frontmatter,
+        }),
+        mode: args.mode.map(|mode| match mode {
+            ArchiveModeArg::Capture => ArchiveMode::Capture,
+            ArchiveModeArg::Lookup => ArchiveMode::Lookup,
+        }),
+        recapture: args.recapture,
+        max_urls: args.max_urls,
+        dry_run: args.dry_run,
+        permission_profile: cli.permissions.clone(),
+    };
+    let report =
+        vulcan_app::web_archive::archive_web_links(paths, &request).map_err(CliError::from)?;
+    if !args.dry_run && !report.changed_paths.is_empty() {
+        auto_commit
+            .commit(
+                paths,
+                "web-archive",
+                &report.changed_paths,
+                cli.permissions.as_deref(),
+                cli.verbosity(),
+            )
+            .map_err(CliError::operation)?;
+        crate::commands::refactor::dispatch_refactor_plugin_hooks(
+            cli,
+            paths,
+            "web-archive",
+            &report.changed_paths,
+        );
+    }
+    print_web_archive_report(cli.output, &report)
+}
+
+#[cfg(feature = "web")]
+fn print_web_archive_report(
+    output: OutputFormat,
+    report: &vulcan_app::web_archive::WebArchiveReport,
+) -> Result<(), CliError> {
+    use std::fmt::Write as _;
+    use vulcan_app::web_archive::{ArchiveItemStatus, ProviderRunState};
+    if output == OutputFormat::Json {
+        return print_json(report);
+    }
+    for file in &report.files {
+        for item in &file.items {
+            let label = match item.status {
+                ArchiveItemStatus::Planned => "Would archive",
+                ArchiveItemStatus::Recorded if report.dry_run => "Would record",
+                ArchiveItemStatus::Recorded => "Recorded",
+                ArchiveItemStatus::Current => continue,
+                ArchiveItemStatus::Stale => "Stale",
+                ArchiveItemStatus::Mismatched => "Mismatched",
+                ArchiveItemStatus::Ambiguous => "Ambiguous",
+                ArchiveItemStatus::Conflict => "Conflict",
+                ArchiveItemStatus::Failed => "Failed",
+                ArchiveItemStatus::Deferred => "Deferred",
+            };
+            let mut line = format!("{label} {}:{} {}", file.path, item.line, item.url);
+            if let Some(snapshot) = &item.snapshot {
+                let _ = write!(line, " -> {snapshot}");
+            }
+            if let Some(detail) = &item.detail {
+                let _ = write!(line, " ({detail})");
+            }
+            println!("{line}");
+        }
+        if let Some(error) = &file.error {
+            println!("Not written {}: {error}", file.path);
+        }
+    }
+    for provider in &report.providers {
+        match provider.state {
+            ProviderRunState::Available => {}
+            ProviderRunState::AuthFailed => println!(
+                "Provider {} refused the credentials; it was not asked again",
+                provider.id.as_str()
+            ),
+            ProviderRunState::RateLimited => println!(
+                "Provider {} kept rate-limiting; it was not asked again",
+                provider.id.as_str()
+            ),
+        }
+    }
+    let summary = &report.summary;
+    println!(
+        "{} URLs in {} notes (profile {}): {} recorded, {} current, {} planned, {} stale, {} for review, {} failed, {} deferred, {} skipped",
+        summary.links,
+        summary.notes,
+        report.profile,
+        summary.recorded,
+        summary.current,
+        summary.planned,
+        summary.stale,
+        summary.review,
+        summary.failed,
+        summary.deferred,
+        summary.skipped
+    );
+    Ok(())
 }
 
 /// `vulcan web collab recoveries`: lists the recovery records the profile

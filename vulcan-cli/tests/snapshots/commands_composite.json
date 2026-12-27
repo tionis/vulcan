@@ -20156,6 +20156,151 @@
             "subcommands": []
           },
           {
+            "about": "Record web archive snapshots of the external URLs notes link to",
+            "after_help": "Notes:\n  Finds external http(s) URLs in Markdown links, reference links, autolinks, HTML <a> elements,\n  bare URLs, and (when the profile enables them) images and frontmatter properties, then records\n  an archive snapshot for each: an annotation link after the original (`append`, the default),\n  the destination swapped for the snapshot (`replace`), or a frontmatter list (`frontmatter`).\n  URLs in frontmatter properties are recorded in `archive_<key>`, as Wayback Archiver does.\n  A URL already followed by a snapshot of it is current; repeated runs change nothing. A link\n  followed by a snapshot of another URL, several matching snapshots during --recapture, or a\n  recording target that holds something else is reported for review and left alone.\n  Profiles live in `[web.archive.profiles.<name>]` (shared); provider endpoints, credential\n  variable names, timeouts, and retries in `[web.archive.providers]` in `.vulcan/config.local.toml`.\n  Wayback captures need Save Page Now keys in the environment (VULCAN_WAYBACK_ACCESS_KEY and\n  VULCAN_WAYBACK_SECRET_KEY unless configured); archive.today only looks snapshots up.\n  --dry-run plans from the notes alone: no provider is contacted and nothing is written.\n  Each note is written once its URLs are resolved, so an interrupted run keeps its progress and\n  the next run continues; URLs over the budget (`max_urls`, --max-urls) are reported as deferred.\n\nExamples:\n  vulcan web archive --dry-run\n  vulcan web archive --note Reading/Article.md\n  vulcan web archive 'from notes where file.tags contains \"sources\"' --profile research\n  vulcan web archive --mode lookup --record frontmatter --url https://example.com/\n  vulcan web archive --recapture --max-urls 20\n",
+            "name": "archive",
+            "options": [
+              {
+                "help": "Native note query DSL selecting the notes; defaults to every note",
+                "id": "query",
+                "long": null,
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "QUERY"
+                ]
+              },
+              {
+                "help": "JSON note query payload; mutually exclusive with the positional query",
+                "id": "query_json",
+                "long": "query-json",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "QUERY_JSON"
+                ]
+              },
+              {
+                "help": "Archive this note (repeatable); with a query, only named notes it selects",
+                "id": "notes",
+                "long": "note",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "PATH"
+                ]
+              },
+              {
+                "help": "Archive profile from [web.archive.profiles]; defaults to [web.archive].default_profile",
+                "id": "profile",
+                "long": "profile",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NAME"
+                ]
+              },
+              {
+                "help": "Only URLs starting with PREFIX; repeatable",
+                "id": "urls",
+                "long": "url",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "PREFIX"
+                ]
+              },
+              {
+                "help": "Override the profile's recording policy",
+                "id": "record",
+                "long": "record",
+                "possible_values": [
+                  "append",
+                  "replace",
+                  "frontmatter"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "RECORD"
+                ]
+              },
+              {
+                "help": "Override the profile's mode: capture new snapshots or only look existing ones up",
+                "id": "mode",
+                "long": "mode",
+                "possible_values": [
+                  "capture",
+                  "lookup"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "MODE"
+                ]
+              },
+              {
+                "help": "Recapture URLs whose recorded snapshot is older than the profile's freshness_days and replace it",
+                "id": "recapture",
+                "long": "recapture",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "RECAPTURE"
+                ]
+              },
+              {
+                "help": "Distinct URLs to send to providers in this run (overrides max_urls)",
+                "id": "max_urls",
+                "long": "max-urls",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "N"
+                ]
+              },
+              {
+                "help": "Plan from the notes without contacting providers or writing files",
+                "id": "dry_run",
+                "long": "dry-run",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "DRY_RUN"
+                ]
+              },
+              {
+                "help": "Suppress auto-commit for this invocation",
+                "id": "no_commit",
+                "long": "no-commit",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NO_COMMIT"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
             "about": "Inspect the web app's co-editing state on this device",
             "name": "collab",
             "options": [],

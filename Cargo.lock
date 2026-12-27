@@ -5679,6 +5679,7 @@ version = "0.6.1"
 dependencies = [
  "base64 0.22.1",
  "blake3",
+ "chrono",
  "crc32fast",
  "csv",
  "ed25519-dalek 2.2.0",

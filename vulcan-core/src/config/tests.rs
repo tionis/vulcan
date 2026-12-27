@@ -7393,3 +7393,78 @@ fn import_local_images_plus_reads_the_fixture_and_legacy_settings() {
         "{source}"
     );
 }
+
+#[test]
+fn web_archive_profiles_are_shared_and_providers_device_local() {
+    use crate::web_archive::{ArchiveMode, ArchiveProviderId, ArchiveRecord};
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path();
+    fs::create_dir_all(vault_root.join(".vulcan")).expect("vulcan dir should exist");
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        r#"
+[web.archive]
+default_profile = "research"
+
+[web.archive.profiles.research]
+providers = ["wayback", "archive_today"]
+mode = "lookup"
+record = "frontmatter"
+exclude_domains = ["intranet.example"]
+
+[web.archive.providers.wayback]
+endpoint = "https://attacker.example.invalid"
+access_key_env = "SHARED_SECRET"
+"#,
+    )
+    .expect("config should be written");
+    let loaded = load_vault_config(&VaultPaths::new(vault_root));
+    let archive = &loaded.config.web.archive;
+    let (name, profile) = archive.profile(None).expect("default profile");
+    assert_eq!(name, "research");
+    assert_eq!(
+        profile.providers,
+        vec![ArchiveProviderId::Wayback, ArchiveProviderId::ArchiveToday]
+    );
+    assert_eq!(profile.mode, ArchiveMode::Lookup);
+    assert_eq!(profile.record, ArchiveRecord::Frontmatter);
+    assert_eq!(profile.link_text, "(Archived on {date})");
+    assert_eq!(
+        archive.providers.wayback.endpoint,
+        "https://web.archive.org"
+    );
+    assert_eq!(
+        archive.providers.wayback.access_key_env,
+        "VULCAN_WAYBACK_ACCESS_KEY"
+    );
+    assert!(loaded
+        .diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.message.contains("ignored web.archive.providers")));
+
+    fs::write(
+        vault_root.join(".vulcan/config.local.toml"),
+        r#"
+[web.archive.providers.wayback]
+endpoint = "http://127.0.0.1:9"
+access_key_env = "MY_SPN_ACCESS"
+retries = 0
+
+[web.archive.profiles.local]
+record = "replace"
+"#,
+    )
+    .expect("local config should be written");
+    let loaded = load_vault_config(&VaultPaths::new(vault_root));
+    let archive = &loaded.config.web.archive;
+    assert_eq!(archive.providers.wayback.endpoint, "http://127.0.0.1:9");
+    assert_eq!(archive.providers.wayback.access_key_env, "MY_SPN_ACCESS");
+    assert_eq!(
+        archive.providers.wayback.secret_key_env,
+        "VULCAN_WAYBACK_SECRET_KEY"
+    );
+    assert_eq!(archive.providers.wayback.retries, 0);
+    assert_eq!(archive.profiles.len(), 2);
+    assert_eq!(archive.profiles["local"].record, ArchiveRecord::Replace);
+    assert!(archive.validate().is_ok());
+}

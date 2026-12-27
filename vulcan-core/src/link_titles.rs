@@ -423,7 +423,7 @@ fn link_candidate(
 }
 
 /// Bare `http(s)://` URLs, trimmed as GitHub trims extended autolinks.
-fn bare_urls(source: &str) -> Vec<Range<usize>> {
+pub(crate) fn bare_urls(source: &str) -> Vec<Range<usize>> {
     let mut spans = Vec::new();
     let mut from = 0;
     while let Some(found) = source[from..].find("://") {
@@ -476,7 +476,7 @@ fn bare_urls(source: &str) -> Vec<Range<usize>> {
 /// Whether the text before `at` on its line makes the URL a Dataview inline
 /// field value: `key:: url` at the line start (after a list marker or task
 /// box) or inside `[key:: url]` / `(key:: url)`.
-fn is_inline_field_value(source: &str, at: usize) -> bool {
+pub(crate) fn is_inline_field_value(source: &str, at: usize) -> bool {
     let line_start = source[..at].rfind('\n').map_or(0, |index| index + 1);
     let before = &source[line_start..at];
     let Some(separator) = before.rfind("::") else {
@@ -495,10 +495,10 @@ fn is_inline_field_value(source: &str, at: usize) -> bool {
     !key.is_empty() && !key.contains("](") && before[separator + 2..].trim().is_empty()
 }
 
-struct LineIndex(Vec<usize>);
+pub(crate) struct LineIndex(Vec<usize>);
 
 impl LineIndex {
-    fn new(source: &str) -> Self {
+    pub(crate) fn new(source: &str) -> Self {
         Self(
             std::iter::once(0)
                 .chain(source.match_indices('\n').map(|(index, _)| index + 1))
@@ -506,7 +506,7 @@ impl LineIndex {
         )
     }
 
-    fn line(&self, offset: usize) -> usize {
+    pub(crate) fn line(&self, offset: usize) -> usize {
         self.0.partition_point(|start| *start <= offset)
     }
 }
@@ -567,7 +567,7 @@ pub fn titled_link_text(candidate: &LinkTitleCandidate, title: &str, max_length:
 /// A URL as an inline link destination: as written, or in angle brackets
 /// when it holds characters a bare destination cannot (unbalanced
 /// parentheses, spaces, control characters).
-fn link_destination(url: &str) -> String {
+pub(crate) fn link_destination(url: &str) -> String {
     let mut depth = 0_i32;
     let mut balanced = true;
     for character in url.chars() {

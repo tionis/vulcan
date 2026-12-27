@@ -370,3 +370,103 @@ fn auto_link_title_settings_import_without_the_api_key() {
     assert!(!config.contains("0123456789abcdef"));
     assert_cache_lacks(&paths, &["0123456789abcdef0123456789abcdef"]);
 }
+
+#[cfg(feature = "web")]
+#[test]
+fn wayback_archiver_annotations_read_as_current_and_drift_is_reported() {
+    use vulcan_app::web_archive::{archive_web_links_with, ArchiveItemStatus, WebArchiveRequest};
+    use vulcan_core::web_archive::{ArchiveProfile, ArchiveSkipReason};
+    let (_dir, paths) = fixture("wayback-archiver");
+    assert_links_and_parse_clean(&doctor_vault(&paths).unwrap());
+    assert_cache_lacks(
+        &paths,
+        &["WAYBACK-FIXTURE-ACCESS", "WAYBACK-FIXTURE-SECRET"],
+    );
+    let before = fs::read_to_string(paths.vault_root().join("Sources.md")).unwrap();
+    let profile = ArchiveProfile {
+        properties: true,
+        ..ArchiveProfile::default()
+    };
+    let report = archive_web_links_with(
+        &paths,
+        &WebArchiveRequest {
+            dry_run: true,
+            ..WebArchiveRequest::default()
+        },
+        "default",
+        &profile,
+        &[],
+    )
+    .unwrap();
+    let items = report
+        .files
+        .iter()
+        .flat_map(|file| {
+            file.items
+                .iter()
+                .map(move |item| (file.path.as_str(), item.url.as_str(), item.status))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        items,
+        vec![
+            (
+                "Reading/Café/Notes.md",
+                "https://café.example/menü",
+                ArchiveItemStatus::Current
+            ),
+            (
+                "Sources.md",
+                "https://example.com/report",
+                ArchiveItemStatus::Current
+            ),
+            (
+                "Sources.md",
+                "https://example.org/a",
+                ArchiveItemStatus::Current
+            ),
+            (
+                "Sources.md",
+                "https://example.org/b",
+                ArchiveItemStatus::Planned
+            ),
+            (
+                "Sources.md",
+                "https://spec.example/v2",
+                ArchiveItemStatus::Current
+            ),
+            (
+                "Sources.md",
+                "https://blog.example/post",
+                ArchiveItemStatus::Current
+            ),
+            (
+                "Sources.md",
+                "https://news.example/story",
+                ArchiveItemStatus::Current
+            ),
+            (
+                "Sources.md",
+                "https://mirror.example/x",
+                ArchiveItemStatus::Current
+            ),
+            (
+                "Sources.md",
+                "https://moved.example/new",
+                ArchiveItemStatus::Mismatched
+            ),
+            (
+                "Sources.md",
+                "https://pending.example/",
+                ArchiveItemStatus::Planned
+            ),
+        ]
+    );
+    assert_eq!(report.skipped.len(), 1);
+    assert_eq!(report.skipped[0].reason, ArchiveSkipReason::ArchiveUrl);
+    assert!(report.changed_paths.is_empty());
+    assert_eq!(
+        fs::read_to_string(paths.vault_root().join("Sources.md")).unwrap(),
+        before
+    );
+}

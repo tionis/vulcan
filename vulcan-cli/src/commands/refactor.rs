@@ -27,7 +27,7 @@ use vulcan_core::{
     NoteQuery, PermissionGuard, PluginEvent, VaultPaths,
 };
 
-fn dispatch_refactor_plugin_hooks(
+pub(crate) fn dispatch_refactor_plugin_hooks(
     cli: &Cli,
     paths: &VaultPaths,
     action: &str,

@@ -1,7 +1,7 @@
 ---
 name: web-research
-description: Search the web and fetch article content into a vault-oriented workflow.
-version: 2
+description: Search the web, fetch article content into a vault-oriented workflow, and archive the external links notes cite.
+version: 3
 tools:
   - web_search
   - web_fetch
@@ -26,6 +26,7 @@ Use this skill when external web material needs to be summarized or incorporated
 - Fetch only the pages that matter instead of crawling broadly.
 - Use article extraction when the page is readable prose; fall back to raw or generic fetch modes for technical content.
 - Save the synthesis into a note instead of leaving the result ephemeral.
+- To protect cited sources against link rot, run `web archive --note <path> --dry-run`, then without `--dry-run`: it records a Wayback Machine snapshot after each external link. Use `--mode lookup` when captures are not wanted or no Save Page Now keys are set.
 <!-- /vulcan:cli -->
 <!-- vulcan:mcp -->
 - Start with `web_search` to narrow the candidates.
@@ -38,6 +39,7 @@ Use this skill when external web material needs to be summarized or incorporated
 - Do not fetch many pages before narrowing the search space.
 - Web results are outside the vault’s source-of-truth model. Summaries should capture provenance clearly.
 - If the task is mostly vault lookup with one external citation, keep the web step minimal.
+- `web archive` asks external archives to capture pages: preview with `--dry-run` (which contacts nobody), narrow it with a query, `--note`, or `--url`, and leave entries reported as `mismatched`, `ambiguous`, or `conflict` for the user instead of editing them by hand.
 
 ## Example Moves
 

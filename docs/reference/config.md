@@ -992,8 +992,66 @@ Sandbox defaults, runtime memory limits, and script locations.
 
 ### Web
 
-Web search backend selection and API endpoint configuration.
+Web search backend selection, API endpoints, co-editing limits, and web archive profiles and providers.
 
+- `web.archive.default_profile` — type: `string`; target: `shared|local|device`; default: `default`
+  The archive profile `vulcan web archive` uses without `--profile`; `default` is built in when no profile of that name is configured.
+  Example: `vulcan config set web.archive.default_profile <value>`
+- `web.archive.profiles.<name>` — type: `object`; target: `shared|local|device`
+  An archive profile: `providers` (`wayback`, `archive_today`, tried in order), `mode` (`capture` or `lookup`), `record` (`append`, `replace`, or `frontmatter`), `link_text` with `{date}` and `{provider}`, `date_format`, `frontmatter_key`, `properties`, `bare_urls`, `images`, `include`/`exclude` regexes, `domains`/`exclude_domains`, `exclude_paths`, `substitutions` (`find`, `replace`, `regex`), `freshness_days`, `max_urls`, and `concurrency`. No secrets.
+  Preferred command: `vulcan web archive --profile <name>`
+  Example: `vulcan config set web.archive.profiles.<name> <value>`
+- `web.archive.profiles.default.exclude_domains` — type: `array`; target: `shared|local|device`; unset by default; example: `[0 items]`
+  Hosts (and their subdomains) whose URLs are never archived.
+  Example: `vulcan config set web.archive.profiles.default.exclude_domains <value>`
+- `web.archive.profiles.default.freshness_days` — type: `integer`; target: `shared|local|device`; unset by default; example: `0`
+  Reuse a snapshot younger than this many days instead of capturing; `--recapture` replaces older annotations. 0 always captures.
+  Example: `vulcan config set web.archive.profiles.default.freshness_days <value>`
+- `web.archive.profiles.default.link_text` — type: `string`; target: `shared|local|device`; unset by default; example: `(Archived on {date})`
+  Annotation text; `{date}` is the snapshot's date in `date_format`, `{provider}` the provider's name.
+  Example: `vulcan config set web.archive.profiles.default.link_text <value>`
+- `web.archive.profiles.default.max_urls` — type: `integer`; target: `shared|local|device`; unset by default; example: `50`
+  Distinct URLs one run sends to providers; the rest are deferred to the next run.
+  Example: `vulcan config set web.archive.profiles.default.max_urls <value>`
+- `web.archive.profiles.default.mode` — type: `enum`; target: `shared|local|device`; unset by default; example: `capture`; values: `capture`, `lookup`
+  `capture` asks providers for a new snapshot where they can; `lookup` only records snapshots they already have.
+  Example: `vulcan config set web.archive.profiles.default.mode <value>`
+- `web.archive.profiles.default.providers` — type: `array`; target: `shared|local|device`; unset by default; example: `[1 item]`
+  Archive providers tried in order: `wayback` (lookups and captures) and `archive_today` (lookups only).
+  Example: `vulcan config set web.archive.profiles.default.providers <value>`
+- `web.archive.profiles.default.record` — type: `enum`; target: `shared|local|device`; unset by default; example: `append`; values: `append`, `replace`, `frontmatter`
+  `append` adds an annotation link after the original, `replace` points the link at the snapshot, `frontmatter` lists snapshots in `frontmatter_key`.
+  Example: `vulcan config set web.archive.profiles.default.record <value>`
+- `web.archive.providers.archive_today.endpoint` — type: `string`; target: `local|device`; default: `https://archive.ph`
+  Where archive.today `TimeMap` lookups go. Device-local.
+  Example: `vulcan config set web.archive.providers.archive_today.endpoint <value>`
+- `web.archive.providers.archive_today.retries` — type: `integer`; target: `local|device`; default: `1`
+  Further attempts after a timeout, connection error, HTTP 429, or server error (at most 10). Device-local.
+  Example: `vulcan config set web.archive.providers.archive_today.retries <value>`
+- `web.archive.providers.archive_today.timeout_seconds` — type: `integer`; target: `local|device`; default: `30`
+  Seconds one archive provider request may take (1 to 600). Device-local.
+  Example: `vulcan config set web.archive.providers.archive_today.timeout_seconds <value>`
+- `web.archive.providers.wayback.access_key_env` — type: `string`; target: `local|device`; default: `VULCAN_WAYBACK_ACCESS_KEY`
+  The environment variable holding the Save Page Now access key. Device-local; the key itself never goes in config.
+  Example: `vulcan config set web.archive.providers.wayback.access_key_env <value>`
+- `web.archive.providers.wayback.endpoint` — type: `string`; target: `local|device`; default: `https://web.archive.org`
+  Where Wayback Machine API requests go (CDX lookups, Save Page Now captures); snapshot URLs are written with `https://web.archive.org` regardless. Device-local.
+  Example: `vulcan config set web.archive.providers.wayback.endpoint <value>`
+- `web.archive.providers.wayback.max_wait_seconds` — type: `integer`; target: `local|device`; default: `120`
+  Seconds one capture may stay pending before it counts as timed out (1 to 3600). Device-local.
+  Example: `vulcan config set web.archive.providers.wayback.max_wait_seconds <value>`
+- `web.archive.providers.wayback.poll_interval_seconds` — type: `integer`; target: `local|device`; default: `5`
+  Seconds between Save Page Now capture status checks (1 to 300). Device-local.
+  Example: `vulcan config set web.archive.providers.wayback.poll_interval_seconds <value>`
+- `web.archive.providers.wayback.retries` — type: `integer`; target: `local|device`; default: `2`
+  Further attempts after a timeout, connection error, HTTP 429, or server error (at most 10). Device-local.
+  Example: `vulcan config set web.archive.providers.wayback.retries <value>`
+- `web.archive.providers.wayback.secret_key_env` — type: `string`; target: `local|device`; default: `VULCAN_WAYBACK_SECRET_KEY`
+  The environment variable holding the Save Page Now secret key. Device-local; the key itself never goes in config.
+  Example: `vulcan config set web.archive.providers.wayback.secret_key_env <value>`
+- `web.archive.providers.wayback.timeout_seconds` — type: `integer`; target: `local|device`; default: `30`
+  Seconds one archive provider request may take (1 to 600). Device-local.
+  Example: `vulcan config set web.archive.providers.wayback.timeout_seconds <value>`
 - `web.collab_max_connections` — type: `integer`; target: `shared|local|device`; default: `128`
   Co-editing connections one listener process serves at once, across its vaults; read from the first vault it serves.
   Example: `vulcan config set web.collab_max_connections <value>`
