@@ -51,6 +51,15 @@
   `[web.archive.profiles]` choose providers, mode, recording and filters; provider endpoints and
   credentials stay device-local in `[web.archive.providers]`.
 
+- **Spelling and grammar checks.** `vulcan lint language [query] [--profile]` checks the prose of
+  the selected notes with a LanguageTool server you configure in `[language_check]` (there is no
+  default endpoint; a premium API key is read from the environment). Code, math, links, tags and
+  other markup are left out, and dictionaries and disabled rules filter the results.
+  `vulcan lint apply <report> --accept ID[=N] | --all [--dry-run]` applies the suggestions you
+  accept from a saved report, offline and as one journaled change, and refuses stale or
+  overlapping edits. `vulcan config import languagetool` imports the plugin's settings but never
+  its API key.
+
 ### Fixes
 
 - The MCP HTTP server no longer hangs when a request arrives as its index watcher starts a scan.
