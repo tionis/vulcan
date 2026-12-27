@@ -8249,6 +8249,71 @@ docs/
         }
     }
 
+    /// A full scan replaces every document ID, and clears the cache with
+    /// foreign keys off, so every table referencing documents must be
+    /// cleared too: none may keep rows for IDs that no longer exist.
+    #[test]
+    fn full_rescans_leave_no_rows_for_replaced_documents() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let vault_root = temp_dir.path().join("vault");
+        std::fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir");
+        std::fs::write(
+            vault_root.join("Note.md"),
+            "# Note\n\n%% Waypoint %%\n\n[[Other]] #tag\n- [ ] task\n",
+        )
+        .expect("note");
+        std::fs::write(vault_root.join("Other.md"), "---\nkey: value\n---\n").expect("note");
+        std::fs::write(
+            vault_root.join("Board.canvas"),
+            r#"{"nodes":[{"id":"a","type":"file","file":"Note.md","x":0,"y":0,"width":1,"height":1},{"id":"b","type":"text","text":"[[Other]]","x":0,"y":0,"width":1,"height":1}],"edges":[{"id":"e","fromNode":"a","toNode":"b"}]}"#,
+        )
+        .expect("canvas");
+        let paths = VaultPaths::new(&vault_root);
+        for _ in 0..3 {
+            scan_vault(&paths, ScanMode::Full).expect("full scan should succeed");
+        }
+        let database = CacheDatabase::open(&paths).expect("database should open");
+        let connection = database.connection();
+        let references = connection
+            .prepare(
+                "SELECT m.name, f.\"from\" FROM sqlite_master m
+                 JOIN pragma_foreign_key_list(m.name) f
+                 WHERE m.type = 'table' AND f.\"table\" = 'documents'",
+            )
+            .expect("statement should prepare")
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .expect("query should succeed")
+            .map(Result::unwrap)
+            .collect::<Vec<_>>();
+        assert!(references.len() > 20, "{references:?}");
+        let mut checked = 0;
+        for (table, column) in references {
+            let rows: i64 = connection
+                .query_row(&format!("SELECT COUNT(*) FROM \"{table}\""), [], |row| {
+                    row.get(0)
+                })
+                .expect("count");
+            checked += usize::from(rows > 0);
+            let orphans: i64 = connection
+                .query_row(
+                    &format!(
+                        "SELECT COUNT(*) FROM \"{table}\" WHERE \"{column}\" IS NOT NULL
+                         AND \"{column}\" NOT IN (SELECT id FROM documents)"
+                    ),
+                    [],
+                    |row| row.get(0),
+                )
+                .expect("count");
+            assert_eq!(
+                orphans, 0,
+                "{table}.{column} keeps rows for replaced documents"
+            );
+        }
+        assert!(checked > 8, "too few populated tables: {checked}");
+    }
+
     #[test]
     fn rebuild_matches_incremental_cache_state_for_fixture_vaults() {
         for fixture in fixture_names() {

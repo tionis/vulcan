@@ -1539,8 +1539,21 @@ pub fn clear_cache_tables(transaction: &Transaction<'_>) -> Result<(), rusqlite:
     if link_keys {
         transaction.execute("DELETE FROM link_resolution_keys", [])?;
     }
-    // Introduced in v46, after the links they reference, and v47.
-    for table in ["silverbullet_refs", "silverbullet_targets", "binding_edges"] {
+    // Introduced in v46, after the links they reference, and v47; and the
+    // canvas, Excalidraw, and percent-comment tables, which reference
+    // documents but are not in `TABLES_TO_CLEAR`. A full scan clears the
+    // cache with foreign keys off, so a table left out here would keep rows
+    // for documents that no longer exist.
+    for table in [
+        "silverbullet_refs",
+        "silverbullet_targets",
+        "binding_edges",
+        "canvas_edges",
+        "canvas_nodes",
+        "excalidraw_elements",
+        "excalidraw_drawings",
+        "percent_comment_lines",
+    ] {
         let exists: bool = transaction.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
             [table],
