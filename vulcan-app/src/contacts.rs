@@ -204,10 +204,15 @@ pub struct ContactValidationReport {
     pub notes: Vec<ContactValidationNote>,
 }
 
-/// Resolve an avatar reference to a vault-relative path, as the note gives
-/// it or relative to the note's folder; `Err` when it would leave the vault.
+/// Resolve an avatar reference to a vault-relative path: as the note gives
+/// it, relative to the note's folder, or, for a link in the note's
+/// frontmatter such as the shortest-form `[[photo.png]]` a move writes, as
+/// the index resolved it. `Err` when it would leave the vault.
 fn resolve_avatar(paths: &VaultPaths, note_path: &str, target: &str) -> Result<Option<String>, ()> {
     let target = target.split(['#', '|']).next().unwrap_or(target).trim();
+    if let Some(resolved) = indexed_link_target(paths, note_path, target) {
+        return Ok(Some(resolved));
+    }
     let options = RelativePathOptions {
         expected_extension: None,
         append_extension_if_missing: false,
@@ -226,6 +231,16 @@ fn resolve_avatar(paths: &VaultPaths, note_path: &str, target: &str) -> Result<O
         }
     }
     Ok(None)
+}
+
+/// Where the index resolved the note's link to `target`, if it has one.
+fn indexed_link_target(paths: &VaultPaths, note_path: &str, target: &str) -> Option<String> {
+    vulcan_core::query_links(paths, note_path)
+        .ok()?
+        .links
+        .into_iter()
+        .find(|link| link.target_path_candidate.as_deref() == Some(target))
+        .and_then(|link| link.resolved_target_path)
 }
 
 pub fn validate_contacts(
@@ -1252,6 +1267,38 @@ mod tests {
                 ("Contacts/B.md", "duplicate-uid"),
                 ("Contacts/B.md", "avatar-outside-vault"),
             ]
+        );
+    }
+
+    /// A shortest-form link such as the one a move writes resolves through
+    /// the index, for validation and export alike.
+    #[test]
+    fn shortest_form_avatar_links_resolve_through_the_index() {
+        let (temp, paths) = vault();
+        fs::create_dir_all(temp.path().join("Contacts/Avatars")).expect("dir");
+        fs::write(temp.path().join("Contacts/Avatars/a.png"), b"\x89PNG").expect("avatar");
+        fs::write(
+            temp.path().join("Contacts/A.md"),
+            "---\nname: A\nuid: a\navatar: \"[[a.png]]\"\n---\n",
+        )
+        .expect("note");
+        scan_vault(&paths, ScanMode::Full).expect("scan");
+        let config = ContactsConfig::default();
+        let report =
+            validate_contacts(&paths, &config, &ContactSelection::default()).expect("validate");
+        assert_eq!(
+            (report.contacts, report.errors),
+            (1, 0),
+            "{:?}",
+            report.notes
+        );
+        let export =
+            export_contacts(&paths, &config, &ContactExportRequest::default()).expect("export");
+        assert!(
+            export
+                .vcf
+                .contains("PHOTO:data:image/png;base64,iVBORw==\r\n"),
+            "{export:?}"
         );
     }
 }
