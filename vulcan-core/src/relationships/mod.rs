@@ -11,8 +11,14 @@
 //! properties and the configured registry, so changing the registry needs no
 //! rescan and nothing about relationships is stored in the cache.
 
+pub mod annotations;
+
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+
+pub use annotations::{
+    parse_alias_annotations, wikilink_alias, wikilink_target, AliasAnnotation, AliasAnnotations,
+};
 
 /// Frontmatter keys a relationship type may not take: Obsidian reserves them
 /// or Vulcan gives them their own meaning.
