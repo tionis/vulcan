@@ -46,6 +46,12 @@ name = "{{folder_name}}"   # note stem; examples: index, README, readme, {{folde
 # concurrency = 4
 # timeout_seconds = 10
 # retries = 1
+# [relationships]
+# frontmatter = "independent"  # independent | mirror
+# [[relationships.types]]
+# key = "supersedes"           # the `@supersedes` alias annotation and the frontmatter property
+# label = "Supersedes"
+# description = "Replaces an earlier note"
 
 # [assets.localize]
 # folder = "_resources/{note}"   # unset: links.attachment_folder; ./sub is relative to the note

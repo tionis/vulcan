@@ -5471,7 +5471,8 @@ fn importer_registry_dispatches_existing_importers_in_priority_order() {
             "templater",
             "vcf-contacts",
             "waypoint",
-            "auto-link-title"
+            "auto-link-title",
+            "wikilink-types"
         ]
     );
 }
@@ -7493,4 +7494,164 @@ fn import_vcf_contacts_plugin_config_maps_settings_and_never_imports_credentials
     assert!(VcfContactsImporter
         .import(&paths, ImportTarget::Local)
         .is_err());
+}
+
+#[test]
+fn import_wikilink_types_keeps_order_and_text_and_rejects_unsafe_and_duplicate_keys() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path();
+    fs::create_dir_all(vault_root.join(".obsidian/plugins/wikilink-types")).expect("plugin dir");
+    fs::create_dir_all(vault_root.join(".vulcan")).expect("vulcan dir");
+    fs::write(
+        vault_root.join(".obsidian/plugins/wikilink-types/data.json"),
+        r#"{
+            "relationshipTypes": [
+                { "key": "supersedes", "label": "Ersetzt", "description": "Löst ab" },
+                { "key": "tags", "label": "Tags", "description": "reserved" },
+                { "key": "depends on", "label": "Bad", "description": "space" },
+                { "key": "supersedes", "label": "Again", "description": "duplicate" },
+                { "key": "Depends_On", "label": "Depends on", "description": "" }
+            ],
+            "futureSetting": true
+        }"#,
+    )
+    .expect("plugin config");
+    let paths = VaultPaths::new(vault_root);
+
+    let report = import_wikilink_types_plugin_config(&paths).expect("import should succeed");
+
+    assert_eq!(report.plugin, "wikilink-types");
+    let relationships = load_vault_config(&paths).config.relationships;
+    assert_eq!(
+        relationships.types,
+        vec![
+            crate::relationships::RelationshipType {
+                key: "supersedes".to_string(),
+                label: "Ersetzt".to_string(),
+                description: "Löst ab".to_string(),
+            },
+            crate::relationships::RelationshipType {
+                key: "Depends_On".to_string(),
+                label: "Depends on".to_string(),
+                description: String::new(),
+            },
+        ]
+    );
+    assert_eq!(
+        relationships.frontmatter,
+        crate::relationships::RelationshipFrontmatter::Mirror
+    );
+    let skipped = report
+        .skipped
+        .iter()
+        .map(|item| item.source.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        skipped,
+        [
+            "relationshipTypes[1]",
+            "relationshipTypes[2]",
+            "relationshipTypes[3]",
+            "futureSetting"
+        ]
+    );
+
+    let second = import_wikilink_types_plugin_config(&paths).expect("repeat import");
+    assert!(!second.updated);
+    let error = WikilinkTypesImporter
+        .import(&paths, ImportTarget::Local)
+        .expect_err("local import must fail");
+    assert!(error.to_string().contains("repository-level"));
+}
+
+#[test]
+fn import_wikilink_types_falls_back_to_the_plugin_defaults_like_the_plugin() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path();
+    fs::create_dir_all(vault_root.join(".obsidian/plugins/wikilink-types")).expect("plugin dir");
+    fs::create_dir_all(vault_root.join(".vulcan")).expect("vulcan dir");
+    let paths = VaultPaths::new(vault_root);
+    for settings in [
+        r#"{"relationshipTypes":[{"key":"supersedes","label":"Supersedes"}]}"#,
+        r#"{"relationshipTypes":"supersedes"}"#,
+        "{}",
+    ] {
+        fs::write(
+            vault_root.join(".obsidian/plugins/wikilink-types/data.json"),
+            settings,
+        )
+        .expect("plugin config");
+        let report = import_wikilink_types_plugin_config(&paths).expect("import");
+        assert_eq!(report.skipped[0].source, "relationshipTypes", "{settings}");
+        let types = load_vault_config(&paths).config.relationships.types;
+        assert_eq!(types.len(), 24, "{settings}");
+        assert_eq!(types[4].key, "influenced_by");
+        assert_eq!(types[4].label, "Influenced By");
+    }
+
+    fs::write(
+        vault_root.join(".obsidian/plugins/wikilink-types/data.json"),
+        "[]",
+    )
+    .expect("plugin config");
+    assert!(import_wikilink_types_plugin_config(&paths).is_err());
+    fs::write(
+        vault_root.join(".obsidian/plugins/wikilink-types/data.json"),
+        "{not json",
+    )
+    .expect("plugin config");
+    assert!(import_wikilink_types_plugin_config(&paths).is_err());
+}
+
+#[test]
+fn relationships_config_defaults_empty_and_local_layer_replaces_the_registry() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path();
+    fs::create_dir_all(vault_root.join(".vulcan")).expect("vulcan dir");
+    let paths = VaultPaths::new(vault_root);
+    assert_eq!(
+        load_vault_config(&paths).config.relationships,
+        crate::relationships::RelationshipsConfig::default()
+    );
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        r#"[relationships]
+frontmatter = "mirror"
+
+[[relationships.types]]
+key = "supersedes"
+label = "Supersedes"
+
+[[relationships.types]]
+key = "references"
+"#,
+    )
+    .expect("config");
+    let relationships = load_vault_config(&paths).config.relationships;
+    assert_eq!(
+        relationships
+            .types
+            .iter()
+            .map(|entry| entry.key.as_str())
+            .collect::<Vec<_>>(),
+        ["supersedes", "references"]
+    );
+    assert_eq!(relationships.types[1].display_label(), "references");
+    assert_eq!(
+        relationships.frontmatter,
+        crate::relationships::RelationshipFrontmatter::Mirror
+    );
+
+    fs::write(
+        vault_root.join(".vulcan/config.local.toml"),
+        "[[relationships.types]]\nkey = \"cites\"\n",
+    )
+    .expect("local config");
+    let relationships = load_vault_config(&paths).config.relationships;
+    assert_eq!(relationships.types.len(), 1);
+    assert_eq!(relationships.types[0].key, "cites");
+    assert_eq!(
+        relationships.frontmatter,
+        crate::relationships::RelationshipFrontmatter::Mirror
+    );
 }

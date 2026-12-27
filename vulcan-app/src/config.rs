@@ -2395,6 +2395,12 @@ fn category_descriptor(display_segments: &[String]) -> CategoryDescriptor {
             description:
                 "Which web links `vulcan refactor link-titles` gives page titles and how it fetches them.",
         },
+        Some("relationships") => CategoryDescriptor {
+            key: "relationships",
+            title: "Typed Relationships",
+            description:
+                "The registry of relationship types that `@type` alias annotations and frontmatter properties declare.",
+        },
         Some("templates") => CategoryDescriptor {
             key: "templates",
             title: "Templates",
@@ -2664,6 +2670,8 @@ fn config_path_description(path: &str) -> String {
         "navigation.indent" => "Indent nested entries with tabs or spaces.".to_string(),
         "navigation.indent_width" => "Spaces per level when `indent = \"spaces\"`.".to_string(),
         "navigation.export" => "What exports, site builds, and publications do with generated regions: publish them as stored (`source`), refuse stale ones (`require_current`), publish them as stored with a warning for each stale one (`warn`), or publish regenerated regions without writing the source (`regenerate`).".to_string(),
+        "relationships.types" => "The relationship registry, in order: each entry's `key` is both the `@key` annotation in wikilink aliases and the frontmatter property listing the related notes, with an optional `label` and `description`. Keys hold ASCII letters, digits, `_`, and `-`.".to_string(),
+        "relationships.frontmatter" => "Whether frontmatter properties declare relationships on their own (`independent`) or mirror the alias annotations, as the Wikilink Types plugin keeps them (`mirror`, where doctor reports drift between the two).".to_string(),
         "navigation.on_change" => "When moves leave generated regions stale: `report` them, or `reconcile` them in the same operation (the daemon reconciles after file changes only with `reconcile`).".to_string(),
         _ if path.starts_with("periodic.") => {
             "Periodic note folder, filename format, template, cadence, and schedule heading.".to_string()

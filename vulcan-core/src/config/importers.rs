@@ -241,6 +241,7 @@ pub struct LocalImagesPlusImporter;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct AutoLinkTitleImporter;
+pub struct WikilinkTypesImporter;
 
 #[must_use]
 pub fn all_importers() -> Vec<Box<dyn PluginImporter>> {
@@ -261,6 +262,7 @@ pub fn all_importers() -> Vec<Box<dyn PluginImporter>> {
         Box::new(VcfContactsImporter),
         Box::new(WaypointImporter),
         Box::new(AutoLinkTitleImporter),
+        Box::new(WikilinkTypesImporter),
     ]
 }
 
@@ -274,6 +276,12 @@ pub fn import_vcf_contacts_plugin_config(
     paths: &VaultPaths,
 ) -> Result<ConfigImportReport, ConfigImportError> {
     VcfContactsImporter.import(paths, ImportTarget::Shared)
+}
+
+pub fn import_wikilink_types_plugin_config(
+    paths: &VaultPaths,
+) -> Result<ConfigImportReport, ConfigImportError> {
+    WikilinkTypesImporter.import(paths, ImportTarget::Shared)
 }
 
 pub fn import_waypoint_plugin_config(
@@ -4922,4 +4930,152 @@ impl PluginImporter for VcfContactsImporter {
         report.skipped = skipped;
         Ok(report)
     }
+}
+
+impl PluginImporter for WikilinkTypesImporter {
+    fn name(&self) -> &'static str {
+        "wikilink-types"
+    }
+
+    fn display_name(&self) -> &'static str {
+        "Wikilink Types plugin"
+    }
+
+    fn source_paths(&self, paths: &VaultPaths) -> Vec<PathBuf> {
+        vec![importer_source_path(
+            paths,
+            ".obsidian/plugins/wikilink-types/data.json",
+        )]
+    }
+
+    /// Reviewed against Wikilink Types 1.0.1 (`src/config.ts`): the plugin
+    /// drops a repeated key, and falls back to its default registry when
+    /// `relationshipTypes` is missing or any entry is malformed.
+    fn import_with_mode(
+        &self,
+        paths: &VaultPaths,
+        target: ImportTarget,
+        dry_run: bool,
+    ) -> Result<ConfigImportReport, ConfigImportError> {
+        if target == ImportTarget::Local {
+            return Err(ConfigImportError::InvalidConfig(
+                "the relationship registry is repository-level and must be imported into shared config"
+                    .to_string(),
+            ));
+        }
+        let source_path = self
+            .source_paths(paths)
+            .into_iter()
+            .next()
+            .expect("source path");
+        if !source_path.exists() {
+            return Err(ConfigImportError::MissingSource(source_path));
+        }
+        let raw = serde_json::from_str::<Value>(&fs::read_to_string(&source_path)?)?;
+        let Value::Object(raw) = raw else {
+            return Err(ConfigImportError::InvalidConfig(
+                "Wikilink Types settings must be a JSON object".to_string(),
+            ));
+        };
+        let mut skipped = Vec::new();
+        let mut skip = |source: &str, reason: String| {
+            skipped.push(ImportSkippedSetting {
+                source: source.to_string(),
+                reason,
+            });
+        };
+
+        let authored = raw
+            .get("relationshipTypes")
+            .and_then(wikilink_types_registry_entries);
+        let entries = if let Some(entries) = authored {
+            entries
+        } else {
+            skip(
+                "relationshipTypes",
+                if raw.contains_key("relationshipTypes") {
+                    "malformed: Wikilink Types uses its 24 default types instead, so their keys are imported (labels derived from the keys, descriptions left empty)"
+                } else {
+                    "missing: Wikilink Types uses its 24 default types, so their keys are imported (labels derived from the keys, descriptions left empty)"
+                }
+                .to_string(),
+            );
+            crate::relationships::wikilink_types_default_registry()
+        };
+
+        let mut seen = BTreeSet::new();
+        let mut kept = Vec::new();
+        for (index, entry) in entries.into_iter().enumerate() {
+            let source = format!("relationshipTypes[{index}]");
+            if let Err(reason) = crate::relationships::validate_relationship_key(&entry.key) {
+                skip(&source, format!("rejected: {reason}"));
+            } else if !seen.insert(entry.key.to_lowercase()) {
+                skip(
+                    &source,
+                    format!(
+                        "rejected: relationship type `{}` is already defined (Wikilink Types keeps the first)",
+                        entry.key
+                    ),
+                );
+            } else {
+                let mut table = serde_json::Map::new();
+                table.insert("key".to_string(), Value::String(entry.key));
+                table.insert("label".to_string(), Value::String(entry.label));
+                table.insert("description".to_string(), Value::String(entry.description));
+                kept.push(Value::Object(table));
+            }
+        }
+        for key in raw.keys() {
+            if key != "relationshipTypes" {
+                skip(key, "unknown Wikilink Types setting".to_string());
+            }
+        }
+
+        let mappings = vec![
+            ConfigImportMapping {
+                source: "relationshipTypes".to_string(),
+                target: "relationships.types".to_string(),
+                value: Value::Array(kept),
+            },
+            // The plugin rewrites the frontmatter properties from the
+            // annotations on every save: they mirror each other.
+            ConfigImportMapping {
+                source: "relationshipTypes".to_string(),
+                target: "relationships.frontmatter".to_string(),
+                value: Value::String("mirror".to_string()),
+            },
+        ];
+        let settings = import_settings_from_mappings(mappings);
+        let mut report = apply_import_settings(
+            paths,
+            self.name(),
+            source_path.clone(),
+            vec![source_path],
+            &settings,
+            target,
+            dry_run,
+        )?;
+        report.skipped = skipped;
+        Ok(report)
+    }
+}
+
+/// The registry entries as Wikilink Types reads them, or `None` when the
+/// plugin would reject the whole list: not a list, or an entry without a
+/// string `key`, `label`, and `description`.
+fn wikilink_types_registry_entries(
+    value: &Value,
+) -> Option<Vec<crate::relationships::RelationshipType>> {
+    value
+        .as_array()?
+        .iter()
+        .map(|entry| {
+            let text = |field: &str| entry.get(field)?.as_str().map(ToOwned::to_owned);
+            Some(crate::relationships::RelationshipType {
+                key: text("key")?,
+                label: text("label")?,
+                description: text("description")?,
+            })
+        })
+        .collect()
 }

@@ -86,6 +86,7 @@ Examples:
       waypoint         Import Obsidian Waypoint plugin settings into generated navigation
       auto-link-title  Import Obsidian Auto Link Title plugin settings into link-title enrichment
       local-images-plus Import Obsidian Local Images Plus plugin settings into asset localization
+      wikilink-types   Import Obsidian Wikilink Types plugin settings into the relationship registry
 
 ## Generated Config Reference
 
@@ -1997,6 +1998,17 @@ One-way remote publication profiles and reconciliation settings.
   One-way Outline target, query, credential environment binding, and request limits.
   Preferred command: `vulcan config set`
   Example: `vulcan config set publish.outline.profiles.wiki.base_url '"https://outline.example.com"'`
+
+### Typed Relationships
+
+The registry of relationship types that `@type` alias annotations and frontmatter properties declare.
+
+- `relationships.frontmatter` — type: `enum`; target: `shared|local|device`; default: `independent`; values: `independent`, `mirror`
+  Whether frontmatter properties declare relationships on their own (`independent`) or mirror the alias annotations, as the Wikilink Types plugin keeps them (`mirror`, where doctor reports drift between the two).
+  Example: `vulcan config set relationships.frontmatter <value>`
+- `relationships.types` — type: `array`; target: `shared|local|device`; default: `[0 items]`
+  The relationship registry, in order: each entry's `key` is both the `@key` annotation in wikilink aliases and the frontmatter property listing the related notes, with an optional `label` and `description`. Keys hold ASCII letters, digits, `_`, and `-`.
+  Example: `vulcan config set relationships.types <value>`
 
 ### SilverBullet
 

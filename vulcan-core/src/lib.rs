@@ -131,6 +131,7 @@ pub mod properties;
 pub mod props_shape;
 pub mod query;
 pub mod refactor;
+pub mod relationships;
 pub mod render;
 pub mod render_inputs;
 pub mod resolver;
@@ -197,7 +198,8 @@ pub use config::{
     import_folder_notes_plugin_config, import_kanban_plugin_config,
     import_periodic_notes_plugin_config, import_tasknotes_plugin_config,
     import_tasks_plugin_config, import_templater_plugin_config, import_vcf_contacts_plugin_config,
-    import_waypoint_plugin_config, load_device_permission_profiles, load_permission_profiles,
+    import_waypoint_plugin_config, import_wikilink_types_plugin_config,
+    load_device_permission_profiles, load_permission_profiles,
     load_permission_profiles_with_overrides, load_vault_config, load_vault_config_with_overrides,
     valid_hub_name, validate_vulcan_overrides_toml, AssistantConfig, AttachmentExtractionConfig,
     AutoLinkTitleImporter, AutoScanMode, ChunkingConfig, ChunkingStrategy, ConfigDiagnostic,
@@ -227,7 +229,8 @@ pub use config::{
     TaskNotesUserFieldConfig, TaskNotesUserFieldType, TasksImporter, TemplaterCommandPairConfig,
     TemplaterFileCreationMode, TemplaterFileTemplateConfig, TemplaterFolderTemplateConfig,
     TemplaterIgnoredFolderConfig, TemplaterImporter, TemplatesConfig, VaultConfig,
-    VcfContactsImporter, WaypointImporter, DEFAULT_GIT_BATCH_INTERVAL_SECONDS,
+    VcfContactsImporter, WaypointImporter, WikilinkTypesImporter,
+    DEFAULT_GIT_BATCH_INTERVAL_SECONDS,
 };
 pub use content_transforms::apply_content_transforms;
 pub use dataview_js::{
@@ -393,6 +396,7 @@ pub use refactor::{
     BulkMutationReport, PlannedPropertyMutation, RefactorChange, RefactorError, RefactorFileReport,
     RefactorReport,
 };
+pub use relationships::RelationshipsConfig;
 pub use render::{render_markdown_fragment_html, render_markdown_html};
 pub use resolver::{
     resolve_link, LinkResolutionProblem, LinkResolutionResult, ResolverDocument, ResolverIndex,

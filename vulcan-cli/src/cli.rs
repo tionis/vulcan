@@ -3761,6 +3761,10 @@ pub enum ConfigImportCommand {
         about = "Import Obsidian Local Images Plus plugin settings into asset localization"
     )]
     LocalImagesPlus,
+    #[command(
+        about = "Import Obsidian Wikilink Types plugin settings into the relationship registry"
+    )]
+    WikilinkTypes,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
