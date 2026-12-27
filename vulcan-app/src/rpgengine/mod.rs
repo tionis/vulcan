@@ -376,18 +376,50 @@ pub struct Wiki {
     pub typed: Option<bool>,
 }
 
-/// A shelf: a top-level page with a role, the parent of a wiki's pages.
+/// A shelf: a top-level page, the parent of a wiki's pages.
+///
+/// A campaign's shelves have roles (`handouts`, `journal`, `people`,
+/// `links`, `gm`). A world's wiki lists every shelf with its settings and
+/// gives a role only to its locked shelf (`gm`); the others have `null`,
+/// read here as an empty role, so a client finds them by id (RFC 0003 §6.7).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Shelf {
     pub id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub role: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub title: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub audience: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub readers: String,
+    /// A world shelf's settings: the page type a new page on it takes.
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    pub page_type: Option<String>,
+    /// The entity type a new entity on it takes, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity: Option<String>,
+    /// `gm` when a new page on it starts as the authors' alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<String>,
+}
+
+impl Shelf {
+    /// The shelf's role, or its title when it has none (a world's shelf),
+    /// for messages.
+    #[must_use]
+    pub fn label(&self) -> &str {
+        if self.role.is_empty() {
+            &self.title
+        } else {
+            &self.role
+        }
+    }
+}
+
+/// A string field the server may send as `null`, read as empty.
+fn null_as_empty<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 /// Who caused a change.
@@ -1134,6 +1166,37 @@ pub fn is_valid_id(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A world's wiki as rpg-engine's shelf redesign serves it (RFC 0003
+    /// §6.7): every shelf, a role only on the locked one, and settings.
+    #[test]
+    fn a_world_wiki_reads_shelves_without_roles_and_their_settings() {
+        let wiki: Wiki = serde_json::from_str(
+            r#"{"id":"w2","name":"World","kind":"world","typed":true,"shelves":[
+            {"id":"s1","role":null,"title":"People","audience":"inherit","readers":"all",
+             "type":"article","entity":"npc","start":null},
+            {"id":"s2","role":null,"title":"Maps","audience":"inherit","readers":"all",
+             "type":"handout","entity":null,"start":"gm"},
+            {"id":"s3","role":"gm","title":"Authors only","audience":"restricted",
+             "readers":"restricted","type":"article","entity":null,"start":"gm"}]}"#,
+        )
+        .expect("a world wiki should parse");
+        let people = &wiki.shelves[0];
+        assert_eq!(people.role, "");
+        assert_eq!(people.label(), "People");
+        assert_eq!(people.page_type.as_deref(), Some("article"));
+        assert_eq!(people.entity.as_deref(), Some("npc"));
+        assert_eq!(people.start, None);
+        assert_eq!(wiki.shelves[1].start.as_deref(), Some("gm"));
+        assert_eq!(wiki.shelves[2].label(), "gm");
+        // A campaign's shelf, without settings, reads as before.
+        let shelf: Shelf = serde_json::from_str(
+            r#"{"id":"s4","role":"people","title":"People","audience":"inherit","readers":"all"}"#,
+        )
+        .expect("a campaign shelf should parse");
+        assert_eq!(shelf.label(), "people");
+        assert_eq!(shelf.page_type, None);
+    }
 
     #[test]
     fn the_write_budget_is_the_lower_of_the_integrations_and_the_campaigns() {

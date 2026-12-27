@@ -2041,7 +2041,7 @@ pub fn push_rpgengine(
                 request.shelf,
                 wiki.shelves
                     .iter()
-                    .map(|shelf| format!("{} ({})", shelf.role, shelf.id))
+                    .map(|shelf| format!("{} ({})", shelf.label(), shelf.id))
                     .collect::<Vec<_>>()
                     .join(", ")
             ))

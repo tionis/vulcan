@@ -34,6 +34,9 @@ pub(in crate::rpgengine) fn engine() -> MemoryRpgEngine {
                 title: "People & places".to_string(),
                 audience: "inherit".to_string(),
                 readers: "all".to_string(),
+                page_type: None,
+                entity: None,
+                start: None,
             },
             Shelf {
                 id: "s-gm".to_string(),
@@ -41,6 +44,9 @@ pub(in crate::rpgengine) fn engine() -> MemoryRpgEngine {
                 title: "GMs only".to_string(),
                 audience: "restricted".to_string(),
                 readers: "restricted".to_string(),
+                page_type: None,
+                entity: None,
+                start: None,
             },
         ],
     )

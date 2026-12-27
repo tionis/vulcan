@@ -35,7 +35,7 @@ missing_policy = "retain"              # or "archive" with missing_archive
 base_url = "https://rpg.example"
 wiki = "01JF…"
 token_env = "RPG_LORE_TOKEN"           # a token whose integration may write
-shelf = "people"                       # the shelf top-level notes go under (role or id)
+shelf = "people"                       # the shelf top-level notes go under: its id, or a campaign role
 # query = "from notes where …"         # the notes pushed; default: all under local_root
 # permissions = "players"              # the 9.41 audience the push publishes as
 
@@ -52,7 +52,9 @@ missing_policy = "retain"              # or "archive": trash the pages of remove
 The token never enters the vault or config; `token_env` names the variable holding it. The
 token's audiences decide what the route sees: a players' token (`all`) reads player pages, a GM
 token (`all` and `restricted`) also reads GM pages. Push routes need `local_root`, one shelf
-(`remote_roots` or the profile's `shelf`), and `authority = "review"`; `"mirror"` routes are
+(`remote_roots` or the profile's `shelf`), and `authority = "review"`; a world's shelves have no
+role except its locked `gm` shelf (rpg-engine's shelf redesign, RFC 0003 §6.7), so a world route
+names its shelf by id; `"mirror"` routes are
 refused at validation. A pull route and a push route over different folders give both
 directions.
 
@@ -255,7 +257,10 @@ children sits beside the folder holding them. Titles become path segments with t
 file systems or wikilinks reject (`/ \ < > : " | ? * # ^ [ ]`, controls) replaced by `_`.
 Mapped pages keep their path first; a new page whose path collides (case-insensitively, after
 NFC) with another gets `-<8 hex of its id's BLAKE3>`. A page whose chain does not reach a shelf
-gets a `parent-unknown` diagnostic.
+gets a `parent-unknown` diagnostic. A page's folder follows its shelf's id, and every pull names it
+from the wiki document's current title, so a shelf renamed in the app moves its folder on the next
+pull. A world's wiki document lists every shelf with `role` (`gm` or `null`) and its settings
+(`type`, `entity`, `start`); Vulcan reads a `null` role as none.
 
 The note is frontmatter plus the page's canonical Markdown:
 
