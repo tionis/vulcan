@@ -10987,6 +10987,12 @@
                 "name": "auto-link-title",
                 "options": [],
                 "subcommands": []
+              },
+              {
+                "about": "Import Obsidian Local Images Plus plugin settings into asset localization",
+                "name": "local-images-plus",
+                "options": [],
+                "subcommands": []
               }
             ]
           }
