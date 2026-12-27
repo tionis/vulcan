@@ -846,6 +846,29 @@ mod tests {
     }
 
     #[test]
+    fn unfolds_input_and_keeps_repeated_singular_properties() {
+        let text = "BEGIN:VCARD\nVERSION:4.0\nFN:Ada\n  Lovelace\nFN;LANGUAGE=fr:Ada la comtesse\nNOTE:one\nNOTE:two\nTZ:Europe/London\nX-LONG;X-QUOTE=\"say ^'hi^'\":a value folded \n\tacross lines\nEND:VCARD\n";
+        let card = contacts_from_vcf(text).cards.remove(0);
+        assert!(card.losses.is_empty(), "{:?}", card.losses);
+        assert_eq!(card.record.name.as_deref(), Some("Ada Lovelace"));
+        assert_eq!(card.record.note.as_deref(), Some("one"));
+        assert_eq!(
+            card.record.extensions,
+            [
+                "FN;LANGUAGE=fr:Ada la comtesse",
+                "NOTE:two",
+                "TZ:Europe/London",
+                // Rendered from the decoded parameter, which needs no quotes.
+                "X-LONG;X-QUOTE=say ^'hi^':a value folded across lines",
+            ]
+        );
+        let (out, losses) = contact_to_vcard(&card.record, "");
+        assert!(losses.is_empty());
+        let again = contacts_from_vcf(&out).cards.remove(0);
+        assert_eq!(again.record, card.record);
+    }
+
+    #[test]
     fn derives_stable_version8_uids() {
         let uid = derived_uid("FN:Ada\n");
         assert_eq!(uid, derived_uid("FN:Ada\n"));
