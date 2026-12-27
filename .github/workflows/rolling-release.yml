@@ -2,11 +2,19 @@ name: Rolling main release
 
 on:
   schedule:
+    # GitHub starts scheduled runs hours late when it is busy; the second run
+    # catches a day whose first one found nothing publishable yet.
     - cron: "17 3 * * *"
+    - cron: "17 15 * * *"
   workflow_dispatch:
     inputs:
       force:
         description: Republish even when the current main release names the same commit
+        required: false
+        default: false
+        type: boolean
+      dry_run:
+        description: Report which commit the gate selects without building or publishing
         required: false
         default: false
         type: boolean
@@ -34,78 +42,42 @@ jobs:
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
         with:
-          # Pin the exact triggering commit so source_commit always equals the
-          # workflow_run head_sha the signing workflow checks against, even if
-          # main advances while this run is in flight.
+          # Walk back from the exact triggering commit, even if main advances
+          # while this run is in flight. The selected source commit can be
+          # older; the signing workflow reads it from the gate decision.
           ref: ${{ github.sha }}
           fetch-depth: 0
 
-      - name: Require a successful main CI run and a changed commit
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.13"
+
+      - name: Select the newest main commit with successful push CI
         id: eligibility
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           FORCE_RELEASE: ${{ inputs.force || false }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
         run: |
-          source_commit="$(git rev-parse HEAD)"
-          ci_conclusion="$(gh run list \
-            --workflow CI \
-            --commit "$source_commit" \
-            --limit 10 \
-            --json conclusion,event,headBranch \
-            --jq '[.[] | select(.event == "push" and .headBranch == "main")][0].conclusion // "missing"')"
-          if [[ "$ci_conclusion" != "success" ]]; then
-            echo "Refusing to publish $source_commit because its push CI conclusion is $ci_conclusion" >&2
-            exit 1
-          fi
+          flags=()
+          if [[ "$FORCE_RELEASE" == "true" ]]; then flags+=(--force); fi
+          if [[ "$DRY_RUN" == "true" ]]; then flags+=(--dry-run); fi
+          mkdir -p "$RUNNER_TEMP/gate"
+          python scripts/release/rolling_gate.py \
+            --repo "$GITHUB_REPOSITORY" \
+            --run-number "$GITHUB_RUN_NUMBER" \
+            --github-output "$GITHUB_OUTPUT" \
+            --summary "$GITHUB_STEP_SUMMARY" \
+            --decision "$RUNNER_TEMP/gate/rolling-release-gate.json" \
+            "${flags[@]}"
 
-          # The signed descriptor names the build clients receive; a staged
-          # unsigned one names a build still awaiting the signing workflow,
-          # which a rebuild cannot repair (dispatch the signer instead).
-          temporary="$(mktemp -d)"
-          for descriptor in vulcan-update-channel.json vulcan-update-channel.unsigned.json; do
-            previous_commit=""
-            if gh release download rolling-main \
-              --pattern "$descriptor" \
-              --dir "$temporary" >/dev/null 2>&1; then
-              previous_commit="$(python - "$temporary/$descriptor" <<'PY'
-          import base64
-          import json
-          import pathlib
-          import sys
-
-          envelope = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
-          payload = json.loads(base64.b64decode(envelope["payload"]))
-          print(payload["source_commit"])
-          PY
-              )"
-            fi
-            if [[ "$previous_commit" == "$source_commit" && "$FORCE_RELEASE" != "true" ]]; then
-              rm -rf "$temporary"
-              echo "publish=false" >> "$GITHUB_OUTPUT"
-              echo "Rolling main release $descriptor already names $source_commit; nothing to build."
-              exit 0
-            fi
-          done
-          rm -rf "$temporary"
-
-          version="$(python - "$GITHUB_RUN_NUMBER" "$source_commit" <<'PY'
-          import datetime
-          import pathlib
-          import sys
-          import tomllib
-
-          workspace = tomllib.loads(pathlib.Path("Cargo.toml").read_text(encoding="utf-8"))
-          major, minor, patch = map(int, workspace["workspace"]["package"]["version"].split("."))
-          date = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d")
-          print(f"{major}.{minor}.{patch + 1}-dev.{date}.{sys.argv[1]}.g{sys.argv[2][:8]}")
-          PY
-          )"
-          published_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          echo "publish=true" >> "$GITHUB_OUTPUT"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "source_commit=$source_commit" >> "$GITHUB_OUTPUT"
-          echo "published_at=$published_at" >> "$GITHUB_OUTPUT"
+      - name: Upload the gate decision for the signing workflow
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: rolling-release-gate
+          path: ${{ runner.temp }}/gate/rolling-release-gate.json
+          retention-days: 7
 
   assets:
     needs: gate

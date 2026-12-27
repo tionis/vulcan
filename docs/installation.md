@@ -178,9 +178,9 @@ plain package version.
 
 The fixed rolling release page and direct assets are at
 `https://github.com/tionis/vulcan/releases/tag/rolling-main`. The `rolling-main` tag is created once
-and never moved; each build replaces the release assets in place. The channel is checked at most
-daily, publishes only a new `main` commit whose push CI passed, and keeps one prerelease instead of
-accumulating nightly releases.
+and never moved; each build replaces the release assets in place. The channel is checked twice a
+day, publishes the newest `main` commit whose push CI passed when it is newer than the current build,
+and keeps one prerelease instead of accumulating nightly releases.
 
 The browser can download any archive or Debian package from that page. With GitHub CLI, for example:
 

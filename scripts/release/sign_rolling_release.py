@@ -791,6 +791,7 @@ def sign_published_release(
     staged_descriptor: bool = False,
     promote_latest: bool = False,
     await_public: Callable[[str, bytes], float] = await_public_descriptor,
+    run_commits: dict[str, str] | None = None,
 ) -> dict:
     def publish_signed(signed: bytes) -> float:
         # Stable releases are created without `latest` so the channel URL never
@@ -818,9 +819,12 @@ def sign_published_release(
             )
         source_commit = expected_commit
     for workflow_file, workflow_label, required_event, expected_branch in required_runs:
+        # A required run can name a later commit than the one it built (the
+        # rolling gate walks back to the newest commit with green CI).
+        run_commit = (run_commits or {}).get(workflow_file, source_commit)
         validate_successful_runs(
-            fetch_runs(repo, workflow_file, source_commit),
-            source_commit,
+            fetch_runs(repo, workflow_file, run_commit),
+            run_commit,
             workflow=workflow_label,
             required_event=required_event,
             expected_head_branch=expected_branch,
@@ -1012,11 +1016,14 @@ def sign_rolling_release(
     key_id: str,
     expected_commit: str,
     dry_run: bool,
+    rolling_run_commit: str | None = None,
 ) -> dict:
     if not expected_commit or not re.fullmatch(r"[0-9a-f]{40}", expected_commit):
         raise ValueError(
             "rolling release signing requires an explicit full --expected-commit"
         )
+    if rolling_run_commit is not None and not re.fullmatch(r"[0-9a-f]{40}", rolling_run_commit):
+        raise ValueError("--rolling-run-commit must be a full commit ID")
     return sign_published_release(
         repo,
         [Signer(key_id, ED25519_ALGORITHM, signing_key)],
@@ -1034,6 +1041,7 @@ def sign_rolling_release(
         fast_already_signed=True,
         tag_is_source=False,
         staged_descriptor=True,
+        run_commits={"rolling-release.yml": rolling_run_commit or expected_commit},
     )
 
 
@@ -1043,6 +1051,11 @@ def main() -> None:
     parser.add_argument("--signing-key", required=True, type=pathlib.Path)
     parser.add_argument("--key-id", default=MAIN_KEY_ID)
     parser.add_argument("--expected-commit", required=True)
+    parser.add_argument(
+        "--rolling-run-commit",
+        help="head commit of the successful rolling release run that built the expected"
+        " commit, when the gate selected an older one (default: the expected commit)",
+    )
     parser.add_argument("--dry-run", action="store_true")
     arguments = parser.parse_args()
     try:
@@ -1052,6 +1065,7 @@ def main() -> None:
             arguments.key_id,
             arguments.expected_commit,
             arguments.dry_run,
+            arguments.rolling_run_commit,
         )
     except ValueError as error:
         parser.exit(1, f"error: {error}\n")

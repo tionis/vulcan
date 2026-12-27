@@ -13,6 +13,7 @@ import tarfile
 import tempfile
 import textwrap
 import unittest
+from unittest import mock
 import zipfile
 from io import BytesIO
 
@@ -923,6 +924,58 @@ class ReleasePackagingTests(unittest.TestCase):
                 required_event="push",
             )
 
+    def test_rolling_signer_checks_the_rolling_run_at_its_own_head(self) -> None:
+        source_commit, run_commit = "b" * 40, "c" * 40
+        queried = []
+
+        class Stop(Exception):
+            pass
+
+        def fetch_runs(repo: str, workflow: str, commit: str) -> list[dict]:
+            queried.append((workflow, commit))
+            return [
+                {
+                    "headSha": commit,
+                    "headBranch": "main",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "event": "push",
+                }
+            ]
+
+        def stop(*arguments: object, **keywords: object) -> None:
+            raise Stop
+
+        with (
+            mock.patch.object(rolling_signer_script, "validate_signers"),
+            mock.patch.object(rolling_signer_script, "fetch_release", return_value=({}, "a" * 40)),
+            mock.patch.object(rolling_signer_script, "fetch_runs", side_effect=fetch_runs),
+            mock.patch.object(rolling_signer_script, "release_snapshot", side_effect=stop),
+        ):
+            for rolling_run_commit, expected in ((run_commit, run_commit), (None, source_commit)):
+                queried.clear()
+                with self.assertRaises(Stop):
+                    rolling_signer_script.sign_rolling_release(
+                        "tionis/vulcan",
+                        self.root / "unused.pem",
+                        rolling_signer_script.MAIN_KEY_ID,
+                        source_commit,
+                        True,
+                        rolling_run_commit,
+                    )
+                self.assertEqual(
+                    queried, [("CI", source_commit), ("rolling-release.yml", expected)]
+                )
+            with self.assertRaisesRegex(ValueError, "full commit ID"):
+                rolling_signer_script.sign_rolling_release(
+                    "tionis/vulcan",
+                    self.root / "unused.pem",
+                    rolling_signer_script.MAIN_KEY_ID,
+                    source_commit,
+                    True,
+                    "main",
+                )
+
     def test_stable_signer_validates_an_exact_immutable_release(self) -> None:
         release, source_commit, version, tag = self.stable_release_fixture()
         validated = rolling_signer_script.validate_downloaded_release(
@@ -1011,10 +1064,11 @@ class ReleasePackagingTests(unittest.TestCase):
         self.assertIn("make_latest: false", stable)
         self.assertIn('cron: "17 3 * * *"', rolling)
         self.assertIn("workflow_dispatch:", rolling)
-        self.assertIn("--workflow CI", rolling)
+        self.assertIn('cron: "17 15 * * *"', rolling)
         self.assertIn("ref: ${{ github.sha }}", rolling)
-        self.assertIn('if [[ "$previous_commit" == "$source_commit"', rolling)
-        self.assertIn("-dev.", rolling)
+        self.assertIn("scripts/release/rolling_gate.py", rolling)
+        self.assertIn("dry_run:", rolling)
+        self.assertIn("name: rolling-release-gate", rolling)
         self.assertIn("VULCAN_UPDATE_CHANNEL: main", rolling)
         self.assertIn("--channel main", rolling)
         self.assertIn("refs/tags/rolling-main", rolling)
@@ -1043,7 +1097,10 @@ class ReleasePackagingTests(unittest.TestCase):
         self.assertIn("github.event.workflow_run.conclusion == 'success'", signer)
         self.assertIn("github.event.workflow_run.head_sha", signer)
         self.assertIn('test "$WORKFLOW_BRANCH" = "main"', signer)
-        self.assertIn("ref: ${{ steps.source.outputs.source_commit }}", signer)
+        self.assertIn("--name rolling-release-gate", signer)
+        self.assertIn("ref: ${{ steps.source.outputs.run_commit }}", signer)
+        self.assertIn("git rev-list --first-parent HEAD", signer)
+        self.assertIn("--rolling-run-commit", signer)
         self.assertIn("$RUNNER_TEMP/vulcan-main-update-signing-key.pem", signer)
         self.assertIn("unset VULCAN_MAIN_UPDATE_SIGNING_KEY_PEM", signer)
         self.assertIn("trap 'rm -f", signer)

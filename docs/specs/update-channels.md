@@ -125,8 +125,17 @@ patch position and appends `-dev.<UTC date>.<workflow run>.g<commit prefix>`, fo
 `0.1.1-dev.20260831.412.g0123abcd`. Its binary, archives, Debian version, manifest, descriptor, and
 release title derive from that one version.
 
-The scheduled rolling workflow runs at most once per day, does nothing when `main` has not advanced,
-and publishes only a commit whose required push CI succeeded. It reuses the canonical builders and
+The rolling workflow is scheduled twice a day (GitHub starts scheduled runs hours late on busy days,
+and the second run catches a day whose first one found nothing publishable). Its gate
+(`scripts/release/rolling_gate.py`) walks back along first-parent `main` from the run's head, at
+most 50 commits, to the newest commit whose push CI concluded `success`: push CI on the newest
+commit of a busy `main` is usually still running when the schedule fires, and a push of several
+commits runs CI only on the last one. It never selects a commit whose CI failed, is still running,
+or is missing, and it stops at the commit the signed or staged descriptor already names, so it never
+publishes an older build. When nothing newer is publishable the run ends successfully as a skip and
+says why in its summary. A manual dispatch can `force` a republish of the published commit and can
+`dry_run` the gate, which reports its choice and builds nothing. The gate uploads its decision as
+the `rolling-release-gate` artifact for the signing workflow. The workflow reuses the canonical builders and
 one fixed `rolling-main` prerelease/tag, uploads the replacement before pruning superseded assets,
 and does not repeat the complete test suite. The `rolling-main` tag is created once and then left
 immutable: the workflow only replaces that release's assets in place, so ordinary Git fetches never
@@ -213,14 +222,18 @@ GitHub can continue resolving a release download name to a replaced asset for mi
 reading the old descriptor during the handoff must still find its archives. The next build prunes
 that retained generation. The gate also treats a staged descriptor for the same commit as already
 built, because only the signer (not a rebuild) can complete it. Its successful completion triggers the separate `sign-rolling-release.yml` workflow, whose only signing job uses
-the protected `rolling-release-signing` environment. The job checks out the exact source commit,
-materializes the environment secret into a mode-restricted ephemeral runner file, invokes
-`scripts/release/sign_rolling_release.py --expected-commit <sha>`, and deletes that file when the
-step exits. A manual dispatch with an explicit full commit ID provides an idempotent repair path.
+the protected `rolling-release-signing` environment. The job reads the triggering run's
+`rolling-release-gate` decision and ends without signing when that run published nothing. Otherwise
+it checks out the rolling run's head, requires the selected source commit on its first-parent
+history, materializes the environment secret into a mode-restricted ephemeral runner file, invokes
+`scripts/release/sign_rolling_release.py --expected-commit <source> --rolling-run-commit <head>`,
+and deletes that file when the step exits. A manual dispatch with an explicit full commit ID (and,
+for a build of an older commit, the rolling run's head) provides an idempotent repair path.
 
-The signer fails closed unless both CI and the rolling workflow succeeded for the exact commit
-supplied as `--expected-commit` (the triggering rolling workflow's `head_sha`, which equals the
-published `source_commit`). Because `rolling-main` is a fixed channel pointer rather than a
+The signer fails closed unless push CI succeeded for the exact commit supplied as
+`--expected-commit` (the published `source_commit`) and the rolling workflow succeeded for
+`--rolling-run-commit` (the triggering run's `head_sha`, the same commit unless the gate walked
+back). Because `rolling-main` is a fixed channel pointer rather than a
 per-build tag, the signer no longer requires the tag to name that commit; it ties the descriptor to
 the expected commit and the successful workflow runs instead. It downloads the complete published
 release and independently checks the release inventory, canonical manifest, exact

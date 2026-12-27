@@ -12,6 +12,10 @@ on:
         description: Full commit ID of the rolling main build to validate and sign
         required: true
         type: string
+      rolling_run_commit:
+        description: Head commit of the rolling release run that built it, when its gate selected an older commit
+        required: false
+        type: string
 
 permissions:
   actions: read
@@ -34,29 +38,64 @@ jobs:
         id: source
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
           MANUAL_COMMIT: ${{ inputs.expected_commit }}
+          MANUAL_RUN_COMMIT: ${{ inputs.rolling_run_commit }}
+          WORKFLOW_RUN_ID: ${{ github.event.workflow_run.id }}
           WORKFLOW_COMMIT: ${{ github.event.workflow_run.head_sha }}
           WORKFLOW_BRANCH: ${{ github.event.workflow_run.head_branch }}
         run: |
           if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
             source_commit="$MANUAL_COMMIT"
+            run_commit="${MANUAL_RUN_COMMIT:-$MANUAL_COMMIT}"
           else
             test "$WORKFLOW_BRANCH" = "main"
-            source_commit="$WORKFLOW_COMMIT"
+            # The rolling gate walks back from the run's head to the newest
+            # commit with successful push CI and records its choice; a run
+            # that found nothing newer to publish has nothing to sign.
+            gh run download "$WORKFLOW_RUN_ID" \
+              --repo "$GITHUB_REPOSITORY" \
+              --name rolling-release-gate \
+              --dir "$RUNNER_TEMP/gate"
+            decision="$RUNNER_TEMP/gate/rolling-release-gate.json"
+            if [[ "$(jq -r '.publish' "$decision")" != "true" ]]; then
+              echo "sign=false" >> "$GITHUB_OUTPUT"
+              echo "The rolling run published nothing: $(jq -r '.reason' "$decision")" \
+                | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            source_commit="$(jq -r '.source_commit' "$decision")"
+            run_commit="$WORKFLOW_COMMIT"
           fi
           [[ "$source_commit" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$run_commit" =~ ^[0-9a-f]{40}$ ]]
+          echo "sign=true" >> "$GITHUB_OUTPUT"
           echo "source_commit=$source_commit" >> "$GITHUB_OUTPUT"
+          echo "run_commit=$run_commit" >> "$GITHUB_OUTPUT"
 
+      # The signer runs from the rolling run's head, which is never older
+      # than the build it signs.
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        if: steps.source.outputs.sign == 'true'
         with:
-          ref: ${{ steps.source.outputs.source_commit }}
+          ref: ${{ steps.source.outputs.run_commit }}
+          fetch-depth: 0
+
+      - name: Require the source commit on the rolling run's first-parent history
+        if: steps.source.outputs.sign == 'true'
+        shell: bash
+        env:
+          SOURCE_COMMIT: ${{ steps.source.outputs.source_commit }}
+        run: git rev-list --first-parent HEAD | grep -x "$SOURCE_COMMIT" >/dev/null
 
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        if: steps.source.outputs.sign == 'true'
         with:
           python-version: "3.13"
 
       - name: Validate and sign the published rolling release
+        if: steps.source.outputs.sign == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -70,4 +109,5 @@ jobs:
           unset VULCAN_MAIN_UPDATE_SIGNING_KEY_PEM
           python scripts/release/sign_rolling_release.py \
             --signing-key "$signing_key" \
-            --expected-commit '${{ steps.source.outputs.source_commit }}'
+            --expected-commit '${{ steps.source.outputs.source_commit }}' \
+            --rolling-run-commit '${{ steps.source.outputs.run_commit }}'

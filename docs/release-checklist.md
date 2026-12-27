@@ -60,12 +60,12 @@ workspace test gate and every archive build succeed.
   when their configured identities and verification steps are available. Clearly label unsigned
   builds.
 
-For the bounded rolling `main` prerelease, confirm the gate selected a new commit with successful
-push CI, the embedded version uses the documented `-dev.<date>.<run>.g<commit>` form, the fixed
+For the bounded rolling `main` prerelease, confirm the gate selected the newest first-parent `main`
+commit with successful push CI (its run summary lists every commit it walked past and why), the embedded version uses the documented `-dev.<date>.<run>.g<commit>` form, the fixed
 release was updated only after all target/package smoke checks passed, the new descriptor was
 staged as `vulcan-update-channel.unsigned.json`, and pruning removed only assets outside the new
 build and the previous signed generation. A no-change scheduled run must not build or publish
-artifacts. Confirm the separate hosted signing workflow reports `signed` or `already_signed` for the
+artifacts; it succeeds as a skip, and its signing run signs nothing. Confirm the separate hosted signing workflow reports `signed` or `already_signed` for the
 same commit, its readback matches, `public_propagation_seconds` is reported, the staged envelope is
 gone, and
 `vulcan self-update check --channel main` verifies `main-2026-09` without `--allow-unsigned` from a
