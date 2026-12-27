@@ -47,6 +47,21 @@ name = "{{folder_name}}"   # note stem; examples: index, README, readme, {{folde
 # timeout_seconds = 10
 # retries = 1
 
+# [assets.localize]
+# folder = "_resources/{note}"   # unset: links.attachment_folder; ./sub is relative to the note
+# name = "{hash:16}"             # {hash}, {hash:N}, {source}, {note}
+# frontmatter_fields = ["banner", "cover", "image", "thumbnail"]  # "*" for every key
+# data_images = true
+# https_only = true
+# allowed_domains = []
+# exclude_urls = []              # regular expressions
+# exclude_paths = []
+# max_bytes = 20971520
+# max_redirects = 5
+# timeout_seconds = 30
+# retries = 2
+# concurrency = 4
+
 # [embedding]
 # provider = "openai-compatible"
 # base_url = "http://localhost:11434/v1"

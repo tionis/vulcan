@@ -1207,6 +1207,56 @@ Named export profiles stored in config and managed by dedicated export commands.
   Preferred command: `vulcan export profile set`
   Example: `vulcan export profile create team-book --format epub 'from notes' -o exports/team.epub`
 
+### Asset Localization
+
+Where `vulcan assets localize` stores downloaded and decoded images, how it names them, and the limits and credentials its downloads run under.
+
+- `assets.localize.allow_private_addresses` — type: `boolean`; target: `local|device`; default: `false`
+  Allow hosts that resolve to loopback, private, or link-local addresses. Device-local: an untrusted shared config cannot set it.
+  Example: `vulcan config set assets.localize.allow_private_addresses <value>`
+- `assets.localize.allowed_domains` — type: `array`; target: `shared|local|device`; default: `[0 items]`
+  When non-empty, only these hosts and their subdomains are downloaded from.
+  Example: `vulcan config set assets.localize.allowed_domains <value>`
+- `assets.localize.concurrency` — type: `integer`; target: `shared|local|device`; default: `4`
+  Downloads in flight at once (1 to 32).
+  Example: `vulcan config set assets.localize.concurrency <value>`
+- `assets.localize.credentials.<name>` — type: `object`; target: `local|device`
+  A credential profile for `vulcan assets localize --credentials <name>`: `domains` it may be sent to, and `headers` or a `cookie`, each `{ env = "VAR" }`. Device-local; values are read at run time and never stored.
+  Example: `vulcan config set assets.localize.credentials.<name> <value>`
+- `assets.localize.data_images` — type: `boolean`; target: `shared|local|device`; default: `true`
+  Decode `data:` images into files as well as downloading remote ones.
+  Example: `vulcan config set assets.localize.data_images <value>`
+- `assets.localize.exclude_paths` — type: `array`; target: `shared|local|device`; default: `[0 items]`
+  Folders or notes whose images are never localized.
+  Example: `vulcan config set assets.localize.exclude_paths <value>`
+- `assets.localize.exclude_urls` — type: `array`; target: `shared|local|device`; default: `[0 items]`
+  Regular expressions; matching image URLs stay remote.
+  Example: `vulcan config set assets.localize.exclude_urls <value>`
+- `assets.localize.folder` — type: `string`; target: `shared|local|device`; unset by default; example: `_resources/{note}`
+  Folder for localized images, read like `links.attachment_folder` (`.` is the vault root, `./sub` is below the note's folder) after `{note}` expands to the note's name. Unset: `links.attachment_folder`.
+  Example: `vulcan config set assets.localize.folder <value>`
+- `assets.localize.frontmatter_fields` — type: `array`; target: `shared|local|device`; default: `[4 items]`
+  Frontmatter keys whose image URLs are localized; `*` means every key except `source` and `url`, for URLs with an image extension.
+  Example: `vulcan config set assets.localize.frontmatter_fields <value>`
+- `assets.localize.https_only` — type: `boolean`; target: `shared|local|device`; default: `true`
+  Refuse plain `http://` image URLs.
+  Example: `vulcan config set assets.localize.https_only <value>`
+- `assets.localize.max_bytes` — type: `integer`; target: `shared|local|device`; default: `20971520`
+  The largest download or decoded data image, in bytes.
+  Example: `vulcan config set assets.localize.max_bytes <value>`
+- `assets.localize.max_redirects` — type: `integer`; target: `shared|local|device`; default: `5`
+  Redirects followed per download; each hop is checked against the permission profile.
+  Example: `vulcan config set assets.localize.max_redirects <value>`
+- `assets.localize.name` — type: `string`; target: `shared|local|device`; default: `{hash:16}`
+  File name without extension: `{hash}` or `{hash:N}` (BLAKE3 of the bytes), `{source}` (the URL's file name), and `{note}`.
+  Example: `vulcan config set assets.localize.name <value>`
+- `assets.localize.retries` — type: `integer`; target: `shared|local|device`; default: `2`
+  Further attempts after a connection failure, HTTP 429, or 5xx.
+  Example: `vulcan config set assets.localize.retries <value>`
+- `assets.localize.timeout_seconds` — type: `integer`; target: `shared|local|device`; default: `30`
+  Connect and read timeout per request.
+  Example: `vulcan config set assets.localize.timeout_seconds <value>`
+
 ### Chat Bot
 
 Where a chat bot's captures and tasks go in this vault.

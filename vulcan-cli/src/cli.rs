@@ -1023,6 +1023,24 @@ Examples:
   vulcan today
   vulcan today --no-edit";
 
+const ASSETS_COMMAND_AFTER_HELP: &str = "\
+Notes:
+  `localize` finds remote images (`![](https://...)`, `![[https://...]]`, `<img src>` and
+  `srcset`, and the frontmatter fields in `assets.localize.frontmatter_fields`) and `data:`
+  images, stores each as an attachment, and rewrites only the references whose file was written
+  and verified. Failed downloads keep their remote references. Files are named by content hash
+  unless `assets.localize.name` says otherwise, and never overwrite a different file.
+  Downloads check the permission profile's network grant on every redirect, refuse private
+  addresses and plain HTTP by default, and are capped by `assets.localize.max_bytes`.
+  `--dry-run` sends no request and reads no secret. Scans, doctor, and exports never download.
+  Configure with `[assets.localize]`; see `vulcan help config`.
+
+Examples:
+  vulcan assets localize --dry-run
+  vulcan assets localize 'from notes where file.path starts_with \"Clippings/\"'
+  vulcan assets localize --credentials wiki
+  vulcan --output json assets localize";
+
 const NAVIGATION_COMMAND_AFTER_HELP: &str = "\
 Notes:
   A folder note with a `%% Waypoint %%` or `%% Landmark %%` trigger gets a generated table of
@@ -8537,6 +8555,38 @@ pub enum NavigationCommand {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum AssetsCommand {
+    #[command(
+        about = "Download remote images and decode data images into vault attachments, then rewrite their references"
+    )]
+    Localize {
+        #[arg(
+            help = "Native note query DSL selecting the notes to localize; defaults to every note",
+            conflicts_with = "query_json"
+        )]
+        query: Option<String>,
+        #[arg(
+            long = "query-json",
+            help = "JSON note query payload; mutually exclusive with the positional query"
+        )]
+        query_json: Option<String>,
+        #[arg(
+            long,
+            value_name = "PROFILE",
+            help = "Send the headers or cookie of this [assets.localize.credentials] profile (config.local.toml) to its domains"
+        )]
+        credentials: Option<String>,
+        #[arg(
+            long,
+            help = "Plan without downloading or writing: data images are decoded, remote images are listed"
+        )]
+        dry_run: bool,
+        #[arg(long, help = "Suppress auto-commit for this invocation")]
+        no_commit: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum CanvasCommand {
     #[command(
         about = "List indexed canvases and Excalidraw drawings with node, edge, or element counts"
@@ -10500,6 +10550,14 @@ pub enum Command {
     Kanban {
         #[command(subcommand)]
         command: KanbanCommand,
+    },
+    #[command(
+        about = "Localize remote and data images into vault attachments",
+        after_help = ASSETS_COMMAND_AFTER_HELP
+    )]
+    Assets {
+        #[command(subcommand)]
+        command: AssetsCommand,
     },
     #[command(
         about = "Plan and reconcile generated folder-note navigation (Waypoint and Landmark)",

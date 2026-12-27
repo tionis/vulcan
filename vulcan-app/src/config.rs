@@ -1046,6 +1046,14 @@ fn dynamic_config_descriptors() -> Vec<ConfigDescriptor> {
         &[],
     );
     push(
+        "assets.localize.credentials.<name>",
+        ConfigValueKind::Object,
+        ConfigTargetSupport::LocalOnly,
+        None,
+        None,
+        &[],
+    );
+    push(
         "folder_notes.placement",
         ConfigValueKind::Enum,
         ConfigTargetSupport::SharedOnly,
@@ -2228,6 +2236,13 @@ fn config_target_support_for_key(key: &str) -> ConfigTargetSupport {
         // there, is that device's decision; the shared file is synced.
         return ConfigTargetSupport::LocalOnly;
     }
+    if key == "assets.localize.allow_private_addresses"
+        || key.starts_with("assets.localize.credentials")
+    {
+        // Which secrets a device sends where, and whether it may reach its
+        // own network, is that device's decision.
+        return ConfigTargetSupport::LocalOnly;
+    }
     if key.starts_with("sites.") && key != "sites.default" && !key.contains(".publish") {
         // A site's definition binds what readers see; a device may set only
         // the default site and the static targets.
@@ -2356,6 +2371,12 @@ fn category_descriptor(display_segments: &[String]) -> CategoryDescriptor {
             title: "Folder Notes",
             description:
                 "Explicit folder-note placement and filename convention used across Vulcan.",
+        },
+        Some("assets") => CategoryDescriptor {
+            key: "assets",
+            title: "Asset Localization",
+            description:
+                "Where `vulcan assets localize` stores downloaded and decoded images, how it names them, and the limits and credentials its downloads run under.",
         },
         Some("navigation") => CategoryDescriptor {
             key: "navigation",
@@ -2600,6 +2621,21 @@ fn config_path_description(path: &str) -> String {
         "link_titles.concurrency" => "Title requests in flight at once (1 to 32).".to_string(),
         "link_titles.timeout_seconds" => "Seconds one title request may take (1 to 300).".to_string(),
         "link_titles.retries" => "Further attempts after a timeout, connection error, HTTP 429, or server error (at most 5).".to_string(),
+        "assets.localize.folder" => "Folder for localized images, read like `links.attachment_folder` (`.` is the vault root, `./sub` is below the note's folder) after `{note}` expands to the note's name. Unset: `links.attachment_folder`.".to_string(),
+        "assets.localize.name" => "File name without extension: `{hash}` or `{hash:N}` (BLAKE3 of the bytes), `{source}` (the URL's file name), and `{note}`.".to_string(),
+        "assets.localize.frontmatter_fields" => "Frontmatter keys whose image URLs are localized; `*` means every key except `source` and `url`, for URLs with an image extension.".to_string(),
+        "assets.localize.data_images" => "Decode `data:` images into files as well as downloading remote ones.".to_string(),
+        "assets.localize.https_only" => "Refuse plain `http://` image URLs.".to_string(),
+        "assets.localize.allowed_domains" => "When non-empty, only these hosts and their subdomains are downloaded from.".to_string(),
+        "assets.localize.exclude_urls" => "Regular expressions; matching image URLs stay remote.".to_string(),
+        "assets.localize.exclude_paths" => "Folders or notes whose images are never localized.".to_string(),
+        "assets.localize.max_bytes" => "The largest download or decoded data image, in bytes.".to_string(),
+        "assets.localize.max_redirects" => "Redirects followed per download; each hop is checked against the permission profile.".to_string(),
+        "assets.localize.timeout_seconds" => "Connect and read timeout per request.".to_string(),
+        "assets.localize.retries" => "Further attempts after a connection failure, HTTP 429, or 5xx.".to_string(),
+        "assets.localize.concurrency" => "Downloads in flight at once (1 to 32).".to_string(),
+        "assets.localize.allow_private_addresses" => "Allow hosts that resolve to loopback, private, or link-local addresses. Device-local: an untrusted shared config cannot set it.".to_string(),
+        "assets.localize.credentials.<name>" => "A credential profile for `vulcan assets localize --credentials <name>`: `domains` it may be sent to, and `headers` or a `cookie`, each `{ env = \"VAR\" }`. Device-local; values are read at run time and never stored.".to_string(),
         "navigation.waypoint_marker" => "Trigger comment that turns a folder note into a waypoint; generated trees stop at child waypoints. Must be `%%`-delimited text.".to_string(),
         "navigation.landmark_marker" => "Trigger comment for a landmark: an index that parent waypoints pass through instead of stopping at.".to_string(),
         "navigation.stop_at" => "Stop descending into a subfolder at its folder note only when that note is a waypoint (`waypoints`), or at any folder note (`folder_notes`).".to_string(),

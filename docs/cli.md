@@ -684,6 +684,16 @@ vulcan navigation reconcile [query] [--query-json JSON] [--format waypoint] [--d
 
 `plan` reports each note with navigation as `current`, `stale`, `pending` (an unexpanded trigger), or `invalid`, with the generated lines and problems in `--output json`, and never writes. `reconcile` writes every stale or pending note in one batch; it writes nothing while any selected note is invalid (malformed or duplicate markers, navigation outside a folder note, case-only path collisions). Only the lines between a region's marker lines change. `doctor` lists the same problems under `navigation`. `move`, `note rename`, and `refactor folder-notes` report the navigation they leave stale on stderr, or reconcile it in the same operation and commit with `[navigation] on_change = "reconcile"`; with that setting the daemon also reconciles after it indexes file changes. `[navigation] export` makes exports, site builds, and publications refuse stale regions (`require_current`), warn about them on stderr while publishing as stored (`warn`), or publish regenerated ones without writing the source (`regenerate`).
 
+## Asset localization
+
+`vulcan assets localize` turns remote images and `data:` images in notes into ordinary vault attachments. The [asset localization guide](guide/assets.md) describes the configuration, naming, and safety rules.
+
+```bash
+vulcan assets localize [query] [--query-json JSON] [--credentials PROFILE] [--dry-run] [--no-commit]
+```
+
+It finds `![alt](https://...)`, `![[https://...]]`, `<img src>` and each `srcset` candidate, `data:` images, and the frontmatter fields in `assets.localize.frontmatter_fields`, skipping code, math, and comments. Each source is downloaded once, checked to be an image by its bytes, named by `assets.localize.name` (default: the first 16 hex digits of its BLAKE3 hash) in `assets.localize.folder` (default: `links.attachment_folder`), and written through a synced staging file that is read back against its hash. Only then are the references whose file exists rewritten, in one batch that refuses notes edited since they were read; failed sources keep their remote references and are listed with an error code (`not_an_image`, `http_error`, `too_large`, `private_address`, `permission_denied`, ...). A file with different bytes is never overwritten: a numeric suffix avoids exact, case-insensitive, and Unicode-normalization collisions, and identical bytes share one file per folder. `--dry-run` decodes data images and lists remote ones without sending a request or reading a secret. `--output json` reports every asset, reference, diagnostic (`content_type_mismatch`, `extension_mismatch`), and file written. Scans, `doctor`, exports, and rendering never download.
+
 ## Splitting large documents into note trees
 
 `vulcan refactor split-note` materializes a heading range from one large Markdown note as a folder-note-aware wiki tree. This is intended for sources such as PDF-derived rulebooks whose images and other assets already live in a companion vault directory.

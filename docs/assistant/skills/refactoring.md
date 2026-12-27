@@ -1,7 +1,7 @@
 ---
 name: refactoring
-description: Safely rename aliases, headings, block refs, properties, and tags, move notes, split large heading-structured documents into wiki trees, convert configured folder-note layouts, keep generated folder-note navigation (Waypoint/Landmark tables of contents) current, and give bare or untitled web links their page titles (link-title enrichment, as Auto Link Title writes them). Use when a structural change must preserve resolved links, assets, shared folder-note configuration, or generated navigation.
-version: 6
+description: Safely rename aliases, headings, block refs, properties, and tags, move notes, split large heading-structured documents into wiki trees, convert configured folder-note layouts, keep generated folder-note navigation (Waypoint/Landmark tables of contents) current, give bare or untitled web links their page titles (link-title enrichment, as Auto Link Title writes them), and localize remote or data images into vault attachments. Use when a structural change must preserve resolved links, assets, shared folder-note configuration, or generated navigation.
+version: 7
 tools:
   - refactor_rename_alias
   - refactor_rename_heading
@@ -37,6 +37,7 @@ Use this skill for coordinated vault-wide rewrites where link safety matters.
 - Folder notes with `%% Waypoint %%` or `%% Landmark %%` hold generated tables of contents. Run `vulcan navigation plan` to see which are stale, then `vulcan navigation reconcile --dry-run` and `vulcan navigation reconcile`; never edit the lines between `%% Begin Waypoint %%` and `%% End Waypoint %%` by hand, since reconciliation replaces them.
 - To give bare URLs, `[](url)` links, links labeled with their own URL, and leftover Auto Link Title placeholders (`[Fetching Title#a1b2](url)`, `doctor` code `link-title-placeholder`) the titles of their pages, run `vulcan refactor link-titles [query] --dry-run`, review the planned `[Title](url)` rewrites and the failed URLs, then rerun without `--dry-run`. It fetches each distinct URL once under the permission profile's network rules. `--overwrite` also replaces authored link text; narrow it with a query and `--url <prefix>` and confirm with the user first. `[link_titles]` sets exclusions, the title length, concurrency, timeouts, and retries.
 - After `move`, `note move`, or `refactor folder-notes`, read the stderr notice listing generated navigation the move made stale, and reconcile it unless `[navigation] on_change = "reconcile"` already did. MCP `note_move` reports the same in its result: `navigation.affected` lists the stale notes and `navigation.reconciled` the ones it already updated (commit those with the move).
+- To make notes independent of remote images (clippings, pasted HTML, `data:` images), run `vulcan assets localize [query] --dry-run`, review the listed sources and target folder, then run it without `--dry-run`. Each image is stored once as an attachment and only the references whose file was written are rewritten; check the report's `failed` assets (with error codes) and `diagnostics`, which keep their remote references.
 
 ## Guardrails
 
@@ -55,6 +56,7 @@ Use this skill for coordinated vault-wide rewrites where link safety matters.
 - When the user works in an editor with `vulcan lsp`, renames from the editor (rename on a link, a heading, or a block id, or the `vulcan.note.move` command) edit open buffers through the editor, including unsaved text. A CLI `move` or `refactor` rewrites files on disk instead, which an editor holding unsaved changes to an affected note will then conflict with. Suggest the editor rename, or ask the user to save first.
 - `navigation reconcile` refuses to write anything while a selected note has malformed markers (an unclosed or unopened region, a nested region, several regions, a trigger sharing a line with text) or is not a folder note. Report or fix those markers deliberately; do not delete marker lines to make it pass.
 - `refactor link-titles` leaves code, math, HTML, comments, images, wikilinks, reference definitions, Dataview inline field values, and `[label][]`/`[label]` references untouched, and a failed or untitled URL keeps its links as written: do not hand-write a guessed title for it. A note edited while titles were fetched fails the run with nothing written; rerun it. Network access needs a profile that allows it; the command never runs during scans or doctor.
+- `assets localize` downloads only what the permission profile's network grant allows, refuses private addresses and plain HTTP unless `[assets.localize]` in `config.local.toml` allows them, and never overwrites a different file. Pass `--credentials <profile>` only when the user asks for authenticated downloads from a named `[assets.localize.credentials]` profile; never write a token or cookie into the vault or config, only the environment variable that holds it. Do not edit failed references by hand to point at guessed files.
 - Large refactors should be reviewed before commit, especially when many backlinks change.
 - If the task is really metadata cleanup, use `update`, `unset`, or `merge-tags` instead of forcing it through a rewrite.
 
@@ -66,5 +68,6 @@ Use this skill for coordinated vault-wide rewrites where link safety matters.
 - Split a PDF-derived rulebook with converter page anchors using `--preserve-missing-fragments` only after the dry run proves that the reported fragments are absent from the source.
 - Convert `README.md` folder notes to index notes after reviewing the complete collision-safe move plan.
 - Add `%% Waypoint %%` to a folder note and expand it with `vulcan navigation reconcile`.
+- Localize the images of a clipped article with `vulcan assets localize 'from notes where file.path starts_with "Clippings/"'` after a dry run.
 - Merge two tags after confirming that the destination tag is the canonical one.
 - Title the bare links in a reading list with `vulcan refactor link-titles 'from notes where file.folder = "Reading"' --dry-run`, then apply it.

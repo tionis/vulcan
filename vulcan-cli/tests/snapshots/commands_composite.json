@@ -4107,6 +4107,82 @@
         ]
       },
       {
+        "about": "Localize remote and data images into vault attachments",
+        "after_help": "Notes:\n  `localize` finds remote images (`![](https://...)`, `![[https://...]]`, `<img src>` and\n  `srcset`, and the frontmatter fields in `assets.localize.frontmatter_fields`) and `data:`\n  images, stores each as an attachment, and rewrites only the references whose file was written\n  and verified. Failed downloads keep their remote references. Files are named by content hash\n  unless `assets.localize.name` says otherwise, and never overwrite a different file.\n  Downloads check the permission profile's network grant on every redirect, refuse private\n  addresses and plain HTTP by default, and are capped by `assets.localize.max_bytes`.\n  `--dry-run` sends no request and reads no secret. Scans, doctor, and exports never download.\n  Configure with `[assets.localize]`; see `vulcan help config`.\n\nExamples:\n  vulcan assets localize --dry-run\n  vulcan assets localize 'from notes where file.path starts_with \"Clippings/\"'\n  vulcan assets localize --credentials wiki\n  vulcan --output json assets localize",
+        "name": "assets",
+        "options": [],
+        "subcommands": [
+          {
+            "about": "Download remote images and decode data images into vault attachments, then rewrite their references",
+            "name": "localize",
+            "options": [
+              {
+                "help": "Native note query DSL selecting the notes to localize; defaults to every note",
+                "id": "query",
+                "long": null,
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "QUERY"
+                ]
+              },
+              {
+                "help": "JSON note query payload; mutually exclusive with the positional query",
+                "id": "query_json",
+                "long": "query-json",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "QUERY_JSON"
+                ]
+              },
+              {
+                "help": "Send the headers or cookie of this [assets.localize.credentials] profile (config.local.toml) to its domains",
+                "id": "credentials",
+                "long": "credentials",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "PROFILE"
+                ]
+              },
+              {
+                "help": "Plan without downloading or writing: data images are decoded, remote images are listed",
+                "id": "dry_run",
+                "long": "dry-run",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "DRY_RUN"
+                ]
+              },
+              {
+                "help": "Suppress auto-commit for this invocation",
+                "id": "no_commit",
+                "long": "no-commit",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NO_COMMIT"
+                ]
+              }
+            ],
+            "subcommands": []
+          }
+        ]
+      },
+      {
         "about": "Plan and reconcile generated folder-note navigation (Waypoint and Landmark)",
         "after_help": "Notes:\n  A folder note with a `%% Waypoint %%` or `%% Landmark %%` trigger gets a generated table of\n  contents between `%% Begin Waypoint %%` and `%% End Waypoint %%` (Waypoint plugin format).\n  `plan` only reports; `reconcile` rewrites stale regions and expands triggers in one batch,\n  and refuses while any selected note has malformed markers or is not a folder note.\n  Configure with `[navigation]`; `vulcan config import waypoint` seeds it from Obsidian.\n\nExamples:\n  vulcan navigation plan\n  vulcan navigation plan 'from notes where file.path starts_with \"Projects/\"'\n  vulcan navigation reconcile --dry-run\n  vulcan --output json navigation reconcile",
         "name": "navigation",
