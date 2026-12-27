@@ -17,6 +17,22 @@
   untyped notes included, so a GM's pull names them as the vault does; pages pushed earlier get
   it on their next push.
 
+- **Link titles.** `vulcan refactor link-titles` gives web links the titles of their pages: bare
+  URLs become `[Title](url)`, and empty labels, labels that repeat the URL and leftover Auto Link
+  Title placeholders get the title. `--overwrite` also replaces authored labels, narrowed by a
+  query and `--url` prefixes. Only the changed spans are rewritten, and fetches follow the
+  permission profile and robots.txt. `[link_titles]` configures it, and `vulcan config import
+  auto-link-title` imports the plugin's exclusions and title length. `web fetch` now reports a
+  page's `title` and where it came from.
+- **Local attachments.** `vulcan assets localize` downloads remote images and decodes data images
+  into vault attachments, verifies each write, and only then rewrites the references; failed
+  sources keep their remote links. Downloads follow the permission profile, and a named credential
+  profile's values go only to its domains over HTTPS. `vulcan assets duplicates` and `dedupe` find
+  attachments with identical bytes, point every link at one copy and move the rest to `.trash/`;
+  `vulcan assets orphans` lists unreferenced attachments and trashes them with `--trash`. Files
+  that only HTML `<img>` references are left alone. `[assets.localize]` configures it, and
+  `vulcan config import local-images-plus` imports Local Images Plus settings.
+
 ### Fixes
 
 - The MCP HTTP server no longer hangs when a request arrives as its index watcher starts a scan.
