@@ -194,6 +194,7 @@ impl DoctorReport {
                 &mut self.config,
                 &mut self.bindings,
                 &mut self.navigation,
+                &mut self.relationships,
                 &mut self.sources,
                 &mut self.collab,
                 &mut self.mkdocs,
@@ -273,6 +274,7 @@ impl DoctorReport {
         self.config.clear();
         self.bindings.clear();
         self.navigation.clear();
+        self.relationships.clear();
         self.sources.clear();
         self.collab.clear();
         self.mkdocs.clear();
@@ -307,6 +309,7 @@ impl DoctorReport {
         summary.audience = self.audience.len();
         summary.bindings = self.bindings.len();
         summary.navigation = self.navigation.len();
+        summary.relationships = self.relationships.len();
         summary.sources = self.sources.len();
         summary.collab = self.collab.len();
         summary.mkdocs = self.mkdocs.len();

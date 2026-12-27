@@ -137,6 +137,14 @@ pub struct DoctorReport {
     /// navigation planner's vault snapshot.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub navigation: Vec<DoctorDiagnosticIssue>,
+    /// Typed-relationship problems: registry entries that cannot be used,
+    /// stray or malformed annotations, relationship properties holding
+    /// values that are not links, duplicate and unresolved typed targets,
+    /// drift between annotations and mirrored frontmatter, and a Wikilink
+    /// Types registry that differs from `[relationships]` (codes in
+    /// `docs/guide/relationships.md`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relationships: Vec<DoctorDiagnosticIssue>,
     /// Calendar and contact sources whose replica on this device is stale or
     /// failing, and UIDs held twice within or across sources (codes
     /// `stale-source`, `source-refresh-failed`, `duplicate-source-uid`).
@@ -245,6 +253,8 @@ pub struct DoctorSummary {
     pub bindings: usize,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub navigation: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub relationships: usize,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub sources: usize,
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -418,6 +428,7 @@ pub fn doctor_vault(paths: &VaultPaths) -> Result<DoctorReport, DoctorError> {
     .with_link_title_placeholders(&connection)?
     .with_task_identity(paths, &connection)?
     .with_link_checks(paths, &connection)?
+    .with_relationship_issues(paths, &connection)?
     .with_mkdocs_issues(paths, Some(&connection))?;
     report.silverbullet_links = silverbullet_links;
     fill_issue_lines(paths, &mut report);
@@ -675,6 +686,23 @@ impl DoctorReport {
         self.summary.navigation = issues.len();
         self.navigation = issues;
         self
+    }
+
+    /// Typed-relationship findings, from the index and `[relationships]`.
+    fn with_relationship_issues(
+        mut self,
+        paths: &VaultPaths,
+        connection: &Connection,
+    ) -> Result<Self, DoctorError> {
+        let config = crate::load_vault_config(paths).config;
+        let issues = crate::relationships::doctor::relationship_doctor_issues(
+            paths,
+            connection,
+            &config.relationships,
+        )?;
+        self.summary.relationships = issues.len();
+        self.relationships = issues;
+        Ok(self)
     }
 
     /// Attach web co-editing issues found in the co-editing store.
@@ -1154,6 +1182,7 @@ impl DoctorReport {
                 audience: 0,
                 bindings: 0,
                 navigation: 0,
+                relationships: 0,
                 sources: 0,
                 collab: 0,
                 mkdocs: 0,
@@ -1179,6 +1208,7 @@ impl DoctorReport {
             bindings: Vec::new(),
             task_identity: DoctorTaskIdentity::default(),
             navigation: Vec::new(),
+            relationships: Vec::new(),
             silverbullet_links: Vec::new(),
             sources: Vec::new(),
             collab: Vec::new(),
@@ -1649,6 +1679,7 @@ fn fill_issue_lines(paths: &VaultPaths, report: &mut DoctorReport) {
         .chain(report.unsupported_syntax.iter_mut())
         .chain(report.html_links.iter_mut())
         .chain(report.mkdocs.iter_mut())
+        .chain(report.relationships.iter_mut())
     {
         let start = issue.byte_range.as_ref().map(|range| range.start);
         issue.line = line_of(issue.document_path.as_ref(), start).or(issue.line);
@@ -2057,6 +2088,7 @@ mod tests {
                 audience: 0,
                 bindings: 0,
                 navigation: 0,
+                relationships: 0,
                 sources: 0,
                 collab: 0,
                 mkdocs: 0,
@@ -2098,6 +2130,7 @@ mod tests {
                     audience: 0,
                     bindings: 0,
                     navigation: 0,
+                    relationships: 0,
                     sources: 0,
                     collab: 0,
                     mkdocs: 0,

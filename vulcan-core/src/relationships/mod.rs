@@ -12,6 +12,7 @@
 //! rescan and nothing about relationships is stored in the cache.
 
 pub mod annotations;
+pub mod doctor;
 pub mod edges;
 
 use serde::{Deserialize, Serialize};

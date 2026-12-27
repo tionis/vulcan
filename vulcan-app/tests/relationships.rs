@@ -352,3 +352,99 @@ fn reports_filter_and_group_edges_and_note_records_list_them() {
     assert_eq!(adr.relationships[0]["target"], "Decisions/ADR 1.md");
     assert!(note("Decisions/ADR 1.md").relationships.is_empty());
 }
+
+fn doctor_codes(paths: &VaultPaths) -> Vec<(Option<String>, String)> {
+    vulcan_core::doctor_vault(paths)
+        .unwrap()
+        .relationships
+        .into_iter()
+        .map(|issue| (issue.document_path, issue.code.unwrap_or_default()))
+        .collect()
+}
+
+#[test]
+fn doctor_reports_registry_annotation_property_target_and_drift_problems() {
+    let (_dir, paths) = fixture();
+    // The fixture's annotations and mirrored lists agree; `meet @noon`
+    // and the e-mail address are text.
+    assert!(
+        doctor_codes(&paths).is_empty(),
+        "{:?}",
+        doctor_codes(&paths)
+    );
+
+    fs::write(
+        paths.vault_root().join("Decisions/More.md"),
+        concat!(
+            "---\n",
+            "supersedes:\n  - \"[[ADR 1]]\"\n  - \"[[Decisions/ADR 1]]\"\n  - 5\n",
+            "references: \"[[Library]]\"\n",
+            "---\n",
+            "[[ADR 1|@supersedes]] [[Library|@Supersedes]] [[Nowhere|@depends_on]]\n",
+            "[[Café|@ @references @cites]] [[Café|meet @noon]] [[Café|@]]\n",
+        ),
+    )
+    .unwrap();
+    scan_vault(&paths, ScanMode::Incremental).unwrap();
+    let more = Some("Decisions/More.md".to_string());
+    let codes = doctor_codes(&paths);
+    let of = |code: &str| {
+        codes
+            .iter()
+            .filter(|(path, found)| found == code && *path == more)
+            .count()
+    };
+    assert_eq!(of("duplicate-typed-target"), 1, "{codes:?}");
+    assert_eq!(of("relationship-property-mismatch"), 1, "{codes:?}");
+    // `@Supersedes` (case), and the lone `@` beside a type and alone.
+    assert_eq!(of("malformed-relationship-annotation"), 3, "{codes:?}");
+    assert_eq!(of("unknown-relationship-type"), 1, "{codes:?}");
+    assert_eq!(of("unresolved-relationship-target"), 1, "{codes:?}");
+    // Nowhere and Café are annotated but not listed; Library is listed but
+    // not annotated.
+    assert_eq!(of("relationship-drift"), 3, "{codes:?}");
+
+    // Drift is reported only when frontmatter mirrors annotations.
+    let config = paths.vault_root().join(".vulcan/config.toml");
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        text.replace("frontmatter = \"mirror\"", "frontmatter = \"independent\""),
+    )
+    .unwrap();
+    assert!(!doctor_codes(&paths)
+        .iter()
+        .any(|(_, code)| code == "relationship-drift"));
+}
+
+#[test]
+fn doctor_reports_unusable_registry_entries_and_plugin_disagreement() {
+    let (_dir, paths) = fixture();
+    let config = paths.vault_root().join(".vulcan/config.toml");
+    fs::write(
+        &config,
+        "[[relationships.types]]\nkey = \"supersedes\"\n\n[[relationships.types]]\nkey = \"tags\"\n\n[[relationships.types]]\nkey = \"Supersedes\"\n",
+    )
+    .unwrap();
+    let codes = doctor_codes(&paths);
+    assert_eq!(
+        codes[..3],
+        [
+            (None, "unsafe-relationship-key".to_string()),
+            (None, "duplicate-relationship-type".to_string()),
+            (
+                Some(".obsidian/plugins/wikilink-types/data.json".to_string()),
+                "conflicting-relationship-definition".to_string()
+            ),
+        ]
+    );
+    fs::remove_file(
+        paths
+            .vault_root()
+            .join(".obsidian/plugins/wikilink-types/data.json"),
+    )
+    .unwrap();
+    assert!(!doctor_codes(&paths)
+        .iter()
+        .any(|(_, code)| code == "conflicting-relationship-definition"));
+}

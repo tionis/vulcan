@@ -370,17 +370,6 @@ pub(super) struct PartialRelationshipsConfig {
 }
 
 impl PartialRelationshipsConfig {
-    /// The defaults with this layer applied, for validation.
-    pub(super) fn candidate(&self) -> RelationshipsConfig {
-        let mut config = RelationshipsConfig::default();
-        Self {
-            types: self.types.clone(),
-            frontmatter: self.frontmatter,
-        }
-        .apply_to(&mut config);
-        config
-    }
-
     /// A layer's `types` replaces the whole registry, so a local file can
     /// redefine it without merging entries.
     pub(super) fn apply_to(self, config: &mut RelationshipsConfig) {

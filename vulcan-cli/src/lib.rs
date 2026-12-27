@@ -4705,6 +4705,7 @@ fn doctor_summary_has_issues(summary: &vulcan_core::DoctorSummary) -> bool {
         || summary.audience > 0
         || summary.bindings > 0
         || summary.navigation > 0
+        || summary.relationships > 0
         || summary.sources > 0
         || summary.collab > 0
         || summary.mkdocs > 0
@@ -9324,6 +9325,7 @@ fn print_optional_summary_counts(summary: &vulcan_core::DoctorSummary) {
         ("audience issues", summary.audience),
         ("binding issues", summary.bindings),
         ("generated navigation", summary.navigation),
+        ("typed relationships", summary.relationships),
         ("calendar and contact sources", summary.sources),
         ("web co-editing", summary.collab),
         ("MkDocs site", summary.mkdocs),
@@ -9419,6 +9421,7 @@ fn print_doctor_report(
             print_diagnostic_section("Plugin settings", &report.plugin_settings);
             print_diagnostic_section("Integration bindings", &report.bindings);
             print_diagnostic_section("Generated navigation", &report.navigation);
+            print_diagnostic_section("Typed relationships", &report.relationships);
             print_diagnostic_section("Calendar and contact sources", &report.sources);
             print_diagnostic_section("Web co-editing", &report.collab);
             print_diagnostic_section("MkDocs site", &report.mkdocs);
@@ -11992,6 +11995,7 @@ fn zero_summary() -> vulcan_core::DoctorSummary {
         audience: 0,
         bindings: 0,
         navigation: 0,
+        relationships: 0,
         sources: 0,
         collab: 0,
         mkdocs: 0,
