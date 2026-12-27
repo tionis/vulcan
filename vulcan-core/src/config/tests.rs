@@ -5471,7 +5471,8 @@ fn importer_registry_dispatches_existing_importers_in_priority_order() {
             "templater",
             "vcf-contacts",
             "waypoint",
-            "auto-link-title"
+            "auto-link-title",
+            "languagetool"
         ]
     );
 }
@@ -7529,4 +7530,83 @@ fn language_check_config_defaults_overrides_and_profiles() {
         "the local layer replaces a same-named profile"
     );
     assert_eq!(config.profiles["picky"].picky, Some(true));
+}
+
+#[test]
+fn import_languagetool_plugin_config_maps_current_settings_and_never_the_api_key() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path();
+    fs::create_dir_all(vault_root.join(".obsidian/plugins/languagetool")).expect("plugin dir");
+    fs::create_dir_all(vault_root.join(".vulcan")).expect("vulcan dir");
+    fs::write(
+        vault_root.join(".obsidian/plugins/languagetool/data.json"),
+        r#"{
+            "endpoint": "custom",
+            "serverUrl": "http://localhost:8081/",
+            "apikeySecret": "languagetool-apikey",
+            "username": "",
+            "shouldAutoCheck": true,
+            "staticLanguage": "en-GB",
+            "motherTongue": "",
+            "preferredLanguages": ["en", "de"],
+            "languageVariety": {"en": "en-GB", "de": "de-AT", "pt": ""},
+            "pickyMode": true,
+            "enabledCategories": [],
+            "disabledCategories": ["TYPOGRAPHY", ""],
+            "enabledRules": "",
+            "disabledRules": ["EN_QUOTES"],
+            "dictionary": ["Vulcan"],
+            "pendingDictEdits": [],
+            "debugMode": false,
+            "futureSetting": 1
+        }"#,
+    )
+    .expect("plugin config");
+    let paths = VaultPaths::new(vault_root);
+
+    let preview = LanguageToolImporter
+        .dry_run(&paths)
+        .expect("preview should succeed");
+    assert!(preview.dry_run);
+    assert_eq!(
+        load_vault_config(&paths).config.language_check.endpoint,
+        None
+    );
+
+    let report = import_languagetool_plugin_config(&paths).expect("import should succeed");
+    assert_eq!(report.plugin, "languagetool");
+    let config = load_vault_config(&paths).config.language_check;
+    assert_eq!(config.endpoint.as_deref(), Some("http://localhost:8081"));
+    assert_eq!(
+        config.username, None,
+        "an empty account name is not imported"
+    );
+    assert_eq!(config.mother_tongue, None);
+    assert_eq!(config.language, "en-GB");
+    assert_eq!(config.preferred_variants, vec!["de-AT", "en-GB"]);
+    assert!(config.picky);
+    assert_eq!(config.disabled_categories, vec!["TYPOGRAPHY"]);
+    assert!(config.enabled_rules.is_empty());
+    assert_eq!(config.disabled_rules, vec!["EN_QUOTES"]);
+    assert_eq!(config.dictionary, vec!["Vulcan"]);
+    config.validate().expect("imported config is valid");
+    let skipped = report
+        .skipped
+        .iter()
+        .map(|setting| setting.source.as_str())
+        .collect::<Vec<_>>();
+    for key in [
+        "apikeySecret",
+        "endpoint",
+        "shouldAutoCheck",
+        "preferredLanguages",
+        "pendingDictEdits",
+        "debugMode",
+        "futureSetting",
+    ] {
+        assert!(
+            skipped.contains(&key),
+            "{key} should be reported: {skipped:?}"
+        );
+    }
 }

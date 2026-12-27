@@ -3786,6 +3786,11 @@ pub enum ConfigImportCommand {
         about = "Import Obsidian Local Images Plus plugin settings into asset localization"
     )]
     LocalImagesPlus,
+    #[command(
+        name = "languagetool",
+        about = "Import Obsidian LanguageTool plugin settings into language diagnostics"
+    )]
+    Languagetool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

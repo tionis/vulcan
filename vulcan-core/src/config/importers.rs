@@ -241,6 +241,8 @@ pub struct LocalImagesPlusImporter;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct AutoLinkTitleImporter;
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LanguageToolImporter;
 
 #[must_use]
 pub fn all_importers() -> Vec<Box<dyn PluginImporter>> {
@@ -261,7 +263,14 @@ pub fn all_importers() -> Vec<Box<dyn PluginImporter>> {
         Box::new(VcfContactsImporter),
         Box::new(WaypointImporter),
         Box::new(AutoLinkTitleImporter),
+        Box::new(LanguageToolImporter),
     ]
+}
+
+pub fn import_languagetool_plugin_config(
+    paths: &VaultPaths,
+) -> Result<ConfigImportReport, ConfigImportError> {
+    LanguageToolImporter.import(paths, ImportTarget::Shared)
 }
 
 pub fn import_auto_link_title_plugin_config(
@@ -4332,6 +4341,269 @@ impl PluginImporter for AutoLinkTitleImporter {
                     .any(|(known, _)| known == key)
             {
                 skip(key, "unknown Auto Link Title setting".to_string());
+            }
+        }
+
+        let settings = import_settings_from_mappings(mappings);
+        let mut report = apply_import_settings(
+            paths,
+            self.name(),
+            source_path.clone(),
+            vec![source_path],
+            &settings,
+            target,
+            dry_run,
+        )?;
+        report.skipped = skipped;
+        Ok(report)
+    }
+}
+
+/// LanguageTool settings with no Vulcan equivalent, each with why.
+const LANGUAGETOOL_SKIPPED_KEYS: [(&str, &str); 13] = [
+    (
+        "apikey",
+        "never imported: set `language_check.api_key_env` to the variable holding the key",
+    ),
+    (
+        "apikeySecret",
+        "never imported: set `language_check.api_key_env` to the variable holding the key",
+    ),
+    (
+        "endpoint",
+        "not imported: Vulcan uses `language_check.endpoint` as the server",
+    ),
+    (
+        "shouldAutoCheck",
+        "not imported: Vulcan checks only when `vulcan lint language` runs",
+    ),
+    (
+        "autoCheckDelay",
+        "not imported: Vulcan checks only when `vulcan lint language` runs",
+    ),
+    (
+        "synonyms",
+        "not imported: synonym lookup is an editor feature",
+    ),
+    (
+        "preferredLanguages",
+        "not imported: list the variants in `language_check.preferred_variants`",
+    ),
+    (
+        "syncDictionary",
+        "not imported: Vulcan keeps the dictionary in the vault, not the account",
+    ),
+    (
+        "remoteDictionary",
+        "not imported: Vulcan keeps the dictionary in the vault, not the account",
+    ),
+    (
+        "pendingDictEdits",
+        "not imported: Vulcan keeps the dictionary in the vault, not the account",
+    ),
+    ("longCheckNotification", "not imported: editor notification"),
+    (
+        "injectProperties",
+        "not imported: Vulcan reads `lt-*` properties through `language_check.property_adapters`",
+    ),
+    ("debugMode", "not imported: editor logging"),
+];
+
+/// Keys the importer maps.
+const LANGUAGETOOL_MAPPED_KEYS: [&str; 11] = [
+    "serverUrl",
+    "username",
+    "staticLanguage",
+    "motherTongue",
+    "languageVariety",
+    "pickyMode",
+    "enabledRules",
+    "disabledRules",
+    "enabledCategories",
+    "disabledCategories",
+    "dictionary",
+];
+
+impl PluginImporter for LanguageToolImporter {
+    fn name(&self) -> &'static str {
+        "languagetool"
+    }
+
+    fn display_name(&self) -> &'static str {
+        "LanguageTool plugin"
+    }
+
+    fn source_paths(&self, paths: &VaultPaths) -> Vec<PathBuf> {
+        vec![importer_source_path(
+            paths,
+            ".obsidian/plugins/languagetool/data.json",
+        )]
+    }
+
+    /// Maps the server, account name, language, variants, mother tongue,
+    /// picky mode, rule and category lists, and dictionary onto
+    /// `[language_check]`, reviewed against LanguageTool 1.6.0
+    /// (`wrenger/obsidian-languagetool` `cdcc8e7b`, `src/settings.ts`). Rule
+    /// and category lists may be arrays or the legacy comma-separated
+    /// strings, as the plugin's own migration accepts. The API key, legacy
+    /// `apikey` or `apikeySecret`, is never imported.
+    #[allow(clippy::too_many_lines)]
+    fn import_with_mode(
+        &self,
+        paths: &VaultPaths,
+        target: ImportTarget,
+        dry_run: bool,
+    ) -> Result<ConfigImportReport, ConfigImportError> {
+        let source_path = self
+            .source_paths(paths)
+            .into_iter()
+            .next()
+            .expect("source path");
+        if !source_path.exists() {
+            return Err(ConfigImportError::MissingSource(source_path));
+        }
+        let raw = serde_json::from_str::<Value>(&fs::read_to_string(&source_path)?)?;
+        let Value::Object(raw) = raw else {
+            return Err(ConfigImportError::InvalidConfig(
+                "LanguageTool settings must be a JSON object".to_string(),
+            ));
+        };
+        let mut skipped = Vec::new();
+        let mut mappings = Vec::new();
+        let mut skip = |source: &str, reason: String| {
+            skipped.push(ImportSkippedSetting {
+                source: source.to_string(),
+                reason,
+            });
+        };
+        let mut map = |source: &str, target: &str, value: Value| {
+            mappings.push(ConfigImportMapping {
+                source: source.to_string(),
+                target: target.to_string(),
+                value,
+            });
+        };
+
+        for (source, target) in [
+            ("serverUrl", "language_check.endpoint"),
+            ("username", "language_check.username"),
+            ("motherTongue", "language_check.mother_tongue"),
+        ] {
+            match raw.get(source) {
+                Some(Value::String(value)) if !value.trim().is_empty() => {
+                    let value = value.trim().trim_end_matches('/');
+                    if source == "serverUrl"
+                        && !(value.starts_with("http://") || value.starts_with("https://"))
+                    {
+                        skip(
+                            source,
+                            format!("not imported: `{value}` is not an http(s) URL"),
+                        );
+                    } else {
+                        map(source, target, Value::String(value.to_string()));
+                    }
+                }
+                Some(Value::String(_) | Value::Null) | None => {}
+                Some(value) => skip(
+                    source,
+                    format!("unsupported value: expected a string, got {value}"),
+                ),
+            }
+        }
+        match raw.get("staticLanguage") {
+            Some(Value::String(language)) => map(
+                "staticLanguage",
+                "language_check.language",
+                Value::String(if language.trim().is_empty() {
+                    "auto".to_string()
+                } else {
+                    language.trim().to_string()
+                }),
+            ),
+            Some(value) => skip(
+                "staticLanguage",
+                format!("unsupported value: expected a string, got {value}"),
+            ),
+            None => {}
+        }
+        match raw.get("languageVariety") {
+            Some(Value::Object(varieties)) => {
+                let variants = varieties
+                    .values()
+                    .filter_map(Value::as_str)
+                    .filter(|variant| !variant.trim().is_empty())
+                    .map(|variant| Value::String(variant.trim().to_string()))
+                    .collect();
+                map(
+                    "languageVariety",
+                    "language_check.preferred_variants",
+                    Value::Array(variants),
+                );
+            }
+            Some(value) => skip(
+                "languageVariety",
+                format!("unsupported value: expected an object, got {value}"),
+            ),
+            None => {}
+        }
+        match raw.get("pickyMode") {
+            Some(Value::Bool(picky)) => {
+                map("pickyMode", "language_check.picky", Value::Bool(*picky));
+            }
+            Some(value) => skip(
+                "pickyMode",
+                format!("unsupported value: expected a boolean, got {value}"),
+            ),
+            None => {}
+        }
+        for (source, target) in [
+            ("enabledRules", "language_check.enabled_rules"),
+            ("disabledRules", "language_check.disabled_rules"),
+            ("enabledCategories", "language_check.enabled_categories"),
+            ("disabledCategories", "language_check.disabled_categories"),
+            ("dictionary", "language_check.dictionary"),
+        ] {
+            let items = match raw.get(source) {
+                Some(Value::String(list)) if source != "dictionary" => list
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|item| !item.is_empty())
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>(),
+                Some(Value::Array(items)) => items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|item| !item.is_empty())
+                    .map(ToString::to_string)
+                    .collect(),
+                Some(value) => {
+                    skip(
+                        source,
+                        format!("unsupported value: expected a list, got {value}"),
+                    );
+                    continue;
+                }
+                None => continue,
+            };
+            map(
+                source,
+                target,
+                Value::Array(items.into_iter().map(Value::String).collect()),
+            );
+        }
+        for (key, reason) in LANGUAGETOOL_SKIPPED_KEYS {
+            if raw.contains_key(key) {
+                skip(key, reason.to_string());
+            }
+        }
+        for key in raw.keys() {
+            if !LANGUAGETOOL_MAPPED_KEYS.contains(&key.as_str())
+                && !LANGUAGETOOL_SKIPPED_KEYS
+                    .iter()
+                    .any(|(known, _)| known == key)
+            {
+                skip(key, "unknown LanguageTool setting".to_string());
             }
         }
 

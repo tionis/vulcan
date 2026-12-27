@@ -86,6 +86,7 @@ Examples:
       waypoint         Import Obsidian Waypoint plugin settings into generated navigation
       auto-link-title  Import Obsidian Auto Link Title plugin settings into link-title enrichment
       local-images-plus Import Obsidian Local Images Plus plugin settings into asset localization
+      languagetool     Import Obsidian LanguageTool plugin settings into language diagnostics
 
 ## Generated Config Reference
 

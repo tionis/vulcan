@@ -31,7 +31,7 @@ watchers; **web app** = behavior that needs an editor and belongs to the web app
 | VCF Contacts | contact records and vCard interchange (OBS.5); address books as reference sources (15.11) | done: its `KEY[index:TYPE].SUBKEY` keys read and written over the native contact record (`[contacts] format = "vcf-contacts"`) | done: `vulcan config import vcf-contacts` (folder, hashtag, default fields, UID processor); never `CardDAV.authKey` | done: fixture round trip in `contacts_cli.rs` | 15.11 reads CardDAV address books; no sync in OBS | done: `vulcan contact import-vcf\|export-vcf\|validate\|query` (`contacts` alias); `search`/`show` read contact sources | 15.11 refresh | contact forms and actions |
 | QuickAdd | templates, capture, and automation (9.13, done; boundary confirmed in §5) | done: capture and template format tokens | done: `vulcan config import quickadd` | none | none (its AI settings map to `quickadd.ai` with keys from the environment) | done: `note append` tokens, `template` commands, the chat bot's `/qa` | the chat bot | editor selection, command palette, Macro/Multi UI |
 | Local Images Plus | asset localization, `vulcan-core/src/assets/`, `vulcan-app/src/assets/` (OBS.6) | done: its output is ordinary attachments and embeds (fixture), and localized references use the same forms | done: `vulcan config import local-images-plus` | none | done: guarded HTTP downloads | done: `vulcan assets localize` | none (scans never download) | paste/drop interception |
-| LanguageTool | language diagnostics (OBS.8, candidate) | today: `lt-*` properties are ordinary properties (fixture); planned: read as per-note check options | planned: rules, categories, dictionary; never the API key | none | planned: the LanguageTool HTTP API | planned: `vulcan lint language` | none | inline underlines, hover, accept/reject |
+| LanguageTool | language diagnostics, `vulcan-core/src/language_check.rs`, `vulcan-app/src/language_check.rs` (OBS.8) | done: `lt-language` (and `lt_language`), `lt-picky`, `lt-dictionary`, `lt-disabledRules`, `lt-disabledCategories` are per-note check options through the `languagetool` property adapter | done: `vulcan config import languagetool` (server, account name, language, variants, mother tongue, picky mode, rules, categories, dictionary; never the API key) | none | done: the LanguageTool `/v2/check` API behind the `LanguageChecker` boundary, annotated text with UTF-16 offsets | done: `vulcan lint language`, `vulcan lint apply` | none (scans, doctor, and the daemon never check) | inline underlines, hover, accept/reject, checking as you type |
 | Auto Link Title | link-title enrichment, `vulcan-core/src/link_titles.rs`, `vulcan-app/src/link_titles.rs` (OBS.9) | done: `[Title](url)` with its escaping and `...` truncation; leftover `Fetching Title#` placeholders are missing titles | done: `vulcan config import auto-link-title` (`websiteBlacklist`, `maximumTitleLength`; never the API key) | none | done: `fetch_page_title`, the guarded fetch with checked redirects | done: `vulcan refactor link-titles` | none (scans and doctor never fetch) | paste/drop interception |
 | @ Symbol Linking | ordinary link semantics (no adapter; boundary confirmed in §6) | done: its output needs no parser mode | none: its settings drive the suggestion popup only | none | none | none needed | none | the trigger-symbol suggestion popup |
 | Wayback Archiver (listed, not in OBS.1's list) | web archival (OBS.7, candidate) | planned | planned | none | planned: archive provider adapters | planned: `vulcan web archive` | none | none |
@@ -195,6 +195,20 @@ Vulcan's shared configuration, notes, cache, or logs.
   `data.json`.
 - **Mutation:** only when a suggestion is accepted in the editor.
 - **Without the plugin:** ordinary properties (fixture `languagetool`).
+- **Vulcan (OBS.8, 2026-12-27):** `vulcan lint language` sends notes as the plugin does, as
+  LanguageTool annotated text (`data`) whose markup carries `interpretAs` context: `DUMMY` for
+  inline code, math, and links without text, paragraph breaks between blocks; Vulcan builds it
+  from pulldown-cmark spans instead of mdast and also leaves URLs, tags, block ids, inline field
+  keys, callout markers, template expressions, and generated navigation regions out of the prose.
+  Offsets are read as the plugin reads them, in UTF-16 units over the request's text with markup.
+  Matches are classed and filtered by the dictionary as `lintClass` and the editor do. The
+  per-note properties are read as `getEditorSettings` reads them (the language and picky mode
+  replace, the lists extend). `vulcan config import languagetool` maps `serverUrl`, `username`,
+  `staticLanguage` (empty as `auto`), `motherTongue`, the `languageVariety` values as preferred
+  variants, `pickyMode`, the rule and category lists (arrays or the legacy comma strings), and
+  `dictionary`; the API key (`apikey`, `apikeySecret`), dictionary sync, auto-check, synonyms,
+  and `preferredLanguages` are reported as skipped. Suggestions are applied only by
+  `vulcan lint apply` from a saved report.
 
 ### Auto Link Title
 
