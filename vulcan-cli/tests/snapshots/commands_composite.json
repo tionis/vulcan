@@ -11193,6 +11193,12 @@
                 "name": "local-images-plus",
                 "options": [],
                 "subcommands": []
+              },
+              {
+                "about": "Import Obsidian LanguageTool plugin settings into language diagnostics",
+                "name": "languagetool",
+                "options": [],
+                "subcommands": []
               }
             ]
           }

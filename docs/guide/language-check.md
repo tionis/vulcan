@@ -142,7 +142,10 @@ suppresses it).
 Notes written for the Obsidian LanguageTool plugin keep working: with the default
 `property_adapters = ["languagetool"]`, `lt-language` (and the legacy `lt_language`) sets the
 note's language, `lt-picky` its level, and `lt-dictionary`, `lt-disabledRules`, and
-`lt-disabledCategories` extend the configured lists for that note.
+`lt-disabledCategories` extend the configured lists for that note. `vulcan config import
+languagetool` copies the plugin's server, account name, language, variants, mother tongue, picky
+mode, rule, category, and dictionary settings into `[language_check]`; it never imports the API
+key.
 
 The plugin's underlines, hover explanations, accept and reject buttons, and checking as you type
 are editor features; they are planned for the web editor, which will use the same checker and

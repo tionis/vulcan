@@ -12,8 +12,8 @@ use tempfile::TempDir;
 use vulcan_app::hedgedoc::read_binding;
 use vulcan_app::navigation::navigation_doctor_issues;
 use vulcan_core::config::{
-    import_auto_link_title_plugin_config, import_quickadd_plugin_config,
-    import_waypoint_plugin_config,
+    import_auto_link_title_plugin_config, import_languagetool_plugin_config,
+    import_quickadd_plugin_config, import_waypoint_plugin_config,
 };
 use vulcan_core::{doctor_vault, query_links, scan_vault, DoctorReport, ScanMode, VaultPaths};
 
@@ -246,6 +246,58 @@ fn languagetool_properties_are_ordinary_properties() {
     }
     assert!(property_keys(&paths, "Notes/Legacy.md").contains("lt_language"));
     assert_links_and_parse_clean(&doctor_vault(&paths).unwrap());
+    assert_cache_lacks(&paths, &["legacy-fixture-key"]);
+}
+
+#[test]
+fn languagetool_properties_are_per_note_check_options() {
+    use vulcan_core::language_check::{checkable_note, note_check_options, LanguageCheckConfig};
+    let (_dir, paths) = fixture("languagetool");
+    let config = LanguageCheckConfig::default();
+    let read = |path: &str| {
+        let text = fs::read_to_string(paths.vault_root().join(path)).unwrap();
+        let note = checkable_note(
+            &text,
+            &config,
+            &vulcan_core::navigation::NavigationConfig::default(),
+        )
+        .unwrap();
+        note_check_options(note.frontmatter.as_ref(), &config)
+    };
+    let deutsch = read("Notes/Deutsch.md");
+    assert_eq!(deutsch.language.as_deref(), Some("de-DE"));
+    assert_eq!(deutsch.picky, Some(true));
+    assert_eq!(deutsch.dictionary, vec!["Wikilink"]);
+    assert_eq!(deutsch.disabled_rules, vec!["GERMAN_SPELLER_RULE"]);
+    assert_eq!(read("Notes/Legacy.md").language.as_deref(), Some("en-GB"));
+}
+
+#[test]
+fn languagetool_settings_import_without_the_api_key() {
+    let (_dir, paths) = fixture("languagetool");
+    let report = import_languagetool_plugin_config(&paths).unwrap();
+    let config = vulcan_core::load_vault_config(&paths).config.language_check;
+    assert_eq!(
+        config.endpoint.as_deref(),
+        Some("https://api.languagetool.org")
+    );
+    assert_eq!(config.username.as_deref(), Some("eric@example.com"));
+    assert_eq!(config.mother_tongue.as_deref(), Some("de-DE"));
+    assert_eq!(config.language, "auto");
+    assert!(!config.picky);
+    assert_eq!(config.disabled_rules, vec!["WHITESPACE_RULE", "EN_QUOTES"]);
+    assert_eq!(config.dictionary, vec!["Vulcan", "Grimoire"]);
+    assert_eq!(config.api_key_env, None);
+    let skipped = report
+        .skipped
+        .iter()
+        .map(|setting| setting.source.as_str())
+        .collect::<BTreeSet<_>>();
+    assert!(skipped.contains("apikey"), "{skipped:?}");
+    assert!(skipped.contains("remoteDictionary"), "{skipped:?}");
+    assert!(skipped.contains("shouldAutoCheck"), "{skipped:?}");
+    let written = fs::read_to_string(paths.vault_root().join(".vulcan/config.toml")).unwrap();
+    assert!(!written.contains("legacy-fixture-key"));
     assert_cache_lacks(&paths, &["legacy-fixture-key"]);
 }
 
