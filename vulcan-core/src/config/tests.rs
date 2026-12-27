@@ -5461,6 +5461,7 @@ fn importer_registry_dispatches_existing_importers_in_priority_order() {
             "dataview",
             "folder-notes",
             "kanban",
+            "local-images-plus",
             "metabind",
             "numerals",
             "periodic-notes",
@@ -7266,4 +7267,129 @@ fn import_auto_link_title_plugin_config_maps_exclusions_and_never_the_api_key() 
     let report = import_auto_link_title_plugin_config(&paths).expect("import should succeed");
     assert_eq!(report.skipped.len(), 2);
     assert!(report.mappings.is_empty());
+}
+
+fn local_images_plus_vault(settings: &str) -> (TempDir, VaultPaths) {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path();
+    let plugin = vault_root.join(".obsidian/plugins/obsidian-local-images-plus");
+    fs::create_dir_all(&plugin).expect("plugin dir");
+    fs::create_dir_all(vault_root.join(".vulcan")).expect("vulcan dir");
+    fs::write(plugin.join("data.json"), settings).expect("plugin config");
+    let paths = VaultPaths::new(vault_root);
+    (temp_dir, paths)
+}
+
+#[test]
+fn import_local_images_plus_maps_clean_settings_and_diagnoses_the_rest() {
+    let (_temp, paths) = local_images_plus_vault(
+        r#"{
+            "saveAttE": "nextToNoteS",
+            "mediaRootDir": "_resources/${notename}",
+            "FileNameTemplate": "${notename}-${md5:8}",
+            "processFrontmatter": true,
+            "tryCount": 3,
+            "filesizeLimit": 10,
+            "ExcludedFoldersList": "Archive/\nTemplates\n",
+            "ExcludedFoldersListRegexp": "(^Archive$)|(^Templates$)",
+            "UrlExcludeRegexps": "^https://tracker\\.\n(?<=x)y",
+            "PngToJpeg": true,
+            "removeMediaFolder": true,
+            "realTimeUpdate": true,
+            "futureSetting": 1
+        }"#,
+    );
+    let report = LocalImagesPlusImporter
+        .import(&paths, ImportTarget::Shared)
+        .expect("import should succeed");
+    assert_eq!(report.plugin, "local-images-plus");
+    let localize = load_vault_config(&paths).config.assets.localize;
+    assert_eq!(localize.folder.as_deref(), Some("./_resources/{note}"));
+    assert_eq!(localize.name, "{note}-{hash:8}");
+    assert_eq!(localize.frontmatter_fields, vec!["*".to_string()]);
+    assert_eq!(localize.retries, 2);
+    assert_eq!(
+        localize.exclude_paths,
+        vec!["Archive".to_string(), "Templates".to_string()]
+    );
+    assert_eq!(
+        localize.exclude_urls,
+        vec!["(?i)^https://tracker\\.".to_string()]
+    );
+    let skipped = report
+        .skipped
+        .iter()
+        .map(|item| item.source.as_str())
+        .collect::<Vec<_>>();
+    for source in [
+        "FileNameTemplate (hash)",
+        "filesizeLimit",
+        "ExcludedFoldersListRegexp",
+        "UrlExcludeRegexps[1]",
+        "PngToJpeg",
+        "removeMediaFolder",
+        "realTimeUpdate",
+        "futureSetting",
+    ] {
+        assert!(skipped.contains(&source), "{source} in {skipped:?}");
+    }
+    let second = LocalImagesPlusImporter
+        .import(&paths, ImportTarget::Shared)
+        .expect("repeat import should succeed");
+    assert!(!second.updated);
+}
+
+#[test]
+fn import_local_images_plus_skips_variables_without_equivalents() {
+    let (_temp, paths) = local_images_plus_vault(
+        r#"{
+            "saveAttE": "inFolderBelow",
+            "mediaRootDir": "_resources/${date}/${notename}",
+            "FileNameTemplate": "${date}-${unique}"
+        }"#,
+    );
+    let report = LocalImagesPlusImporter
+        .import(&paths, ImportTarget::Shared)
+        .expect("import should succeed");
+    let localize = load_vault_config(&paths).config.assets.localize;
+    assert_eq!(localize, crate::assets::AssetLocalizeConfig::default());
+    let reasons = report
+        .skipped
+        .iter()
+        .map(|item| format!("{}: {}", item.source, item.reason))
+        .collect::<Vec<_>>();
+    assert!(reasons
+        .iter()
+        .any(|reason| reason.starts_with("mediaRootDir") && reason.contains("${date}")));
+    assert!(reasons
+        .iter()
+        .any(|reason| reason.starts_with("FileNameTemplate") && reason.contains("${date}")));
+}
+
+#[test]
+fn import_local_images_plus_reads_the_fixture_and_legacy_settings() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../tests/fixtures/vaults/obsidian-plugins/local-images-plus/.obsidian/plugins/obsidian-local-images-plus/data.json");
+    let (_temp, paths) =
+        local_images_plus_vault(&fs::read_to_string(fixture).expect("fixture settings"));
+    let report = LocalImagesPlusImporter
+        .import_with_mode(&paths, ImportTarget::Shared, true)
+        .expect("preview");
+    let targets = report
+        .mappings
+        .iter()
+        .map(|mapping| mapping.target.as_str())
+        .collect::<Vec<_>>();
+    // "Copy Obsidian settings": the attachment folder applies, so no folder.
+    assert!(!targets.contains(&"assets.localize.folder"), "{targets:?}");
+    assert!(targets.contains(&"assets.localize.name"));
+
+    let (_temp, paths) = local_images_plus_vault(r#"{ "useMD5ForNewAtt": false }"#);
+    LocalImagesPlusImporter
+        .import(&paths, ImportTarget::Local)
+        .expect("local import");
+    assert_eq!(
+        load_vault_config(&paths).config.assets.localize.name,
+        "{source}"
+    );
 }

@@ -98,3 +98,14 @@ Credentials are used only when a run names the profile, read from the environmen
 starts (a dry run never reads them), and sent only to HTTPS hosts on the profile's domains; a
 redirect elsewhere continues without them. A shared `config.toml` cannot define profiles. Values
 never appear in configuration, notes, the cache, reports, or errors.
+
+## Settings from Local Images Plus
+
+`vulcan config import local-images-plus` seeds `[assets.localize]` from the Obsidian Local Images
+Plus plugin. Its attachment folder and file-name template map to `folder` and `name`
+(`${notename}`, `${originalname}`, and `${md5}` become `{note}`, `{source}`, and `{hash:32}`;
+the hash is BLAKE3, so new names differ from the plugin's while existing files keep theirs), and
+its frontmatter switch, retry count, excluded folders, and URL exclusions map too. The rest is
+listed as skipped with a reason: Vulcan never localizes on its own while notes are edited, never
+converts images, never adds caption or source lines, and never trashes attachment folders or
+orphans as a side effect.

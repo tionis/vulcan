@@ -234,6 +234,9 @@ pub struct TemplaterImporter;
 pub struct WaypointImporter;
 
 #[derive(Debug, Clone, Copy, Default)]
+pub struct LocalImagesPlusImporter;
+
+#[derive(Debug, Clone, Copy, Default)]
 pub struct AutoLinkTitleImporter;
 
 #[must_use]
@@ -244,6 +247,7 @@ pub fn all_importers() -> Vec<Box<dyn PluginImporter>> {
         Box::new(DataviewImporter),
         Box::new(FolderNotesImporter),
         Box::new(KanbanImporter),
+        Box::new(LocalImagesPlusImporter),
         Box::new(MetaBindImporter),
         Box::new(NumeralsImporter),
         Box::new(PeriodicNotesImporter),
@@ -4318,6 +4322,353 @@ impl PluginImporter for AutoLinkTitleImporter {
                     .any(|(known, _)| known == key)
             {
                 skip(key, "unknown Auto Link Title setting".to_string());
+            }
+        }
+
+        let settings = import_settings_from_mappings(mappings);
+        let mut report = apply_import_settings(
+            paths,
+            self.name(),
+            source_path.clone(),
+            vec![source_path],
+            &settings,
+            target,
+            dry_run,
+        )?;
+        report.skipped = skipped;
+        Ok(report)
+    }
+}
+
+/// Local Images Plus settings with no Vulcan equivalent, each with why.
+const LOCAL_IMAGES_PLUS_UNMAPPED: [(&str, &str); 25] = [
+    ("processCreated", "not imported: Vulcan localizes only when `vulcan assets localize` runs"),
+    ("processAll", "not imported: Vulcan localizes only when `vulcan assets localize` runs"),
+    ("realTimeUpdate", "not imported: Vulcan never downloads while notes are edited"),
+    ("realTimeUpdateInterval", "not imported: Vulcan never downloads while notes are edited"),
+    ("showNotifications", "not imported: editor notifications"),
+    ("contextMenuDownload", "not imported: editor context menu"),
+    ("useCaptions", "not imported: Vulcan keeps each reference's alt text and caption as written"),
+    ("pathInTags", "not imported: Vulcan writes paths relative to the note for Markdown and HTML, vault paths for embeds and frontmatter"),
+    ("useMarkdownLinkFormat", "not imported: Vulcan keeps each reference's syntax (Markdown, embed, HTML, frontmatter)"),
+    ("plainFmPaths", "not imported: Vulcan writes frontmatter values as `\"[[path]]\"` links"),
+    ("saveSourceUrl", "not imported: Vulcan does not add source lines to notes"),
+    ("convertHtmlToMd", "not imported: Vulcan rewrites HTML images in place"),
+    ("downUnknown", "not imported: Vulcan stores only content it recognizes as an image"),
+    ("ignoredExt", "not imported: Vulcan stores only content it recognizes as an image"),
+    ("includeps", "not imported: Vulcan localizes Markdown notes chosen by a query"),
+    ("includepattern", "not imported: Vulcan localizes Markdown notes chosen by a query"),
+    ("processCanvas", "not imported: canvas files are not localized"),
+    ("removeMediaFolder", "not imported: localization never deletes; attachment folders are not trashed with their notes"),
+    ("removeOrphansCompl", "not imported: orphan cleanup is a separate, explicit command"),
+    ("PngToJpeg", "not imported: localization stores bytes as downloaded; conversion is not part of it"),
+    ("PngToJpegLocal", "not imported: localization stores bytes as downloaded; conversion is not part of it"),
+    ("JpegQuality", "not imported: localization stores bytes as downloaded; conversion is not part of it"),
+    ("ImgCompressionType", "not imported: localization stores bytes as downloaded; conversion is not part of it"),
+    ("DoNotCreateObsFolder", "not imported: Vulcan creates the configured folder when it writes into it"),
+    ("disAddCom", "not imported: editor command"),
+];
+
+/// Turns a Local Images Plus `${...}` template into Vulcan's `{...}` one,
+/// or names the variable that has no equivalent.
+fn local_images_plus_template(template: &str) -> Result<String, String> {
+    let pattern = regex::Regex::new(r"\$\{(\w+)(?::(\d+))?\}").expect("template pattern");
+    let mut unsupported = None;
+    let converted = pattern.replace_all(template, |captures: &regex::Captures<'_>| {
+        let length = captures.get(2).map(|length| length.as_str());
+        match (&captures[1], length) {
+            ("md5", None) => "{hash:32}".to_string(),
+            ("md5", Some(length)) => format!("{{hash:{length}}}"),
+            ("originalname", None) => "{source}".to_string(),
+            ("notename", None) => "{note}".to_string(),
+            (name, _) => {
+                unsupported.get_or_insert_with(|| format!("${{{name}}}"));
+                String::new()
+            }
+        }
+    });
+    match unsupported {
+        Some(variable) => Err(variable),
+        None => Ok(converted.into_owned()),
+    }
+}
+
+impl PluginImporter for LocalImagesPlusImporter {
+    fn name(&self) -> &'static str {
+        "local-images-plus"
+    }
+
+    fn display_name(&self) -> &'static str {
+        "Local Images Plus plugin"
+    }
+
+    fn source_paths(&self, paths: &VaultPaths) -> Vec<PathBuf> {
+        vec![importer_source_path(
+            paths,
+            ".obsidian/plugins/obsidian-local-images-plus/data.json",
+        )]
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn import_with_mode(
+        &self,
+        paths: &VaultPaths,
+        target: ImportTarget,
+        dry_run: bool,
+    ) -> Result<ConfigImportReport, ConfigImportError> {
+        let source_path = self
+            .source_paths(paths)
+            .into_iter()
+            .next()
+            .expect("source path");
+        if !source_path.exists() {
+            return Err(ConfigImportError::MissingSource(source_path));
+        }
+        let raw = serde_json::from_str::<Value>(&fs::read_to_string(&source_path)?)?;
+        let Value::Object(raw) = raw else {
+            return Err(ConfigImportError::InvalidConfig(
+                "Local Images Plus settings must be a JSON object".to_string(),
+            ));
+        };
+        let mut skipped = Vec::new();
+        let mut mappings = Vec::new();
+        let mut skip = |source: &str, reason: String| {
+            skipped.push(ImportSkippedSetting {
+                source: source.to_string(),
+                reason,
+            });
+        };
+        let mut map = |source: &str, target: &str, value: Value| {
+            mappings.push(ConfigImportMapping {
+                source: source.to_string(),
+                target: target.to_string(),
+                value,
+            });
+        };
+        let string = |key: &str| raw.get(key).and_then(Value::as_str);
+
+        // Where attachments go.
+        match (string("saveAttE"), string("mediaRootDir")) {
+            (Some("obsFolder") | None, _) => {
+                if raw.contains_key("mediaRootDir") {
+                    skip(
+                        "mediaRootDir",
+                        "not imported: with \"Copy Obsidian settings\" the attachment folder is links.attachment_folder, which applies while assets.localize.folder is unset".to_string(),
+                    );
+                }
+            }
+            (Some(mode @ ("inFolderBelow" | "nextToNoteS")), Some(root)) => {
+                match local_images_plus_template(root.trim().trim_matches('/')) {
+                    Ok(folder) if folder.split('/').any(|part| part == "..") => skip(
+                        "mediaRootDir",
+                        "unsupported value: the folder leaves the vault".to_string(),
+                    ),
+                    Ok(folder) => {
+                        let folder = if mode == "nextToNoteS" {
+                            format!("./{folder}")
+                        } else {
+                            folder
+                        };
+                        map("mediaRootDir", "assets.localize.folder", Value::String(folder));
+                    }
+                    Err(variable) => skip(
+                        "mediaRootDir",
+                        format!("unsupported value: Vulcan has no {variable} folder variable"),
+                    ),
+                }
+            }
+            (Some(mode @ ("inFolderBelow" | "nextToNoteS")), None) => skip(
+                "saveAttE",
+                format!("unsupported value: `{mode}` needs mediaRootDir"),
+            ),
+            (Some(mode), _) => skip(
+                "saveAttE",
+                format!("unsupported value: expected obsFolder, inFolderBelow, or nextToNoteS, got `{mode}`"),
+            ),
+        }
+        if raw.get("saveAttE").is_some_and(|value| !value.is_string()) {
+            skip(
+                "saveAttE",
+                "unsupported value: expected a string".to_string(),
+            );
+        }
+
+        // How they are named; older versions only had a boolean.
+        let template = match (raw.get("FileNameTemplate"), raw.get("useMD5ForNewAtt")) {
+            (Some(Value::String(template)), _) => Some(("FileNameTemplate", template.clone())),
+            (Some(value), _) => {
+                skip(
+                    "FileNameTemplate",
+                    format!("unsupported value: expected a string, got {value}"),
+                );
+                None
+            }
+            (None, Some(Value::Bool(md5))) => Some((
+                "useMD5ForNewAtt",
+                if *md5 {
+                    "${md5}_MD5"
+                } else {
+                    "${originalname}"
+                }
+                .to_string(),
+            )),
+            _ => None,
+        };
+        if let Some((source, template)) = template {
+            match local_images_plus_template(template.trim()) {
+                Ok(name) => match crate::assets::naming::validate_name_template(&name) {
+                    Ok(()) => {
+                        if name.contains("{hash") {
+                            skip(
+                                &format!("{source} (hash)"),
+                                "note: Vulcan's {hash} is BLAKE3, not MD5, so new names differ from the plugin's; existing files keep theirs".to_string(),
+                            );
+                        }
+                        map(source, "assets.localize.name", Value::String(name));
+                    }
+                    Err(reason) => skip(source, format!("unsupported value: {reason}")),
+                },
+                Err(variable) => skip(
+                    source,
+                    format!("unsupported value: Vulcan has no {variable} name variable"),
+                ),
+            }
+        }
+
+        match raw.get("processFrontmatter") {
+            Some(Value::Bool(enabled)) => map(
+                "processFrontmatter",
+                "assets.localize.frontmatter_fields",
+                Value::Array(if *enabled {
+                    vec![Value::String("*".to_string())]
+                } else {
+                    Vec::new()
+                }),
+            ),
+            Some(value) => skip(
+                "processFrontmatter",
+                format!("unsupported value: expected true or false, got {value}"),
+            ),
+            None => {}
+        }
+
+        match raw.get("tryCount") {
+            Some(Value::Number(count))
+                if count
+                    .as_u64()
+                    .is_some_and(|count| (1..=11).contains(&count)) =>
+            {
+                let retries = count.as_u64().unwrap_or(1) - 1;
+                map("tryCount", "assets.localize.retries", Value::from(retries));
+            }
+            Some(value) => skip(
+                "tryCount",
+                format!("unsupported value: expected a whole number from 1 to 11, got {value}"),
+            ),
+            None => {}
+        }
+
+        match raw.get("filesizeLimit") {
+            Some(Value::Number(limit)) if limit.as_f64() == Some(0.0) => {}
+            Some(_) => skip(
+                "filesizeLimit",
+                "not imported: Vulcan has no lower size limit (assets.localize.max_bytes is an upper one)".to_string(),
+            ),
+            None => {}
+        }
+
+        match raw.get("ExcludedFoldersList") {
+            Some(Value::String(list)) => {
+                let folders = list
+                    .lines()
+                    .map(|line| line.trim_matches([' ', '|', '/', '\\']).replace('\\', "/"))
+                    .filter(|line| !line.is_empty())
+                    .map(Value::String)
+                    .collect::<Vec<_>>();
+                if !folders.is_empty() {
+                    map(
+                        "ExcludedFoldersList",
+                        "assets.localize.exclude_paths",
+                        Value::Array(folders),
+                    );
+                }
+            }
+            Some(value) => skip(
+                "ExcludedFoldersList",
+                format!("unsupported value: expected folder lines, got {value}"),
+            ),
+            None => {}
+        }
+        if raw.contains_key("ExcludedFoldersListRegexp") {
+            skip(
+                "ExcludedFoldersListRegexp",
+                "not imported: derived from ExcludedFoldersList".to_string(),
+            );
+        }
+
+        match raw.get("UrlExcludeRegexps") {
+            Some(Value::String(lines)) => {
+                let mut patterns = Vec::new();
+                for (index, line) in lines
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                    .enumerate()
+                {
+                    // The plugin matches case-insensitively.
+                    let pattern = format!("(?i){line}");
+                    match regex::Regex::new(&pattern) {
+                        Ok(_) => patterns.push(Value::String(pattern)),
+                        Err(error) => skip(
+                            &format!("UrlExcludeRegexps[{index}]"),
+                            format!("unsupported JavaScript regex `{line}`: Vulcan's regex syntax rejects it ({error})"),
+                        ),
+                    }
+                }
+                if !patterns.is_empty() {
+                    map(
+                        "UrlExcludeRegexps",
+                        "assets.localize.exclude_urls",
+                        Value::Array(patterns),
+                    );
+                }
+            }
+            Some(value) => skip(
+                "UrlExcludeRegexps",
+                format!("unsupported value: expected pattern lines, got {value}"),
+            ),
+            None => {}
+        }
+
+        if raw.contains_key("DateFormat") {
+            skip(
+                "DateFormat",
+                "not imported: Vulcan has no ${date} variable".to_string(),
+            );
+        }
+        let handled = [
+            "saveAttE",
+            "mediaRootDir",
+            "FileNameTemplate",
+            "useMD5ForNewAtt",
+            "processFrontmatter",
+            "tryCount",
+            "filesizeLimit",
+            "ExcludedFoldersList",
+            "ExcludedFoldersListRegexp",
+            "UrlExcludeRegexps",
+            "DateFormat",
+        ];
+        for key in raw.keys() {
+            if handled.contains(&key.as_str()) {
+                continue;
+            }
+            match LOCAL_IMAGES_PLUS_UNMAPPED
+                .iter()
+                .find(|(name, _)| name == key)
+            {
+                Some((_, reason)) => skip(key, (*reason).to_string()),
+                None => skip(key, "unknown Local Images Plus setting".to_string()),
             }
         }
 

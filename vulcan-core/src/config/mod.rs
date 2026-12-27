@@ -55,9 +55,10 @@ pub use importers::{
     import_templater_plugin_config, import_waypoint_plugin_config, AutoLinkTitleImporter,
     ConfigImportError, ConfigImportMapping, ConfigImportReport, CoreImporter, CustomJsImporter,
     DataviewImporter, FolderNotesImporter, ImportConflict, ImportMigratedFile,
-    ImportMigratedFileAction, ImportSkippedSetting, ImportTarget, KanbanImporter, MetaBindImporter,
-    NumeralsImporter, PeriodicNotesImporter, PluginImporter, QuickAddImporter, TaskNotesImporter,
-    TasksImporter, TemplaterImporter, WaypointImporter,
+    ImportMigratedFileAction, ImportSkippedSetting, ImportTarget, KanbanImporter,
+    LocalImagesPlusImporter, MetaBindImporter, NumeralsImporter, PeriodicNotesImporter,
+    PluginImporter, QuickAddImporter, TaskNotesImporter, TasksImporter, TemplaterImporter,
+    WaypointImporter,
 };
 mod obsidian;
 

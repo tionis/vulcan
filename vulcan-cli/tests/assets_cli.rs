@@ -188,3 +188,43 @@ fn help_describes_the_safety_rules() {
     assert!(help.contains("--dry-run` sends no request"));
     assert!(help.contains("localize"));
 }
+
+#[test]
+fn local_images_plus_settings_seed_the_localizer() {
+    let temp = TempDir::new().expect("temp dir");
+    let vault = temp.path();
+    write(
+        vault,
+        ".obsidian/plugins/obsidian-local-images-plus/data.json",
+        r#"{"saveAttE": "nextToNoteS", "mediaRootDir": "_resources/${notename}", "FileNameTemplate": "${originalname}", "PngToJpeg": true}"#,
+    );
+    let note = format!("![dot](data:image/png;base64,{PNG_BASE64})\n");
+    write(vault, "Notes/Trip.md", &note);
+    scan(vault);
+    let assert = vulcan(vault)
+        .args([
+            "--output",
+            "json",
+            "config",
+            "import",
+            "local-images-plus",
+            "--no-commit",
+        ])
+        .assert()
+        .success();
+    let report = json(&assert);
+    assert!(report["skipped"]
+        .as_array()
+        .expect("skipped")
+        .iter()
+        .any(|item| item["source"] == "PngToJpeg"));
+    let applied = vulcan(vault)
+        .args(["--output", "json", "assets", "localize", "--no-commit"])
+        .assert()
+        .success();
+    let path = json(&applied)["written"][0]
+        .as_str()
+        .expect("written")
+        .to_string();
+    assert!(path.starts_with("Notes/_resources/Trip/"), "{path}");
+}

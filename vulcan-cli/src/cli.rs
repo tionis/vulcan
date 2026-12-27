@@ -1033,7 +1033,7 @@ Notes:
   Downloads check the permission profile's network grant on every redirect, refuse private
   addresses and plain HTTP by default, and are capped by `assets.localize.max_bytes`.
   `--dry-run` sends no request and reads no secret. Scans, doctor, and exports never download.
-  Configure with `[assets.localize]`; see `vulcan help config`.
+  Configure with `[assets.localize]`; `vulcan config import local-images-plus` seeds it.
 
 Examples:
   vulcan assets localize --dry-run
@@ -3749,6 +3749,11 @@ pub enum ConfigImportCommand {
         about = "Import Obsidian Auto Link Title plugin settings into link-title enrichment"
     )]
     AutoLinkTitle,
+    #[command(
+        name = "local-images-plus",
+        about = "Import Obsidian Local Images Plus plugin settings into asset localization"
+    )]
+    LocalImagesPlus,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
