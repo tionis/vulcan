@@ -42,6 +42,15 @@
   `vulcan config import vcf-contacts` imports the plugin's settings but never its CardDAV
   credentials. A bundled `contacts` skill and `docs/guide/contacts.md` describe it.
 
+- **Web archival.** `vulcan web archive [query] [--note] [--profile]` records an archive snapshot
+  next to each external link in the selected notes, in the formats the Wayback Archiver plugin
+  writes: an appended annotation link, a replaced destination, or a frontmatter list. It looks up
+  snapshots on the Wayback Machine and archive.today and can capture new ones through Save Page
+  Now with keys from the environment. A link that already has a matching snapshot is left alone,
+  so a repeat run contacts nobody, and `--dry-run` plans from the notes alone. Profiles in
+  `[web.archive.profiles]` choose providers, mode, recording and filters; provider endpoints and
+  credentials stay device-local in `[web.archive.providers]`.
+
 ### Fixes
 
 - The MCP HTTP server no longer hangs when a request arrives as its index watcher starts a scan.
