@@ -153,3 +153,15 @@ writes it) and the annotated links change; other YAML keys keep their order and 
 property holding non-links is left alone (`property-not-links`), and a link that moved since the
 last scan is skipped (`stale-index`). Writes are one batch, checked against the permission
 profile, with `--dry-run`, `--no-commit`, and JSON output.
+
+## Differences from Wikilink Types
+
+Vulcan reads what the plugin writes and writes what it reads, with deliberate differences:
+
+- It never deletes a registry property that no annotation backs; the plugin does on every save.
+  Vulcan reports the drift and adds only when asked (`reconcile --direction`).
+- Links inside `%%` comments are never relationships; the plugin skips only code.
+- Frontmatter properties declare relationships on their own unless `frontmatter = "mirror"`; the
+  plugin treats them as a copy of the annotations.
+- Annotations, list entries, and moved links are kept as written: exports and the HTML renderer
+  show `@supersedes` in link text as Obsidian does without the plugin's styling.
