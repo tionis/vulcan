@@ -28,7 +28,7 @@ watchers; **web app** = behavior that needs an editor and belongs to the web app
 | Broken Links | link diagnostics, `vulcan-core/src/link_diagnostics.rs` and `doctor` (OBS.2) | none: the plugin persists nothing | none: its settings are tree-view state | none | none | done: `doctor` codes, `--group-by folder\|file\|target`, `--path`, `--code`, `--target` | done: the REST doctor takes the same filters | the tree view's expand/sort state |
 | Waypoint (and Landmark) | generated navigation, `vulcan-core/src/navigation/`, `vulcan-app/src/navigation.rs` (OBS.3) | done: triggers and `%% Begin/End Waypoint\|Landmark %%` regions | done: `vulcan config import waypoint` | done: `--format waypoint` | none | done: `vulcan navigation plan\|reconcile`, move integration, export policy | done: watch-event reconciliation | none |
 | Wikilink Types | typed relationships (OBS.4, candidate) | today: read as ordinary aliases and link properties (fixture); planned: `@type` annotations as edge metadata | planned: `relationshipTypes` | planned: `--format wikilink-types` | none | planned: `vulcan refactor relationships reconcile` | planned: watch-event drift diagnostics | `@type` autocomplete |
-| VCF Contacts | contact records and vCard interchange (OBS.5, candidate); address books as reference sources (15.11) | today: read as ordinary properties with vCard keys kept verbatim (fixture); planned: the schema mapping | planned: folders, template keys, hashtag; never `CardDAV.authKey` | planned | 15.11 reads CardDAV address books; no sync in OBS | planned: `vulcan contacts import-vcf\|export-vcf\|validate\|query`; today `vulcan contact` searches contact sources | 15.11 refresh | contact forms and actions |
+| VCF Contacts | contact records and vCard interchange (OBS.5); address books as reference sources (15.11) | done: its `KEY[index:TYPE].SUBKEY` keys read and written over the native contact record (`[contacts] format = "vcf-contacts"`) | done: `vulcan config import vcf-contacts` (folder, hashtag, default fields, UID processor); never `CardDAV.authKey` | done: fixture round trip in `contacts_cli.rs` | 15.11 reads CardDAV address books; no sync in OBS | done: `vulcan contact import-vcf\|export-vcf\|validate\|query` (`contacts` alias); `search`/`show` read contact sources | 15.11 refresh | contact forms and actions |
 | QuickAdd | templates, capture, and automation (9.13, done; boundary confirmed in §5) | done: capture and template format tokens | done: `vulcan config import quickadd` | none | none (its AI settings map to `quickadd.ai` with keys from the environment) | done: `note append` tokens, `template` commands, the chat bot's `/qa` | the chat bot | editor selection, command palette, Macro/Multi UI |
 | Local Images Plus | asset localization (OBS.6, candidate) | today: its output is ordinary attachments and embeds (fixture) | planned: settings that map cleanly | none | planned: guarded HTTP downloads | planned: `vulcan assets localize` | none (scans never download) | paste/drop interception |
 | LanguageTool | language diagnostics (OBS.8, candidate) | today: `lt-*` properties are ordinary properties (fixture); planned: read as per-note check options | planned: rules, categories, dictionary; never the API key | none | planned: the LanguageTool HTTP API | planned: `vulcan lint language` | none | inline underlines, hover, accept/reject |
@@ -151,6 +151,11 @@ Vulcan's shared configuration, notes, cache, or logs.
   five minutes; CardDAV pull overwrites differing local fields.
 - **Without the plugin:** notes with many flat properties; Vulcan keeps every key verbatim
   (fixture `vcf-contacts`).
+- **Adapter (OBS.5, 2026-12-27):** `vulcan-core/src/contacts/` reads and writes these keys over the
+  native contact record, following the plugin's duplicate-index rule and keeping values
+  vCard-escaped as it does; `vulcan config import vcf-contacts` maps `contactsFolder`,
+  `defaultHashtag`, `createFieldsKeys`, and `processors.UidProcessor`. `docs/guide/contacts.md` pins
+  the mapping and what the keys cannot carry.
 
 ### QuickAdd
 
