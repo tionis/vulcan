@@ -10811,6 +10811,12 @@
                 "subcommands": []
               },
               {
+                "about": "Import Obsidian VCF Contacts plugin settings into contacts",
+                "name": "vcf-contacts",
+                "options": [],
+                "subcommands": []
+              },
+              {
                 "about": "Import Obsidian Waypoint plugin settings into generated navigation",
                 "name": "waypoint",
                 "options": [],

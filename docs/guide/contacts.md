@@ -96,6 +96,36 @@ These keys cannot carry custom labels, preferences other than 1, parameters othe
 groups, or avatars that are vault attachments (the plugin shows only URLs and `data:` URIs): writing
 a contact that has them in this format reports each as a loss first.
 
+## Configuration
+
+```toml
+[contacts]
+folder = "Contacts"          # empty for the whole vault
+format = "native"            # native | vcf-contacts
+filename = "{{name}}"        # {{name}} {{given_name}} {{family_name}} {{organization}} {{uid}}
+template = "Templates/Person.md"
+avatar_folder = "Contacts/Avatars"
+avatars = "extract"          # extract | keep | omit
+tag = "contact"
+default_fields = []          # keys written empty into new notes
+notes_heading = "Notes"
+assign_uids = true
+```
+
+The file name follows VCF Contacts: the structured name of a person (prefix, given, additional,
+family, suffix), else `FN`, with characters that are not file-name safe turned into spaces.
+
+A note counts as a contact when it is in `folder` and carries contact keys of either format or the
+tag, or, anywhere in the vault, when it carries VCF Contacts keys, or native contact keys together
+with the tag.
+
+`vulcan config import vcf-contacts` seeds this section from the plugin's
+`.obsidian/plugins/vcf-contacts/data.json`: `contactsFolder`, the first `defaultHashtag`,
+`createFieldsKeys` as `default_fields`, and `processors.UidProcessor` as `assign_uids`. It sets
+`format = "vcf-contacts"` and `avatars = "keep"`, so the notes Vulcan writes stay readable by the
+plugin. The plugin's CardDAV settings are reported as skipped and its `CardDAV.authKey` is never
+imported; read the address book as a contact source instead.
+
 ## vCard interchange
 
 Reading keeps what the record can represent and reports the rest as losses before anything is

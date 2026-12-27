@@ -3718,6 +3718,8 @@ pub enum ConfigImportCommand {
     TaskNotes,
     #[command(about = "Import Obsidian Tasks plugin settings")]
     Tasks,
+    #[command(about = "Import Obsidian VCF Contacts plugin settings into contacts")]
+    VcfContacts,
     #[command(about = "Import Obsidian Waypoint plugin settings into generated navigation")]
     Waypoint,
 }

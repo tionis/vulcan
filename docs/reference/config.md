@@ -82,6 +82,7 @@ Examples:
       periodic-notes   Import Obsidian Daily Notes and Periodic Notes settings
       tasknotes        Import Obsidian TaskNotes plugin settings
       tasks            Import Obsidian Tasks plugin settings
+      vcf-contacts     Import Obsidian VCF Contacts plugin settings into contacts
       waypoint         Import Obsidian Waypoint plugin settings into generated navigation
 
 ## Generated Config Reference
@@ -1240,6 +1241,41 @@ Where a chat bot's captures and tasks go in this vault.
 - `bot.task_target` — type: `enum`; target: `shared|local|device`; default: `tasknotes`; values: `tasknotes`, `inline`
   What the chat bot's `/task` creates: a TaskNotes task (with natural-language dates) or an inline task in the inbox note.
   Example: `vulcan config set bot.task_target <value>`
+
+### Contacts
+
+Where contact notes live, their frontmatter format, and how vCard imports write them.
+
+- `contacts.assign_uids` — type: `boolean`; target: `shared|local|device`; default: `true`
+  Give imported cards without a UID a stable one derived from the card, so re-imports match.
+  Example: `vulcan config set contacts.assign_uids <value>`
+- `contacts.avatar_folder` — type: `string`; target: `shared|local|device`; default: `Contacts/Avatars`
+  Folder that extracted contact photos are written to.
+  Example: `vulcan config set contacts.avatar_folder <value>`
+- `contacts.avatars` — type: `enum`; target: `shared|local|device`; default: `extract`; values: `extract`, `keep`, `omit`
+  What importing does with a card's inline photo: write it as a file under `avatar_folder` (`extract`), keep the URL or `data:` URI (`keep`), or leave it out (`omit`).
+  Example: `vulcan config set contacts.avatars <value>`
+- `contacts.default_fields` — type: `array`; target: `shared|local|device`; default: `[0 items]`
+  Keys written empty into new contact notes, in the configured format.
+  Example: `vulcan config set contacts.default_fields <value>`
+- `contacts.filename` — type: `string`; target: `shared|local|device`; default: `{{name}}`
+  Note stem for new contacts; `{{name}}`, `{{given_name}}`, `{{family_name}}`, `{{organization}}`, and `{{uid}}` expand, and the result is made file-name safe.
+  Example: `vulcan config set contacts.filename <value>`
+- `contacts.folder` — type: `string`; target: `shared|local|device`; default: `Contacts`
+  Folder that holds contact notes; empty means the whole vault. Imports write new contacts here.
+  Example: `vulcan config set contacts.folder <value>`
+- `contacts.format` — type: `enum`; target: `shared|local|device`; default: `native`; values: `native`, `vcf-contacts`
+  Frontmatter layout for new and imported contact notes: Vulcan's plain keys (`native`) or the VCF Contacts plugin's bracketed vCard keys (`vcf-contacts`). Reading accepts both.
+  Example: `vulcan config set contacts.format <value>`
+- `contacts.notes_heading` — type: `string`; target: `shared|local|device`; default: `Notes`
+  Heading of the body section that holds a contact's vCard NOTE.
+  Example: `vulcan config set contacts.notes_heading <value>`
+- `contacts.tag` — type: `string`; target: `shared|local|device`; default: `contact`
+  Tag that marks contact notes: in `tags` for the native format, a body hashtag for VCF Contacts. Empty for none.
+  Example: `vulcan config set contacts.tag <value>`
+- `contacts.template` — type: `string`; target: `shared|local|device`; unset by default; example: `Templates/Person.md`
+  A note whose frontmatter and body new contact notes start from.
+  Example: `vulcan config set contacts.template <value>`
 
 ### CustomJS
 

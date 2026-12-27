@@ -5468,6 +5468,7 @@ fn importer_registry_dispatches_existing_importers_in_priority_order() {
             "tasknotes",
             "tasks",
             "templater",
+            "vcf-contacts",
             "waypoint"
         ]
     );
@@ -7192,4 +7193,104 @@ fn silverbullet_spaces_default_off_and_local_overrides_shared() {
     let loaded = load_vault_config(&paths).config.silverbullet;
     assert_eq!(loaded.spaces, ["Spaces/Notes"]);
     assert!(!loaded.routes);
+}
+
+#[test]
+fn contacts_config_defaults_and_overrides() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path();
+    fs::create_dir_all(vault_root.join(".vulcan")).expect("vulcan dir");
+    let paths = VaultPaths::new(vault_root);
+    let defaults = load_vault_config(&paths).config.contacts;
+    assert_eq!(defaults, crate::contacts::ContactsConfig::default());
+    assert_eq!(defaults.folder, "Contacts");
+    assert_eq!(defaults.format, crate::contacts::ContactNoteFormat::Native);
+
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        "[contacts]\nfolder = \"People\"\nformat = \"vcf-contacts\"\navatars = \"keep\"\ntag = \"person\"\ndefault_fields = [\"EMAIL[HOME]\"]\ntemplate = \"Templates/Person.md\"\nassign_uids = false\n",
+    )
+    .expect("config");
+    let contacts = load_vault_config(&paths).config.contacts;
+    assert_eq!(contacts.folder, "People");
+    assert_eq!(
+        contacts.format,
+        crate::contacts::ContactNoteFormat::VcfContacts
+    );
+    assert_eq!(contacts.avatars, crate::contacts::ContactAvatarPolicy::Keep);
+    assert_eq!(contacts.default_fields, ["EMAIL[HOME]"]);
+    assert_eq!(contacts.template.as_deref(), Some("Templates/Person.md"));
+    assert!(!contacts.assign_uids);
+    assert_eq!(contacts.filename, "{{name}}");
+}
+
+#[test]
+fn import_vcf_contacts_plugin_config_maps_settings_and_never_imports_credentials() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path();
+    fs::create_dir_all(vault_root.join(".obsidian/plugins/vcf-contacts")).expect("plugin dir");
+    fs::create_dir_all(vault_root.join(".vulcan")).expect("vulcan dir");
+    fs::write(
+        vault_root.join(".obsidian/plugins/vcf-contacts/data.json"),
+        r##"{
+            "contactsFolder": "/People/",
+            "defaultHashtag": "#Contact #Person",
+            "processors": { "UidProcessor": true, "SyncUnknownProcessor": true, "Future": 1 },
+            "syncSelected": "CardDAV",
+            "syncEnabled": false,
+            "groupInsights": true,
+            "CardDAV": {
+                "addressBookUrl": "https://dav.example.com/ab/",
+                "syncInterval": 900,
+                "authKey": "fixture-secret-not-a-key",
+                "authType": "apikey"
+            },
+            "createFieldsKeys": ["N.GN", "EMAIL[HOME]", 3],
+            "futureSetting": true
+        }"##,
+    )
+    .expect("plugin config");
+    let paths = VaultPaths::new(vault_root);
+
+    let report = import_vcf_contacts_plugin_config(&paths).expect("import should succeed");
+
+    assert_eq!(report.plugin, "vcf-contacts");
+    let contacts = load_vault_config(&paths).config.contacts;
+    assert_eq!(contacts.folder, "People");
+    assert_eq!(contacts.tag, "Contact");
+    assert_eq!(
+        contacts.format,
+        crate::contacts::ContactNoteFormat::VcfContacts
+    );
+    assert_eq!(contacts.avatars, crate::contacts::ContactAvatarPolicy::Keep);
+    assert_eq!(contacts.default_fields, ["N.GN", "EMAIL[HOME]"]);
+    assert!(contacts.assign_uids);
+    let skipped: Vec<&str> = report
+        .skipped
+        .iter()
+        .map(|item| item.source.as_str())
+        .collect();
+    for source in [
+        "defaultHashtag",
+        "createFieldsKeys[2]",
+        "processors.SyncUnknownProcessor",
+        "processors.Future",
+        "syncSelected",
+        "syncEnabled",
+        "CardDAV.addressBookUrl",
+        "CardDAV.authKey",
+        "groupInsights",
+        "futureSetting",
+    ] {
+        assert!(skipped.contains(&source), "{source} should be skipped");
+    }
+    let config = fs::read_to_string(vault_root.join(".vulcan/config.toml")).expect("config");
+    let report_json = serde_json::to_string(&report).expect("report json");
+    for text in [&config, &report_json] {
+        assert!(!text.contains("fixture-secret-not-a-key"));
+        assert!(!text.contains("dav.example.com"));
+    }
+    assert!(VcfContactsImporter
+        .import(&paths, ImportTarget::Local)
+        .is_err());
 }

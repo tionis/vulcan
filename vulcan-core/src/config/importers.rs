@@ -231,6 +231,9 @@ pub struct TasksImporter;
 pub struct TemplaterImporter;
 
 #[derive(Debug, Clone, Copy, Default)]
+pub struct VcfContactsImporter;
+
+#[derive(Debug, Clone, Copy, Default)]
 pub struct WaypointImporter;
 
 #[must_use]
@@ -248,8 +251,15 @@ pub fn all_importers() -> Vec<Box<dyn PluginImporter>> {
         Box::new(TaskNotesImporter),
         Box::new(TasksImporter),
         Box::new(TemplaterImporter),
+        Box::new(VcfContactsImporter),
         Box::new(WaypointImporter),
     ]
+}
+
+pub fn import_vcf_contacts_plugin_config(
+    paths: &VaultPaths,
+) -> Result<ConfigImportReport, ConfigImportError> {
+    VcfContactsImporter.import(paths, ImportTarget::Shared)
 }
 
 pub fn import_waypoint_plugin_config(
@@ -4129,6 +4139,233 @@ impl PluginImporter for WaypointImporter {
             return Err(ConfigImportError::InvalidConfig(
                 "Waypoint's waypoint and landmark flags must differ".to_string(),
             ));
+        }
+
+        let settings = import_settings_from_mappings(mappings);
+        let mut report = apply_import_settings(
+            paths,
+            self.name(),
+            source_path.clone(),
+            vec![source_path],
+            &settings,
+            target,
+            dry_run,
+        )?;
+        report.skipped = skipped;
+        Ok(report)
+    }
+}
+
+/// VCF Contacts 2.4.2 `data.json` keys this importer knows; anything else is
+/// reported as skipped.
+const VCF_CONTACTS_KNOWN_KEYS: [&str; 8] = [
+    "contactsFolder",
+    "defaultHashtag",
+    "processors",
+    "syncSelected",
+    "syncEnabled",
+    "groupInsights",
+    "CardDAV",
+    "createFieldsKeys",
+];
+
+impl PluginImporter for VcfContactsImporter {
+    fn name(&self) -> &'static str {
+        "vcf-contacts"
+    }
+
+    fn display_name(&self) -> &'static str {
+        "VCF Contacts plugin"
+    }
+
+    fn source_paths(&self, paths: &VaultPaths) -> Vec<PathBuf> {
+        vec![importer_source_path(
+            paths,
+            ".obsidian/plugins/vcf-contacts/data.json",
+        )]
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn import_with_mode(
+        &self,
+        paths: &VaultPaths,
+        target: ImportTarget,
+        dry_run: bool,
+    ) -> Result<ConfigImportReport, ConfigImportError> {
+        if target == ImportTarget::Local {
+            return Err(ConfigImportError::InvalidConfig(
+                "contact folders and note formats are repository-level and must be imported into shared config"
+                    .to_string(),
+            ));
+        }
+        let source_path = self
+            .source_paths(paths)
+            .into_iter()
+            .next()
+            .expect("source path");
+        if !source_path.exists() {
+            return Err(ConfigImportError::MissingSource(source_path));
+        }
+        let raw = serde_json::from_str::<Value>(&fs::read_to_string(&source_path)?)?;
+        let Value::Object(raw) = raw else {
+            return Err(ConfigImportError::InvalidConfig(
+                "VCF Contacts settings must be a JSON object".to_string(),
+            ));
+        };
+        let mut skipped = Vec::new();
+        let mut mappings = Vec::new();
+        let mut skip = |source: &str, reason: String| {
+            skipped.push(ImportSkippedSetting {
+                source: source.to_string(),
+                reason,
+            });
+        };
+        let mut map = |source: &str, target: &str, value: Value| {
+            mappings.push(ConfigImportMapping {
+                source: source.to_string(),
+                target: target.to_string(),
+                value,
+            });
+        };
+
+        // A vault that uses the plugin keeps its notes readable by it.
+        map(
+            "(note format)",
+            "contacts.format",
+            Value::String("vcf-contacts".to_string()),
+        );
+        map(
+            "(note format)",
+            "contacts.avatars",
+            Value::String("keep".to_string()),
+        );
+        map(
+            "(note format)",
+            "contacts.notes_heading",
+            Value::String("Notes".to_string()),
+        );
+
+        match raw.get("contactsFolder") {
+            Some(Value::String(folder)) => {
+                let folder = folder.trim().trim_matches('/').to_string();
+                let candidate = crate::contacts::ContactsConfig {
+                    folder: folder.clone(),
+                    ..crate::contacts::ContactsConfig::default()
+                };
+                match candidate.validate() {
+                    Ok(()) => map("contactsFolder", "contacts.folder", Value::String(folder)),
+                    Err(reason) => skip("contactsFolder", format!("unsupported value: {reason}")),
+                }
+            }
+            Some(value) => skip(
+                "contactsFolder",
+                format!("unsupported value: expected a folder path, got {value}"),
+            ),
+            None => {}
+        }
+        match raw.get("defaultHashtag") {
+            Some(Value::String(hashtag)) => {
+                let mut words = hashtag.split_whitespace();
+                let tag = words
+                    .next()
+                    .map_or_default(|word| word.trim_start_matches('#').to_string());
+                map("defaultHashtag", "contacts.tag", Value::String(tag));
+                if words.next().is_some() {
+                    skip(
+                        "defaultHashtag",
+                        "only the first hashtag is imported; contacts carry one tag".to_string(),
+                    );
+                }
+            }
+            Some(value) => skip(
+                "defaultHashtag",
+                format!("unsupported value: expected a hashtag, got {value}"),
+            ),
+            None => {}
+        }
+        match raw.get("createFieldsKeys") {
+            Some(Value::Array(keys)) => {
+                let mut kept = Vec::new();
+                for (index, key) in keys.iter().enumerate() {
+                    match key {
+                        Value::String(key) if !key.trim().is_empty() => {
+                            kept.push(Value::String(key.trim().to_string()));
+                        }
+                        value => skip(
+                            &format!("createFieldsKeys[{index}]"),
+                            format!("unsupported value: expected a key, got {value}"),
+                        ),
+                    }
+                }
+                map(
+                    "createFieldsKeys",
+                    "contacts.default_fields",
+                    Value::Array(kept),
+                );
+            }
+            Some(value) => skip(
+                "createFieldsKeys",
+                format!("unsupported value: expected a list of keys, got {value}"),
+            ),
+            None => {}
+        }
+        match raw.get("processors") {
+            Some(Value::Object(processors)) => {
+                for (name, value) in processors {
+                    let source = format!("processors.{name}");
+                    match (name.as_str(), value) {
+                        ("UidProcessor", Value::Bool(enabled)) => {
+                            map(&source, "contacts.assign_uids", Value::Bool(*enabled));
+                        }
+                        ("SyncUnknownProcessor", _) => skip(
+                            &source,
+                            "not imported: it belongs to the plugin's CardDAV synchronization, which Vulcan does not do"
+                                .to_string(),
+                        ),
+                        _ => skip(&source, "unknown VCF Contacts processor".to_string()),
+                    }
+                }
+            }
+            Some(value) => skip(
+                "processors",
+                format!("unsupported value: expected an object, got {value}"),
+            ),
+            None => {}
+        }
+        for key in ["syncSelected", "syncEnabled"] {
+            if raw.contains_key(key) {
+                skip(
+                    key,
+                    "not imported: read CardDAV address books as contact sources (`[integrations.routes]` with a `carddav` connector)"
+                        .to_string(),
+                );
+            }
+        }
+        if let Some(carddav) = raw.get("CardDAV") {
+            let fields: Vec<String> = carddav
+                .as_object()
+                .map_or_default(|object| object.keys().cloned().collect());
+            for field in fields {
+                let reason = if field == "authKey" {
+                    "never imported: a credential stays out of shared config".to_string()
+                } else {
+                    "not imported: read CardDAV address books as contact sources (`[integrations.routes]` with a `carddav` connector)"
+                        .to_string()
+                };
+                skip(&format!("CardDAV.{field}"), reason);
+            }
+        }
+        if raw.contains_key("groupInsights") {
+            skip(
+                "groupInsights",
+                "not imported: the plugin's sidebar grouping has no headless equivalent"
+                    .to_string(),
+            );
+        }
+        for key in raw.keys() {
+            if !VCF_CONTACTS_KNOWN_KEYS.contains(&key.as_str()) {
+                skip(key, "unknown VCF Contacts setting".to_string());
+            }
         }
 
         let settings = import_settings_from_mappings(mappings);

@@ -9,6 +9,7 @@ pub(super) struct PartialVulcanConfig {
     pub(super) links: Option<PartialLinksConfig>,
     pub(super) folder_notes: Option<PartialFolderNotesConfig>,
     pub(super) navigation: Option<PartialNavigationConfig>,
+    pub(super) contacts: Option<PartialContactsConfig>,
     pub(super) embedding: Option<PartialEmbeddingProviderConfig>,
     pub(super) extraction: Option<PartialAttachmentExtractionConfig>,
     pub(super) git: Option<PartialGitConfig>,
@@ -211,6 +212,53 @@ impl PartialNavigationConfig {
             on_change,
             export
         );
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub(super) struct PartialContactsConfig {
+    pub(super) folder: Option<String>,
+    pub(super) format: Option<ContactNoteFormat>,
+    pub(super) filename: Option<String>,
+    pub(super) template: Option<String>,
+    pub(super) avatar_folder: Option<String>,
+    pub(super) avatars: Option<ContactAvatarPolicy>,
+    pub(super) tag: Option<String>,
+    pub(super) default_fields: Option<Vec<String>>,
+    pub(super) notes_heading: Option<String>,
+    pub(super) assign_uids: Option<bool>,
+}
+
+impl PartialContactsConfig {
+    /// The defaults with this layer applied, for validation.
+    pub(super) fn candidate(&self) -> ContactsConfig {
+        let mut config = ContactsConfig::default();
+        self.clone().apply_to(&mut config);
+        config
+    }
+
+    pub(super) fn apply_to(self, config: &mut ContactsConfig) {
+        macro_rules! set {
+            ($($field:ident),*) => {$(
+                if let Some(value) = self.$field {
+                    config.$field = value;
+                }
+            )*};
+        }
+        set!(
+            folder,
+            format,
+            filename,
+            avatar_folder,
+            avatars,
+            tag,
+            default_fields,
+            notes_heading,
+            assign_uids
+        );
+        if let Some(template) = self.template {
+            config.template = (!template.trim().is_empty()).then_some(template);
+        }
     }
 }
 
