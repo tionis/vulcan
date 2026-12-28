@@ -1,6 +1,7 @@
 # Obsidian plugins: capabilities, adapters, and boundaries (roadmap OBS.1)
 
-Status: inventory, 2026-12-26. This is the OBS.1 record behind the OBS appendix of
+Status: inventory, 2026-12-26; brought up to date by OBS.10 on 2026-12-28 (§7 combined fixtures,
+§8 follow-ups, §9 completion evidence). This is the OBS.1 record behind the OBS appendix of
 [`docs/ROADMAP.md`](../ROADMAP.md): which native Vulcan capability owns each workflow the project's
 Obsidian plugins suggest, which adapters exist or are planned, the upstream versions reviewed, what
 each plugin persists, which public names still carry plugin names, and what Vulcan deliberately does
@@ -30,7 +31,7 @@ watchers; **web app** = behavior that needs an editor and belongs to the web app
 | Wikilink Types | typed relationships, `vulcan-core/src/relationships/`, `vulcan-app/src/relationships.rs` (OBS.4) | done: `@type` alias annotations and registry-named frontmatter properties as derived edges (`vulcan graph relationships`, `file.relationships`) | done: `vulcan config import wikilink-types` (`relationshipTypes`) | done: `--format wikilink-types` on reconcile | none | done: `vulcan refactor relationships reconcile`, doctor's `relationships` section | none yet: the REST doctor reports drift, no watch job | `@type` autocomplete |
 | VCF Contacts | contact records and vCard interchange (OBS.5); address books as reference sources (15.11) | done: its `KEY[index:TYPE].SUBKEY` keys read and written over the native contact record (`[contacts] format = "vcf-contacts"`) | done: `vulcan config import vcf-contacts` (folder, hashtag, default fields, UID processor); never `CardDAV.authKey` | done: fixture round trip in `contacts_cli.rs` | 15.11 reads CardDAV address books; no sync in OBS | done: `vulcan contact import-vcf\|export-vcf\|validate\|query` (`contacts` alias); `search`/`show` read contact sources | 15.11 refresh | contact forms and actions |
 | QuickAdd | templates, capture, and automation (9.13, done; boundary confirmed in §5) | done: capture and template format tokens | done: `vulcan config import quickadd` | none | none (its AI settings map to `quickadd.ai` with keys from the environment) | done: `note append` tokens, `template` commands, the chat bot's `/qa` | the chat bot | editor selection, command palette, Macro/Multi UI |
-| Local Images Plus | asset localization, `vulcan-core/src/assets/`, `vulcan-app/src/assets/` (OBS.6) | done: its output is ordinary attachments and embeds (fixture), and localized references use the same forms | done: `vulcan config import local-images-plus` | none | done: guarded HTTP downloads | done: `vulcan assets localize` | none (scans never download) | paste/drop interception |
+| Local Images Plus | asset localization, `vulcan-core/src/assets/`, `vulcan-app/src/assets/` (OBS.6) | done: its output is ordinary attachments and embeds (fixture), and localized references use the same forms | done: `vulcan config import local-images-plus` | none | done: guarded HTTP downloads | done: `vulcan assets localize\|duplicates\|dedupe\|orphans` | none (scans never download) | paste/drop interception |
 | LanguageTool | language diagnostics, `vulcan-core/src/language_check.rs`, `vulcan-app/src/language_check.rs` (OBS.8) | done: `lt-language` (and `lt_language`), `lt-picky`, `lt-dictionary`, `lt-disabledRules`, `lt-disabledCategories` are per-note check options through the `languagetool` property adapter | done: `vulcan config import languagetool` (server, account name, language, variants, mother tongue, picky mode, rules, categories, dictionary; never the API key) | none | done: the LanguageTool `/v2/check` API behind the `LanguageChecker` boundary, annotated text with UTF-16 offsets | done: `vulcan lint language`, `vulcan lint apply` | none (scans, doctor, and the daemon never check) | inline underlines, hover, accept/reject, checking as you type |
 | Auto Link Title | link-title enrichment, `vulcan-core/src/link_titles.rs`, `vulcan-app/src/link_titles.rs` (OBS.9) | done: `[Title](url)` with its escaping and `...` truncation; leftover `Fetching Title#` placeholders are missing titles | done: `vulcan config import auto-link-title` (`websiteBlacklist`, `maximumTitleLength`; never the API key) | none | done: `fetch_page_title`, the guarded fetch with checked redirects | done: `vulcan refactor link-titles` | none (scans and doctor never fetch) | paste/drop interception |
 | @ Symbol Linking | ordinary link semantics (no adapter; boundary confirmed in §6) | done: its output needs no parser mode | none: its settings drive the suggestion popup only | none | none | none needed | none | the trigger-symbol suggestion popup |
@@ -451,3 +452,40 @@ from plugin settings reaches the cache.
 3. ~~Report leftover Auto Link Title placeholders (`[Fetching Title#....](url)`) in `doctor`.~~
    Done 2026-12-26.
 4. The renames marked "question" in §4.
+
+**Follow-ups found by OBS.10** (not part of it; recorded in the roadmap):
+
+5. MCP tools and REST routes for typed relationships (`graph relationships`, reconciliation) and
+   language checks (`lint language`, `lint apply`); agents reach them through the CLI today.
+6. `vulcan config import wayback-archiver`: the guide maps its settings by hand.
+7. A move rewrites the moved note's still-valid vault-path wikilinks (`[[Garden/Beds/README]]`)
+   to the shortest unambiguous form, so a move and its reverse are not byte-identical for them.
+8. A contact's `organization` written as a wikilink (`"[[Acme]]"`) is exported to `ORG` as
+   written, brackets included; export should send the link's text.
+
+## 9. Completion evidence
+
+The OBS track is not complete merely because ordinary Markdown degrades gracefully (OBS.10). Each
+plugin surface Vulcan advertises has, or lists as a gap, pinned upstream evidence (§2), focused
+fixtures (§7), mutation-safety tests, and an explicit statement of what it does not do in the
+editor, on the network, or for synchronization. Test files are under `vulcan-cli/tests/` unless
+named otherwise; "combined" names the OBS.10 vaults.
+
+| Surface | Fixtures | Mutation safety | Not supported (UI / network / sync) | Gaps |
+|---|---|---|---|---|
+| HedgeSync bindings and HedgeDoc routes | `hedgesync` | `hedgedoc_conformance.rs`; route engine tests in `vulcan-app/src/hedgedoc/` (diverged texts are conflicts unless an authority decides) | no plugin settings import (cookies and per-device state stay in the plugin); the web app co-edits Vulcan notes, not HedgeDoc pads | none |
+| Seafile Sync Improved files | `seafile-improved` | read-only: conflict copies reported by `doctor`, never merged or deleted | no sync, policy, or ignore-file handling (Phase 12, on hold for geth); no credential import | none advertised beyond doctor |
+| Broken Links diagnostics | `mixed` | read-only: doctor and `note --check` only suggest repairs, applied through refactors | the tree view and its expand/sort state | none |
+| Waypoint / Landmark navigation | `waypoint`, combined `folder-notes-waypoints` | `navigation_cli.rs` (bytes outside regions kept, malformed regions refused, dry runs), on-change reconciliation in `obs_integration_cli.rs` and `obs_combined_fixtures.rs` | Waypoint's in-editor regeneration is the daemon's `on_change = "reconcile"`; no editor command palette | none |
+| Wikilink Types relationships | `wikilink-types`, combined `relationships-queries` | `relationships_cli.rs` (reports by default, writes only with a direction, never removes), mdbase-routed reconciliation in `obs_combined_fixtures.rs` | `@type` autocomplete (web app); Vulcan never deletes unannotated frontmatter as the plugin does | MCP tool and REST route (follow-up 5); no daemon job |
+| VCF Contacts notes and vCards | `vcf-contacts`, combined `contacts-avatars` | `contacts_cli.rs` (plans before writing, lossy cards refused, UID updates touch only contact keys), avatar create-only writes in `vulcan-app/src/contacts.rs` | contact forms and actions (web app); no CardDAV sync (15.11 reads address books as sources); no CardDAV key import | organization links (follow-up 8) |
+| QuickAdd capture and templates | `quickadd` | `obsidian_plugin_boundaries.rs` in `vulcan-app/tests/` (editor-only choices refused) | Macro and Multi choices, `{{SELECTED}}`, command palette (§5) | none |
+| Local Images Plus localization | `local-images-plus`, combined `assets-archives` | `assets_cli.rs` and `vulcan-app/src/assets/tests.rs` (verified create-only asset writes before one journaled note batch, permission checks before downloads, dedupe rewrites before trashing) | paste and drop interception (web app); no image conversion | secret-store and browser-cookie credential sources and their tests (OBS.6 items 4 and 8); opt-in image conversion (item 6) |
+| LanguageTool diagnostics | `languagetool` | `lint_language_cli.rs`; `apply_language_suggestions` tests in `vulcan-app/src/language_check.rs` (stale notes, moved ranges, overlapping edits refused) | underlines, hover, accept/reject, checking as you type (web app); scans and the daemon never check | MCP tool and REST route (follow-up 5) |
+| Auto Link Title enrichment | `mixed` | `link_titles_cli.rs` (overwrite only when asked, notes edited during fetching fail the run) | paste and selection actions (web app); the plugin's title API | MCP tool |
+| @ Symbol Linking output | `at-symbol-linking` | `obsidian_plugin_boundaries.rs` move roundtrip | the trigger-symbol popup (web app) | none: no adapter is needed |
+| Wayback Archiver annotations | `wayback-archiver`, combined `assets-archives` | `web_archive_cli.rs` (offline dry runs, idempotent repeats, permission denial), per-note journaled writes | editor commands, context menus, progress modal, failed-archive log; archive.today captures (CAPTCHA) | settings importer (follow-up 6) |
+
+Every surface is pinned in §2, scans and passes `doctor` without its plugin (§7), and keeps its
+credentials out of configuration, notes, and the cache.
+
