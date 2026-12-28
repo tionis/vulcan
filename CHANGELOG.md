@@ -16,6 +16,14 @@
   each plugin profile becomes `[web.archive.profiles.<id>]`, the date format is converted to
   `strftime`, and settings Vulcan cannot take over are reported. The Save Page Now keys are never
   imported.
+- Typed relationships, language checks and link titles are reachable over MCP and REST:
+  `graph_relationships` (`GET /{id}/graph/relationships`), `relationships_reconcile`
+  (`POST /{id}/refactor/relationships/reconcile`), `lint_language` and `lint_apply`
+  (`GET /{id}/lint/language`, `POST /{id}/lint/apply`), and `link_titles`
+  (`POST /{id}/refactor/link-titles`). The mutating ones preview unless called with
+  `dry_run: false`; the language checks need `language_check.endpoint`, and `link_titles` is
+  listed under a new "network and write access" requirement. The new `refactor` and `lint` REST
+  route groups are open to vault API tokens.
 
 ### Upgrade notes
 
