@@ -155,8 +155,14 @@ fn cache_state(vault: &Path) -> BTreeMap<String, Vec<String>> {
             .expect("rows")
             .map(Result::unwrap)
             .collect::<Vec<_>>();
-        // The checkpoint clock counts scans.
-        rows.retain(|row| !row.starts_with("key=checkpoint_clock|"));
+        // The checkpoint clock counts scans; `*_at` keys record times.
+        rows.retain(|row| {
+            !row.starts_with("key=checkpoint_clock|")
+                && !row
+                    .strip_prefix("key=")
+                    .and_then(|row| row.split_once('|'))
+                    .is_some_and(|(key, _)| key.ends_with("_at"))
+        });
         rows.sort();
         state.insert(table, rows);
     }
