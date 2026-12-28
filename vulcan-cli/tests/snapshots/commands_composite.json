@@ -11932,7 +11932,7 @@
             "name": "list",
             "options": [
               {
-                "help": "Start date for the listing window",
+                "help": "Start date for the listing window; without it the list starts at the oldest note",
                 "id": "from",
                 "long": "from",
                 "possible_values": [],
@@ -11943,7 +11943,7 @@
                 ]
               },
               {
-                "help": "End date for the listing window",
+                "help": "End date for the listing window; without it the list runs to the newest note",
                 "id": "to",
                 "long": "to",
                 "possible_values": [],

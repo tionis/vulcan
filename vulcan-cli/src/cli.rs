@@ -4900,13 +4900,13 @@ pub enum DailyCommand {
         #[arg(
             long,
             allow_hyphen_values = true,
-            help = "Start date for the listing window"
+            help = "Start date for the listing window; without it the list starts at the oldest note"
         )]
         from: Option<String>,
         #[arg(
             long,
             allow_hyphen_values = true,
-            help = "End date for the listing window"
+            help = "End date for the listing window; without it the list runs to the newest note"
         )]
         to: Option<String>,
         #[arg(long, conflicts_with = "month", help = "Use the current week")]

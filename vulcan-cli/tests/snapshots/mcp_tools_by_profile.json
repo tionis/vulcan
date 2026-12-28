@@ -634,7 +634,7 @@
             "type": "string"
           },
           "from": {
-            "description": "Start date for list/range.",
+            "description": "First date for list/range. Without `from` the list starts at the oldest note; with only `from` it runs from that date onward.",
             "type": "string"
           },
           "include_content": {
@@ -673,7 +673,7 @@
             "type": "string"
           },
           "to": {
-            "description": "End date for list/range.",
+            "description": "Last date for list/range; without it the list runs to the newest note. With neither date, list/range covers every daily note, newest first, up to `limit`.",
             "type": "string"
           },
           "week": {

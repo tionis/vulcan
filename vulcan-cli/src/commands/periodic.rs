@@ -18,7 +18,7 @@ use vulcan_app::notes::{read_note_for_update, write_note_content};
 use vulcan_app::periodic::{
     current_local_date_string as app_current_local_date_string, list_daily_notes,
     normalize_date_argument as app_normalize_date_argument, read_daily_note,
-    resolve_daily_list_window as app_resolve_daily_list_window,
+    resolve_daily_window as app_resolve_daily_window,
     resolve_periodic_target as app_resolve_periodic_target, show_periodic_note, DailyListItem,
     DailyNoteReadReport, DailyReadTarget, PeriodicShowReport, PeriodicTarget,
 };
@@ -654,14 +654,14 @@ pub(crate) fn run_daily_show_command(
     show_periodic_note(paths, date, period_type).map_err(CliError::operation)
 }
 
-fn resolve_daily_list_window(
+fn resolve_daily_window(
     config: &PeriodicConfig,
     from: Option<&str>,
     to: Option<&str>,
     week: bool,
     month: bool,
 ) -> Result<(String, String), CliError> {
-    app_resolve_daily_list_window(config, from, to, week, month).map_err(CliError::operation)
+    app_resolve_daily_window(config, from, to, week, month).map_err(CliError::operation)
 }
 
 pub(crate) fn run_daily_list_command(
@@ -695,7 +695,7 @@ fn run_daily_export_ics_command(
     calendar_name: Option<&str>,
 ) -> Result<DailyIcsExportReport, CliError> {
     let config = load_vault_config(paths).config;
-    let (start, end) = resolve_daily_list_window(&config.periodic, from, to, week, month)?;
+    let (start, end) = resolve_daily_window(&config.periodic, from, to, week, month)?;
     let export = export_daily_events_to_ics(paths, &start, &end, calendar_name)
         .map_err(CliError::operation)?;
 

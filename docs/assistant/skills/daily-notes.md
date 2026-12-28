@@ -30,7 +30,7 @@ Use this skill for daily note creation, review, journaling, and event-oriented w
 - For any other day, use `daily open <date> --no-edit` (or `--dry-run` to learn the resolved path without creating it). New notes render the configured daily template with `{{date}}` set to that day.
 - CLI date arguments (`open`, `show`, `append --date`, `list --from/--to`) accept `YYYY-MM-DD`, `today`, `yesterday`, `tomorrow`, signed offsets such as `-1`, `+3`, `-2w`, `-1m`, and `last <weekday>` / `next <weekday>`, resolved against the local calendar day. Prefer an explicit `YYYY-MM-DD` when the user named a specific date.
 - Prefer `daily append` when adding log lines, follow-ups, or structured event entries. With `--heading`, entries land at the end of that section in order, and list items stay one tight list; text may start with `-` without a `--` separator. `--dry-run` reports the resulting note as `content` without writing it, and previews a missing note from its template without creating it; `periodic append --type <type>` accepts the same flag.
-- Use `daily list` when reviewing several days at once.
+- Use `daily list` when reviewing several days at once: `--from` and `--to` bound the window, an omitted end leaves it open (no dates list every daily note, oldest first), and `--week`/`--month` take the current period. `daily export-ics` without dates still covers today, and `--from` alone that one day.
 - MCP `daily` list/range defaults to 20 newest-first items, omits full event objects, and returns `page.next_cursor` for the next page; set `include_events: true` only when event details are needed.
 - Use `daily export-ics` only when the events need to leave the vault.
 <!-- /vulcan:cli -->
@@ -38,7 +38,7 @@ Use this skill for daily note creation, review, journaling, and event-oriented w
 - For "the latest daily note", call `daily` with `operation: "latest"`: the newest existing daily note, not necessarily today. Add `include_content: false` when you only need its path.
 - For today, call `daily` with `operation: "today"`; `exists: false` means there is no note for today yet, and it never falls back to the latest one.
 - For a known date, call `daily` with `operation: "show"` and `date` (`YYYY-MM-DD`, `today`, `yesterday`, or an offset such as `-1`). Prefer an explicit `YYYY-MM-DD` when the user named a date.
-- To review several days, call `daily` with `operation: "list"` (with `from`/`to`, or `week`/`month`) or `"range"`. Lists are newest first, 20 per page, without event objects unless you pass `include_events: true`; follow `page.next_cursor`.
+- To review several days, call `daily` with `operation: "list"` (with `from`/`to`, or `week`/`month`) or `"range"`. Without dates the list covers every daily note and returns the newest first; with only `from` it runs from that date onward, with only `to` up to it. Lists are newest first, 20 per page, without event objects unless you pass `include_events: true`; follow `page.next_cursor`.
 - To add to a day's note, use `note_append` with `periodic: "daily"` (and `date` for another day) and, for a section, `heading`. A missing note is created from the configured daily template. `dry_run: true` shows the result first.
 <!-- /vulcan:mcp -->
 

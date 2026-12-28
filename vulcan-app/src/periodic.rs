@@ -208,7 +208,38 @@ pub fn resolve_periodic_target(
     })
 }
 
+/// The first and last day before and after every daily note, the bounds of
+/// an open listing window; ISO dates compare as text.
+const OPEN_WINDOW_START: &str = "0000-01-01";
+const OPEN_WINDOW_END: &str = "9999-12-31";
+
+/// The days `daily list` covers: the current week or month, or `from`
+/// through `to` with an omitted end left open, so no dates list every daily
+/// note and only `from` lists that day onward.
 pub fn resolve_daily_list_window(
+    config: &PeriodicConfig,
+    from: Option<&str>,
+    to: Option<&str>,
+    week: bool,
+    month: bool,
+) -> Result<(String, String), AppError> {
+    if week || month {
+        return resolve_daily_window(config, from, to, week, month);
+    }
+    let start = match from {
+        Some(value) => normalize_date_argument(Some(value))?,
+        None => OPEN_WINDOW_START.to_string(),
+    };
+    let end = match to {
+        Some(value) => normalize_date_argument(Some(value))?,
+        None => OPEN_WINDOW_END.to_string(),
+    };
+    check_window_order(start, end)
+}
+
+/// The days a daily export covers: the current week or month, or `from`
+/// through `to`, where `from` alone is that one day and no dates is today.
+pub fn resolve_daily_window(
     config: &PeriodicConfig,
     from: Option<&str>,
     to: Option<&str>,
@@ -230,6 +261,10 @@ pub fn resolve_daily_list_window(
         None if from.is_some() => start.clone(),
         None => today,
     };
+    check_window_order(start, end)
+}
+
+fn check_window_order(start: String, end: String) -> Result<(String, String), AppError> {
     if start > end {
         return Err(AppError::operation(format!(
             "start date must be before or equal to end date: {start} > {end}"
@@ -584,6 +619,64 @@ mod tests {
         )
         .expect_err("reversed window");
         assert!(error.to_string().contains("start date must be before"));
+    }
+
+    #[test]
+    fn daily_list_window_leaves_omitted_ends_open() {
+        let config = PeriodicConfig::default();
+        let window = |from, to| resolve_daily_list_window(&config, from, to, false, false);
+        assert_eq!(
+            window(None, None).expect("open window"),
+            ("0000-01-01".to_string(), "9999-12-31".to_string())
+        );
+        assert_eq!(
+            window(Some("2026-04-03"), None).expect("from onward"),
+            ("2026-04-03".to_string(), "9999-12-31".to_string())
+        );
+        assert_eq!(
+            window(None, Some("2026-04-03")).expect("up to"),
+            ("0000-01-01".to_string(), "2026-04-03".to_string())
+        );
+        // An export keeps its one-day default.
+        assert_eq!(
+            resolve_daily_window(&config, Some("2026-04-03"), None, false, false).expect("one day"),
+            ("2026-04-03".to_string(), "2026-04-03".to_string())
+        );
+    }
+
+    #[test]
+    fn daily_list_without_dates_lists_every_note() {
+        let temp = TempDir::new().expect("tempdir");
+        let paths = VaultPaths::new(temp.path());
+        initialize_vulcan_dir(&paths).expect("initialize");
+        fs::create_dir_all(temp.path().join("Journal/Daily")).expect("daily folder");
+        for date in ["2020-01-01", "2026-04-03", "2026-04-05"] {
+            fs::write(
+                temp.path().join(format!("Journal/Daily/{date}.md")),
+                "# Day\n",
+            )
+            .expect("daily note");
+        }
+        scan_vault(&paths, ScanMode::Full).expect("scan");
+        let dates = |from, to| {
+            list_daily_notes(&paths, from, to, false, false)
+                .expect("daily list")
+                .into_iter()
+                .map(|item| item.date)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            dates(None, None),
+            vec!["2020-01-01", "2026-04-03", "2026-04-05"]
+        );
+        assert_eq!(
+            dates(Some("2026-04-03"), None),
+            vec!["2026-04-03", "2026-04-05"]
+        );
+        assert_eq!(
+            dates(None, Some("2026-04-03")),
+            vec!["2020-01-01", "2026-04-03"]
+        );
     }
 
     #[test]

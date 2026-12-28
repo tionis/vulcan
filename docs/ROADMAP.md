@@ -2345,6 +2345,7 @@ schedule_heading = "Schedule"   # heading to parse events from (optional)
   - [x] `--no-edit` flag: create only, don't open
 - [x] `vulcan daily show [date]` — display a daily note's content (default: today)
 - [x] `vulcan daily list [--from <date>] [--to <date>]` — list daily notes in range, with aggregated events (also `--week`, `--month` shorthand)
+  - Open-ended windows (2026-12-27): an omitted `--from` or `--to` leaves that end open, so no dates list every daily note (as `periodic list` does) and `--from` alone lists that date onward; the MCP `daily` list/range pages the same window newest first up to `limit`, and its schema says so. Before, no dates meant today only and `from` alone that one day, which the schema did not say, so an agent asking for recent notes got at most one. `daily export-ics` keeps today and one day as its defaults. Tests: `daily_list_window_leaves_omitted_ends_open`, `daily_list_without_dates_lists_every_note`.
 - [x] `vulcan daily export-ics [--from <date>] [--to <date>] [--week] [--month] [--path <file.ics>]` — export parsed daily-note events as an ICS calendar
 - [x] `vulcan daily append <text> [--heading <name>] [--date <date>]` — append text to a daily note (default: today)
 - [x] `vulcan weekly [date]`, `vulcan monthly [date]` — same pattern for other periods
