@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.6.2 — 2026-12-28
+
+Vulcan 0.6.2 brings a batch of Obsidian plugin workflows to the command line: link titles, local
+attachments, contact notes with vCard, web archival, spelling and grammar checks through
+LanguageTool, and typed relationships between notes. Linux gains static musl builds for Alpine and
+other musl systems, rpg-engine pulls keep page names, and the release fixes a deadlock in the MCP
+HTTP server, lost last edits when live sessions stop, co-edited moves on Windows, rpg-engine world
+wikis whose shelves have no role, and hub tool results that strict MCP clients rejected.
+Vulcan is still pre-alpha: keep independent backups and review mutations with `--dry-run`.
 
 ### Highlights
 
