@@ -1,13 +1,13 @@
 # Notifications over email and Home Assistant
 
-Status: design in progress, 2026-12-28, worked out with Eric step by step and revised after two
+Status: design agreed, 2026-12-28, worked out with Eric step by step and revised after two
 rounds of review (architecture, security, fact-check against the code and Home Assistant's
 documentation). Nothing here is implemented. Brief: Grimoire task `vulcan-email-notifications-design` (parent
 `notifications-to-email`). Eric decided on 2026-12-27 to move every notification that reaches him
 on Telegram onto his own infrastructure, email and Home Assistant, and to retire Telegram for
 them.
 
-Sections marked *proposed* await Eric's decision; §10 lists the open questions and §11 records each decision.
+§12 records each of Eric's decisions.
 
 ## 1. How it works today
 
@@ -99,7 +99,7 @@ Follow-on slices: escalation to another channel when an urgent item is not ackno
 digest across sources for low-priority kinds. Out of scope: a notification history page; the
 chat bot's conversational features (their fate is part of migration, §8).
 
-Also proposed as gaps to close (2026-12-28): a watchdog for the pipeline itself, test, status and
+Also agreed as gaps to close: a watchdog for the pipeline itself, test, status and
 doctor commands, mail threading and filter headers, outbox hygiene, and limits for outside senders. Presence-aware routing through Home Assistant is a follow-on slice; routing is per person
 from the start, with nothing designed for people other than Eric.
 
@@ -298,48 +298,45 @@ learn the new vias. First answer wins across channels, as today.
 
 ### 5.2 Home Assistant return path
 
-*Revisit (§10, question 1).* A press raises `mobile_app_notification_action` in HA with the token
-as `action`, any typed text as `reply_text`, and the pressing app's owner as `context.user_id`
-(set by the companion app's webhook). HA lets only admin users subscribe to that event type over
-the websocket API. Two ways back:
+A press raises `mobile_app_notification_action` in HA with the token as `action`, any typed text
+as `reply_text`, and the pressing app's owner as `context.user_id` (set by the companion app's
+webhook). The sender keeps a websocket connection to HA's API and subscribes to that event. HA
+lets only admin users subscribe to it, so the sender's HA token is an **admin** long-lived token,
+kept in `daemon.env` (§9); nothing is set up in HA and Citadel needs no inbound route from it.
+(An HA automation posting presses to an endpoint, with a non-admin token, was considered and not
+chosen: it adds an automation, an endpoint and a credential, cannot detect lost presses, and lets
+anyone holding its credential forge presses.)
 
-- **(a) Websocket, as decided.** The sender subscribes with an **admin** long-lived token. Nothing
-  is set up in HA, there is no endpoint or extra credential, and the sender sees when the
-  connection is down: while it is, HA notifications carry Open only, and asks still pending when it
-  recovers are re-sent (Android dismisses a notification when an action is tapped, so a lost press
-  cannot be repeated). The cost: that token in `daemon.env` can control the whole house.
-- **(b) An HA automation** on that event posts `action`, `reply_text` and
-  `trigger.event.context.user_id` to `<endpoint>/notify/<vault>/ha-actions`, authenticated with a
-  vault API token of its own scope (not `notify`), kept in HA's `secrets.yaml`. The HA token stays
-  non-admin (notify services only). The costs: an automation, an endpoint and a credential; Vulcan
-  cannot see a failed POST, so an ask still pending an hour after it was sent is re-sent once; and
-  whoever holds the token (any HA admin, any agent with the HA MCP server) can assert any user id.
-  So under (b) Allow on a permission ask is never offered from HA.
-
-Either way a press counts only when its token resolves, was issued for the HA channel, and
+A press counts only when its token resolves, was issued for the HA channel, and
 `context.user_id` is one of the person's `home_assistant_users`: HA automations, admins and MCP
 clients can fire the same event, and tokens appear on HA's event bus and in traces. Replayed
 presses are harmless (first answer wins; tokens expire on settlement).
 
+Android dismisses a notification when an action is tapped, so a lost press cannot be repeated.
+While the websocket is down, HA notifications carry Open only; asks still pending when it
+recovers are re-sent.
+
 ### 5.3 Email links
 
-*Revisit (§10, question 2).* A link never acts on a plain GET (mail scanners open links). The
-decided design opens a confirm page with one POST; the review proposes Open only in the first
-version. Confirm pages, if kept: token in the form, `Cache-Control: no-store`,
-`Referrer-Policy: no-referrer`, no external resources; permission asks never.
+In the first version a mail carries one **Open** link into the web app (sessions persist 30
+days) and no other actions. Confirm pages for actions and replies by mail (§6.3) are a later
+slice, built only if HA buttons and the web app leave a gap. If built, a link never acts on a
+plain GET (mail scanners open links): it opens a page with one confirming POST, the token in the
+form, `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, no external resources, and never
+for permission asks.
 
 ### 5.4 What each channel may do
 
 | Action | Web | Home Assistant | Email |
 |---|---|---|---|
-| snooze, mute, done, acknowledge | yes | yes | confirm page (if kept) |
-| answer a question or decision | yes | yes | confirm page or reply (if kept) |
-| permission ask | yes | Deny and Open; Allow only with an opt-in, only with return path (a), and then with `authenticationRequired` (device unlocked) | Open only |
+| snooze, mute, done, acknowledge | yes | yes | Open (later: confirm page) |
+| answer a question or decision | yes | yes | Open (later: confirm page or reply) |
+| permission ask | yes | Deny and Open; Allow only with an opt-in, and then with `authenticationRequired` (device unlocked) | Open only |
 
 ### 5.5 Further channels
 
 A third channel implements `NotifyChannel`. A generic webhook channel with an action callback (for
-n8n bridges to Matrix or Signal) is *revisited* in §10, question 3.
+n8n bridges to Matrix or Signal) is deferred until such a bridge is wanted.
 
 ## 6. Email channel
 
@@ -348,7 +345,7 @@ n8n bridges to Matrix or Signal) is *revisited* in §10, question 3.
 SMTP submission only (587 STARTTLS or 465 TLS, authenticated) with a synchronous client (`lettre`);
 no HTTP mail API. Each message is `multipart/alternative`, plain text and HTML from the sanitized
 Markdown: raw HTML in bodies is escaped, links are `https:` or `mailto:` only and shown with their
-host, no remote images, no tracking. Asks put Open (and actions, if kept) at the top.
+host, no remote images, no tracking. Asks put Open at the top.
 
 ### 6.2 Subject and headers
 
@@ -359,9 +356,9 @@ host, no remote images, no tracking. Asks put Open (and actions, if kept) at the
 - Threading: one hub thread is one mail thread (a stable `Message-ID` from the thread id;
   `In-Reply-To` and `References` on later mails); reminders and alerts thread by `settles` key.
 
-### 6.3 Replies by mail
+### 6.3 Replies by mail (later slice)
 
-*Revisit (§10, question 2): a later slice, if at all.* If built: `Reply-To:
+Built only if wanted after living with the first version. If built: `Reply-To:
 <local>+<token>@<reply domain>`; the sender reads one mailbox over IMAP (IDLE, poll fallback),
 remembering processed mail by UID and UIDVALIDITY. A reply is accepted when the token resolves to
 the person and `From` is the person's address (plus DMARC pass in the topmost
@@ -400,9 +397,9 @@ sent by email marked "sent by email because Home Assistant was unreachable". A c
 falls back at once and shows in status. The fallback covers HA being down, not the phone or the
 push relay, which is why asks route to both channels by default.
 
-## 8. Migration off Telegram (step 3)
+## 8. Migration off Telegram
 
-*Proposed:* the pipeline is built beside the Telegram paths, which are not ported. Kinds move one
+The pipeline is built beside the Telegram paths, which are not ported. Kinds move one
 at a time by adding them to the person's routes; while a kind is routed, the old Telegram path
 skips it:
 
@@ -413,8 +410,9 @@ skips it:
 5. `external`; then Gandalf and n8n move their own Telegram senders to the ingress.
 
 After a few weeks with every kind on the new channels, the Telegram notification paths (hub
-cards, reminders, sync alerts, the pinned Needs me message) are removed. The conversational bot is
-§10, question 4.
+cards, reminders, sync alerts, the pinned Needs me message) are removed. The conversational bot
+(capture, `/task`, `/find`, …) stays as it is, without notifications, until a replacement exists;
+it keeps its poller and allowlist, so Telegram is retired for notifications only.
 
 ## 9. Infrastructure requirements (for Gandalf)
 
@@ -425,18 +423,17 @@ Requirements only; the provider is Gandalf's choice.
 - An SMTP submission account for each sending device (normally Citadel only), credentials in
   `daemon.env`.
 
-**Mail (replies, only if §6.3 is built)**
+**Mail (replies, only if the later slice of §6.3 is built)**
 - A reply address with plus-addressing or a catch-all into one mailbox, reachable over IMAP from
   the sender; a server that strips incoming `Authentication-Results` carrying its own
   `authserv-id`.
 
 **Home Assistant**
 - HA reachable from Citadel over HTTPS (VPN or reverse proxy).
-- A long-lived token: for a non-admin user that may call the notify services, or an admin token if
-  the websocket return path is kept (§10, question 1: an admin token in `daemon.env` controls the
-  whole house).
-- With the automation return path: Citadel's endpoint reachable from HA, and the automation's
-  shared secret.
+- An admin long-lived token for a dedicated HA user (needed to subscribe to
+  `mobile_app_notification_action`), delivered to Citadel's `daemon.env` and never to the vault.
+  It can control the whole house; Eric accepted that (§12).
+- The ids of Eric's HA users whose phones may answer (`home_assistant_users`).
 - On the phone: the `vulcan-alert` channel allowed through Do Not Disturb, if wanted; local push
   enabled at home, if wanted.
 
@@ -445,37 +442,27 @@ Requirements only; the provider is Gandalf's choice.
   that does not use Vulcan (for example Alertmanager's own email receiver).
 - Alertmanager (and n8n) sending to `<endpoint>/notify/<vault>` with `notify` tokens.
 
-## 10. Open questions for Eric
+## 10. Settled questions
 
-1. **HA return path** (revisits a decision; §5.2). (a) Websocket with an admin HA token on
-   Citadel, as decided: simplest, sees outages, permits the Allow opt-in; the token controls the
-   house. (b) An HA automation posts presses to an endpoint with a scoped token; the HA token stays
-   non-admin, but presses can be forged by anyone with HA admin or the HA MCP server, lost presses
-   are only caught by a re-send after an hour, and Allow is never offered from HA. The reviewers
-   split: the architecture review prefers (a), the security review (b). *Recommended: (a)*, since
-   agents with HA admin rights already exist through the HA MCP server, so the admin token adds
-   little new reach while (b) adds machinery and loses Allow; choose (b) if an admin token on
-   Citadel is unacceptable to you.
-2. **Email interactivity** (revisits a decision). (a) Confirm-page links in the first version, as
-   decided. (b) Open only at first; confirm pages and replies by mail later, if HA buttons and the
-   web app leave a gap. *Recommended: (b).*
-3. **Generic webhook channel with action callback** (revisits a decision). (a) Build it with the
-   first channels. (b) Defer it until a bridge is wanted; the trait keeps a third channel cheap.
-   *Recommended: (b).*
-4. **The conversational Telegram bot** after migration. (a) Keep capture and commands as they are,
-   without notifications, until a replacement exists; the bot then keeps its poller and allowlist,
-   so Telegram is retired for notifications only. (b) Remove the bot with the notification paths.
-   (c) Keep Telegram as an optional third channel. *Recommended: (a).*
-5. **Migration approach.** (a) Beside the old paths, kind by kind (§8). (b) Port Telegram into the
-   pipeline first. *Recommended: (a).*
-6. **Changes from review to confirm.** The gaps proposed in §2 (watchdog through `/health`,
-   `notify test|status`, doctor checks, mail headers and threading, outbox retention, ingress
-   limits); detail per channel rather than per channel and kind; no sound budget; mutes as 7-day
-   thread and sender mutes in the outbox rather than hub stream records; sync notices sent from
-   each device, the hub feed and task reminders from `sender`, route reminders from the route
-   owner. *Recommended: accept.*
+All answered by Eric on 2026-12-28 (§12): the Home Assistant return path is the websocket with an
+admin token (§5.2); email carries Open only at first, with confirm pages and replies a later slice
+(§5.3, §6.3); the generic webhook channel is deferred (§5.5); the conversational bot stays without
+notifications (§8); migration runs beside the old paths, kind by kind (§8); the changes from review
+and the gaps in §2 are accepted.
 
-## 11. Decisions
+## 11. Implementation slices
+
+1. Record, outbox, router, routes and quiet hours; the email channel (sending only, Open links);
+   `notify test|status`; producers `sync`, `route`, `validation`, `digest`; doctor checks.
+2. The Home Assistant channel with actions over the websocket, fallback to email, `reminder`.
+3. Hub producers `message`, `watch`, `ask`; mutes; settlement; the new vias.
+4. Ingress (`notify` token scope, Alertmanager format) and the `/health` outbox report.
+5. Removing the Telegram notification paths.
+
+Later, only if wanted: email confirm pages and replies by mail; escalation; a cross-source digest;
+presence-aware routing through Home Assistant; a generic webhook channel.
+
+## 12. Decisions
 
 - **2026-12-27, Eric:** full migration of owner notifications off Telegram onto his own
   infrastructure, email and Home Assistant (from the brief).
@@ -489,3 +476,10 @@ Requirements only; the provider is Gandalf's choice.
   (reopened: §10, question 2); permission asks from Home Assistant allow Deny by default and Allow
   only with an opt-in, and from email only Open; capability descriptors and a generic webhook
   channel instead of more native channels (the webhook channel reopened: §10, question 3).
+- **2026-12-28, Eric:** after two review rounds, superseding parts of the entry above: the Home
+  Assistant return path stays the websocket, with an admin HA token on Citadel accepted; email
+  carries only an Open link at first, with confirm pages and replies by mail a later slice; the
+  generic webhook channel is deferred; the conversational Telegram bot stays without
+  notifications; migration runs beside the old paths, kind by kind; the review changes (two
+  channels, sending device per producer, lighter policy, per-channel detail, ingress on the MCP
+  listener with a `notify` token scope) and the gaps in §2 are accepted.
