@@ -436,26 +436,57 @@ fn parse_primitive_tokens(tokens: &[FilterToken]) -> Result<TasksFilter, String>
             });
         }
     }
-    if lower.len() >= 3 && lower[1] == "includes" {
-        if let Some(field) = parse_text_field(&lower[0]) {
-            return Ok(TasksFilter::TextIncludes {
+    // `<field> includes <text>` and its negation `<field> does not include
+    // <text>`; the plural `tags` takes `include` and `do not include`.
+    let negated = match lower.get(1..4) {
+        Some([does, not, include]) if does == "does" && not == "not" && include == "include" => {
+            Some(true)
+        }
+        Some([does, not, include]) if does == "do" && not == "not" && include == "include" => {
+            Some(true)
+        }
+        _ => match lower.get(1).map(String::as_str) {
+            Some("includes" | "include") => Some(false),
+            _ => None,
+        },
+    };
+    if let Some(negated) = negated {
+        let start = if negated { 4 } else { 2 };
+        let verb = &lower[1];
+        let plural = lower[0] == "tags";
+        // Only `tags` agrees with `include` and `do not include`.
+        let agrees = matches!(
+            (plural, verb.as_str()),
+            (true, "include" | "do") | (false, "includes" | "does")
+        );
+        let filter = if !agrees || lower.len() <= start {
+            None
+        } else if let Some(field) = parse_text_field(&lower[0]) {
+            Some(TasksFilter::TextIncludes {
                 field,
-                value: join_value(&words[2..], "includes filter")?,
-            });
-        }
-        if lower[0] == "tag" {
-            return Ok(TasksFilter::TagIncludes {
-                value: join_value(&words[2..], "tag includes")?,
-            });
-        }
-        if lower[0] == "context" {
-            return Ok(TasksFilter::ContextIncludes {
-                value: join_value(&words[2..], "context includes")?,
-            });
-        }
-        if lower[0] == "project" {
-            return Ok(TasksFilter::ProjectIncludes {
-                value: join_value(&words[2..], "project includes")?,
+                value: join_value(&words[start..], "includes filter")?,
+            })
+        } else {
+            match lower[0].as_str() {
+                "tag" | "tags" => Some(TasksFilter::TagIncludes {
+                    value: join_value(&words[start..], "tag includes")?,
+                }),
+                "context" => Some(TasksFilter::ContextIncludes {
+                    value: join_value(&words[start..], "context includes")?,
+                }),
+                "project" => Some(TasksFilter::ProjectIncludes {
+                    value: join_value(&words[start..], "project includes")?,
+                }),
+                _ => None,
+            }
+        };
+        if let Some(filter) = filter {
+            return Ok(if negated {
+                TasksFilter::Not {
+                    filter: Box::new(filter),
+                }
+            } else {
+                filter
             });
         }
     }
@@ -542,6 +573,7 @@ fn parse_text_field(value: &str) -> Option<TasksTextField> {
         "description" => Some(TasksTextField::Description),
         "path" => Some(TasksTextField::Path),
         "heading" => Some(TasksTextField::Heading),
+        "filename" => Some(TasksTextField::Filename),
         _ => None,
     }
 }

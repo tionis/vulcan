@@ -146,4 +146,6 @@ pub enum TasksTextField {
     Description,
     Path,
     Heading,
+    /// The file name with its extension, as the Tasks plugin matches it.
+    Filename,
 }

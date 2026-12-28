@@ -486,6 +486,10 @@ fn task_matches_filter(row: &TaskRow, filter: &TasksFilter, context: &FilterCont
         TasksFilter::DateInvalid { field } => date_field_names(*field)
             .iter()
             .any(|name| task_day(row, name) == TaskDate::Invalid),
+        TasksFilter::TextIncludes {
+            field: super::TasksTextField::Filename,
+            value,
+        } => text_contains(row.path.rsplit('/').next().unwrap_or(&row.path), value),
         TasksFilter::TextIncludes { field, value } => {
             string_contains(row.field(text_field_name(*field)), value)
         }
@@ -619,6 +623,7 @@ fn text_field_name(field: super::TasksTextField) -> &'static str {
         super::TasksTextField::Description => "text",
         super::TasksTextField::Path => "path",
         super::TasksTextField::Heading => "heading",
+        super::TasksTextField::Filename => "filename",
     }
 }
 
@@ -631,11 +636,15 @@ fn non_empty_string(value: &Value) -> Option<&str> {
 }
 
 fn string_contains(haystack: &Value, needle: &str) -> bool {
-    haystack.as_str().is_some_and(|value| {
-        value
-            .to_ascii_lowercase()
-            .contains(&needle.to_ascii_lowercase())
-    })
+    haystack
+        .as_str()
+        .is_some_and(|value| text_contains(value, needle))
+}
+
+fn text_contains(haystack: &str, needle: &str) -> bool {
+    haystack
+        .to_ascii_lowercase()
+        .contains(&needle.to_ascii_lowercase())
 }
 
 fn task_status_matches(row: &TaskRow, needle: &str) -> bool {
@@ -793,6 +802,47 @@ mod tests {
             task_texts(&recurring),
             vec!["Delta recurring #work 🔼 🔁 every week".to_string()]
         );
+    }
+
+    /// The Tasks plugin's `does not include` negations and `filename`.
+    #[test]
+    fn evaluates_negated_text_and_tag_filters() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let vault_root = temp_dir.path().join("vault");
+        write_eval_fixture(&vault_root);
+        fs::create_dir_all(vault_root.join("Archive")).expect("archive dir");
+        fs::write(vault_root.join("Archive/Old.md"), "- [ ] Old chore #ops\n")
+            .expect("archive note should be written");
+        let paths = VaultPaths::new(&vault_root);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+        let texts = |source: &str| {
+            let result = evaluate_tasks_query(&paths, source)
+                .unwrap_or_else(|error| panic!("{source}: {error}"));
+            task_texts(&result)
+                .into_iter()
+                .map(|text| text.split(' ').next().unwrap_or_default().to_string())
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(texts("path does not include Tasks"), vec!["Old"]);
+        assert_eq!(texts("filename includes old.md"), vec!["Old"]);
+        assert_eq!(
+            texts("filename does not include Old"),
+            vec!["Alpha", "Beta", "Gamma", "Delta"]
+        );
+        assert_eq!(texts("heading does not include Sprint"), vec!["Old"]);
+        assert_eq!(
+            texts("description does not include a\nnot done"),
+            vec!["Old"]
+        );
+        assert_eq!(
+            texts("tag does not include #work"),
+            vec!["Old", "Beta", "Gamma"]
+        );
+        assert_eq!(texts("tags do not include #ops"), vec!["Alpha", "Delta"]);
+        assert_eq!(texts("tags include #work"), vec!["Alpha", "Delta"]);
+        assert!(parse_tasks_query("tags does not include #ops").is_err());
+        assert!(parse_tasks_query("path does not include").is_err());
     }
 
     #[test]
