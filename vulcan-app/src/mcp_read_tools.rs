@@ -1001,6 +1001,41 @@ mod tests {
     }
 
     #[test]
+    fn daily_list_without_dates_pages_the_newest_notes() {
+        let temporary = tempfile::tempdir().unwrap();
+        let paths = VaultPaths::new(temporary.path());
+        initialize_vulcan_dir(&paths).unwrap();
+        fs::create_dir_all(temporary.path().join("Journal/Daily")).unwrap();
+        for date in ["2025-12-30", "2026-04-03", "2026-04-04", "2026-04-05"] {
+            fs::write(
+                temporary.path().join(format!("Journal/Daily/{date}.md")),
+                "# Day\n",
+            )
+            .unwrap();
+        }
+        scan_vault(&paths, ScanMode::Full).unwrap();
+        let guard =
+            ProfilePermissionGuard::new(&paths, resolve_permission_profile(&paths, None).unwrap());
+        let dates = |args: Value| {
+            let page = daily(&paths, &guard, serde_json::from_value(args).unwrap()).unwrap();
+            page["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["date"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            dates(json!({"operation": "list", "limit": 2})),
+            vec!["2026-04-05", "2026-04-04"]
+        );
+        assert_eq!(
+            dates(json!({"operation": "list", "from": "2026-04-04"})),
+            vec!["2026-04-05", "2026-04-04"]
+        );
+    }
+
+    #[test]
     fn task_query_filter_removes_unreadable_flat_and_grouped_rows() {
         let temporary = tempfile::tempdir().unwrap();
         let paths = VaultPaths::new(temporary.path());
