@@ -517,10 +517,7 @@ fn image_localization_keeps_web_archive_annotations() {
     // Only the image destinations changed; the annotations, the archived
     // link, and the unarchived link are as written.
     let annotation = "[(Archived on 2025-01-02)](https://web.archive.org/web/20250102030405/https://img.example/diagram.png)";
-    assert!(
-        localized.contains("](../_resources/"),
-        "{localized}"
-    );
+    assert!(localized.contains("](../_resources/"), "{localized}");
     assert!(!localized.contains("data:image"), "{localized}");
     assert!(!localized.contains(&base), "{localized}");
     for kept in [
