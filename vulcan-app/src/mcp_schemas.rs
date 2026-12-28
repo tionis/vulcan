@@ -1020,6 +1020,107 @@ pub fn graph_bindings_input_schema() -> Value {
     )
 }
 
+pub fn graph_relationships_input_schema() -> Value {
+    schema_object(
+        vec![
+            (
+                "type",
+                schema_string("Only relationships of this registry key, such as `supersedes`."),
+            ),
+            (
+                "note",
+                schema_string("Only relationships this note declares (path, filename, or alias)."),
+            ),
+            (
+                "target",
+                schema_string("Only relationships to this note (path, filename, or alias)."),
+            ),
+            (
+                "origin",
+                schema_string_enum(
+                    "Only relationships declared this way: a `@type` alias annotation or a frontmatter property.",
+                    &["alias", "frontmatter"],
+                ),
+            ),
+            (
+                "group_by",
+                schema_string_enum(
+                    "Also group the edges by type, source, or target.",
+                    &["type", "source", "target"],
+                ),
+            ),
+        ],
+        &[],
+    )
+}
+
+fn relationship_edge_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "source_path": {"type": "string"},
+            "type": {"type": "string"},
+            "label": {"type": "string"},
+            "origin": {"type": "string", "enum": ["alias", "frontmatter"]},
+            "raw_text": {"type": "string"},
+            "target": {"type": "string"},
+            "target_path": {"type": ["string", "null"]},
+            "byte_offset": {"type": "integer"}
+        },
+        "required": ["source_path", "type", "label", "origin", "raw_text", "target", "target_path", "byte_offset"]
+    })
+}
+
+pub fn graph_relationships_output_schema() -> Value {
+    output_object(
+        vec![
+            (
+                "types",
+                schema_array(
+                    serde_json::json!({
+                        "type": "object",
+                        "properties": {
+                            "key": {"type": "string"},
+                            "label": {"type": "string"},
+                            "description": {"type": "string"},
+                            "count": {"type": "integer"}
+                        },
+                        "required": ["key", "label", "count"]
+                    }),
+                    "The configured relationship types in registry order, with how many selected edges have each.",
+                ),
+            ),
+            (
+                "edges",
+                schema_array(
+                    relationship_edge_schema(),
+                    "The selected relationships among readable notes.",
+                ),
+            ),
+            (
+                "group_by",
+                schema_string_enum("The grouping asked for.", &["type", "source", "target"]),
+            ),
+            (
+                "groups",
+                schema_array(
+                    serde_json::json!({
+                        "type": "object",
+                        "properties": {
+                            "key": {"type": "string"},
+                            "count": {"type": "integer"},
+                            "edges": {"type": "array", "items": relationship_edge_schema()}
+                        },
+                        "required": ["key", "count", "edges"]
+                    }),
+                    "The edges grouped by `group_by`; absent without it.",
+                ),
+            ),
+        ],
+        &["types", "edges"],
+    )
+}
+
 pub fn link_suggestions_input_schema() -> Value {
     schema_object(
         vec![

@@ -8,9 +8,10 @@ use vulcan_core::{
 };
 
 use crate::mcp_protocol::{
-    McpGraphBindingsArgs, McpGraphCommunitiesArgs, McpLinkSuggestionResolveArgs,
-    McpLinkSuggestionsArgs, McpMethodError,
+    McpGraphBindingsArgs, McpGraphCommunitiesArgs, McpGraphRelationshipsArgs,
+    McpLinkSuggestionResolveArgs, McpLinkSuggestionsArgs, McpMethodError,
 };
+use crate::relationships::{RelationshipGraphQuery, RelationshipGraphReport, RelationshipGroupBy};
 
 /// Preserve the MCP graph report's selection fields beside core graph analytics.
 pub fn graph_communities(
@@ -86,6 +87,52 @@ pub fn graph_bindings(
         .map_err(|error| McpMethodError::tool(error.to_string()))?;
     let report = crate::binding_graph::select_binding_edges(projection, Some(&filter), &query);
     serde_json::to_value(report).map_err(|error| McpMethodError::tool(error.to_string()))
+}
+
+/// The typed relationships `vulcan graph relationships` lists, limited to
+/// relationships between notes the authority reads.
+pub fn graph_relationships(
+    paths: &VaultPaths,
+    guard: &ProfilePermissionGuard,
+    args: &McpGraphRelationshipsArgs,
+) -> Result<RelationshipGraphReport, McpMethodError> {
+    use vulcan_core::relationships::RelationshipOrigin;
+    let filter = guard.read_filter();
+    let resolve = |note: &str| {
+        vulcan_core::resolve_note_reference_with_filter(paths, note, Some(&filter))
+            .map(|reference| reference.path)
+            .map_err(|error| McpMethodError::tool(error.to_string()))
+    };
+    let query = RelationshipGraphQuery {
+        relationship: args.relationship.clone(),
+        note: args.note.as_deref().map(resolve).transpose()?,
+        target: args.target.as_deref().map(resolve).transpose()?,
+        origin: args
+            .origin
+            .as_deref()
+            .map(|value| {
+                RelationshipOrigin::parse(value).ok_or_else(|| {
+                    McpMethodError::invalid_params(format!(
+                        "unknown origin `{value}` (alias, frontmatter)"
+                    ))
+                })
+            })
+            .transpose()?,
+        group_by: args
+            .group_by
+            .as_deref()
+            .map(|value| {
+                RelationshipGroupBy::parse(value).ok_or_else(|| {
+                    McpMethodError::invalid_params(format!(
+                        "unknown grouping `{value}` (type, source, target)"
+                    ))
+                })
+            })
+            .transpose()?,
+    };
+    let config = vulcan_core::load_vault_config(paths).config;
+    crate::relationships::relationship_graph_report(paths, &config, Some(&filter), &query)
+        .map_err(|error| McpMethodError::tool(error.to_string()))
 }
 
 /// List link suggestions for one MCP authority, read-filtered on both ends.

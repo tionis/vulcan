@@ -11,13 +11,13 @@ use crate::mcp_catalog::{
 };
 use crate::mcp_protocol::{
     self, McpConfigGetArgs, McpConfigSetArgs, McpDailyArgs, McpGraphBindingsArgs,
-    McpGraphCommunitiesArgs, McpIndexScanArgs, McpLinkSuggestionResolveArgs,
-    McpLinkSuggestionsArgs, McpMethodError, McpNoteAppendArgs, McpNoteCreateArgs,
-    McpNoteDeleteArgs, McpNoteGetArgs, McpNoteInfoArgs, McpNoteOutlineArgs, McpNotePatchArgs,
-    McpNoteSetArgs, McpQueryArgs, McpSearchArgs, McpSyncConflictsArgs, McpSyncDoctorArgs,
-    McpSyncTargetArgs, McpTaskCompleteArgs, McpTaskCreateArgs, McpTaskLogArgs, McpTaskQueryArgs,
-    McpTaskReminderAddArgs, McpTaskReminderRemoveArgs, McpTaskRescheduleArgs, McpTaskSetArgs,
-    McpWbCheckArgs, McpWbExplainArgs, McpWebFetchArgs, McpWebSearchArgs,
+    McpGraphCommunitiesArgs, McpGraphRelationshipsArgs, McpIndexScanArgs,
+    McpLinkSuggestionResolveArgs, McpLinkSuggestionsArgs, McpMethodError, McpNoteAppendArgs,
+    McpNoteCreateArgs, McpNoteDeleteArgs, McpNoteGetArgs, McpNoteInfoArgs, McpNoteOutlineArgs,
+    McpNotePatchArgs, McpNoteSetArgs, McpQueryArgs, McpSearchArgs, McpSyncConflictsArgs,
+    McpSyncDoctorArgs, McpSyncTargetArgs, McpTaskCompleteArgs, McpTaskCreateArgs, McpTaskLogArgs,
+    McpTaskQueryArgs, McpTaskReminderAddArgs, McpTaskReminderRemoveArgs, McpTaskRescheduleArgs,
+    McpTaskSetArgs, McpWbCheckArgs, McpWbExplainArgs, McpWebFetchArgs, McpWebSearchArgs,
 };
 use crate::{
     browse, mcp_changesets, mcp_config, mcp_custom, mcp_files, mcp_git, mcp_graph, mcp_notes,
@@ -223,6 +223,13 @@ impl McpToolExecution<'_> {
                     self.value(
                         tool.name,
                         mcp_graph::graph_bindings(self.paths, self.guard, &args)?,
+                    )
+                }
+                McpToolId::GraphRelationships => {
+                    let args: McpGraphRelationshipsArgs = parse(arguments)?;
+                    self.report(
+                        tool.name,
+                        &mcp_graph::graph_relationships(self.paths, self.guard, &args)?,
                     )
                 }
                 McpToolId::GraphCommunities => {
@@ -1357,3 +1364,6 @@ mod tests {
         assert_eq!(crate::commit::head_revision(root), head);
     }
 }
+
+#[cfg(test)]
+mod obs_tests;

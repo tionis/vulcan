@@ -145,6 +145,7 @@ indexed, under the registration's profile. Their responses are the CLI's JSON re
   daemon's retained graph, the same one routed CLI graph reports use.
 - `GET /{id}/graph/dead-ends` and `/{id}/graph/components`: from the cache, filtered by the profile.
 - `GET /{id}/graph/bindings`: the binding projection (`docs/specs/binding-graph.md`) built for the request from the cached frontmatter and the routes' state, never stored, with `vulcan graph bindings`' filters as query parameters (`route`, `note` as a vault path, `edge`, `origin`, `issue`, `issues=true`). The body is `{summary, edges, route_errors}`; edges are limited to notes the profile reads, remote objects whose note is gone are left out under a restricted profile, and route errors then say only which route failed.
+- `GET /{id}/graph/relationships`: typed relationships (`vulcan graph relationships`) from the cache, with its filters as query parameters (`type`, `note` and `target` as vault paths, `origin`, `group_by`). The body is `{types, edges, group_by?, groups?}`; an edge to or from a note the profile cannot read is left out, and an unknown type is a 400.
 - `GET /{id}/vectors/models`: the embedding models in the vault's vector index.
 - `GET /{id}/vectors/neighbors?q=...` or `?note=...` (`limit` up to 200, optional `provider`): the
   nearest chunks, filtered by the profile. Either form embeds text with the vault's provider, called

@@ -35,6 +35,7 @@
       "daily",
       "graph_communities",
       "graph_bindings",
+      "graph_relationships",
       "link_suggestions",
       "link_suggestion_resolve",
       "task_query",
@@ -809,6 +810,216 @@
       },
       "name": "graph_bindings",
       "title": "Inspect Binding Edges"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "List typed relationships between notes (the `[relationships]` registry, declared as `@type` link aliases or frontmatter properties), filtered by type, declaring note, target, or origin and optionally grouped by type, source, or target. Only relationships between notes the connection reads are listed.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "group_by": {
+            "description": "Also group the edges by type, source, or target.",
+            "enum": [
+              "type",
+              "source",
+              "target"
+            ],
+            "type": "string"
+          },
+          "note": {
+            "description": "Only relationships this note declares (path, filename, or alias).",
+            "type": "string"
+          },
+          "origin": {
+            "description": "Only relationships declared this way: a `@type` alias annotation or a frontmatter property.",
+            "enum": [
+              "alias",
+              "frontmatter"
+            ],
+            "type": "string"
+          },
+          "target": {
+            "description": "Only relationships to this note (path, filename, or alias).",
+            "type": "string"
+          },
+          "type": {
+            "description": "Only relationships of this registry key, such as `supersedes`.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "graph_relationships",
+      "outputSchema": {
+        "additionalProperties": true,
+        "properties": {
+          "edges": {
+            "description": "The selected relationships among readable notes.",
+            "items": {
+              "properties": {
+                "byte_offset": {
+                  "type": "integer"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "origin": {
+                  "enum": [
+                    "alias",
+                    "frontmatter"
+                  ],
+                  "type": "string"
+                },
+                "raw_text": {
+                  "type": "string"
+                },
+                "source_path": {
+                  "type": "string"
+                },
+                "target": {
+                  "type": "string"
+                },
+                "target_path": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "type": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "source_path",
+                "type",
+                "label",
+                "origin",
+                "raw_text",
+                "target",
+                "target_path",
+                "byte_offset"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "group_by": {
+            "description": "The grouping asked for.",
+            "enum": [
+              "type",
+              "source",
+              "target"
+            ],
+            "type": "string"
+          },
+          "groups": {
+            "description": "The edges grouped by `group_by`; absent without it.",
+            "items": {
+              "properties": {
+                "count": {
+                  "type": "integer"
+                },
+                "edges": {
+                  "items": {
+                    "properties": {
+                      "byte_offset": {
+                        "type": "integer"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "origin": {
+                        "enum": [
+                          "alias",
+                          "frontmatter"
+                        ],
+                        "type": "string"
+                      },
+                      "raw_text": {
+                        "type": "string"
+                      },
+                      "source_path": {
+                        "type": "string"
+                      },
+                      "target": {
+                        "type": "string"
+                      },
+                      "target_path": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "type": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "source_path",
+                      "type",
+                      "label",
+                      "origin",
+                      "raw_text",
+                      "target",
+                      "target_path",
+                      "byte_offset"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "key": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "key",
+                "count",
+                "edges"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "types": {
+            "description": "The configured relationship types in registry order, with how many selected edges have each.",
+            "items": {
+              "properties": {
+                "count": {
+                  "type": "integer"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "key": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "key",
+                "label",
+                "count"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "types",
+          "edges"
+        ],
+        "type": "object"
+      },
+      "title": "Inspect Typed Relationships"
     },
     {
       "annotations": {

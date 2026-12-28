@@ -1,7 +1,7 @@
 ---
 name: graph-exploration
 description: Explore backlinks, hubs, paths, and connectivity in the vault graph, and which notes are bound to remote objects (published, imported, mirrored, referenced) with their binding problems.
-version: 5
+version: 6
 tools:
   - backlinks
   - links
@@ -10,6 +10,7 @@ tools:
   - graph_components
   - graph_communities
   - graph_bindings
+  - graph_relationships
   - link_suggestions
   - link_suggestion_resolve
 metadata:
@@ -44,6 +45,7 @@ Use this skill when note relationships matter more than raw content matching.
 - Start with one note: `note_info` gives its link and backlink counts, and `note_get` its outgoing links in context.
 - Use `graph_communities` for topic clusters across the vault, with `orphans: true` for placement hints for unlinked notes and `bridges: true` for notes that connect clusters. It computes without changing anything.
 - Use `link_suggestions` when a note feels isolated: a ranked queue of links it could have, optionally for one `note` or one `status`.
+- Over MCP, `graph_relationships` (admin tool pack) lists the same typed relationships with the CLI's filters (`type`, `note`, `target`, `origin`, `group_by`); over REST it is `GET /{id}/graph/relationships`. Relationships to or from notes the connection cannot read are left out.
 - Use `graph_bindings` (admin tool pack) to list notes' typed edges to remote objects with the same filters as the CLI (`route`, `note`, `edge`, `origin`, `issue`, `issues`); it builds the projection for the call and changes nothing.
 - Combine graph tools with `query` when topology alone is not enough.
 <!-- /vulcan:mcp -->

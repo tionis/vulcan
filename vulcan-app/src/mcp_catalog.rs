@@ -13,7 +13,8 @@ use crate::mcp_schemas::{
     config_set_input_schema, config_set_output_schema, daily_input_schema, daily_output_schema,
     empty_object_schema, git_blame_input_schema, git_commit_input_schema, git_diff_input_schema,
     git_log_input_schema, git_status_input_schema, graph_bindings_input_schema,
-    graph_communities_input_schema, index_scan_input_schema, index_scan_output_schema,
+    graph_communities_input_schema, graph_relationships_input_schema,
+    graph_relationships_output_schema, index_scan_input_schema, index_scan_output_schema,
     link_suggestion_resolve_input_schema, link_suggestions_input_schema, note_append_input_schema,
     note_append_output_schema, note_create_input_schema, note_create_output_schema,
     note_delete_input_schema, note_delete_output_schema, note_get_input_schema,
@@ -75,6 +76,7 @@ pub enum McpToolId {
     IndexScan,
     GraphCommunities,
     GraphBindings,
+    GraphRelationships,
     LinkSuggestions,
     LinkSuggestionResolve,
     WbCheck,
@@ -263,6 +265,18 @@ pub const MCP_TOOL_CATALOG: &[McpToolCatalogEntry] = &[
         input_schema: graph_bindings_input_schema,
         output_schema: None,
         examples: &["graph_bindings {\"edge\":\"published_to\",\"issues\":true}"],
+    },
+    McpToolCatalogEntry {
+        id: McpToolId::GraphRelationships,
+        name: "graph_relationships",
+        title: "Inspect Typed Relationships",
+        description: "List typed relationships between notes (the `[relationships]` registry, declared as `@type` link aliases or frontmatter properties), filtered by type, declaring note, target, or origin and optionally grouped by type, source, or target. Only relationships between notes the connection reads are listed.",
+        visibility: McpVisibilityRequirement::Read,
+        destructive: false,
+        annotations: mcp_annotations(true, false, true, false),
+        input_schema: graph_relationships_input_schema,
+        output_schema: Some(graph_relationships_output_schema),
+        examples: &["graph_relationships {\"type\":\"supersedes\",\"group_by\":\"target\"}"],
     },
     McpToolCatalogEntry {
         id: McpToolId::LinkSuggestions,
@@ -898,6 +912,7 @@ pub fn in_admin_pack(id: McpToolId) -> bool {
             | McpToolId::ConfigSet
             | McpToolId::GraphCommunities
             | McpToolId::GraphBindings
+            | McpToolId::GraphRelationships
             | McpToolId::LinkSuggestions
             | McpToolId::LinkSuggestionResolve
             | McpToolId::ChangesetBegin
@@ -1105,6 +1120,24 @@ pub fn requirement_met(
     }
 }
 
+/// Fails unless `structured` validates against the output schema built-in
+/// tool `name` declares: clients such as the MCP SDKs reject results that
+/// do not.
+#[cfg(test)]
+pub(crate) fn assert_matches_output_schema(name: &str, structured: &Value) {
+    let tool = tool_by_name(name).expect("a built-in tool");
+    let schema = (tool.output_schema.expect("a declared output schema"))();
+    let validator = jsonschema::draft202012::new(&schema).unwrap();
+    let errors: Vec<String> = validator
+        .iter_errors(structured)
+        .map(|error| error.to_string())
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "{name} result does not match its output schema: {errors:?}\n{structured:#}"
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1154,6 +1187,7 @@ mod tests {
             [
                 "graph_communities",
                 "graph_bindings",
+                "graph_relationships",
                 "link_suggestions",
                 "config_get"
             ]

@@ -849,6 +849,49 @@ struct GraphPathQuery {
     issue: Option<String>,
     #[serde(default)]
     issues: bool,
+    // `graph/relationships` filters, besides `note` and `origin`.
+    #[serde(rename = "type")]
+    relationship: Option<String>,
+    target: Option<String>,
+    group_by: Option<String>,
+}
+
+const RELATIONSHIP_GRAPH_ABOUT: &str =
+    "Typed relationships between notes (the `[relationships]` registry)";
+
+/// The query parameters `graph/relationships` takes, for the API document.
+fn relationship_graph_parameters() -> Vec<Value> {
+    vec![
+        json!({"name": "type", "in": "query", "required": false, "schema": {"type": "string"}}),
+        json!({"name": "note", "in": "query", "required": false, "schema": {"type": "string"}}),
+        json!({"name": "target", "in": "query", "required": false, "schema": {"type": "string"}}),
+        json!({"name": "origin", "in": "query", "required": false, "schema": {"type": "string", "enum": ["alias", "frontmatter"]}}),
+        json!({"name": "group_by", "in": "query", "required": false, "schema": {"type": "string", "enum": ["type", "source", "target"]}}),
+    ]
+}
+
+/// The `graph/relationships` query, or why it is not one.
+fn relationship_graph_query(
+    query: GraphPathQuery,
+) -> Result<vulcan_app::relationships::RelationshipGraphQuery, RestError> {
+    use vulcan_app::relationships::RelationshipGroupBy;
+    use vulcan_core::relationships::RelationshipOrigin;
+    let bad = |what: &str, value: &str| {
+        RestError::new(StatusCode::BAD_REQUEST, format!("unknown {what} `{value}`"))
+    };
+    Ok(vulcan_app::relationships::RelationshipGraphQuery {
+        relationship: query.relationship,
+        note: query.note.as_deref().map(vault_relative).transpose()?,
+        target: query.target.as_deref().map(vault_relative).transpose()?,
+        origin: query
+            .origin
+            .map(|value| RelationshipOrigin::parse(&value).ok_or_else(|| bad("origin", &value)))
+            .transpose()?,
+        group_by: query
+            .group_by
+            .map(|value| RelationshipGroupBy::parse(&value).ok_or_else(|| bad("grouping", &value)))
+            .transpose()?,
+    })
 }
 
 const BINDING_GRAPH_ABOUT: &str =
@@ -938,6 +981,20 @@ async fn graph(
                     restricting_filter(guard).as_ref(),
                     &query,
                 )))
+            })
+            .await;
+        }
+        "relationships" => {
+            let query = relationship_graph_query(query)?;
+            return read_vault(&state, &principal, &id, move |vault, guard| {
+                let config = vulcan_core::load_vault_config(&vault.paths).config;
+                vulcan_app::relationships::relationship_graph_report(
+                    &vault.paths,
+                    &config,
+                    restricting_filter(guard).as_ref(),
+                    &query,
+                )
+                .map_err(|error| RestError::from_message(error.to_string()))
             })
             .await;
         }
@@ -1536,15 +1593,6 @@ fn native_route_documents(path_parameter: &Value) -> Vec<(&'static str, &'static
                 json!({"name": "target", "in": "query", "required": false, "schema": {"type": "string"}}),
             ],
         ),
-        ("/{id}/graph/stats", "Graph analytics", vec![]),
-        ("/{id}/graph/hubs", "The most connected notes", vec![]),
-        ("/{id}/graph/dead-ends", "Notes without outgoing links", vec![]),
-        ("/{id}/graph/bindings", BINDING_GRAPH_ABOUT, binding_graph_parameters()),
-        (
-            "/{id}/graph/components",
-            "Connected components of the link graph",
-            vec![],
-        ),
         (
             "/{id}/history",
             "Recent commits, as `vulcan git log` lists them (needs a profile that reads every note)",
@@ -1572,6 +1620,37 @@ fn native_route_documents(path_parameter: &Value) -> Vec<(&'static str, &'static
                 json!({"name": "from", "in": "query", "required": true, "schema": {"type": "string", "pattern": "^[0-9a-fA-F]{4,64}$"}}),
                 json!({"name": "to", "in": "query", "required": false, "schema": {"type": "string", "pattern": "^[0-9a-fA-F]{4,64}$"}}),
             ],
+        ),
+    ]
+    .into_iter()
+    .chain(graph_route_documents())
+    .collect()
+}
+
+/// The `graph/*` reports among [`native_route_documents`].
+fn graph_route_documents() -> Vec<(&'static str, &'static str, Vec<Value>)> {
+    vec![
+        ("/{id}/graph/stats", "Graph analytics", vec![]),
+        ("/{id}/graph/hubs", "The most connected notes", vec![]),
+        (
+            "/{id}/graph/dead-ends",
+            "Notes without outgoing links",
+            vec![],
+        ),
+        (
+            "/{id}/graph/bindings",
+            BINDING_GRAPH_ABOUT,
+            binding_graph_parameters(),
+        ),
+        (
+            "/{id}/graph/relationships",
+            RELATIONSHIP_GRAPH_ABOUT,
+            relationship_graph_parameters(),
+        ),
+        (
+            "/{id}/graph/components",
+            "Connected components of the link graph",
+            vec![],
         ),
         (
             "/{id}/graph/path",
@@ -3066,6 +3145,57 @@ mod tests {
         assert_eq!(scoped["summary"]["edges"], 1, "{scoped}");
         let (status, _) = get(&served, &device, "/notes/graph/bindings?edge=sideways").await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn graph_relationships_filters_and_applies_the_registration_profile() {
+        let served = served();
+        let device = device(&served);
+        for id in ["notes", "projects"] {
+            let vault = served.temporary.path().join(id);
+            std::fs::write(
+                vault.join(".vulcan/config.toml"),
+                "[[relationships.types]]\nkey = \"depends_on\"\n",
+            )
+            .unwrap();
+            std::fs::write(
+                vault.join("Projects/Roadmap.md"),
+                "# Roadmap\n\n[[Projects/Plan|@depends_on]] and [[Private/Diary|@depends_on]].\n",
+            )
+            .unwrap();
+        }
+        let (status, all) = get(&served, &device, "/notes/graph/relationships").await;
+        assert_eq!(status, StatusCode::OK, "{all}");
+        assert_eq!(all["edges"].as_array().unwrap().len(), 2, "{all}");
+        assert_eq!(all["types"][0]["count"], 2, "{all}");
+        let (status, grouped) = get(
+            &served,
+            &device,
+            "/notes/graph/relationships?type=depends_on&target=Projects/Plan.md&group_by=target",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{grouped}");
+        assert_eq!(grouped["groups"][0]["key"], "Projects/Plan.md", "{grouped}");
+        assert_eq!(grouped["groups"][0]["count"], 1, "{grouped}");
+        // The restricted registration leaves out the edge to `Private/`.
+        let (status, restricted) =
+            get(&served, &served.token, "/projects/graph/relationships").await;
+        assert_eq!(status, StatusCode::OK, "{restricted}");
+        assert_eq!(
+            restricted["edges"].as_array().unwrap().len(),
+            1,
+            "{restricted}"
+        );
+        assert_eq!(restricted["edges"][0]["target_path"], "Projects/Plan.md");
+        for bad in ["?origin=sideways", "?group_by=colour", "?type=parent"] {
+            let (status, _) = get(
+                &served,
+                &device,
+                &format!("/notes/graph/relationships{bad}"),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

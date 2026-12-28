@@ -62,8 +62,8 @@ const INSTRUCTION_FAMILIES: &[(&[&str], &str)] = &[
         "Tasks: task_query lists them (Tasks query source or filters); task_create, task_set (TaskNotes fields, custom ones included), task_complete, task_reschedule, and the reminder tools change them; task_log appends a dated line to a task's `## Log`.",
     ),
     (
-        &["graph_communities", "graph_bindings", "link_suggestions"],
-        "Graph: graph_communities clusters notes; graph_bindings lists bindings to remote objects; link_suggestions proposes missing links.",
+        &["graph_communities", "graph_bindings", "graph_relationships", "link_suggestions"],
+        "Graph: graph_communities clusters notes; graph_bindings lists remote bindings and graph_relationships typed relationships; link_suggestions suggests links.",
     ),
     (
         &["web_search", "web_fetch"],
@@ -803,6 +803,21 @@ pub struct McpGraphBindingsArgs {
     pub issues: bool,
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpGraphRelationshipsArgs {
+    #[serde(default, rename = "type")]
+    pub relationship: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub target: Option<String>,
+    #[serde(default)]
+    pub origin: Option<String>,
+    #[serde(default)]
+    pub group_by: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct McpGraphCommunitiesArgs {
@@ -1262,6 +1277,7 @@ mod tests {
             "index_scan",
             "graph_communities",
             "graph_bindings",
+            "graph_relationships",
             "sync_status",
         ] {
             assert!(with.contains(tool), "{tool}: {with}");
