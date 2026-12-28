@@ -62,7 +62,7 @@ Wrote the first published algorithm.
 | `email`, `phone`, `url` | `EMAIL`, `TEL`, `URL` | text, or an object `{value, type, pref, label, params}`, or a list of either |
 | `address` | `ADR` | an object `{street, extended, po_box, locality, region, postal_code, country, type, pref, label, params}`, or a list of them |
 | `birthday`, `anniversary` | `BDAY`, `ANNIVERSARY` | `YYYY-MM-DD`, `--MM-DD` without a year, a date-time as written, or `{text: …}` for free text |
-| `organization`, `department` | `ORG` | the organization, then its units (text or list) |
+| `organization`, `department` | `ORG` | the organization, then its units (text or list); a link (`"[[Acme]]"`) is exported as its alias or the note's name, and that text imported back keeps the link |
 | `title`, `role` | `TITLE`, `ROLE` | text |
 | `categories` | `CATEGORIES` | list |
 | `members` | `MEMBER` | list of URIs, for `kind: group` |
@@ -185,6 +185,7 @@ written:
 
 Writing produces vCard 4.0 with CRLF line breaks, folded at 75 octets without splitting a
 character, in a fixed property order, so the same contacts always give the same file. `FN` is
-always written (from the name parts, the organization, the first email address, or the note name).
+always written (from the name parts, the organization's text, the first email address, or the note
+name).
 A card without a `UID` gets a stable one derived from its content on import (`[contacts]
 assign_uids`), so importing the same file twice matches the same notes.

@@ -6,7 +6,8 @@ use std::fmt::Write as _;
 use serde::Serialize;
 
 use super::record::{
-    ContactAddress, ContactAvatar, ContactDate, ContactLoss, ContactRecord, ContactValue, NameParts,
+    link_display_text, ContactAddress, ContactAvatar, ContactDate, ContactLoss, ContactRecord,
+    ContactValue, NameParts,
 };
 use crate::pim::contentline::{
     escape_text, split_unescaped, unescape_text, ContentLine, Diagnostic, Document,
@@ -658,10 +659,11 @@ pub fn contact_to_vcard(record: &ContactRecord, fallback_name: &str) -> (String,
         }
     }
     if !record.organization.is_empty() {
+        // A link (`[[Acme]]`) goes out as the text a reader sees.
         let value = record
             .organization
             .iter()
-            .map(|part| escape_text(part))
+            .map(|part| escape_text(&link_display_text(part)))
             .collect::<Vec<_>>()
             .join(";");
         push(ContentLine::new("ORG", value));

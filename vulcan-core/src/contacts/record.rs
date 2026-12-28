@@ -406,8 +406,8 @@ impl ContactRecord {
             .or_else(|| {
                 self.organization
                     .first()
+                    .map(|organization| link_display_text(organization))
                     .filter(|organization| !organization.is_empty())
-                    .cloned()
             })
             .or_else(|| self.emails.first().map(|email| email.value.clone()))
     }
@@ -420,9 +420,65 @@ impl ContactRecord {
     }
 }
 
+/// The text a reader sees for a value written as a link, as an
+/// organization often is (`organization: "[[Acme]]"`): a wikilink's alias,
+/// else the name of the note it targets (`[[Clients/Acme#Team]]` is `Acme`),
+/// and a Markdown link's label. Other text is returned trimmed.
+#[must_use]
+pub fn link_display_text(value: &str) -> String {
+    let trimmed = value.trim();
+    if let Some(link) = crate::expression::functions::parse_wikilink(trimmed) {
+        if let Some(display) = link.display.as_deref().map(str::trim) {
+            if !display.is_empty() {
+                return display.to_string();
+            }
+        }
+        let name = link.path.rsplit('/').next().unwrap_or(&link.path);
+        let name = name
+            .strip_suffix(".md")
+            .or_else(|| name.strip_suffix(".MD"))
+            .unwrap_or(name)
+            .trim();
+        if !name.is_empty() {
+            return name.to_string();
+        }
+        return link.subpath.unwrap_or_default();
+    }
+    if let Some(label) = trimmed
+        .strip_prefix('[')
+        .and_then(|rest| rest.split_once("]("))
+        .filter(|(_, destination)| destination.ends_with(')'))
+        .map(|(label, _)| label.trim())
+    {
+        return label.to_string();
+    }
+    trimmed.to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn links_read_as_their_display_text() {
+        assert_eq!(link_display_text("[[Acme]]"), "Acme");
+        assert_eq!(
+            link_display_text("[[Clients/Acme Corp.md#Team]]"),
+            "Acme Corp"
+        );
+        assert_eq!(
+            link_display_text("[[Clients/Acme|Acme, Inc.]]"),
+            "Acme, Inc."
+        );
+        assert_eq!(link_display_text("[Acme](Clients/Acme.md)"), "Acme");
+        assert_eq!(link_display_text(" Acme [Ltd] "), "Acme [Ltd]");
+        assert_eq!(link_display_text("[[#Team]]"), "Team");
+        let organization = ContactRecord {
+            organization: vec!["[[Clients/Engines]]".to_string()],
+            ..ContactRecord::default()
+        };
+        assert_eq!(organization.display_name().as_deref(), Some("Engines"));
+    }
 
     #[test]
     fn names_follow_vcf_contacts() {

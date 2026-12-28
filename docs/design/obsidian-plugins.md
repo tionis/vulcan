@@ -466,8 +466,10 @@ from plugin settings reaches the cache.
    2026-12-28.
 7. A move rewrites the moved note's still-valid vault-path wikilinks (`[[Garden/Beds/README]]`)
    to the shortest unambiguous form, so a move and its reverse are not byte-identical for them.
-8. A contact's `organization` written as a wikilink (`"[[Acme]]"`) is exported to `ORG` as
-   written, brackets included; export should send the link's text.
+8. ~~A contact's `organization` written as a wikilink (`"[[Acme]]"`) is exported to `ORG` as
+   written, brackets included; export should send the link's text.~~ Done 2026-12-28: export
+   sends the alias or the target note's name, and an import bringing that text back onto the
+   same note keeps the link.
 
 ## 9. Completion evidence
 
@@ -484,7 +486,7 @@ named otherwise; "combined" names the OBS.10 vaults.
 | Broken Links diagnostics | `mixed` | read-only: doctor and `note --check` only suggest repairs, applied through refactors | the tree view and its expand/sort state | none |
 | Waypoint / Landmark navigation | `waypoint`, combined `folder-notes-waypoints` | `navigation_cli.rs` (bytes outside regions kept, malformed regions refused, dry runs), on-change reconciliation in `obs_integration_cli.rs` and `obs_combined_fixtures.rs` | Waypoint's in-editor regeneration is the daemon's `on_change = "reconcile"`; no editor command palette | none |
 | Wikilink Types relationships | `wikilink-types`, combined `relationships-queries` | `relationships_cli.rs` (reports by default, writes only with a direction, never removes), mdbase-routed reconciliation in `obs_combined_fixtures.rs` | `@type` autocomplete (web app); Vulcan never deletes unannotated frontmatter as the plugin does | MCP tool and REST route (follow-up 5); no daemon job |
-| VCF Contacts notes and vCards | `vcf-contacts`, combined `contacts-avatars` | `contacts_cli.rs` (plans before writing, lossy cards refused, UID updates touch only contact keys), avatar create-only writes in `vulcan-app/src/contacts.rs` | contact forms and actions (web app); no CardDAV sync (15.11 reads address books as sources); no CardDAV key import | organization links (follow-up 8) |
+| VCF Contacts notes and vCards | `vcf-contacts`, combined `contacts-avatars` | `contacts_cli.rs` (plans before writing, lossy cards refused, UID updates touch only contact keys), avatar create-only writes in `vulcan-app/src/contacts.rs` | contact forms and actions (web app); no CardDAV sync (15.11 reads address books as sources); no CardDAV key import | none |
 | QuickAdd capture and templates | `quickadd` | `obsidian_plugin_boundaries.rs` in `vulcan-app/tests/` (editor-only choices refused) | Macro and Multi choices, `{{SELECTED}}`, command palette (§5) | none |
 | Local Images Plus localization | `local-images-plus`, combined `assets-archives` | `assets_cli.rs` and `vulcan-app/src/assets/tests.rs` (verified create-only asset writes before one journaled note batch, permission checks before downloads, dedupe rewrites before trashing) | paste and drop interception (web app); no image conversion | secret-store and browser-cookie credential sources and their tests (OBS.6 items 4 and 8); opt-in image conversion (item 6) |
 | LanguageTool diagnostics | `languagetool` | `lint_language_cli.rs`; `apply_language_suggestions` tests in `vulcan-app/src/language_check.rs` (stale notes, moved ranges, overlapping edits refused) | underlines, hover, accept/reject, checking as you type (web app); scans and the daemon never check | MCP tool and REST route (follow-up 5) |

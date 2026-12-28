@@ -15,9 +15,9 @@ use serde::Serialize;
 use serde_json::Value;
 use vulcan_core::contacts::{
     contact_file_stem, contact_from_note, contact_to_note, contact_to_vcard, contacts_from_vcf,
-    derived_uid, is_contact_note, merge_note_keys, replace_notes_section, validate_contact_note,
-    ContactAvatar, ContactAvatarPolicy, ContactLoss, ContactNoteFormat, ContactNoteIssue,
-    ContactRecord, ContactsConfig,
+    derived_uid, is_contact_note, link_display_text, merge_note_keys, replace_notes_section,
+    validate_contact_note, ContactAvatar, ContactAvatarPolicy, ContactLoss, ContactNoteFormat,
+    ContactNoteIssue, ContactRecord, ContactsConfig,
 };
 use vulcan_core::ordinary_write::OrdinaryWriteChange;
 use vulcan_core::paths::{normalize_relative_input_path, RelativePathOptions};
@@ -887,6 +887,19 @@ pub fn import_contacts(
                 }
                 _ => {}
             }
+            // An organization the note links (`[[Acme]]`) is exported as its
+            // text; the same text coming back keeps the link.
+            if let Some(contact) = target {
+                for (incoming, current) in record
+                    .organization
+                    .iter_mut()
+                    .zip(&contact.record.organization)
+                {
+                    if *incoming != *current && *incoming == link_display_text(current) {
+                        incoming.clone_from(current);
+                    }
+                }
+            }
             let note_format = target.map_or(format, |contact| contact.format);
             let (keys, body, format_losses) = contact_to_note(&record, config, note_format);
             item.losses.extend(format_losses);
@@ -1107,6 +1120,47 @@ mod tests {
         // The export imports back onto the same notes without changes.
         let round = import(&paths, &config, &export.vcf, false);
         assert_eq!(round.summary.unchanged, 2, "{:?}", round.cards);
+    }
+
+    #[test]
+    fn linked_organizations_export_as_text_and_import_back_as_links() {
+        let (temp, paths) = vault();
+        fs::create_dir_all(temp.path().join("Contacts")).expect("folder");
+        let note = "---\nname: Ada Lovelace\nuid: urn:uuid:ada\norganization: \"[[Clients/Analytical Engines|Engines Ltd]]\"\ndepartment: Research\n---\n";
+        fs::write(temp.path().join("Contacts/Ada Lovelace.md"), note).expect("contact");
+        fs::write(
+            temp.path().join("Contacts/Engines.md"),
+            "---\nname: Engines\nkind: org\nuid: urn:uuid:org\norganization: \"[[Engines]]\"\n---\n",
+        )
+        .expect("organization");
+        scan_vault(&paths, ScanMode::Full).expect("scan");
+        let config = ContactsConfig::default();
+
+        let export =
+            export_contacts(&paths, &config, &ContactExportRequest::default()).expect("export");
+        assert!(
+            export.vcf.contains("ORG:Engines Ltd;Research\r\n"),
+            "{}",
+            export.vcf
+        );
+        assert!(export.vcf.contains("FN:Engines\r\n"), "{}", export.vcf);
+        assert!(export.vcf.contains("ORG:Engines\r\n"), "{}", export.vcf);
+        assert!(!export.vcf.contains("[["), "{}", export.vcf);
+
+        // The text coming back onto the same notes keeps their links.
+        let round = import(&paths, &config, &export.vcf, false);
+        assert_eq!(round.summary.unchanged, 2, "{:?}", round.cards);
+        assert_eq!(
+            fs::read_to_string(temp.path().join("Contacts/Ada Lovelace.md")).unwrap(),
+            note
+        );
+        // A changed organization replaces the link with the new text.
+        let moved = export
+            .vcf
+            .replace("ORG:Engines Ltd;Research", "ORG:Babbage & Co;Research");
+        import(&paths, &config, &moved, false);
+        let ada = fs::read_to_string(temp.path().join("Contacts/Ada Lovelace.md")).unwrap();
+        assert!(ada.contains("organization: Babbage & Co"), "{ada}");
     }
 
     /// More cards than an ordinary write batch holds (32) import as one

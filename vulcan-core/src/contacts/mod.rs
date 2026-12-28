@@ -18,7 +18,8 @@ pub use notes::{
     NATIVE_CONTACT_KEYS,
 };
 pub use record::{
-    ContactAddress, ContactAvatar, ContactDate, ContactLoss, ContactRecord, ContactValue, NameParts,
+    link_display_text, ContactAddress, ContactAvatar, ContactDate, ContactLoss, ContactRecord,
+    ContactValue, NameParts,
 };
 pub use vcard::{
     contact_to_vcard, contacts_from_vcf, contacts_to_vcf, derived_uid, ParsedCard, VcfParse,
