@@ -217,6 +217,7 @@ skill command tools is listed with the first 64 by name and a diagnostic.
 | `note_set` | destructive | destr | Replace the whole note; `expected_hash` |
 | `note_delete` | destructive | destr | `expected_hash` |
 | `note_move` | refactor | – | Rewrites links; reports (or reconciles) the generated navigation it makes stale |
+| `relationships_reconcile` | refactor | idem | `vulcan refactor relationships reconcile` over readable notes; previews unless `dry_run: false`; with a `direction`, refactor access to every note it would change is checked, previews included |
 | `file_get` | read | ro, idem | Non-Markdown and raw reads, byte paging |
 | `file_put` | write (destructive with `overwrite`) | destr | Text or base64 |
 | `search` | read | ro, idem | Full-text and semantic; paging; `detail` |

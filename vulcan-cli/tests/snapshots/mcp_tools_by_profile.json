@@ -65,6 +65,7 @@
       "sync_refresh",
       "sync_resume",
       "note_move",
+      "relationships_reconcile",
       "git_status",
       "git_diff",
       "git_log",
@@ -2603,6 +2604,185 @@
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Compare a note's typed relationships declared as `@type` link aliases with those in frontmatter properties and, with a `direction`, add what one form lacks to the other (as `vulcan refactor relationships reconcile`). Only additions are made; disagreements it cannot resolve are reported. Previews by default: pass `dry_run: false` to write.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "direction": {
+            "description": "Which form to complete: add annotated targets to the frontmatter properties, or annotate existing body links to the targets the properties list. Without it the disagreements are only reported.",
+            "enum": [
+              "alias-to-frontmatter",
+              "frontmatter-to-alias"
+            ],
+            "type": "string"
+          },
+          "dry_run": {
+            "description": "Report the changes without writing them. Default true: pass false to write.",
+            "type": "boolean"
+          },
+          "format": {
+            "description": "How written properties are laid out: `native` (a new single link stays a value) or `wikilink-types` (always a list of quoted links). Default `native`.",
+            "enum": [
+              "native",
+              "wikilink-types"
+            ],
+            "type": "string"
+          },
+          "no_commit": {
+            "description": "Suppress auto-commit for this mutation.",
+            "type": "boolean"
+          },
+          "query": {
+            "description": "Native note query selecting the notes; every readable note when absent.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "relationships_reconcile",
+      "outputSchema": {
+        "additionalProperties": true,
+        "properties": {
+          "direction": {
+            "description": "The direction asked for; null when only reporting.",
+            "enum": [
+              "alias-to-frontmatter",
+              "frontmatter-to-alias",
+              null
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dry_run": {
+            "description": "Whether nothing was written.",
+            "type": "boolean"
+          },
+          "format": {
+            "description": "The property layout.",
+            "enum": [
+              "native",
+              "wikilink-types"
+            ],
+            "type": "string"
+          },
+          "notes": {
+            "description": "Notes with additions or disagreements.",
+            "items": {
+              "properties": {
+                "additions": {
+                  "items": {
+                    "properties": {
+                      "form": {
+                        "enum": [
+                          "frontmatter",
+                          "alias"
+                        ],
+                        "type": "string"
+                      },
+                      "target": {
+                        "type": "string"
+                      },
+                      "text": {
+                        "type": "string"
+                      },
+                      "type": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "target",
+                      "form",
+                      "text"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "conflicts": {
+                  "items": {
+                    "properties": {
+                      "code": {
+                        "type": "string"
+                      },
+                      "message": {
+                        "type": "string"
+                      },
+                      "target": {
+                        "type": "string"
+                      },
+                      "type": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "target",
+                      "code",
+                      "message"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "summary": {
+            "properties": {
+              "additions": {
+                "type": "integer"
+              },
+              "conflicts": {
+                "type": "integer"
+              },
+              "notes": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "notes",
+              "additions",
+              "conflicts"
+            ],
+            "type": "object"
+          },
+          "updated": {
+            "description": "Notes written, or that would be written on a dry run.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "direction",
+          "format",
+          "dry_run",
+          "summary",
+          "notes"
+        ],
+        "type": "object"
+      },
+      "title": "Reconcile Typed Relationships"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
         "readOnlyHint": true
       },
       "description": "List staged, unstaged, and untracked vault paths.",
@@ -3153,6 +3333,7 @@
       "file_get",
       "file_put",
       "note_move",
+      "relationships_reconcile",
       "git_status",
       "git_diff",
       "git_log",

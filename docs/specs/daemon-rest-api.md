@@ -215,6 +215,7 @@ its outcome for a later replay.
   profile must allow refactoring the note and writing every file the move changes; a dry run
   plans the move first and its changed files are checked before anything is written.
 - `POST /{id}/scan`: an incremental scan, or a full one with `full`.
+- `POST /{id}/refactor/relationships/reconcile`: `vulcan refactor relationships reconcile` over the notes the profile reads (`query`, `direction`, `format`, `no_commit`). It previews unless `dry_run` is false; with a `direction`, the profile must allow refactoring every note the change would touch, previews included. Without one it only reports the disagreements.
 - `POST /{id}/update`: `where` filters (at least one), `set` properties, and `unset` properties,
   through `vulcan_app::properties::update_properties_where`. The notes are selected once, before
   any change, and the changes are applied in order and auto-committed together.

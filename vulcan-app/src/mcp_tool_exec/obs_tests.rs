@@ -65,7 +65,9 @@ fn relationship_vault() -> tempfile::TempDir {
         "[[relationships.types]]\nkey = \"supersedes\"\nlabel = \"Supersedes\"\n\n\
          [[relationships.types]]\nkey = \"references\"\n\n\
          [permissions.profiles.outsider]\nread = { allow = [\"folder:Public/**\"] }\nadmin_tools = true\n\n\
-         [permissions.profiles.blind]\nread = \"none\"\nadmin_tools = true\n",
+         [permissions.profiles.blind]\nread = \"none\"\nadmin_tools = true\n\n\
+         [permissions.profiles.private_refactor]\nread = \"all\"\nwrite = \"all\"\n\
+         refactor = { allow = [\"folder:Private/**\"] }\n",
     );
     write(root, "Public/ADR 1.md", "# ADR 1\n");
     write(root, "Private/Secret.md", "# Secret\n");
@@ -137,4 +139,92 @@ fn graph_relationships_filters_groups_and_hides_unreadable_notes() {
     assert!(
         tool_error(call(root, "readonly", "graph_relationships", &json!({}))).contains("admin")
     );
+}
+
+#[test]
+fn relationships_reconcile_previews_by_default_and_writes_on_request() {
+    let temporary = relationship_vault();
+    let root = temporary.path();
+    let before = std::fs::read_to_string(root.join("Public/ADR 2.md")).unwrap();
+
+    // Without a direction it only reports, whatever `dry_run` says.
+    let report = call(
+        root,
+        "unrestricted",
+        "relationships_reconcile",
+        &json!({"dry_run": false}),
+    )
+    .unwrap();
+    assert_eq!(report["direction"], Value::Null);
+    assert_eq!(report["dry_run"], true);
+    assert_eq!(report["summary"]["conflicts"], 1, "{report}");
+    assert_eq!(
+        report["notes"][0]["conflicts"][0]["code"],
+        "missing-in-frontmatter"
+    );
+
+    let preview = call(
+        root,
+        "unrestricted",
+        "relationships_reconcile",
+        &json!({"direction": "alias-to-frontmatter"}),
+    )
+    .unwrap();
+    assert_eq!(preview["dry_run"], true);
+    assert_eq!(preview["updated"], json!(["Public/ADR 2.md"]), "{preview}");
+    assert_eq!(preview["notes"][0]["additions"][0]["type"], "references");
+    assert!(preview.get("commit").is_none(), "{preview}");
+    assert_eq!(
+        std::fs::read_to_string(root.join("Public/ADR 2.md")).unwrap(),
+        before
+    );
+
+    // Refactor access is checked for every note the write would touch.
+    assert!(tool_error(call(
+        root,
+        "private_refactor",
+        "relationships_reconcile",
+        &json!({"direction": "alias-to-frontmatter", "dry_run": false})
+    ))
+    .contains("ADR 2"));
+    assert_eq!(
+        std::fs::read_to_string(root.join("Public/ADR 2.md")).unwrap(),
+        before
+    );
+
+    let written = call(
+        root,
+        "unrestricted",
+        "relationships_reconcile",
+        &json!({"direction": "alias-to-frontmatter", "dry_run": false, "no_commit": true}),
+    )
+    .unwrap();
+    assert_eq!(written["dry_run"], false);
+    assert!(written.get("commit").is_some(), "{written}");
+    let after = std::fs::read_to_string(root.join("Public/ADR 2.md")).unwrap();
+    assert!(after.contains("references: \"[[Secret]]\""), "{after}");
+    // The cache was refreshed: reconciling again finds nothing to add.
+    let again = call(
+        root,
+        "unrestricted",
+        "relationships_reconcile",
+        &json!({"direction": "alias-to-frontmatter"}),
+    )
+    .unwrap();
+    assert_eq!(again["summary"]["additions"], 0, "{again}");
+
+    assert!(tool_error(call(
+        root,
+        "unrestricted",
+        "relationships_reconcile",
+        &json!({"direction": "sideways"})
+    ))
+    .contains("sideways"));
+    assert!(tool_error(call(
+        root,
+        "readonly",
+        "relationships_reconcile",
+        &json!({"direction": "alias-to-frontmatter"})
+    ))
+    .contains("refactor access"));
 }

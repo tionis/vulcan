@@ -18,7 +18,7 @@ use vulcan_app::commit::AutoCommitPolicy;
 use vulcan_app::execution::{MutationGate, Ungated};
 use vulcan_app::mcp_protocol::{
     McpIndexScanArgs, McpMethodError, McpNoteAppendArgs, McpNoteCreateArgs, McpNoteDeleteArgs,
-    McpNotePatchArgs, McpNoteSetArgs,
+    McpNotePatchArgs, McpNoteSetArgs, McpRelationshipsReconcileArgs,
 };
 use vulcan_core::{PermissionGuard, ProfilePermissionGuard, VaultPaths, Verbosity};
 
@@ -311,6 +311,42 @@ pub(crate) async fn create_note(
                     request.guard,
                     request.profile,
                     args,
+                )
+                .map_err(mcp_failure)?,
+            )
+        }),
+    )
+    .await
+}
+
+/// `POST /{id}/refactor/relationships/reconcile`: complete typed
+/// relationships across their alias and frontmatter forms (`vulcan refactor
+/// relationships reconcile`); previews unless `dry_run` is false.
+pub(crate) async fn reconcile_relationships(
+    State(state): State<CompanionHttpState>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    write_vault(
+        &state,
+        &principal,
+        &id,
+        &method,
+        &uri,
+        &headers,
+        &body,
+        Box::new(|request| {
+            let args: McpRelationshipsReconcileArgs = arguments(request.body, &[])?;
+            report(
+                vulcan_app::mcp_graph::relationships_reconcile(
+                    request.paths,
+                    request.guard,
+                    request.profile,
+                    &args,
                 )
                 .map_err(mcp_failure)?,
             )

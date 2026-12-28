@@ -109,6 +109,7 @@ pub const REST_VAULT_SEGMENTS: &[&str] = &[
     "move",
     "inbox",
     "scan",
+    "refactor",
     "metabind",
     "integrations",
     TASK_FEED_SEGMENT,
@@ -229,6 +230,10 @@ pub(crate) fn routes() -> Router<CompanionHttpState> {
             axum::routing::post(crate::rest_writes::move_note),
         )
         .route("/{id}/scan", axum::routing::post(crate::rest_writes::scan))
+        .route(
+            "/{id}/refactor/relationships/reconcile",
+            axum::routing::post(crate::rest_writes::reconcile_relationships),
+        )
         .route(
             "/{id}/update",
             axum::routing::post(crate::rest_writes::update),
@@ -1663,6 +1668,89 @@ fn graph_route_documents() -> Vec<(&'static str, &'static str, Vec<Value>)> {
     ]
 }
 
+/// The write routes: route, method, summary, and whether it takes a path.
+const WRITE_ROUTES: &[(&str, &str, &str, bool)] = &[
+    (
+        "/{id}/notes",
+        "post",
+        "Create a note (`vulcan note create`): `path`, `body`, `template`, `frontmatter`",
+        false,
+    ),
+    (
+        "/{id}/notes/{path}",
+        "put",
+        "Replace a note's content (`vulcan note set`): `content`, `preserve_frontmatter`",
+        true,
+    ),
+    (
+        "/{id}/notes/{path}",
+        "patch",
+        "Find and replace in a note (`vulcan note patch`): `find`, `replace`, `all`, selectors",
+        true,
+    ),
+    (
+        "/{id}/notes/{path}",
+        "delete",
+        "Delete a note (`vulcan note delete`); `dry_run` previews",
+        true,
+    ),
+    (
+        "/{id}/append/{path}",
+        "post",
+        "Append to a note (`vulcan note append`): `text`, `mode`, `heading`",
+        true,
+    ),
+    (
+        "/{id}/inbox",
+        "post",
+        "Quick capture (`vulcan inbox`): `text`",
+        false,
+    ),
+    (
+        "/{id}/update",
+        "post",
+        "Set or remove properties on matching notes: `where`, `set`, `unset`, `dry_run`",
+        false,
+    ),
+    (
+        "/{id}/move",
+        "post",
+        "Move a note and rewrite its links: `source`, `destination`, `dry_run`",
+        false,
+    ),
+    ("/{id}/scan", "post", "Rescan the vault: `full`", false),
+    (
+        "/{id}/refactor/relationships/reconcile",
+        "post",
+        "Complete typed relationships across alias and frontmatter forms (`vulcan refactor relationships reconcile`): `query`, `direction`, `format`, `dry_run` (default true)",
+        false,
+    ),
+    (
+        "/{id}/git/snapshot",
+        "post",
+        "Tag or branch the current commit as a named snapshot (`vulcan git snapshot`), with the profile's Git permission: `name`, `kind` (`tag` or `branch`), `message`, `replace`, `dry_run`. Takes the `git.branch` tip when set, otherwise HEAD; snapshots stay local. 409 when the name already names another commit",
+        false,
+    ),
+    (
+        "/{id}/metabind/set/{path}",
+        "post",
+        "Write a value to a Meta Bind target, validated by the inputs bound to it (`vulcan metabind set`): `target`, `value`, `dry_run`",
+        true,
+    ),
+    (
+        "/{id}/metabind/apply/{path}",
+        "post",
+        "Write the results of Meta Bind views with write-back targets (`vulcan metabind apply`): `dry_run`",
+        true,
+    ),
+    (
+        "/{id}/metabind/press/{path}",
+        "post",
+        "Press a Meta Bind button (`vulcan metabind press`): `button` (an id) or `line`, `dry_run`",
+        true,
+    ),
+];
+
 /// The write operations, each requiring an `Idempotency-Key`.
 fn add_write_documents(paths: &mut serde_json::Map<String, Value>, id_parameter: &Value) {
     let key = json!({
@@ -1673,81 +1761,7 @@ fn add_write_documents(paths: &mut serde_json::Map<String, Value>, id_parameter:
     let path_parameter = json!({
         "name": "path", "in": "path", "required": true, "schema": { "type": "string" }
     });
-    for (route, method, summary, with_path) in [
-        (
-            "/{id}/notes",
-            "post",
-            "Create a note (`vulcan note create`): `path`, `body`, `template`, `frontmatter`",
-            false,
-        ),
-        (
-            "/{id}/notes/{path}",
-            "put",
-            "Replace a note's content (`vulcan note set`): `content`, `preserve_frontmatter`",
-            true,
-        ),
-        (
-            "/{id}/notes/{path}",
-            "patch",
-            "Find and replace in a note (`vulcan note patch`): `find`, `replace`, `all`, selectors",
-            true,
-        ),
-        (
-            "/{id}/notes/{path}",
-            "delete",
-            "Delete a note (`vulcan note delete`); `dry_run` previews",
-            true,
-        ),
-        (
-            "/{id}/append/{path}",
-            "post",
-            "Append to a note (`vulcan note append`): `text`, `mode`, `heading`",
-            true,
-        ),
-        (
-            "/{id}/inbox",
-            "post",
-            "Quick capture (`vulcan inbox`): `text`",
-            false,
-        ),
-        (
-            "/{id}/update",
-            "post",
-            "Set or remove properties on matching notes: `where`, `set`, `unset`, `dry_run`",
-            false,
-        ),
-        (
-            "/{id}/move",
-            "post",
-            "Move a note and rewrite its links: `source`, `destination`, `dry_run`",
-            false,
-        ),
-        ("/{id}/scan", "post", "Rescan the vault: `full`", false),
-        (
-            "/{id}/git/snapshot",
-            "post",
-            "Tag or branch the current commit as a named snapshot (`vulcan git snapshot`), with the profile's Git permission: `name`, `kind` (`tag` or `branch`), `message`, `replace`, `dry_run`. Takes the `git.branch` tip when set, otherwise HEAD; snapshots stay local. 409 when the name already names another commit",
-            false,
-        ),
-        (
-            "/{id}/metabind/set/{path}",
-            "post",
-            "Write a value to a Meta Bind target, validated by the inputs bound to it (`vulcan metabind set`): `target`, `value`, `dry_run`",
-            true,
-        ),
-        (
-            "/{id}/metabind/apply/{path}",
-            "post",
-            "Write the results of Meta Bind views with write-back targets (`vulcan metabind apply`): `dry_run`",
-            true,
-        ),
-        (
-            "/{id}/metabind/press/{path}",
-            "post",
-            "Press a Meta Bind button (`vulcan metabind press`): `button` (an id) or `line`, `dry_run`",
-            true,
-        ),
-    ] {
+    for &(route, method, summary, with_path) in WRITE_ROUTES {
         let mut parameters = vec![id_parameter.clone(), key.clone()];
         if with_path {
             parameters.push(path_parameter.clone());
@@ -2896,6 +2910,80 @@ mod tests {
             .path()
             .join("projects/Projects/New.md")
             .exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn relationship_reconciliation_previews_by_default_and_needs_refactor_access() {
+        let served = served();
+        let device = device(&served);
+        for id in ["notes", "projects"] {
+            let vault = served.temporary.path().join(id);
+            std::fs::write(
+                vault.join(".vulcan/config.toml"),
+                "[[relationships.types]]\nkey = \"depends_on\"\n",
+            )
+            .unwrap();
+            std::fs::write(
+                vault.join("Projects/Roadmap.md"),
+                "# Roadmap\n\n[[Projects/Plan|@depends_on]].\n",
+            )
+            .unwrap();
+        }
+        // A read waits for the index to take in the new note.
+        for (bearer, id) in [(&device, "notes"), (&served.token, "projects")] {
+            let (status, read) = get(&served, bearer, &format!("/{id}/graph/relationships")).await;
+            assert_eq!(
+                read["edges"].as_array().unwrap().len(),
+                1,
+                "{status} {read}"
+            );
+        }
+        let route = "/notes/refactor/relationships/reconcile";
+        let body = json!({ "direction": "alias-to-frontmatter" });
+        let (status, preview) =
+            send(&served, &device, Method::POST, route, Some("rel-1"), body).await;
+        assert_eq!(status, StatusCode::OK, "{preview}");
+        assert_eq!(preview["dry_run"], true, "{preview}");
+        assert_eq!(preview["updated"], json!(["Projects/Roadmap.md"]));
+        let roadmap = served.temporary.path().join("notes/Projects/Roadmap.md");
+        assert!(!std::fs::read_to_string(&roadmap)
+            .unwrap()
+            .contains("depends_on:"));
+        let (status, written) = send(
+            &served,
+            &device,
+            Method::POST,
+            route,
+            Some("rel-2"),
+            json!({ "direction": "alias-to-frontmatter", "dry_run": false, "no_commit": true }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{written}");
+        assert_eq!(written["dry_run"], false);
+        assert!(std::fs::read_to_string(&roadmap)
+            .unwrap()
+            .contains("depends_on:"));
+        let (status, bad) = send(
+            &served,
+            &device,
+            Method::POST,
+            route,
+            Some("rel-3"),
+            json!({ "direction": "sideways" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+        // The restricted registration has no refactor access, not even to preview.
+        let (status, denied) = send(
+            &served,
+            &served.token,
+            Method::POST,
+            "/projects/refactor/relationships/reconcile",
+            Some("rel-4"),
+            json!({ "direction": "alias-to-frontmatter" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
     }
 
     #[tokio::test(flavor = "multi_thread")]

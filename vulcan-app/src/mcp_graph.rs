@@ -10,8 +10,12 @@ use vulcan_core::{
 use crate::mcp_protocol::{
     McpGraphBindingsArgs, McpGraphCommunitiesArgs, McpGraphRelationshipsArgs,
     McpLinkSuggestionResolveArgs, McpLinkSuggestionsArgs, McpMethodError,
+    McpRelationshipsReconcileArgs,
 };
-use crate::relationships::{RelationshipGraphQuery, RelationshipGraphReport, RelationshipGroupBy};
+use crate::relationships::{
+    RelationshipFormat, RelationshipGraphQuery, RelationshipGraphReport, RelationshipGroupBy,
+    RelationshipReconcileDirection, RelationshipReconcileReport, RelationshipReconcileRequest,
+};
 
 /// Preserve the MCP graph report's selection fields beside core graph analytics.
 pub fn graph_communities(
@@ -133,6 +137,83 @@ pub fn graph_relationships(
     let config = vulcan_core::load_vault_config(paths).config;
     crate::relationships::relationship_graph_report(paths, &config, Some(&filter), &query)
         .map_err(|error| McpMethodError::tool(error.to_string()))
+}
+
+/// `vulcan refactor relationships reconcile` over the notes the authority
+/// reads. With a direction it plans the change first and checks refactor
+/// access to every note it would touch, previews included, as a REST move
+/// does for the moved note.
+pub fn relationships_reconcile(
+    paths: &VaultPaths,
+    guard: &ProfilePermissionGuard,
+    profile_name: &str,
+    args: &McpRelationshipsReconcileArgs,
+) -> Result<RelationshipReconcileReport, McpMethodError> {
+    let direction = args
+        .direction
+        .as_deref()
+        .map(|value| {
+            RelationshipReconcileDirection::parse(value).ok_or_else(|| {
+                McpMethodError::invalid_params(format!(
+                    "unknown direction `{value}` (alias-to-frontmatter, frontmatter-to-alias)"
+                ))
+            })
+        })
+        .transpose()?;
+    let format = match args.format.as_deref() {
+        None | Some("native") => RelationshipFormat::Native,
+        Some("wikilink-types") => RelationshipFormat::WikilinkTypes,
+        Some(other) => {
+            return Err(McpMethodError::invalid_params(format!(
+                "unknown format `{other}` (native, wikilink-types)"
+            )))
+        }
+    };
+    let config = vulcan_core::load_vault_config(paths).config;
+    let filter = guard.read_filter();
+    let run = |dry_run: bool| {
+        crate::relationships::reconcile_relationships(
+            paths,
+            &config,
+            &RelationshipReconcileRequest {
+                query: args.query.clone(),
+                query_json: None,
+                direction,
+                format,
+                dry_run,
+                permission_profile: Some(profile_name.to_string()),
+            },
+            Some(&filter),
+        )
+        .map_err(|error| McpMethodError::tool(error.to_string()))
+    };
+    let plan = run(true)?;
+    if direction.is_none() {
+        return Ok(plan);
+    }
+    for path in &plan.updated {
+        guard
+            .check_refactor_path(path)
+            .map_err(|error| McpMethodError::tool(error.to_string()))?;
+    }
+    if args.dry_run {
+        return Ok(plan);
+    }
+    let report = run(false)?;
+    if !report.updated.is_empty() {
+        crate::scan::refresh_cache_for_paths(paths, &report.updated)
+            .map_err(|error| McpMethodError::tool(error.to_string()))?;
+        crate::commit::AutoCommitPolicy::for_mutation(paths, args.no_commit)
+            .commit(
+                paths,
+                "relationships-reconcile",
+                &report.updated,
+                Some(profile_name),
+                vulcan_core::Verbosity::Quiet,
+            )
+            .map_err(|error| McpMethodError::tool(error.clone()))?;
+    }
+    Ok(report)
 }
 
 /// List link suggestions for one MCP authority, read-filtered on both ends.

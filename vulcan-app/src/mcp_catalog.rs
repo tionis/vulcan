@@ -33,6 +33,9 @@ use crate::mcp_schemas::{
 use crate::mcp_schemas::{
     empty_input_schema, file_get_input_schema, file_put_input_schema, operation_get_input_schema,
 };
+use crate::mcp_schemas::{
+    relationships_reconcile_input_schema, relationships_reconcile_output_schema,
+};
 
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -77,6 +80,7 @@ pub enum McpToolId {
     GraphCommunities,
     GraphBindings,
     GraphRelationships,
+    RelationshipsReconcile,
     LinkSuggestions,
     LinkSuggestionResolve,
     WbCheck,
@@ -661,6 +665,18 @@ pub const MCP_TOOL_CATALOG: &[McpToolCatalogEntry] = &[
         input_schema: note_move_input_schema,
         output_schema: None,
         examples: &["note_move {\"note\":\"Inbox/Idea\",\"destination\":\"Projects/Idea\",\"dry_run\":true}"],
+    },
+    McpToolCatalogEntry {
+        id: McpToolId::RelationshipsReconcile,
+        name: "relationships_reconcile",
+        title: "Reconcile Typed Relationships",
+        description: "Compare a note's typed relationships declared as `@type` link aliases with those in frontmatter properties and, with a `direction`, add what one form lacks to the other (as `vulcan refactor relationships reconcile`). Only additions are made; disagreements it cannot resolve are reported. Previews by default: pass `dry_run: false` to write.",
+        visibility: McpVisibilityRequirement::Refactor,
+        destructive: false,
+        annotations: mcp_annotations(false, false, true, false),
+        input_schema: relationships_reconcile_input_schema,
+        output_schema: Some(relationships_reconcile_output_schema),
+        examples: &["relationships_reconcile {\"direction\":\"alias-to-frontmatter\"}"],
     },
     McpToolCatalogEntry {
         id: McpToolId::GitStatus,

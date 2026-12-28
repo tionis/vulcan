@@ -1121,6 +1121,117 @@ pub fn graph_relationships_output_schema() -> Value {
     )
 }
 
+pub fn relationships_reconcile_input_schema() -> Value {
+    schema_object(
+        vec![
+            (
+                "query",
+                schema_string("Native note query selecting the notes; every readable note when absent."),
+            ),
+            (
+                "direction",
+                schema_string_enum(
+                    "Which form to complete: add annotated targets to the frontmatter properties, or annotate existing body links to the targets the properties list. Without it the disagreements are only reported.",
+                    &["alias-to-frontmatter", "frontmatter-to-alias"],
+                ),
+            ),
+            (
+                "format",
+                schema_string_enum(
+                    "How written properties are laid out: `native` (a new single link stays a value) or `wikilink-types` (always a list of quoted links). Default `native`.",
+                    &["native", "wikilink-types"],
+                ),
+            ),
+            (
+                "dry_run",
+                schema_boolean("Report the changes without writing them. Default true: pass false to write."),
+            ),
+            (
+                "no_commit",
+                schema_boolean("Suppress auto-commit for this mutation."),
+            ),
+        ],
+        &[],
+    )
+}
+
+pub fn relationships_reconcile_output_schema() -> Value {
+    let typed_target = |extra: Vec<(&str, Value)>, required: &[&str]| {
+        let mut properties = serde_json::json!({
+            "type": {"type": "string"},
+            "target": {"type": "string"}
+        });
+        for (key, value) in extra {
+            properties[key] = value;
+        }
+        let mut required_fields = vec!["type", "target"];
+        required_fields.extend_from_slice(required);
+        serde_json::json!({
+            "type": "object",
+            "properties": properties,
+            "required": required_fields
+        })
+    };
+    output_object(
+        vec![
+            (
+                "direction",
+                serde_json::json!({
+                    "type": ["string", "null"],
+                    "enum": ["alias-to-frontmatter", "frontmatter-to-alias", null],
+                    "description": "The direction asked for; null when only reporting."
+                }),
+            ),
+            (
+                "format",
+                schema_string_enum("The property layout.", &["native", "wikilink-types"]),
+            ),
+            ("dry_run", schema_boolean("Whether nothing was written.")),
+            (
+                "summary",
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "notes": {"type": "integer"},
+                        "additions": {"type": "integer"},
+                        "conflicts": {"type": "integer"}
+                    },
+                    "required": ["notes", "additions", "conflicts"]
+                }),
+            ),
+            (
+                "notes",
+                schema_array(
+                    serde_json::json!({
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string"},
+                            "additions": {"type": "array", "items": typed_target(vec![
+                                ("form", serde_json::json!({"type": "string", "enum": ["frontmatter", "alias"]})),
+                                ("text", serde_json::json!({"type": "string"})),
+                            ], &["form", "text"])},
+                            "conflicts": {"type": "array", "items": typed_target(vec![
+                                ("code", serde_json::json!({"type": "string"})),
+                                ("message", serde_json::json!({"type": "string"})),
+                            ], &["code", "message"])}
+                        },
+                        "required": ["path"]
+                    }),
+                    "Notes with additions or disagreements.",
+                ),
+            ),
+            (
+                "updated",
+                schema_array(
+                    serde_json::json!({"type": "string"}),
+                    "Notes written, or that would be written on a dry run.",
+                ),
+            ),
+        ],
+        &["direction", "format", "dry_run", "summary", "notes"],
+    )
+}
+
 pub fn link_suggestions_input_schema() -> Value {
     schema_object(
         vec![

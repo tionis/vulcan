@@ -30487,7 +30487,7 @@ fn describe_openai_and_mcp_formats_export_tool_definitions() {
         .iter()
         .any(|tool| tool["function"]["name"] == "note_get"));
     assert!(
-        openai_tools.len() < 60,
+        openai_tools.len() < 80,
         "openai-tools should expose the curated agent registry, not every CLI leaf command"
     );
     assert!(!openai_tools

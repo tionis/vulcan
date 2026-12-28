@@ -14,10 +14,11 @@ use crate::mcp_protocol::{
     McpGraphCommunitiesArgs, McpGraphRelationshipsArgs, McpIndexScanArgs,
     McpLinkSuggestionResolveArgs, McpLinkSuggestionsArgs, McpMethodError, McpNoteAppendArgs,
     McpNoteCreateArgs, McpNoteDeleteArgs, McpNoteGetArgs, McpNoteInfoArgs, McpNoteOutlineArgs,
-    McpNotePatchArgs, McpNoteSetArgs, McpQueryArgs, McpSearchArgs, McpSyncConflictsArgs,
-    McpSyncDoctorArgs, McpSyncTargetArgs, McpTaskCompleteArgs, McpTaskCreateArgs, McpTaskLogArgs,
-    McpTaskQueryArgs, McpTaskReminderAddArgs, McpTaskReminderRemoveArgs, McpTaskRescheduleArgs,
-    McpTaskSetArgs, McpWbCheckArgs, McpWbExplainArgs, McpWebFetchArgs, McpWebSearchArgs,
+    McpNotePatchArgs, McpNoteSetArgs, McpQueryArgs, McpRelationshipsReconcileArgs, McpSearchArgs,
+    McpSyncConflictsArgs, McpSyncDoctorArgs, McpSyncTargetArgs, McpTaskCompleteArgs,
+    McpTaskCreateArgs, McpTaskLogArgs, McpTaskQueryArgs, McpTaskReminderAddArgs,
+    McpTaskReminderRemoveArgs, McpTaskRescheduleArgs, McpTaskSetArgs, McpWbCheckArgs,
+    McpWbExplainArgs, McpWebFetchArgs, McpWebSearchArgs,
 };
 use crate::{
     browse, mcp_changesets, mcp_config, mcp_custom, mcp_files, mcp_git, mcp_graph, mcp_notes,
@@ -128,7 +129,11 @@ impl McpToolExecution<'_> {
             )));
         }
         let flag = |name: &str| arguments.get(name).and_then(Value::as_bool) == Some(true);
-        let commit_probe = (reports_commit(tool.id) && !flag("dry_run")).then(|| {
+        let dry_run = match arguments.get("dry_run").and_then(Value::as_bool) {
+            Some(dry_run) => dry_run,
+            None => previews_by_default(tool.id),
+        };
+        let commit_probe = (reports_commit(tool.id) && !dry_run).then(|| {
             (
                 crate::commit::head_revision(self.paths.vault_root()),
                 flag("no_commit"),
@@ -230,6 +235,18 @@ impl McpToolExecution<'_> {
                     self.report(
                         tool.name,
                         &mcp_graph::graph_relationships(self.paths, self.guard, &args)?,
+                    )
+                }
+                McpToolId::RelationshipsReconcile => {
+                    let args: McpRelationshipsReconcileArgs = parse(arguments)?;
+                    self.report(
+                        tool.name,
+                        &mcp_graph::relationships_reconcile(
+                            self.paths,
+                            self.guard,
+                            self.profile_name,
+                            &args,
+                        )?,
                     )
                 }
                 McpToolId::GraphCommunities => {
@@ -725,7 +742,13 @@ const fn reports_commit(tool: McpToolId) -> bool {
             | McpToolId::TaskReminderAdd
             | McpToolId::TaskReminderRemove
             | McpToolId::ConfigSet
+            | McpToolId::RelationshipsReconcile
     )
+}
+
+/// Write tools that only preview unless called with `dry_run: false`.
+const fn previews_by_default(tool: McpToolId) -> bool {
+    matches!(tool, McpToolId::RelationshipsReconcile)
 }
 
 fn wrap_structured(structured: Value) -> Value {

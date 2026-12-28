@@ -820,6 +820,22 @@ pub struct McpGraphRelationshipsArgs {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct McpRelationshipsReconcileArgs {
+    #[serde(default)]
+    pub query: Option<String>,
+    #[serde(default)]
+    pub direction: Option<String>,
+    #[serde(default)]
+    pub format: Option<String>,
+    /// Unlike most write tools, previewing is the default.
+    #[serde(default = "default_true")]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub no_commit: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct McpGraphCommunitiesArgs {
     #[serde(default)]
     pub community: Option<usize>,
