@@ -108,7 +108,57 @@ chat bot's conversational features (their fate is part of migration, §8).
 
 ## 5. Interactivity
 
-*Open.*
+### 5.1 Actions and tokens
+
+A notification record carries a short list of actions, built only from validated fields, never
+from agent or vault text (hub-attention §7.1): answer with a choice, snooze, mute, mark done,
+acknowledge, open, and reply with text. Each channel renders what its capabilities allow (§3) and
+falls back to an **Open** link to the web app for the rest.
+
+When a channel sends a notification, the core issues one opaque, unguessable token per action,
+bound to the person, the channel, the notification and the action, with an expiry, and stores it
+in the outbox. This generalizes the bot's `ChatAction` ledger. Channels return only a token (plus
+text for a reply); the core resolves it as the person with `via = <channel>` and calls the same
+hub, task and snooze operations whatever the channel. The ask state machine's first-answer-wins
+rule settles races between channels.
+
+### 5.2 Home Assistant return path
+
+The daemon keeps a websocket connection to Home Assistant's API (outbound from the sending host,
+the same direction as sending) and subscribes to `mobile_app_notification_action` events; the
+action id is the token. Nothing has to be configured in Home Assistant and Citadel needs no
+inbound route. A press while the connection is down is lost; the person presses again or uses
+Open. The `@hass` agent is not in the action path; a kind can be routed to it as a hub post (for
+example to announce on speakers).
+
+### 5.3 Email links
+
+A link in a mail never acts on a plain GET, because mail scanners and link previews open links.
+Each link opens a small web page with one confirming POST. Which actions need a signed-in session
+and which only the token plus confirmation is settled with replies (step 3). Reply by mail is
+§6, with replies.
+
+### 5.4 What each channel may do
+
+Extends today's `PERMISSION_VIAS` (web, telegram) to a tier per action:
+
+| Action | Web | Home Assistant | Email |
+|---|---|---|---|
+| snooze, mute, done, acknowledge | yes | yes | yes, by confirmed link |
+| answer a question or decision | yes | yes | confirmed link or reply (step 3) |
+| permission ask | yes | Deny and Open; Allow only with an explicit opt-in | Open only |
+
+Lock-screen actions on Android work without unlocking and iOS can require authentication only per
+action, so Allow from Home Assistant is opt-in.
+
+### 5.5 Other integrations
+
+Channels declare capabilities (button count, text reply, update or clear, formatting, urgency
+mapping), and the router degrades by them, as connector descriptors do in
+`vulcan-app/src/integrations/connectors.rs`. First-party channels are email, Home Assistant, and
+the existing webhook (JSON, ntfy), command and desktop sinks; Telegram stays only for the
+migration. The webhook channel gains the action-token callback, so n8n or another bridge can build
+a further channel (Matrix, Signal, …) without new Rust code.
 
 ## 6. Email channel
 
@@ -134,3 +184,8 @@ chat bot's conversational features (their fate is part of migration, §8).
 - **2026-12-28, Eric:** scope as in §2: items 1–6 in the design, escalation and a cross-source
   digest as follow-on slices, a history page and the chat bot's conversational features out. The
   delivery-policy part of hub-attention S4 goes ahead despite the S4 hold.
+- **2026-12-28, Eric:** interactivity as in §5: channel-neutral actions with per-action tokens;
+  the Home Assistant return path over its websocket API, not an automation or `@hass`; email links
+  confirm with a POST and never act on a GET; permission asks from Home Assistant allow Deny by
+  default and Allow only with an opt-in, and from email only Open; capability descriptors and a
+  generic webhook channel instead of more native channels.
