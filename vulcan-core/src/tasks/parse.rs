@@ -1,5 +1,6 @@
 use super::ast::{
-    TasksDateField, TasksDateRelation, TasksFilter, TasksQuery, TasksQueryCommand, TasksTextField,
+    TasksDateField, TasksDateRelation, TasksFilter, TasksPriorityRelation, TasksQuery,
+    TasksQueryCommand, TasksTextField,
 };
 use super::dates::TasksDateExpr;
 use crate::resource_limits::ensure_query_input;
@@ -458,10 +459,18 @@ fn parse_primitive_tokens(tokens: &[FilterToken]) -> Result<TasksFilter, String>
             });
         }
     }
-    if lower.len() >= 3 && lower[0] == "priority" && lower[1] == "is" {
-        return Ok(TasksFilter::PriorityIs {
-            value: join_value(&words[2..], "priority is")?,
-        });
+    if lower.len() >= 2 && lower[0] == "priority" {
+        // `priority [is] [above|below|not] <level>`, as in the Tasks plugin.
+        let start = if lower[1] == "is" { 2 } else { 1 };
+        let (relation, start) = match lower.get(start).map(String::as_str) {
+            Some("above") => (TasksPriorityRelation::Above, start + 1),
+            Some("below") => (TasksPriorityRelation::Below, start + 1),
+            Some("not") => (TasksPriorityRelation::Not, start + 1),
+            _ => (TasksPriorityRelation::Is, start),
+        };
+        let value = join_value(&words[start.min(words.len())..], "priority is")?;
+        // A structured priority argument arrives quoted as one value.
+        return Ok(split_priority_relation(relation, value));
     }
     if lower.len() >= 3 && lower[0] == "source" && lower[1] == "is" {
         return Ok(TasksFilter::SourceIs {
@@ -470,6 +479,26 @@ fn parse_primitive_tokens(tokens: &[FilterToken]) -> Result<TasksFilter, String>
     }
 
     Err(format!("unsupported tasks filter `{}`", words.join(" ")))
+}
+
+/// Read a relation still inside a quoted value (`"above normal"`).
+fn split_priority_relation(relation: TasksPriorityRelation, value: String) -> TasksFilter {
+    if relation == TasksPriorityRelation::Is {
+        let lower = value.to_ascii_lowercase();
+        for (prefix, relation) in [
+            ("above ", TasksPriorityRelation::Above),
+            ("below ", TasksPriorityRelation::Below),
+            ("not ", TasksPriorityRelation::Not),
+        ] {
+            if lower.starts_with(prefix) && value.len() > prefix.len() {
+                return TasksFilter::PriorityIs {
+                    relation,
+                    value: value[prefix.len()..].trim().to_string(),
+                };
+            }
+        }
+    }
+    TasksFilter::PriorityIs { relation, value }
 }
 
 fn join_value(words: &[String], context: &str) -> Result<String, String> {
@@ -642,6 +671,7 @@ mod tests {
                 },
                 TasksQueryCommand::Filter {
                     filter: TasksFilter::PriorityIs {
+                        relation: TasksPriorityRelation::Is,
                         value: "high".to_string(),
                     },
                 },
@@ -755,5 +785,32 @@ mod tests {
         let input = "x".repeat(crate::resource_limits::MAX_QUERY_INPUT_BYTES + 1);
         let error = parse_tasks_query(&input).expect_err("oversized query should fail");
         assert!(error.contains("query input exceeds maximum size"));
+    }
+
+    #[test]
+    fn parses_priority_relations() {
+        let filters = parse_tasks_query(
+            "priority is above normal\npriority below high\npriority is not none\npriority is \"above low\"\npriority medium",
+        )
+        .expect("query should parse")
+        .commands
+        .into_iter()
+        .map(|command| match command {
+            TasksQueryCommand::Filter {
+                filter: TasksFilter::PriorityIs { relation, value },
+            } => (relation, value),
+            other => panic!("unexpected command {other:?}"),
+        })
+        .collect::<Vec<_>>();
+        assert_eq!(
+            filters,
+            vec![
+                (TasksPriorityRelation::Above, "normal".to_string()),
+                (TasksPriorityRelation::Below, "high".to_string()),
+                (TasksPriorityRelation::Not, "none".to_string()),
+                (TasksPriorityRelation::Above, "low".to_string()),
+                (TasksPriorityRelation::Is, "medium".to_string()),
+            ]
+        );
     }
 }

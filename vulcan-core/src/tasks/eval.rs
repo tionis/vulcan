@@ -7,12 +7,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::dates::{iso_day, TasksDateExpr};
+use crate::config::load_vault_config;
 use crate::expression::eval::compare_values;
 use crate::file_metadata::FileMetadataResolver;
 use crate::paths::VaultPaths;
 use crate::permissions::PermissionFilter;
 use crate::properties::{load_task_note_index, NoteIndexReadScope, NoteRecord};
 
+use super::priority::TasksPriorities;
 use super::{
     parse_tasks_query, TasksDateRelation, TasksError, TasksFilter, TasksQuery, TasksQueryCommand,
 };
@@ -101,30 +103,33 @@ pub fn evaluate_parsed_tasks_query_with_filter(
     query: &TasksQuery,
     filter: Option<&PermissionFilter>,
 ) -> Result<TasksQueryResult, TasksError> {
+    let priorities = TasksPriorities::from_config(&load_vault_config(paths).config.tasknotes);
+    priorities.validate(query).map_err(TasksError::Message)?;
     let note_index = load_task_note_index(paths, NoteIndexReadScope::Filter(filter))?;
-    Ok(evaluate_parsed_tasks_query_with_note_index(
-        query,
-        &note_index,
-    ))
+    evaluate_parsed_tasks_query_with_note_index(query, &note_index, &priorities)
 }
 
 /// Evaluate against an already authorized note universe, reusing its policy
 /// decisions for task selection and any subsequent expression evaluation.
+///
+/// `priorities` are the vault's priority levels
+/// ([`TasksPriorities::from_config`]) that `priority is` filters rank by.
 pub fn evaluate_tasks_query_with_note_index(
     source: &str,
     note_index: &HashMap<String, NoteRecord, impl BuildHasher>,
+    priorities: &TasksPriorities,
 ) -> Result<TasksQueryResult, TasksError> {
     let query = parse_tasks_query(source).map_err(TasksError::Parse)?;
-    Ok(evaluate_parsed_tasks_query_with_note_index(
-        &query, note_index,
-    ))
+    evaluate_parsed_tasks_query_with_note_index(&query, note_index, priorities)
 }
 
 pub(crate) fn evaluate_parsed_tasks_query_with_note_index(
     query: &TasksQuery,
     note_index: &HashMap<String, NoteRecord, impl BuildHasher>,
-) -> TasksQueryResult {
-    TaskRowIndex::from_note_index(note_index).evaluate_parsed(query)
+    priorities: &TasksPriorities,
+) -> Result<TasksQueryResult, TasksError> {
+    priorities.validate(query).map_err(TasksError::Message)?;
+    Ok(TaskRowIndex::from_note_index(note_index).evaluate_parsed(query, priorities))
 }
 
 #[must_use]
@@ -137,6 +142,7 @@ pub fn shape_tasks_query_result(tasks: Vec<Value>, query: &TasksQuery) -> TasksQ
         query,
         false,
         &local_today,
+        &TasksPriorities::default(),
     )
 }
 
@@ -179,18 +185,28 @@ impl TaskRowIndex {
 
     /// Evaluate the Tasks query `source` over the indexed rows, as
     /// [`evaluate_tasks_query_with_note_index`] would over the note index.
-    pub fn evaluate(&self, source: &str) -> Result<TasksQueryResult, TasksError> {
+    pub fn evaluate(
+        &self,
+        source: &str,
+        priorities: &TasksPriorities,
+    ) -> Result<TasksQueryResult, TasksError> {
         let query = parse_tasks_query(source).map_err(TasksError::Parse)?;
-        Ok(self.evaluate_parsed(&query))
+        priorities.validate(&query).map_err(TasksError::Message)?;
+        Ok(self.evaluate_parsed(&query, priorities))
     }
 
-    fn evaluate_parsed(&self, query: &TasksQuery) -> TasksQueryResult {
+    fn evaluate_parsed(
+        &self,
+        query: &TasksQuery,
+        priorities: &TasksPriorities,
+    ) -> TasksQueryResult {
         build_tasks_query_result(
             self.rows.iter().flat_map(|rows| rows.iter()).collect(),
             &self.completion_by_id,
             query,
             true,
             &local_today,
+            priorities,
         )
     }
 }
@@ -262,6 +278,7 @@ fn build_tasks_query_result(
     query: &TasksQuery,
     apply_filters: bool,
     today: &dyn Fn() -> i64,
+    priorities: &TasksPriorities,
 ) -> TasksQueryResult {
     let mut hidden_fields = Vec::new();
     let mut shown_fields = Vec::new();
@@ -272,6 +289,7 @@ fn build_tasks_query_result(
 
     let context = FilterContext {
         completion_by_id,
+        priorities,
         dates: if apply_filters {
             resolve_filter_dates(query, today)
         } else {
@@ -329,6 +347,7 @@ fn task_completion_by_id<'r>(rows: impl IntoIterator<Item = &'r TaskRow>) -> Has
 /// blocked`, and each date filter's value resolved to an inclusive day range.
 struct FilterContext<'a> {
     completion_by_id: &'a HashMap<String, bool>,
+    priorities: &'a TasksPriorities,
     dates: HashMap<String, (i64, i64)>,
 }
 
@@ -482,10 +501,12 @@ fn task_matches_filter(row: &TaskRow, filter: &TasksFilter, context: &FilterCont
             .field("projects")
             .as_array()
             .is_some_and(|values| values.iter().any(|item| tag_matches(item, value))),
-        TasksFilter::PriorityIs { value } => row
-            .field("priority")
-            .as_str()
-            .is_some_and(|priority| priority.eq_ignore_ascii_case(value)),
+        TasksFilter::PriorityIs { relation, value } => context.priorities.matches(
+            row.field("source").as_str(),
+            row.field("priority"),
+            *relation,
+            value,
+        ),
         TasksFilter::SourceIs { value } => row
             .field("source")
             .as_str()
@@ -838,6 +859,7 @@ mod tests {
                 &query,
                 true,
                 &|| today,
+                &TasksPriorities::default(),
             );
             task_texts(&result)
                 .into_iter()
@@ -1088,8 +1110,9 @@ mod tests {
 
         let one_shot =
             evaluate_tasks_query(&paths, source).expect("one-shot tasks query should succeed");
-        let cached = evaluate_tasks_query_with_note_index(source, &note_index)
-            .expect("cached tasks query should succeed");
+        let cached =
+            evaluate_tasks_query_with_note_index(source, &note_index, &TasksPriorities::default())
+                .expect("cached tasks query should succeed");
 
         assert_eq!(cached, one_shot);
     }
@@ -1127,8 +1150,16 @@ mod tests {
             .unwrap();
             let mut compared = 0;
             for source in queries {
-                let expected = evaluate_tasks_query_with_note_index(source, &full);
-                let actual = evaluate_tasks_query_with_note_index(source, &scoped);
+                let expected = evaluate_tasks_query_with_note_index(
+                    source,
+                    &full,
+                    &TasksPriorities::default(),
+                );
+                let actual = evaluate_tasks_query_with_note_index(
+                    source,
+                    &scoped,
+                    &TasksPriorities::default(),
+                );
                 match (expected, actual) {
                     (Ok(expected), Ok(actual)) => {
                         compared += expected.tasks.len();
@@ -1315,8 +1346,12 @@ mod tests {
         let from_copies = TaskRowIndex::from_notes(&copies);
         assert!(!Arc::ptr_eq(&first.rows[0], &from_copies.rows[0]));
         let answer = |index: &TaskRowIndex| {
-            serde_json::to_value(index.evaluate("not done\ngroup by heading").expect("query"))
-                .expect("json")
+            serde_json::to_value(
+                index
+                    .evaluate("not done\ngroup by heading", &TasksPriorities::default())
+                    .expect("query"),
+            )
+            .expect("json")
         };
         assert_eq!(answer(&from_copies), answer(&first));
         assert_eq!(

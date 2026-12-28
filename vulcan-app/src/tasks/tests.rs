@@ -5615,3 +5615,92 @@ fn dataview_filters_resolve_task_links_in_silverbullet_spaces_by_silverbullet_ru
     assert!(root_owner[0].starts_with("review"), "{root_owner:?}");
     assert!(texts(r#"owner.file.path = "Space/Projects/Alpha/Notes.md""#).is_empty());
 }
+
+#[test]
+fn priority_filters_rank_by_the_vaults_priorities() {
+    let temp_dir = tempdir().expect("temp dir");
+    let paths = VaultPaths::new(temp_dir.path());
+    initialize_vulcan_dir(&paths).expect("init should succeed");
+    let mut config = String::new();
+    for (value, label, weight) in [("1", "High", 3), ("0", "Normal", 2), ("-1", "Low", 1)] {
+        use std::fmt::Write as _;
+        write!(
+            config,
+            "[[tasknotes.priorities]]\nid = \"{}\"\nvalue = \"{value}\"\nlabel = \"{label}\"\ncolor = \"#000000\"\nweight = {weight}\n\n",
+            label.to_ascii_lowercase()
+        )
+        .expect("config should format");
+    }
+    fs::write(paths.config_file(), config).expect("config should write");
+    for (name, priority) in [("Urgent", "1"), ("Usual", "0"), ("Someday", "-1")] {
+        fs::write(
+            paths.vault_root().join(format!("{name}.md")),
+            format!("---\ntitle: {name}\ntags: [task]\nstatus: open\npriority: {priority}\n---\n"),
+        )
+        .expect("task should write");
+    }
+    fs::write(
+        paths.vault_root().join("Inline.md"),
+        "- [ ] Inline high ⏫\n- [ ] Inline plain\n- [ ] Inline low 🔽\n",
+    )
+    .expect("note should write");
+    scan_vault_with_progress(&paths, ScanMode::Full, |_| {}).expect("scan should succeed");
+
+    let texts = |request: TaskListRequest| {
+        let mut texts = build_tasks_list_report(&paths, &request)
+            .expect("tasks should list")
+            .tasks
+            .iter()
+            .map(|task| {
+                task.get("title")
+                    .or_else(|| task.get("text"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .collect::<Vec<_>>();
+        texts.sort();
+        texts
+    };
+    let filter = |filter: &str| TaskListRequest {
+        filter: Some(filter.to_string()),
+        ..TaskListRequest::default()
+    };
+    assert_eq!(
+        texts(TaskListRequest {
+            filter: Some("not done".to_string()),
+            priority: Some("high".to_string()),
+            ..TaskListRequest::default()
+        }),
+        vec!["Inline high ⏫", "Urgent"]
+    );
+    assert_eq!(
+        texts(filter("priority is above normal")),
+        vec!["Inline high ⏫", "Urgent"]
+    );
+    assert_eq!(
+        texts(filter("priority is below 0")),
+        vec!["Someday"],
+        "`0` is only a TaskNotes level"
+    );
+    assert_eq!(
+        texts(filter("priority is below none")),
+        vec!["Inline low 🔽"]
+    );
+    assert_eq!(
+        texts(TaskListRequest {
+            priority: Some("above low".to_string()),
+            ..TaskListRequest::default()
+        }),
+        vec!["Inline high ⏫", "Inline plain", "Urgent", "Usual"]
+    );
+
+    let error = build_tasks_list_report(&paths, &filter("priority is urgent"))
+        .expect_err("an unknown level is an error");
+    let message = error.to_string();
+    assert!(message.contains("unknown priority `urgent`"), "{message}");
+    assert!(
+        message.contains("1 (High), 0 (Normal), -1 (Low)"),
+        "{message}"
+    );
+}

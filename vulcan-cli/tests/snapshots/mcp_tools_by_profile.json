@@ -937,7 +937,7 @@
             "type": "integer"
           },
           "priority": {
-            "description": "Filter by priority.",
+            "description": "Filter by priority: a level (`high`), optionally after `above`, `below`, or `not` (`above normal`). Inline tasks rank lowest, low, none (normal), medium, high, highest; TaskNotes tasks rank by the configured priorities, named by value or label. An unknown level is an error naming the valid ones.",
             "type": "string"
           },
           "project": {

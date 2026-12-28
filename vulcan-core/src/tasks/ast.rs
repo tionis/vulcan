@@ -61,7 +61,12 @@ pub enum TasksFilter {
     ProjectIncludes {
         value: String,
     },
+    /// `priority is [above|below|not] <level>`, ranked by the task's own
+    /// scale: the Tasks plugin's levels for inline tasks, the configured
+    /// `TaskNotes` priorities for task notes.
     PriorityIs {
+        #[serde(default, skip_serializing_if = "TasksPriorityRelation::is_exact")]
+        relation: TasksPriorityRelation,
         value: String,
     },
     SourceIs {
@@ -116,6 +121,23 @@ pub enum TasksDateRelation {
     OnOrBefore,
     /// `on or after` / `in or after`.
     OnOrAfter,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TasksPriorityRelation {
+    #[default]
+    Is,
+    Not,
+    Above,
+    Below,
+}
+
+impl TasksPriorityRelation {
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    fn is_exact(&self) -> bool {
+        *self == Self::Is
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

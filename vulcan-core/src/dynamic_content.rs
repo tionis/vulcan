@@ -993,6 +993,7 @@ fn evaluate_tasks_block(ctx: &DynamicContentContext<'_>, source: &str) -> Dynami
     // As in Obsidian, a code block runs under the global filter and query.
     let tasks_config = &ctx.config.tasks;
     let source = &crate::tasks::tasks_query_source(tasks_config, source, true);
+    let priorities = crate::tasks::TasksPriorities::from_config(&ctx.config.tasknotes);
     let result = match (ctx.note_store, ctx.guard, ctx.note_index) {
         // Only the notes with tasks load, through the host's store.
         (Some(store), guard, _) => {
@@ -1004,7 +1005,7 @@ fn evaluate_tasks_block(ctx: &DynamicContentContext<'_>, source: &str) -> Dynami
                 Ok(task_notes) => crate::tasks::TaskRowIndex::from_notes(
                     task_notes.iter().map(std::convert::AsRef::as_ref),
                 )
-                .evaluate(source),
+                .evaluate(source, &priorities),
                 Err(error) => {
                     return DynamicOutcome::Error {
                         title: "Tasks error:".to_string(),
@@ -1013,7 +1014,9 @@ fn evaluate_tasks_block(ctx: &DynamicContentContext<'_>, source: &str) -> Dynami
                 }
             }
         }
-        (_, _, Some(note_index)) => evaluate_tasks_query_with_note_index(source, note_index),
+        (_, _, Some(note_index)) => {
+            evaluate_tasks_query_with_note_index(source, note_index, &priorities)
+        }
         // Without a loaded universe a guarded render must not fall back to the
         // whole vault.
         (_, Some(_), None) => {

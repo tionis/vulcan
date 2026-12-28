@@ -29,7 +29,7 @@ use vulcan_core::expression::parse_expression;
 use vulcan_core::ordinary_write::{recover_ordinary_write_batch, OrdinaryWriteChange};
 use vulcan_core::paths::{normalize_relative_input_path, RelativePathOptions};
 use vulcan_core::properties::extract_indexed_properties;
-use vulcan_core::tasks::{strip_global_filter_from_output, tasks_query_source};
+use vulcan_core::tasks::{strip_global_filter_from_output, tasks_query_source, TasksPriorities};
 use vulcan_core::Verbosity;
 use vulcan_core::{
     active_tasknote_time_entry, evaluate_base_file, expected_periodic_note_path, extract_tasknote,
@@ -2459,10 +2459,12 @@ pub(crate) fn build_tasks_query_result_from_rows(
     guard: &ProfilePermissionGuard,
 ) -> Result<TasksQueryResult, AppError> {
     TaskReadScope::Guard(guard).recheck(paths)?;
-    let config = load_vault_config(paths).config.tasks;
+    let vault_config = load_vault_config(paths).config;
+    let priorities = TasksPriorities::from_config(&vault_config.tasknotes);
+    let config = vault_config.tasks;
     let effective_source = tasks_query_source(&config, source, false);
     let mut result = rows
-        .evaluate(&effective_source)
+        .evaluate(&effective_source, &priorities)
         .map_err(AppError::operation)?;
     if result.plan.is_some() {
         result.note_plan = Some(note_plan.clone());
@@ -2576,7 +2578,9 @@ fn evaluate_tasks_blocks(
     let file = blocks
         .first()
         .map_or_else(|| requested_file.to_string(), |block| block.file.clone());
-    let config = load_vault_config(paths).config.tasks;
+    let vault_config = load_vault_config(paths).config;
+    let priorities = TasksPriorities::from_config(&vault_config.tasknotes);
+    let config = vault_config.tasks;
     let mut reports = Vec::with_capacity(blocks.len());
 
     for block in blocks {
@@ -2586,6 +2590,7 @@ fn evaluate_tasks_blocks(
         let (mut result, error) = match vulcan_core::tasks::evaluate_tasks_query_with_note_index(
             &effective_source,
             notes,
+            &priorities,
         ) {
             Ok(result) => (Some(result), None),
             Err(error) => (None, Some(error.to_string())),
@@ -3947,14 +3952,20 @@ fn build_tasks_query_result_with_options_in(
     include_global_query: bool,
     scope: TaskReadScope<'_>,
 ) -> Result<TasksQueryResult, AppError> {
-    let config = load_vault_config(paths).config.tasks;
+    let vault_config = load_vault_config(paths).config;
+    let priorities = TasksPriorities::from_config(&vault_config.tasknotes);
+    let config = vault_config.tasks;
     let effective_source = tasks_query_source(&config, source, include_global_query);
-    // Parse before loading records, preserving syntax-error precedence.
-    parse_tasks_query(&effective_source).map_err(AppError::operation)?;
+    // Parse and check before loading records, preserving error precedence.
+    let query = parse_tasks_query(&effective_source).map_err(AppError::operation)?;
+    priorities.validate(&query).map_err(AppError::operation)?;
     let (note_index, note_plan) = scope.load_tasks_with_plan_in(store, paths)?;
-    let mut result =
-        vulcan_core::tasks::evaluate_tasks_query_with_note_index(&effective_source, &note_index)
-            .map_err(AppError::operation)?;
+    let mut result = vulcan_core::tasks::evaluate_tasks_query_with_note_index(
+        &effective_source,
+        &note_index,
+        &priorities,
+    )
+    .map_err(AppError::operation)?;
     // The Tasks `explain` instruction also reports how the tasks were loaded.
     if result.plan.is_some() {
         result.note_plan = Some(note_plan);
@@ -3988,7 +3999,12 @@ fn build_tasks_list_dql_filter(
         })?;
 
     let base_source = tasks_query_source(config, prefilter_source, false);
-    parse_tasks_query(&base_source).map_err(AppError::operation)?;
+    let vault_config = load_vault_config(paths).config;
+    let priorities = TasksPriorities::from_config(&vault_config.tasknotes);
+    let base_query = parse_tasks_query(&base_source).map_err(AppError::operation)?;
+    priorities
+        .validate(&base_query)
+        .map_err(AppError::operation)?;
     // The expression evaluates against each task's own note, which the task
     // index hydrates; only reaching other notes' file objects needs more.
     let note_index =
@@ -3997,15 +4013,17 @@ fn build_tasks_list_dql_filter(
         } else {
             scope.load_tasks(paths)?
         };
-    let base_result =
-        vulcan_core::tasks::evaluate_tasks_query_with_note_index(&base_source, &note_index)
-            .map_err(AppError::operation)?;
+    let base_result = vulcan_core::tasks::evaluate_tasks_query_with_note_index(
+        &base_source,
+        &note_index,
+        &priorities,
+    )
+    .map_err(AppError::operation)?;
     let note_by_path = note_index
         .values()
         .map(|note| (note.document_path.as_str(), note))
         .collect::<HashMap<_, _>>();
     // Links in task fields written in SilverBullet spaces resolve as there.
-    let vault_config = load_vault_config(paths).config;
     let spaced =
         vulcan_core::note_lookup::SpaceAwareLookup::wrap(&note_index, &vault_config, paths);
     let lookup: &dyn vulcan_core::note_lookup::NoteLookup =
