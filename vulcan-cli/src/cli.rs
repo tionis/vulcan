@@ -697,6 +697,8 @@ Notes:
   --dry-run plans from the notes alone: no provider is contacted and nothing is written.
   Each note is written once its URLs are resolved, so an interrupted run keeps its progress and
   the next run continues; URLs over the budget (`max_urls`, --max-urls) are reported as deferred.
+  Notes annotated by Obsidian's Wayback Archiver plugin are read as they are; its settings have
+  no importer yet and map by hand (docs/guide/web-archive.md).
 
 Examples:
   vulcan web archive --dry-run
@@ -2107,7 +2109,9 @@ stale-binding, pending-conflict, ...). Running it refreshes the stored projectio
 properties named after a type (`supersedes: [\"[[ADR 1]]\"]`). Each edge carries its type, origin \
 (alias or frontmatter), the link as written, and its resolved target. The edges are derived from the \
 index and the registry when the command runs; the untyped link graph is unchanged. Filter by type, \
-source note, target note, or origin, and group by type, source, or target."
+source note, target note, or origin, and group by type, source, or target. Migrating from \
+Obsidian's Wikilink Types plugin: its annotations and frontmatter properties are read as they are, \
+and `vulcan config import wikilink-types` copies its type list into the registry."
     )]
     Relationships {
         #[arg(
@@ -8699,7 +8703,7 @@ pub enum RelationshipDirectionArg {
 pub enum RefactorRelationshipsCommand {
     #[command(
         about = "Compare `@type` alias annotations with frontmatter relationship properties and add what one side lacks",
-        after_help = "Notes:\n  Without --direction, the disagreements are reported and nothing is written.\n  A direction only adds: entries or annotations the other side lacks are reported, never\n  removed, and no other YAML key or body text changes. frontmatter-to-alias annotates an\n  existing wikilink to the target; it never adds links.\n\nExamples:\n  vulcan refactor relationships reconcile\n  vulcan refactor relationships reconcile --direction alias-to-frontmatter --dry-run\n  vulcan refactor relationships reconcile 'from notes where file.folder = \"Decisions\"' --direction frontmatter-to-alias --format wikilink-types"
+        after_help = "Notes:\n  Without --direction, the disagreements are reported and nothing is written.\n  A direction only adds: entries or annotations the other side lacks are reported, never\n  removed, and no other YAML key or body text changes. frontmatter-to-alias annotates an\n  existing wikilink to the target; it never adds links. --format wikilink-types writes\n  frontmatter as Obsidian's Wikilink Types plugin does (always lists).\n\nExamples:\n  vulcan refactor relationships reconcile\n  vulcan refactor relationships reconcile --direction alias-to-frontmatter --dry-run\n  vulcan refactor relationships reconcile 'from notes where file.folder = \"Decisions\"' --direction frontmatter-to-alias --format wikilink-types"
     )]
     Reconcile {
         #[arg(
@@ -8861,7 +8865,12 @@ pub enum LintCommand {
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum AssetsCommand {
     #[command(
-        about = "Download remote images and decode data images into vault attachments, then rewrite their references"
+        about = "Download remote images and decode data images into vault attachments, then rewrite their references",
+        long_about = "Asset localization: download remote images and decode `data:` images into vault \
+attachments, then rewrite the references whose file was written and verified. See `vulcan help assets` \
+for discovery, naming, and network limits. Migrating from Obsidian's Local Images Plus plugin: the \
+attachments and embeds it leaves are ordinary vault files, and `vulcan config import local-images-plus` \
+copies the settings that map onto `[assets.localize]`."
     )]
     Localize {
         #[arg(
@@ -9222,7 +9231,8 @@ pub enum RefactorCommand {
     },
     #[command(
         name = "link-titles",
-        about = "Give untitled web links the titles of the pages they point to"
+        about = "Give untitled web links the titles of the pages they point to",
+        after_help = LINK_TITLES_AFTER_HELP
     )]
     LinkTitles {
         #[arg(
@@ -9505,6 +9515,21 @@ organizations, and email addresses, and phone numbers by digits.
 notes in `[contacts] folder` with contact keys, in Vulcan's plain keys or the VCF
 Contacts plugin's (see docs/guide/contacts.md). `vulcan contacts` is an alias.";
 
+const LINK_TITLES_AFTER_HELP: &str = "\
+Notes:
+  Link-title enrichment: bare URLs, empty labels (`[](url)`), labels that are their own URL,
+  and leftover `[Fetching Title#...]` placeholders get the page's title (its `<title>`, else
+  `og:title` or `twitter:title`), fetched once per URL under the permission profile's network
+  rules. --overwrite also replaces authored labels. Code, images, wikilinks, reference
+  definitions, and excluded URLs are skipped. A dry run fetches the titles to show them and
+  writes nothing. Configure with `[link_titles]`; migrating from Obsidian's Auto Link Title
+  plugin, `vulcan config import auto-link-title` copies its blacklist and maximum length.
+
+Examples:
+  vulcan refactor link-titles --dry-run
+  vulcan refactor link-titles 'from notes where file.folder = \"Reading\"'
+  vulcan refactor link-titles --url https://example.com/ --overwrite";
+
 pub(crate) const CONTACT_IMPORT_AFTER_HELP: &str = "\
 Reads vCard 3.0 and 4.0 files and writes one note per card in `[contacts] folder`.
 A card whose UID matches a contact note updates that note: only its contact keys
@@ -9519,7 +9544,11 @@ notes. Inline photos become files under `[contacts] avatar_folder` with
 Everything is planned before anything is written. A card that would lose
 information (a label the format cannot hold, an unsupported character set)
 is reported under `losses`, and the import refuses to write until you pass
-`--accept-loss`. Use `--dry-run` to review the plan.";
+`--accept-loss`. Use `--dry-run` to review the plan.
+
+Migrating from Obsidian's VCF Contacts plugin: `--format vcf-contacts` (or
+`[contacts] format`) writes its `KEY[index:TYPE].SUBKEY` keys, and
+`vulcan config import vcf-contacts` copies its folder, tag, and default fields.";
 
 /// The frontmatter layout of contact notes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

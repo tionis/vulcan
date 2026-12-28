@@ -1,7 +1,7 @@
 ---
 name: contacts
 description: Keep contacts as ordinary notes and move them in and out of vCard files. Use when importing a .vcf export from a phone, mail client, or address book into person notes, exporting contact notes as vCard, checking contact notes for broken emails, dates, duplicate UIDs, or missing avatars, or listing contacts; use the configuration workflow to import VCF Contacts plugin settings.
-version: 1
+version: 2
 metadata:
   vulcan:
     managed: true
@@ -25,7 +25,11 @@ under a `## Notes` heading. Vulcan reads two key formats, its plain keys (`name`
   and `losses`: information the note format cannot hold. Show the user the losses and the notes
   that would be updated before applying.
 - Apply with the same command without `--dry-run`. It refuses to write while any card is lossy;
-  add `--accept-loss` only after the user agreed to lose what the report lists.
+  add `--accept-loss` only after the user agreed to lose what the report lists. New notes in a
+  folder whose folder note holds a waypoint make that region stale: the import reports it on
+  stderr, or updates it in the same commit with `[navigation] on_change = "reconcile"`.
+- Avatar links may take any resolvable form; a move shortens `[[Contacts/Avatars/Ada.png]]` to
+  `[[Ada.png]]` when the name is unique, and validation and export still find the file.
 - A card whose UID matches a contact note updates that note in place: only its contact keys and its
   notes section change. Use `--no-update` to import only new contacts, and `--on-conflict skip` or
   `fail` instead of the default numbered file name when a name is taken by another note.

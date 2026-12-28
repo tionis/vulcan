@@ -517,6 +517,48 @@ pub fn builtin_help_topics() -> Vec<HelpTopicReport> {
             &["site", "render", "note get", "export"],
         ),
         static_help_topic(
+            "generated-navigation",
+            HelpTopicKind::Guide,
+            "Generated folder-note navigation: Waypoint and Landmark regions, planning, reconciliation, moves, exports, and the Waypoint importer.",
+            include_str!("../../docs/guide/navigation.md"),
+            &["navigation plan", "navigation reconcile", "config import waypoint", "doctor"],
+        ),
+        static_help_topic(
+            "typed-relationships",
+            HelpTopicKind::Guide,
+            "Typed relationships: the registry, `@type` alias annotations, frontmatter properties, queries, doctor, reconciliation, and the Wikilink Types importer.",
+            include_str!("../../docs/guide/relationships.md"),
+            &["graph relationships", "refactor relationships reconcile", "config import wikilink-types"],
+        ),
+        static_help_topic(
+            "contact-notes",
+            HelpTopicKind::Guide,
+            "Contact notes and vCard interchange: native and VCF Contacts keys, import, export, validation, avatars, and contact sources.",
+            include_str!("../../docs/guide/contacts.md"),
+            &["contact import-vcf", "contact export-vcf", "contact validate", "config import vcf-contacts"],
+        ),
+        static_help_topic(
+            "asset-localization",
+            HelpTopicKind::Guide,
+            "Asset localization: remote and data images as vault attachments, naming, network limits, credentials, duplicates, orphans, and the Local Images Plus importer.",
+            include_str!("../../docs/guide/assets.md"),
+            &["assets localize", "assets dedupe", "assets orphans", "config import local-images-plus"],
+        ),
+        static_help_topic(
+            "web-archival",
+            HelpTopicKind::Guide,
+            "Web archival: Wayback Machine and archive.today snapshots for linked URLs, recording policies, profiles, and Wayback Archiver notes.",
+            include_str!("../../docs/guide/web-archive.md"),
+            &["web archive", "web fetch"],
+        ),
+        static_help_topic(
+            "language-diagnostics",
+            HelpTopicKind::Guide,
+            "Language diagnostics: LanguageTool checks of note prose, excluded syntax, profiles, dictionaries, applying suggestions, and the LanguageTool importer.",
+            include_str!("../../docs/guide/language-check.md"),
+            &["lint language", "lint apply", "config import languagetool"],
+        ),
+        static_help_topic(
             "sandbox",
             HelpTopicKind::Concept,
             "Sandbox guarantees and execution limits for JavaScript-backed features.",
@@ -776,6 +818,24 @@ mod tests {
             .as_str()
             .unwrap()
             .contains(include_str!("../../docs/guide/mcp-remotes.md").trim()));
+    }
+
+    /// The OBS capability guides are help topics under native names, so
+    /// help search and MCP help resources reach them.
+    #[test]
+    fn obs_capability_guides_are_help_topics() {
+        for (name, heading) in [
+            ("generated-navigation", "# Generated navigation"),
+            ("typed-relationships", "# Typed relationships"),
+            ("contact-notes", "# Contacts"),
+            ("asset-localization", "# Asset localization"),
+            ("web-archival", "# Web archival"),
+            ("language-diagnostics", "# Language diagnostics"),
+        ] {
+            let topic = builtin_help_topic(name).unwrap_or_else(|| panic!("{name}"));
+            assert!(topic.body.starts_with(heading), "{name}");
+            assert!(!topic.related.is_empty(), "{name}");
+        }
     }
 
     #[test]

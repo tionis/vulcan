@@ -480,14 +480,19 @@ pub(crate) fn resolve_help_topic(topic: &[String]) -> Result<HelpTopicReport, Cl
 }
 
 fn search_help_topics(keyword: &str) -> HelpSearchReport {
-    let lowered = keyword.to_ascii_lowercase();
+    // Every word must appear somewhere in the topic, so `link titles` finds
+    // `refactor link-titles` and `local images` finds the asset commands.
+    let words = keyword
+        .split_whitespace()
+        .map(str::to_ascii_lowercase)
+        .collect::<Vec<_>>();
+    let matches_topic = |name: &str, summary: &str, body: &str| {
+        let text = format!("{name}\n{summary}\n{body}").to_ascii_lowercase();
+        !words.is_empty() && words.iter().all(|word| text.contains(word.as_str()))
+    };
     let mut matches = builtin_help_topics()
         .into_iter()
-        .filter(|topic| {
-            topic.name.to_ascii_lowercase().contains(&lowered)
-                || topic.summary.to_ascii_lowercase().contains(&lowered)
-                || topic.body.to_ascii_lowercase().contains(&lowered)
-        })
+        .filter(|topic| matches_topic(&topic.name, &topic.summary, &topic.body))
         .map(|topic| HelpSearchMatch {
             name: topic.name,
             kind: topic.kind,
@@ -498,11 +503,7 @@ fn search_help_topics(keyword: &str) -> HelpSearchReport {
     matches.extend(
         collect_help_command_topics(&cli_command_tree())
             .into_iter()
-            .filter(|topic| {
-                topic.name.to_ascii_lowercase().contains(&lowered)
-                    || topic.summary.to_ascii_lowercase().contains(&lowered)
-                    || topic.body.to_ascii_lowercase().contains(&lowered)
-            })
+            .filter(|topic| matches_topic(&topic.name, &topic.summary, &topic.body))
             .map(|topic| HelpSearchMatch {
                 name: topic.name,
                 kind: topic.kind,
@@ -549,6 +550,9 @@ fn help_topic_from_command(command: &clap::Command, path: &[String]) -> HelpTopi
         ToString::to_string,
     );
     let mut sections = Vec::new();
+    if let Some(long_about) = command.get_long_about() {
+        sections.push(long_about.to_string());
+    }
     if let Some(after_help) = command.get_after_help() {
         let trimmed = strip_help_section(&after_help.to_string(), "Subcommands:");
         if !trimmed.is_empty() {
@@ -1054,7 +1058,7 @@ fn describe_argument(argument: &clap::Arg) -> CliArgDescribe {
 
 #[cfg(test)]
 mod tests {
-    use super::render_help_topic_markdown;
+    use super::{render_help_topic_markdown, search_help_topics};
     use vulcan_app::mcp_help::{HelpTopicKind, HelpTopicReport};
 
     fn report(body: &str) -> HelpTopicReport {
@@ -1085,5 +1089,37 @@ mod tests {
 
         assert!(markdown.starts_with("# sample-topic\n\nA summary."));
         assert!(markdown.contains("Help body."));
+    }
+
+    /// Native capability terms and the plugin names users migrate from find
+    /// the commands themselves, every word anywhere in a topic.
+    #[test]
+    fn help_search_finds_obs_commands_by_capability_and_plugin_name() {
+        for (keyword, expected) in [
+            ("link titles", "refactor link-titles"),
+            ("auto link title", "refactor link-titles"),
+            ("asset localization", "assets localize"),
+            ("local images plus", "assets localize"),
+            ("typed relationships", "graph relationships"),
+            ("wikilink types", "refactor relationships reconcile"),
+            ("vcf contacts", "contact import-vcf"),
+            ("vcard", "contact"),
+            ("wayback archiver", "web archive"),
+            ("waypoint", "navigation"),
+            ("generated navigation", "generated-navigation"),
+            ("languagetool", "lint language"),
+            ("broken links", "doctor"),
+        ] {
+            let names = search_help_topics(keyword)
+                .matches
+                .into_iter()
+                .map(|found| found.name)
+                .collect::<Vec<_>>();
+            assert!(
+                names.iter().any(|name| name == expected),
+                "`{keyword}` does not find `{expected}`: {names:?}"
+            );
+        }
+        assert!(search_help_topics("   ").matches.is_empty());
     }
 }
