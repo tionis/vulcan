@@ -361,9 +361,27 @@ pub fn lint_language(
     paths: &VaultPaths,
     request: &LanguageLintRequest,
 ) -> Result<LanguageLintReport, AppError> {
+    let guard = permission_guard(paths, request.permission_profile.as_deref())?;
+    lint_language_with_guard(paths, request, &guard)
+}
+
+/// [`lint_language`] under a caller's guard, such as an MCP connection's,
+/// which a grant may narrow below its profile.
+///
+/// # Errors
+///
+/// As [`lint_language`].
+#[cfg(feature = "web")]
+pub fn lint_language_with_guard(
+    paths: &VaultPaths,
+    request: &LanguageLintRequest,
+    guard: &ProfilePermissionGuard,
+) -> Result<LanguageLintReport, AppError> {
     let config = effective_config(paths, request)?;
     let endpoint = required_endpoint(&config)?;
-    let guard = permission_guard(paths, request.permission_profile.as_deref())?;
+    guard
+        .check_network(endpoint)
+        .map_err(|error| AppError::operation(error.to_string()))?;
     let api_key = match &config.api_key_env {
         Some(variable) => Some(std::env::var(variable).map_err(|_| {
             AppError::operation(format!(
@@ -378,9 +396,9 @@ pub fn lint_language(
         api_key,
         timeout: Duration::from_secs(config.timeout_seconds),
         user_agent: load_vault_config(paths).config.web.user_agent,
-        guard,
+        guard: guard.clone(),
     };
-    lint_language_with(paths, request, &config, &client)
+    lint_language_checked(paths, request, &config, &client, guard)
 }
 
 fn required_endpoint(config: &LanguageCheckConfig) -> Result<&str, AppError> {
@@ -413,22 +431,37 @@ type JobResult = (Result<CheckResponse, CheckError>, usize);
 /// # Errors
 ///
 /// As [`lint_language`].
-#[allow(clippy::too_many_lines)]
 pub fn lint_language_with(
     paths: &VaultPaths,
     request: &LanguageLintRequest,
     config: &LanguageCheckConfig,
     checker: &dyn LanguageChecker,
 ) -> Result<LanguageLintReport, AppError> {
-    let endpoint = required_endpoint(config)?;
     let guard = permission_guard(paths, request.permission_profile.as_deref())?;
+    lint_language_checked(paths, request, config, checker, &guard)
+}
+
+/// [`lint_language_with`] under a caller's guard.
+///
+/// # Errors
+///
+/// As [`lint_language`].
+#[allow(clippy::too_many_lines)]
+pub fn lint_language_checked(
+    paths: &VaultPaths,
+    request: &LanguageLintRequest,
+    config: &LanguageCheckConfig,
+    checker: &dyn LanguageChecker,
+    guard: &ProfilePermissionGuard,
+) -> Result<LanguageLintReport, AppError> {
+    let endpoint = required_endpoint(config)?;
     guard
         .check_network(endpoint)
         .map_err(|error| AppError::operation(error.to_string()))?;
     let navigation = load_vault_config(paths).config.navigation;
-    let notes = selected_notes(paths, request, &guard)?;
+    let notes = selected_notes(paths, request, guard)?;
     let mut warnings = Vec::new();
-    let dictionary = load_dictionary(paths, config, &guard, &mut warnings);
+    let dictionary = load_dictionary(paths, config, guard, &mut warnings);
 
     let mut skipped = Vec::new();
     let mut prepared = Vec::new();
@@ -1056,12 +1089,25 @@ pub struct ApplySuggestionsReport {
 /// note the profile may not write, or a note that changed between reading
 /// and writing. Stale, changed, overlapping, and unfixable suggestions are
 /// reported as rejected and the rest still apply.
-#[allow(clippy::too_many_lines)]
 pub fn apply_language_suggestions(
     paths: &VaultPaths,
     request: &ApplySuggestionsRequest,
 ) -> Result<ApplySuggestionsReport, AppError> {
     let guard = permission_guard(paths, request.permission_profile.as_deref())?;
+    apply_language_suggestions_with_guard(paths, request, &guard)
+}
+
+/// [`apply_language_suggestions`] under a caller's guard.
+///
+/// # Errors
+///
+/// As [`apply_language_suggestions`].
+#[allow(clippy::too_many_lines)]
+pub fn apply_language_suggestions_with_guard(
+    paths: &VaultPaths,
+    request: &ApplySuggestionsRequest,
+    guard: &ProfilePermissionGuard,
+) -> Result<ApplySuggestionsReport, AppError> {
     let accepted = accepted_by_file(request)?;
     let mut rejected = Vec::new();
     let mut files = Vec::new();
@@ -1076,6 +1122,10 @@ pub fn apply_language_suggestions(
                     reason,
                 });
             };
+        // A report is caller input: never read a note the caller may not.
+        guard
+            .check_read_path(&file.path)
+            .map_err(AppError::operation)?;
         let Ok(text) = std::fs::read_to_string(paths.vault_root().join(&file.path)) else {
             for (diagnostic, _) in &picks {
                 reject(&mut rejected, diagnostic, SuggestionRejection::Missing);

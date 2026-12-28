@@ -201,7 +201,7 @@ pub(crate) fn arguments<T: DeserializeOwned>(
         .map_err(|error| RestError::new(StatusCode::BAD_REQUEST, error.to_string()))
 }
 
-fn mcp_failure(error: McpMethodError) -> RestError {
+pub(crate) fn mcp_failure(error: McpMethodError) -> RestError {
     match error {
         McpMethodError::JsonRpc {
             code: -32602,

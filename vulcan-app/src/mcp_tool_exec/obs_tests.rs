@@ -228,3 +228,210 @@ fn relationships_reconcile_previews_by_default_and_writes_on_request() {
     ))
     .contains("refactor access"));
 }
+
+/// A local HTTP server answering every request with what `respond`
+/// returns for its path and body: `(status line, content type, body)`.
+#[cfg(feature = "web")]
+fn serve(respond: fn(&str, &str) -> (&'static str, &'static str, String)) -> String {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { continue };
+            let mut reader = BufReader::new(stream);
+            let mut request_line = String::new();
+            let _ = reader.read_line(&mut request_line);
+            let path = request_line
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("/")
+                .to_string();
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        length = value.trim().parse().unwrap_or(0);
+                    }
+                }
+            }
+            let mut body = vec![0; length];
+            let _ = reader.read_exact(&mut body);
+            let (status, content_type, answer) = respond(&path, &String::from_utf8_lossy(&body));
+            let mut stream = reader.into_inner();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                answer.len()
+            );
+        }
+    });
+    base
+}
+
+/// A LanguageTool answer flagging every `teh` in the request's text.
+#[cfg(feature = "web")]
+fn language_tool(_path: &str, body: &str) -> (&'static str, &'static str, String) {
+    let data = url::form_urlencoded::parse(body.as_bytes())
+        .find(|(key, _)| key == "data")
+        .map_or_else(String::new, |(_, value)| value.into_owned());
+    let data: Value = serde_json::from_str(&data).unwrap_or_default();
+    let text = data["annotation"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item.get("text").or_else(|| item.get("markup")))
+        .filter_map(Value::as_str)
+        .collect::<String>();
+    let matches = text
+        .match_indices("teh")
+        .map(|(at, word)| {
+            json!({
+                "message": "Possible spelling mistake found.",
+                "replacements": [{"value": "the"}],
+                "offset": text[..at].encode_utf16().count(),
+                "length": word.len(),
+                "rule": {"id": "MORFOLOGIK_RULE_EN_US", "issueType": "misspelling",
+                    "category": {"id": "TYPOS"}}
+            })
+        })
+        .collect::<Vec<_>>();
+    (
+        "200 OK",
+        "application/json",
+        json!({"language": {"code": "en-US"}, "matches": matches}).to_string(),
+    )
+}
+
+/// A scanned vault whose language checker is `endpoint`, if any, with a
+/// profile whose network rules allow only example.com.
+fn language_vault(endpoint: Option<&str>) -> tempfile::TempDir {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
+    let checker = endpoint.map_or_else(String::new, |endpoint| {
+        format!("[language_check]\nendpoint = \"{endpoint}\"\nretries = 0\n\n")
+    });
+    write(
+        root,
+        ".vulcan/config.toml",
+        &format!(
+            "{checker}[permissions.profiles.elsewhere]\nread = \"all\"\nwrite = \"all\"\n\
+             network = {{ allow = true, domains = [\"example.com\"] }}\n"
+        ),
+    );
+    write(root, "Draft.md", "# Draft\n\nI saw teh cat.\n");
+    write(root, "Clean.md", "# Clean\n\nAll good here.\n");
+    vulcan_core::scan_vault(&VaultPaths::new(root), vulcan_core::ScanMode::Full).unwrap();
+    temporary
+}
+
+#[cfg(feature = "web")]
+#[test]
+fn lint_language_checks_notes_and_lint_apply_fixes_accepted_suggestions() {
+    let base = serve(language_tool);
+    let temporary = language_vault(Some(&base));
+    let root = temporary.path();
+
+    let report = call(root, "unrestricted", "lint_language", &json!({})).unwrap();
+    assert_eq!(report["summary"]["diagnostics"], 1, "{report}");
+    assert_eq!(report["files"][0]["path"], "Draft.md");
+    let diagnostic = &report["files"][0]["diagnostics"][0];
+    assert_eq!(diagnostic["text"], "teh");
+    assert_eq!(diagnostic["fixable"], true);
+    let id = diagnostic["id"].as_str().unwrap().to_string();
+
+    // Applying previews by default.
+    let preview = call(
+        root,
+        "unrestricted",
+        "lint_apply",
+        &json!({"report": report, "accept": [{"id": id}]}),
+    )
+    .unwrap();
+    assert_eq!(preview["dry_run"], true);
+    assert_eq!(preview["applied"], 1);
+    assert_eq!(
+        preview["files"][0]["patches"][0]["line_after"],
+        "I saw the cat."
+    );
+    assert!(preview.get("commit").is_none(), "{preview}");
+    assert!(std::fs::read_to_string(root.join("Draft.md"))
+        .unwrap()
+        .contains("teh"));
+
+    // A profile that may not write the note is refused.
+    assert!(tool_error(call(
+        root,
+        "readonly",
+        "lint_apply",
+        &json!({"report": report, "all": true, "dry_run": false})
+    ))
+    .contains("write access"));
+
+    let applied = call(
+        root,
+        "unrestricted",
+        "lint_apply",
+        &json!({"report": report, "all": true, "dry_run": false, "no_commit": true}),
+    )
+    .unwrap();
+    assert_eq!(applied["changed_paths"], json!(["Draft.md"]));
+    assert!(applied.get("commit").is_some(), "{applied}");
+    assert_eq!(
+        std::fs::read_to_string(root.join("Draft.md")).unwrap(),
+        "# Draft\n\nI saw the cat.\n"
+    );
+    // The report is stale now: applying it again rejects the edit.
+    let stale = call(
+        root,
+        "unrestricted",
+        "lint_apply",
+        &json!({"report": report, "all": true, "dry_run": false}),
+    )
+    .unwrap();
+    assert_eq!(stale["applied"], 0);
+    assert_eq!(stale["rejected"][0]["reason"], "changed");
+
+    assert!(tool_error(call(
+        root,
+        "unrestricted",
+        "lint_apply",
+        &json!({"report": {"files": []}, "all": true})
+    ))
+    .contains("not a lint_language result"));
+}
+
+#[test]
+fn lint_language_needs_network_access_and_a_configured_checker() {
+    // Without network access the tool is not offered at all.
+    let unconfigured = language_vault(None);
+    assert!(tool_error(call(
+        unconfigured.path(),
+        "readonly",
+        "lint_language",
+        &json!({})
+    ))
+    .contains("requires network access"));
+    if cfg!(feature = "web") {
+        assert!(tool_error(call(
+            unconfigured.path(),
+            "unrestricted",
+            "lint_language",
+            &json!({})
+        ))
+        .contains("language_check.endpoint"));
+        // The network rules must allow the configured checker.
+        let configured = language_vault(Some("http://127.0.0.1:9/"));
+        assert!(tool_error(call(
+            configured.path(),
+            "elsewhere",
+            "lint_language",
+            &json!({})
+        ))
+        .contains("127.0.0.1"));
+    }
+}

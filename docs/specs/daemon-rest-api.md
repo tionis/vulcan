@@ -146,6 +146,7 @@ indexed, under the registration's profile. Their responses are the CLI's JSON re
 - `GET /{id}/graph/dead-ends` and `/{id}/graph/components`: from the cache, filtered by the profile.
 - `GET /{id}/graph/bindings`: the binding projection (`docs/specs/binding-graph.md`) built for the request from the cached frontmatter and the routes' state, never stored, with `vulcan graph bindings`' filters as query parameters (`route`, `note` as a vault path, `edge`, `origin`, `issue`, `issues=true`). The body is `{summary, edges, route_errors}`; edges are limited to notes the profile reads, remote objects whose note is gone are left out under a restricted profile, and route errors then say only which route failed.
 - `GET /{id}/graph/relationships`: typed relationships (`vulcan graph relationships`) from the cache, with its filters as query parameters (`type`, `note` and `target` as vault paths, `origin`, `group_by`). The body is `{types, edges, group_by?, groups?}`; an edge to or from a note the profile cannot read is left out, and an unknown type is a 400.
+- `GET /{id}/lint/language`: `vulcan lint language` over the notes the profile reads (`query`, `profile`, `language`, `picky`, and comma-separated `disabled_rules` and `disabled_categories`). It sends note text to `language_check.endpoint`: without one it is a 400, and a profile whose network rules do not allow it gets a 403. Nothing is written; failed checker requests are reported in the body.
 - `GET /{id}/vectors/models`: the embedding models in the vault's vector index.
 - `GET /{id}/vectors/neighbors?q=...` or `?note=...` (`limit` up to 200, optional `provider`): the
   nearest chunks, filtered by the profile. Either form embeds text with the vault's provider, called
@@ -215,6 +216,7 @@ its outcome for a later replay.
   profile must allow refactoring the note and writing every file the move changes; a dry run
   plans the move first and its changed files are checked before anything is written.
 - `POST /{id}/scan`: an incremental scan, or a full one with `full`.
+- `POST /{id}/lint/apply`: `vulcan lint apply` with a `lint/language` answer as `report`, `accept` (`[{id, replacement}]`) or `all`, and `no_commit`. It previews unless `dry_run` is false and never asks the checker; the profile must read and write every note it edits.
 - `POST /{id}/refactor/relationships/reconcile`: `vulcan refactor relationships reconcile` over the notes the profile reads (`query`, `direction`, `format`, `no_commit`). It previews unless `dry_run` is false; with a `direction`, the profile must allow refactoring every note the change would touch, previews included. Without one it only reports the disagreements.
 - `POST /{id}/update`: `where` filters (at least one), `set` properties, and `unset` properties,
   through `vulcan_app::properties::update_properties_where`. The notes are selected once, before

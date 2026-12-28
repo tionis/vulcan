@@ -137,6 +137,16 @@ accepted suggestions of all notes are written together as one change that is ref
 if a note changes while it is written, and committed when auto-commit is on (`--no-commit`
 suppresses it).
 
+## Agents and the daemon
+
+Over MCP, `lint_language` runs a check with the same options (`query`, `profile`, `language`,
+`picky`, `disabled_rules`, `disabled_categories`) and returns the report. It is listed only to
+profiles with network access and refused, with the reason, when no endpoint is configured or the
+profile's network rules do not allow it. `lint_apply` takes that result unchanged as `report`,
+with `accept: [{"id": "...", "replacement": 2}]` or `all: true`; it previews unless called with
+`dry_run: false`. The daemon serves the same pair as `GET /{id}/lint/language` and
+`POST /{id}/lint/apply` (see the [REST API guide](rest-api.md)).
+
 ## Migrating from the LanguageTool plugin
 
 Notes written for the Obsidian LanguageTool plugin keep working: with the default

@@ -12,17 +12,17 @@ use crate::mcp_catalog::{
 use crate::mcp_protocol::{
     self, McpConfigGetArgs, McpConfigSetArgs, McpDailyArgs, McpGraphBindingsArgs,
     McpGraphCommunitiesArgs, McpGraphRelationshipsArgs, McpIndexScanArgs,
-    McpLinkSuggestionResolveArgs, McpLinkSuggestionsArgs, McpMethodError, McpNoteAppendArgs,
-    McpNoteCreateArgs, McpNoteDeleteArgs, McpNoteGetArgs, McpNoteInfoArgs, McpNoteOutlineArgs,
-    McpNotePatchArgs, McpNoteSetArgs, McpQueryArgs, McpRelationshipsReconcileArgs, McpSearchArgs,
-    McpSyncConflictsArgs, McpSyncDoctorArgs, McpSyncTargetArgs, McpTaskCompleteArgs,
-    McpTaskCreateArgs, McpTaskLogArgs, McpTaskQueryArgs, McpTaskReminderAddArgs,
-    McpTaskReminderRemoveArgs, McpTaskRescheduleArgs, McpTaskSetArgs, McpWbCheckArgs,
-    McpWbExplainArgs, McpWebFetchArgs, McpWebSearchArgs,
+    McpLinkSuggestionResolveArgs, McpLinkSuggestionsArgs, McpLintApplyArgs, McpLintLanguageArgs,
+    McpMethodError, McpNoteAppendArgs, McpNoteCreateArgs, McpNoteDeleteArgs, McpNoteGetArgs,
+    McpNoteInfoArgs, McpNoteOutlineArgs, McpNotePatchArgs, McpNoteSetArgs, McpQueryArgs,
+    McpRelationshipsReconcileArgs, McpSearchArgs, McpSyncConflictsArgs, McpSyncDoctorArgs,
+    McpSyncTargetArgs, McpTaskCompleteArgs, McpTaskCreateArgs, McpTaskLogArgs, McpTaskQueryArgs,
+    McpTaskReminderAddArgs, McpTaskReminderRemoveArgs, McpTaskRescheduleArgs, McpTaskSetArgs,
+    McpWbCheckArgs, McpWbExplainArgs, McpWebFetchArgs, McpWebSearchArgs,
 };
 use crate::{
-    browse, mcp_changesets, mcp_config, mcp_custom, mcp_files, mcp_git, mcp_graph, mcp_notes,
-    mcp_read_tools, mcp_scan, mcp_sync, mcp_tasks, mcp_web, mcp_worldbuilding,
+    browse, mcp_changesets, mcp_config, mcp_custom, mcp_files, mcp_git, mcp_graph, mcp_lint,
+    mcp_notes, mcp_read_tools, mcp_scan, mcp_sync, mcp_tasks, mcp_web, mcp_worldbuilding,
 };
 
 /// Session-local state and host-supplied registry policy needed by one tool call.
@@ -617,6 +617,20 @@ impl McpToolExecution<'_> {
                         mcp_web::web_search(self.paths, self.guard, args)?,
                     )
                 }
+                McpToolId::LintLanguage => {
+                    let args: McpLintLanguageArgs = parse(arguments)?;
+                    self.value(
+                        tool.name,
+                        mcp_lint::lint_language(self.paths, self.guard, self.profile_name, args)?,
+                    )
+                }
+                McpToolId::LintApply => {
+                    let args: McpLintApplyArgs = parse(arguments)?;
+                    self.report(
+                        tool.name,
+                        &mcp_lint::lint_apply(self.paths, self.guard, self.profile_name, args)?,
+                    )
+                }
                 McpToolId::WebFetch => {
                     let args: McpWebFetchArgs = parse(arguments)?;
                     self.value(tool.name, mcp_web::web_fetch(self.paths, self.guard, args)?)
@@ -743,12 +757,16 @@ const fn reports_commit(tool: McpToolId) -> bool {
             | McpToolId::TaskReminderRemove
             | McpToolId::ConfigSet
             | McpToolId::RelationshipsReconcile
+            | McpToolId::LintApply
     )
 }
 
 /// Write tools that only preview unless called with `dry_run: false`.
 const fn previews_by_default(tool: McpToolId) -> bool {
-    matches!(tool, McpToolId::RelationshipsReconcile)
+    matches!(
+        tool,
+        McpToolId::RelationshipsReconcile | McpToolId::LintApply
+    )
 }
 
 fn wrap_structured(structured: Value) -> Value {

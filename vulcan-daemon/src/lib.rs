@@ -97,6 +97,7 @@ pub mod rest_canvas;
 pub mod rest_hedgedoc;
 pub mod rest_idempotency;
 pub mod rest_integrations;
+pub mod rest_lint;
 pub mod rest_metabind;
 pub mod rest_writes;
 pub mod routed_reads;

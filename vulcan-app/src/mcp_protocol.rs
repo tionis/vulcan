@@ -834,6 +834,46 @@ pub struct McpRelationshipsReconcileArgs {
     pub no_commit: bool,
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpLintLanguageArgs {
+    #[serde(default)]
+    pub query: Option<String>,
+    #[serde(default)]
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default)]
+    pub picky: Option<bool>,
+    #[serde(default)]
+    pub disabled_rules: Vec<String>,
+    #[serde(default)]
+    pub disabled_categories: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpLintAcceptArg {
+    pub id: String,
+    #[serde(default)]
+    pub replacement: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpLintApplyArgs {
+    pub report: Value,
+    #[serde(default)]
+    pub accept: Vec<McpLintAcceptArg>,
+    #[serde(default)]
+    pub all: bool,
+    /// Unlike most write tools, previewing is the default.
+    #[serde(default = "default_true")]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub no_commit: bool,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct McpGraphCommunitiesArgs {

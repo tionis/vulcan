@@ -110,6 +110,7 @@ pub const REST_VAULT_SEGMENTS: &[&str] = &[
     "inbox",
     "scan",
     "refactor",
+    "lint",
     "metabind",
     "integrations",
     TASK_FEED_SEGMENT,
@@ -230,6 +231,11 @@ pub(crate) fn routes() -> Router<CompanionHttpState> {
             axum::routing::post(crate::rest_writes::move_note),
         )
         .route("/{id}/scan", axum::routing::post(crate::rest_writes::scan))
+        .route("/{id}/lint/language", get(crate::rest_lint::language))
+        .route(
+            "/{id}/lint/apply",
+            axum::routing::post(crate::rest_lint::apply),
+        )
         .route(
             "/{id}/refactor/relationships/reconcile",
             axum::routing::post(crate::rest_writes::reconcile_relationships),
@@ -1549,6 +1555,11 @@ fn serve_route_documents(id_parameter: &Value) -> serde_json::Map<String, Value>
 fn native_route_documents(path_parameter: &Value) -> Vec<(&'static str, &'static str, Vec<Value>)> {
     vec![
         (
+            "/{id}/lint/language",
+            "Language diagnostics for the selected notes from the vault's checker, as `vulcan lint language` reports them; sends note text to `language_check.endpoint`, so the profile must allow it",
+            crate::rest_lint::lint_language_parameters(),
+        ),
+        (
             "/{id}/notes/{path}",
             "One note, as `vulcan note get` reads it",
             vec![path_parameter.clone()],
@@ -1719,6 +1730,12 @@ const WRITE_ROUTES: &[(&str, &str, &str, bool)] = &[
         false,
     ),
     ("/{id}/scan", "post", "Rescan the vault: `full`", false),
+    (
+        "/{id}/lint/apply",
+        "post",
+        "Apply accepted suggestions from a `lint/language` report (`vulcan lint apply`): `report`, `accept` (`[{id, replacement}]`), `all`, `dry_run` (default true)",
+        false,
+    ),
     (
         "/{id}/refactor/relationships/reconcile",
         "post",
@@ -2981,6 +2998,137 @@ mod tests {
             "/projects/refactor/relationships/reconcile",
             Some("rel-4"),
             json!({ "direction": "alias-to-frontmatter" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+    }
+
+    /// A LanguageTool stand-in that finds nothing.
+    fn quiet_language_tool() -> String {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut reader = BufReader::new(stream);
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':') {
+                        if name.eq_ignore_ascii_case("content-length") {
+                            length = value.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+                let _ = reader.read_exact(&mut vec![0; length]);
+                let body = r#"{"language":{"code":"en-US"},"matches":[]}"#;
+                let _ = write!(
+                    reader.into_inner(),
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        base
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn language_checks_need_a_checker_and_network_access_and_apply_previews_by_default() {
+        let served = served();
+        let device = device(&served);
+        let base = quiet_language_tool();
+        if cfg!(feature = "web") {
+            let (status, unconfigured) = get(&served, &device, "/notes/lint/language").await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{unconfigured}");
+            assert!(
+                unconfigured.to_string().contains("language_check.endpoint"),
+                "{unconfigured}"
+            );
+
+            for id in ["notes", "projects"] {
+                std::fs::write(
+                    served.temporary.path().join(id).join(".vulcan/config.toml"),
+                    format!("[language_check]\nendpoint = \"{base}\"\nretries = 0\n"),
+                )
+                .unwrap();
+            }
+            let (status, report) = get(
+                &served,
+                &device,
+                "/notes/lint/language?disabled_rules=A,B&picky=true",
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{report}");
+            assert_eq!(report["endpoint"], base, "{report}");
+            assert_eq!(report["summary"]["checked"], 3, "{report}");
+            // The restricted registration's profile has no network access.
+            let (status, denied) = get(&served, &served.token, "/projects/lint/language").await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+        } else {
+            let (status, refused) = get(&served, &device, "/notes/lint/language").await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+            assert!(refused.to_string().contains("`web` feature"), "{refused}");
+        }
+
+        // Applying a report needs no checker; it previews by default.
+        let goals = served.temporary.path().join("notes/Projects/Goals.md");
+        let text = std::fs::read_to_string(&goals).unwrap();
+        let start = text.find("goal").unwrap();
+        let report = json!({
+            "endpoint": base,
+            "summary": {"notes": 1, "checked": 1, "requests": 1, "diagnostics": 1,
+                "fixable": 1, "failed": 0, "skipped": 0},
+            "files": [{
+                "path": "Projects/Goals.md",
+                "content_hash": vulcan_core::language_check::content_hash(&text),
+                "languages": ["en-US"],
+                "diagnostics": [{
+                    "id": "d1", "line": 3, "column": 13, "start": start, "end": start + 4,
+                    "text": "goal", "message": "Say aim.", "rule_id": "AIM",
+                    "category_id": "STYLE", "class": "style", "replacements": ["aim"],
+                    "fixable": true
+                }]
+            }],
+            "failures": [],
+            "skipped": []
+        });
+        let (status, preview) = send(
+            &served,
+            &device,
+            Method::POST,
+            "/notes/lint/apply",
+            Some("lint-1"),
+            json!({ "report": report, "accept": [{ "id": "d1" }] }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{preview}");
+        assert_eq!(preview["dry_run"], true, "{preview}");
+        assert_eq!(preview["applied"], 1, "{preview}");
+        assert_eq!(std::fs::read_to_string(&goals).unwrap(), text);
+        let (status, applied) = send(
+            &served,
+            &device,
+            Method::POST,
+            "/notes/lint/apply",
+            Some("lint-2"),
+            json!({ "report": report, "all": true, "dry_run": false, "no_commit": true }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{applied}");
+        assert!(std::fs::read_to_string(&goals)
+            .unwrap()
+            .contains("A dashboard aim."));
+        // The restricted registration may not write.
+        let (status, denied) = send(
+            &served,
+            &served.token,
+            Method::POST,
+            "/projects/lint/apply",
+            Some("lint-3"),
+            json!({ "report": report, "all": true, "dry_run": false }),
         )
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");

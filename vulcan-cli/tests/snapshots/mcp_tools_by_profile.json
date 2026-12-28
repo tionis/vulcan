@@ -19,6 +19,7 @@
       "note_append",
       "note_patch",
       "note_info",
+      "lint_apply",
       "file_get",
       "file_put",
       "operation_get"
@@ -54,6 +55,8 @@
       "note_delete",
       "web_search",
       "web_fetch",
+      "lint_language",
+      "lint_apply",
       "config_get",
       "config_set",
       "index_scan",
@@ -106,6 +109,7 @@
       "note_info",
       "web_search",
       "web_fetch",
+      "lint_language",
       "file_get",
       "operation_get"
     ]
@@ -2204,6 +2208,448 @@
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true
+      },
+      "description": "Check the prose of the selected notes for spelling, grammar, and style with the vault's configured language checker (a LanguageTool server, `language_check.endpoint`), as `vulcan lint language`. Sends note text to that server, so the profile's network rules must allow it. Returns diagnostics with stable ids and replacements; pass the report to lint_apply to fix accepted ones.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "disabled_categories": {
+            "description": "More checker categories to leave out, on top of the config.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "disabled_rules": {
+            "description": "More checker rules to leave out, on top of the config.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "language": {
+            "description": "Language for every note, overriding note properties (`en-US`, `de-DE`, or `auto`).",
+            "type": "string"
+          },
+          "picky": {
+            "description": "Override the picky level.",
+            "type": "boolean"
+          },
+          "profile": {
+            "description": "A `[language_check.profiles]` entry to check with.",
+            "type": "string"
+          },
+          "query": {
+            "description": "Native note query selecting the notes; every readable note when absent.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "lint_language",
+      "outputSchema": {
+        "additionalProperties": true,
+        "properties": {
+          "endpoint": {
+            "description": "The checker asked, without credentials or query.",
+            "type": "string"
+          },
+          "failures": {
+            "description": "Requests that failed after their retries.",
+            "items": {
+              "properties": {
+                "attempts": {
+                  "type": "integer"
+                },
+                "end_line": {
+                  "type": "integer"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "start_line": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "path",
+                "start_line",
+                "end_line",
+                "kind",
+                "message",
+                "attempts"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "files": {
+            "description": "Notes with diagnostics, by path. Pass the whole report to lint_apply.",
+            "items": {
+              "properties": {
+                "content_hash": {
+                  "type": "string"
+                },
+                "diagnostics": {
+                  "items": {
+                    "properties": {
+                      "category_id": {
+                        "type": "string"
+                      },
+                      "class": {
+                        "type": "string"
+                      },
+                      "column": {
+                        "type": "integer"
+                      },
+                      "end": {
+                        "type": "integer"
+                      },
+                      "fixable": {
+                        "type": "boolean"
+                      },
+                      "id": {
+                        "description": "What lint_apply's `accept` takes.",
+                        "type": "string"
+                      },
+                      "language": {
+                        "type": "string"
+                      },
+                      "line": {
+                        "type": "integer"
+                      },
+                      "message": {
+                        "type": "string"
+                      },
+                      "replacements": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "rule_description": {
+                        "type": "string"
+                      },
+                      "rule_id": {
+                        "type": "string"
+                      },
+                      "short_message": {
+                        "type": "string"
+                      },
+                      "start": {
+                        "type": "integer"
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "line",
+                      "column",
+                      "start",
+                      "end",
+                      "text",
+                      "message",
+                      "rule_id",
+                      "category_id",
+                      "class",
+                      "replacements",
+                      "fixable"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "languages": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "note_options": {
+                  "type": "object"
+                },
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "content_hash",
+                "languages",
+                "diagnostics"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "profile": {
+            "description": "The language check profile used.",
+            "type": "string"
+          },
+          "skipped": {
+            "description": "Notes not sent to the checker.",
+            "items": {
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "reason": {
+                  "enum": [
+                    "ignored",
+                    "oversized",
+                    "no_text",
+                    "request_budget"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "reason"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "summary": {
+            "properties": {
+              "checked": {
+                "type": "integer"
+              },
+              "diagnostics": {
+                "type": "integer"
+              },
+              "failed": {
+                "type": "integer"
+              },
+              "fixable": {
+                "type": "integer"
+              },
+              "notes": {
+                "type": "integer"
+              },
+              "requests": {
+                "type": "integer"
+              },
+              "skipped": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "notes",
+              "checked",
+              "requests",
+              "diagnostics",
+              "fixable",
+              "failed",
+              "skipped"
+            ],
+            "type": "object"
+          },
+          "warnings": {
+            "description": "Problems that did not stop the run.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "endpoint",
+          "summary",
+          "files",
+          "failures",
+          "skipped"
+        ],
+        "type": "object"
+      },
+      "title": "Check Language"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Apply accepted suggestions from a lint_language report, as `vulcan lint apply`, without asking the checker again. A note changed since the report, or an edit that no longer matches its text, is rejected rather than applied. Previews by default: pass `dry_run: false` to write.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "accept": {
+            "description": "The diagnostics to apply.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "description": "A diagnostic id from the report.",
+                  "type": "string"
+                },
+                "replacement": {
+                  "description": "1-based index into its replacements; the first when absent.",
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "id"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "all": {
+            "description": "Accept every fixable diagnostic's first replacement.",
+            "type": "boolean"
+          },
+          "dry_run": {
+            "description": "Report the edits without writing them. Default true: pass false to write.",
+            "type": "boolean"
+          },
+          "no_commit": {
+            "description": "Suppress auto-commit for this mutation.",
+            "type": "boolean"
+          },
+          "report": {
+            "description": "A lint_language result (or `vulcan --output json lint language` output), unchanged.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "report"
+        ],
+        "type": "object"
+      },
+      "name": "lint_apply",
+      "outputSchema": {
+        "additionalProperties": true,
+        "properties": {
+          "applied": {
+            "description": "Edits applied, or that would be.",
+            "type": "integer"
+          },
+          "changed_paths": {
+            "description": "Notes written, or that would be on a dry run.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "dry_run": {
+            "description": "Whether nothing was written.",
+            "type": "boolean"
+          },
+          "files": {
+            "description": "The edits per note.",
+            "items": {
+              "properties": {
+                "patches": {
+                  "items": {
+                    "properties": {
+                      "after": {
+                        "type": "string"
+                      },
+                      "before": {
+                        "type": "string"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "line": {
+                        "type": "integer"
+                      },
+                      "line_after": {
+                        "type": "string"
+                      },
+                      "line_before": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "line",
+                      "before",
+                      "after",
+                      "line_before",
+                      "line_after"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "patches"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "rejected": {
+            "description": "Accepted suggestions that could not apply.",
+            "items": {
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "line": {
+                  "type": "integer"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "reason": {
+                  "enum": [
+                    "stale",
+                    "changed",
+                    "missing",
+                    "overlap",
+                    "not_fixable",
+                    "no_replacement"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "id",
+                "line",
+                "reason"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "dry_run",
+          "applied",
+          "rejected",
+          "files",
+          "changed_paths"
+        ],
+        "type": "object"
+      },
+      "title": "Apply Language Suggestions"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
         "openWorldHint": false,
         "readOnlyHint": true
       },
@@ -3330,6 +3776,7 @@
       "note_info",
       "note_set",
       "note_delete",
+      "lint_apply",
       "file_get",
       "file_put",
       "note_move",

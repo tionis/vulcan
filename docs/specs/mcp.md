@@ -241,6 +241,8 @@ skill command tools is listed with the first 64 by name and a diagnostic.
 | `index_scan` | index | – | Task-capable |
 | `web_search` | network | ro, open | |
 | `web_fetch` | network | ro, open | Task-capable |
+| `lint_language` | network | ro, idem, open | `vulcan lint language` over readable notes; refused without `language_check.endpoint` or when the network rules do not allow it; failed requests are reported in the result |
+| `lint_apply` | write | – | `vulcan lint apply` with the `lint_language` result as `report` and `accept: [{id, replacement}]` or `all`; previews unless `dry_run: false`; never asks the checker |
 | `config_get` | config read | ro, idem | Renamed from `config_show`; paths relative to the vault |
 | `config_set` | config write + destructive | destr | |
 | `sync_status` | git read | ro, idem, open | Replaces `sync_status` and `sync_plan`; `detail` |

@@ -68,6 +68,7 @@ curl -s -H "Authorization: Bearer $TOKEN" -H "Vulcan-Protocol-Version: 1" \
 | `GET /{id}/graph/dead-ends`, `/graph/components` | `vulcan graph dead-ends|components` |
 | `GET /{id}/graph/bindings?route=&note=&edge=&origin=&issue=&issues=` | `vulcan graph bindings` |
 | `GET /{id}/graph/relationships?type=&note=&target=&origin=&group_by=` | `vulcan graph relationships` |
+| `GET /{id}/lint/language?query=&profile=&language=&picky=&disabled_rules=&disabled_categories=` | `vulcan lint language`; sends note text to `language_check.endpoint`, so the profile must allow it; rule and category lists are comma-separated |
 | `GET /{id}/vectors/models` | `vulcan vectors models` |
 | `GET /{id}/vectors/neighbors?q=...` or `?note=...` | `vulcan vectors neighbors`; embeds with the vault's provider from the daemon, so the profile must allow the provider's endpoint (the key comes from the daemon's environment) |
 | `GET /{id}/doctor?group_by=...&code=...&path=...&target=...` | `vulcan doctor` (diagnostics only, never `--fix`), with its `--group-by`, `--code` (comma-separated), `--path`, and `--target`; needs a profile that reads every note |
@@ -136,6 +137,7 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Vulcan-Protocol-Version: 1
 | `POST /{id}/append/{path}` | `vulcan note append` | `text`, `mode`, `heading` |
 | `POST /{id}/inbox` | `vulcan inbox` | `text` |
 | `POST /{id}/move` | `vulcan refactor move` | `source`, `destination`, `dry_run` |
+| `POST /{id}/lint/apply` | `vulcan lint apply` | `report` (a `lint/language` answer), `accept` (`[{id, replacement}]`), `all`, `dry_run` (default true), `no_commit` |
 | `POST /{id}/refactor/relationships/reconcile` | `vulcan refactor relationships reconcile` | `query`, `direction`, `format`, `dry_run` (default true), `no_commit` |
 | `POST /{id}/update` | `vulcan note update` and `note unset` | `where` (one or more filters), `set` (properties to write), `unset` (properties to remove), `dry_run` |
 | `POST /{id}/scan` | `vulcan scan` | `full` |

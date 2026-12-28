@@ -34,7 +34,9 @@ use crate::mcp_schemas::{
     empty_input_schema, file_get_input_schema, file_put_input_schema, operation_get_input_schema,
 };
 use crate::mcp_schemas::{
-    relationships_reconcile_input_schema, relationships_reconcile_output_schema,
+    lint_apply_input_schema, lint_apply_output_schema, lint_language_input_schema,
+    lint_language_output_schema, relationships_reconcile_input_schema,
+    relationships_reconcile_output_schema,
 };
 
 #[allow(clippy::struct_excessive_bools)]
@@ -81,6 +83,8 @@ pub enum McpToolId {
     GraphBindings,
     GraphRelationships,
     RelationshipsReconcile,
+    LintLanguage,
+    LintApply,
     LinkSuggestions,
     LinkSuggestionResolve,
     WbCheck,
@@ -533,6 +537,30 @@ pub const MCP_TOOL_CATALOG: &[McpToolCatalogEntry] = &[
         input_schema: web_fetch_input_schema,
         output_schema: Some(web_fetch_output_schema),
         examples: &["vulcan web fetch https://example.com/article --mode markdown"],
+    },
+    McpToolCatalogEntry {
+        id: McpToolId::LintLanguage,
+        name: "lint_language",
+        title: "Check Language",
+        description: "Check the prose of the selected notes for spelling, grammar, and style with the vault's configured language checker (a LanguageTool server, `language_check.endpoint`), as `vulcan lint language`. Sends note text to that server, so the profile's network rules must allow it. Returns diagnostics with stable ids and replacements; pass the report to lint_apply to fix accepted ones.",
+        visibility: McpVisibilityRequirement::Network,
+        destructive: false,
+        annotations: mcp_annotations(true, false, true, true),
+        input_schema: lint_language_input_schema,
+        output_schema: Some(lint_language_output_schema),
+        examples: &["lint_language {\"query\":\"from notes where file.tags contains \\\"draft\\\"\"}"],
+    },
+    McpToolCatalogEntry {
+        id: McpToolId::LintApply,
+        name: "lint_apply",
+        title: "Apply Language Suggestions",
+        description: "Apply accepted suggestions from a lint_language report, as `vulcan lint apply`, without asking the checker again. A note changed since the report, or an edit that no longer matches its text, is rejected rather than applied. Previews by default: pass `dry_run: false` to write.",
+        visibility: McpVisibilityRequirement::Write,
+        destructive: false,
+        annotations: mcp_annotations(false, false, false, false),
+        input_schema: lint_apply_input_schema,
+        output_schema: Some(lint_apply_output_schema),
+        examples: &["lint_apply {\"report\":{},\"accept\":[{\"id\":\"lt-1a2b\"}]}"],
     },
     McpToolCatalogEntry {
         id: McpToolId::ConfigGet,

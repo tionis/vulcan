@@ -1232,6 +1232,251 @@ pub fn relationships_reconcile_output_schema() -> Value {
     )
 }
 
+pub fn lint_language_input_schema() -> Value {
+    let names =
+        |description: &str| schema_array(serde_json::json!({"type": "string"}), description);
+    schema_object(
+        vec![
+            (
+                "query",
+                schema_string("Native note query selecting the notes; every readable note when absent."),
+            ),
+            (
+                "profile",
+                schema_string("A `[language_check.profiles]` entry to check with."),
+            ),
+            (
+                "language",
+                schema_string("Language for every note, overriding note properties (`en-US`, `de-DE`, or `auto`)."),
+            ),
+            ("picky", schema_boolean("Override the picky level.")),
+            (
+                "disabled_rules",
+                names("More checker rules to leave out, on top of the config."),
+            ),
+            (
+                "disabled_categories",
+                names("More checker categories to leave out, on top of the config."),
+            ),
+        ],
+        &[],
+    )
+}
+
+fn language_diagnostic_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "id": {"type": "string", "description": "What lint_apply's `accept` takes."},
+            "line": {"type": "integer"},
+            "column": {"type": "integer"},
+            "start": {"type": "integer"},
+            "end": {"type": "integer"},
+            "text": {"type": "string"},
+            "message": {"type": "string"},
+            "short_message": {"type": "string"},
+            "rule_id": {"type": "string"},
+            "rule_description": {"type": "string"},
+            "category_id": {"type": "string"},
+            "class": {"type": "string"},
+            "language": {"type": "string"},
+            "replacements": {"type": "array", "items": {"type": "string"}},
+            "fixable": {"type": "boolean"}
+        },
+        "required": ["id", "line", "column", "start", "end", "text", "message", "rule_id", "category_id", "class", "replacements", "fixable"]
+    })
+}
+
+pub fn lint_language_output_schema() -> Value {
+    output_object(
+        vec![
+            ("profile", schema_string("The language check profile used.")),
+            (
+                "endpoint",
+                schema_string("The checker asked, without credentials or query."),
+            ),
+            (
+                "summary",
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "notes": {"type": "integer"},
+                        "checked": {"type": "integer"},
+                        "requests": {"type": "integer"},
+                        "diagnostics": {"type": "integer"},
+                        "fixable": {"type": "integer"},
+                        "failed": {"type": "integer"},
+                        "skipped": {"type": "integer"}
+                    },
+                    "required": ["notes", "checked", "requests", "diagnostics", "fixable", "failed", "skipped"]
+                }),
+            ),
+            (
+                "files",
+                schema_array(
+                    serde_json::json!({
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string"},
+                            "content_hash": {"type": "string"},
+                            "languages": {"type": "array", "items": {"type": "string"}},
+                            "note_options": {"type": "object"},
+                            "diagnostics": {"type": "array", "items": language_diagnostic_schema()}
+                        },
+                        "required": ["path", "content_hash", "languages", "diagnostics"]
+                    }),
+                    "Notes with diagnostics, by path. Pass the whole report to lint_apply.",
+                ),
+            ),
+            (
+                "failures",
+                schema_array(
+                    serde_json::json!({
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string"},
+                            "start_line": {"type": "integer"},
+                            "end_line": {"type": "integer"},
+                            "kind": {"type": "string"},
+                            "message": {"type": "string"},
+                            "attempts": {"type": "integer"}
+                        },
+                        "required": ["path", "start_line", "end_line", "kind", "message", "attempts"]
+                    }),
+                    "Requests that failed after their retries.",
+                ),
+            ),
+            (
+                "skipped",
+                schema_array(
+                    serde_json::json!({
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string"},
+                            "reason": {"type": "string", "enum": ["ignored", "oversized", "no_text", "request_budget"]}
+                        },
+                        "required": ["path", "reason"]
+                    }),
+                    "Notes not sent to the checker.",
+                ),
+            ),
+            (
+                "warnings",
+                schema_array(
+                    serde_json::json!({"type": "string"}),
+                    "Problems that did not stop the run.",
+                ),
+            ),
+        ],
+        &["endpoint", "summary", "files", "failures", "skipped"],
+    )
+}
+
+pub fn lint_apply_input_schema() -> Value {
+    schema_object(
+        vec![
+            (
+                "report",
+                serde_json::json!({
+                    "type": "object",
+                    "description": "A lint_language result (or `vulcan --output json lint language` output), unchanged."
+                }),
+            ),
+            (
+                "accept",
+                schema_array(
+                    serde_json::json!({
+                        "type": "object",
+                        "properties": {
+                            "id": {"type": "string", "description": "A diagnostic id from the report."},
+                            "replacement": {"type": "integer", "minimum": 1, "description": "1-based index into its replacements; the first when absent."}
+                        },
+                        "required": ["id"],
+                        "additionalProperties": false
+                    }),
+                    "The diagnostics to apply.",
+                ),
+            ),
+            (
+                "all",
+                schema_boolean("Accept every fixable diagnostic's first replacement."),
+            ),
+            (
+                "dry_run",
+                schema_boolean(
+                    "Report the edits without writing them. Default true: pass false to write.",
+                ),
+            ),
+            (
+                "no_commit",
+                schema_boolean("Suppress auto-commit for this mutation."),
+            ),
+        ],
+        &["report"],
+    )
+}
+
+pub fn lint_apply_output_schema() -> Value {
+    output_object(
+        vec![
+            ("dry_run", schema_boolean("Whether nothing was written.")),
+            (
+                "applied",
+                schema_integer("Edits applied, or that would be."),
+            ),
+            (
+                "rejected",
+                schema_array(
+                    serde_json::json!({
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string"},
+                            "id": {"type": "string"},
+                            "line": {"type": "integer"},
+                            "reason": {"type": "string", "enum": ["stale", "changed", "missing", "overlap", "not_fixable", "no_replacement"]}
+                        },
+                        "required": ["path", "id", "line", "reason"]
+                    }),
+                    "Accepted suggestions that could not apply.",
+                ),
+            ),
+            (
+                "files",
+                schema_array(
+                    serde_json::json!({
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string"},
+                            "patches": {"type": "array", "items": {
+                                "type": "object",
+                                "properties": {
+                                    "id": {"type": "string"},
+                                    "line": {"type": "integer"},
+                                    "before": {"type": "string"},
+                                    "after": {"type": "string"},
+                                    "line_before": {"type": "string"},
+                                    "line_after": {"type": "string"}
+                                },
+                                "required": ["id", "line", "before", "after", "line_before", "line_after"]
+                            }}
+                        },
+                        "required": ["path", "patches"]
+                    }),
+                    "The edits per note.",
+                ),
+            ),
+            (
+                "changed_paths",
+                schema_array(
+                    serde_json::json!({"type": "string"}),
+                    "Notes written, or that would be on a dry run.",
+                ),
+            ),
+        ],
+        &["dry_run", "applied", "rejected", "files", "changed_paths"],
+    )
+}
+
 pub fn link_suggestions_input_schema() -> Value {
     schema_object(
         vec![
