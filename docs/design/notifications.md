@@ -81,143 +81,156 @@ used only to wake CalDAV/CardDAV sync.
 In this design (Eric, 2026-12-28):
 
 1. **One notification pipeline.** Hub delivery, reminders, sync and route alerts all write one
-   notification record (kind, level, subject, body, actions, dedupe key, reply target) to one
-   durable outbox; one router applies policy; each channel is implemented once.
+   notification record to a durable outbox; one router applies policy; each channel is
+   implemented once.
 2. **Delivery policy in core.** Levels, quiet hours and mutes move out of the Telegram bot into
    the notification layer and are honoured by every channel. This takes the delivery-policy part
    of hub-attention S4 forward; ask defaults and holds stay with S4, on hold.
 3. **Cross-channel settlement.** A settled ask is cleared or marked settled on every channel that
    carried it; follow-ups stop.
-4. **One sending device per vault**, named in the vault configuration.
+4. **One sending device** for the vault-wide producers, named in the vault configuration (§3.2).
 5. **Ingress for other services.** An authenticated endpoint through which Alertmanager (via
    Gandalf), n8n and CI send notifications through the same routing and channels.
-6. **Detail per channel and kind** (full, title, minimal), generalizing `telegram_detail`, since
-   email and push carry text off the host.
+6. **Detail per channel** (full, title, minimal), generalizing `telegram_detail`, since push
+   carries text off the host (narrowed from per channel and kind after review).
 
 Follow-on slices: escalation to another channel when an urgent item is not acknowledged; one
 digest across sources for low-priority kinds. Out of scope: a notification history page; the
 chat bot's conversational features (their fate is part of migration, §8).
 
-Also agreed as gaps to close (proposed 2026-12-28): a watchdog for the pipeline itself, test, status
-and doctor commands, mail threading and filter headers, outbox hygiene, and limits for outside
-senders. Presence-aware routing through Home Assistant is a follow-on slice; routing is per person
+Also proposed as gaps to close (2026-12-28): a watchdog for the pipeline itself, test, status and
+doctor commands, mail threading and filter headers, outbox hygiene, and limits for outside senders. Presence-aware routing through Home Assistant is a follow-on slice; routing is per person
 from the start, with nothing designed for people other than Eric.
 
-## 3. The pipeline and the channel boundary
+## 3. The pipeline
 
 ```
-hub feed ─┐
-reminders ─┤                    ┌─ email
-sync/route ├─► outbox ─► router ┼─ home assistant
-ingress ───┘  (sender device)   ├─ webhook / ntfy / command / desktop
-                                └─ telegram (migration only)
+hub feed ────────┐  (sender)
+task reminders ──┤
+route reminders ─┤  (route owner)      ┌─ email
+route results ───┼──► outbox ─► router ┤
+sync notices ────┤  (each device)      └─ home assistant
+ingress ─────────┘  (endpoint host)
 ```
+
+The pipeline has exactly two channels, email and Home Assistant. The existing hub webhooks
+(an ordered machine feed), the alert ledger's webhook, ntfy, command and desktop sinks, and
+Telegram stay on their own paths, unchanged until migration removes Telegram (§8).
 
 ### 3.1 The notification record
-
-Every producer writes the same record:
 
 | Field | Meaning |
 |---|---|
 | `id` | ULID |
-| `dedupe` | producer key; a second record with the same key is dropped (sync notice id, hub event position, reminder occurrence, ingress fingerprint) |
-| `settles` | optional key of the thing whose settlement clears it (an ask id, a reminder occurrence, a sync problem, an ingress alert) |
-| `person` | a `[hub.humans]` name |
-| `vault` | the vault it belongs to |
-| `kind` | `ask`, `message` (a post addressed to the person or a reply in their thread), `watch` (a post in a subscribed thread), `reminder`, `sync`, `route`, `external` |
-| `level` | `alert`, `notify`, `silent`, `feed` (hub-attention §5.1) |
-| `subject`, `body` | sanitized title (at most 120 characters) and Markdown body, from producer fields, length-capped |
-| `link` | deep link into the web app, when `public_url` exists |
+| `dedupe` | producer key that includes the occurrence (hub event position, reminder occurrence, sync notice id, ingress fingerprint plus firing start); a duplicate of an unsettled record is dropped |
+| `settles` | optional key whose settlement clears the record (ask id, reminder occurrence, sync problem, ingress alert) |
+| `person` | a `[notifications.people]` name (§4); no hub is required |
+| `vault`, `kind`, `level` | kinds below; levels `alert`, `notify`, `silent`, `feed` (hub-attention §5.1) |
+| `subject`, `summary`, `body` | from producer fields only: the subject at most 120 characters; the summary is hub-rethink H2's `summary` where it exists, else the first paragraph cut at 280 |
+| `link` | deep link into the web app (`public_url`) |
 | `actions` | §5.1 |
-| `reply_to` | thread, post, ask or task a text reply goes to |
+| `reply_to` | thread, post, ask or task for a text reply |
 
-Producers keep their own logic and only change where they write:
+Kinds and where today's items go:
 
-- **Hub:** one feed cursor per person, as the Telegram and webhook workers keep today; the level
-  comes from the fixed table of hub-attention §5.2.
-- **Reminders:** the chat bot's planner and its `bot.sqlite` occurrence ledger, no longer tied to
-  a successful Telegram `getUpdates`.
-- **Sync and route alerts:** the `ProblemTracker` and its policy are unchanged; its notices
-  become records (`sync` and `route`, `alert` for a paused branch or an identity failure,
-  otherwise `notify`, recoveries `silent`).
-- **Ingress** (§3.5).
+| Today | Kind | Default level |
+|---|---|---|
+| ask to the person | `ask` | `notify`; `alert` if urgent; `ack` asks `silent` |
+| post addressed to the person, reply in their thread | `message` | `notify` |
+| post in a subscribed thread | `watch` | `silent` |
+| task, calendar and birthday reminders | `reminder` | `notify` |
+| daily task digest | `digest` | `silent` |
+| vault validation alerts (every 15 minutes) | `vault` | `notify`, once per new problem, not every 15 minutes |
+| sync notices, route results | `sync`, `route` | `notify`; paused branch and identity failures `alert`; recoveries `silent` |
+| other services | `external` | as sent, at most `notify` unless the source may alert (§3.5) |
+| pinned "Needs me" message | none: the web app's Needs me page; HA and email carry each ask | |
+| self-update failure, Termux job notices | none: stay local (`notify-send`, `termux-notification`) | |
 
-### 3.2 The outbox and the sending device
+Ask groups (hub-rethink §6) carry their title, count and Open, never answer buttons.
 
-The outbox is a device-local SQLite database on the sending device (`daemon/notify.sqlite`), never
-in the vault and never in the rebuildable cache. One row per record and one per (record, channel)
-delivery with attempts, next attempt, last error and the channel's reference (message id, HA tag),
-using the backoff of today's alert ledger (30 s doubling to 1 h). Action tokens are stored hashed.
-Bodies are dropped seven days after every delivery settled; rows are kept 30 days.
+### 3.2 Which device sends
 
-Exactly one device sends for a vault: `[notifications] sender` in the vault config names it by
-its device name (12.15). Other devices' daemons produce nothing; a CLI run on another device that
-would notify (a direct `sync run`) keeps using its local desktop or Termux notice only. A daemon
-whose device is not the sender reports that in `vulcan notify status` instead of sending.
+Each producer already has an owning device, and records are produced and sent there; each such
+device has its own outbox and its own channel credentials in `daemon.toml`:
+
+- **Hub feed and task reminders:** the vault's `sender` (`[notifications] sender` in the vault
+  config), with the semantics of a route's `owner_device`: a device id from `vulcan device show`
+  or a `VULCAN_RUNNER` name, checked the same way. The sender must hold the hub store (the hub host,
+  or a device reaching the hub through PicoMQ or `[hub.remote]`).
+- **Calendar and birthday reminders, route results:** the route's `owner_device`, as today.
+- **Sync notices:** each device for its own clone, as today. A device without email or HA
+  credentials keeps only its desktop or Termux notice.
+- **Ingress:** the device serving the endpoint (§3.5).
+
+`vulcan doctor` warns when the sender is not the hub host or when a route owner that produces
+reminders has no channel configured. On the usual setup (Citadel holds the hub and owns the
+routes) everything sends from Citadel.
+
+The outbox is a device-local SQLite database (`daemon/notify.sqlite`), never in the vault or the
+cache: one row per record and one per (record, channel) delivery with attempts, next attempt, last
+error and the channel's reference (HA tag, `Message-ID`), retried with the alert ledger's backoff
+(30 s doubling to 1 h). Bodies are dropped 7 days after delivery; rows and tokens live 30 days.
 
 ### 3.3 Policy
 
-Applied in order to each record and person:
+1. **Routing** (§4) picks channels by kind; `feed` and unrouted kinds reach only the web app.
+2. **Mutes:** a thread or a sender, for 7 days, set by a Mute action and kept in the sender's
+   outbox. Permission asks are never muted. (Mutes as hub stream records stay S4 work.)
+3. **Quiet hours:** one range per person in the vault config; inside it everything but `alert`
+   goes without sound (HA's silent form; email unaffected). This amends hub-attention §5.3, which
+   kept quiet hours device-local, because one device sends.
 
-1. **Mutes** (thread, sender, kind), stored as hub records (`attention.muted`, hub-attention §5.3)
-   so every surface honours them. Permission asks are never muted.
-2. **Routing** (§4) picks the channels for the kind.
-3. **Quiet hours**: inside them every level but `alert` is delivered without sound (email is
-   unaffected; HA uses its silent form).
-4. **Budget** (hub-attention §5.3): at most 6 sounding notifications per 10 minutes per person
-   across channels; beyond that they go silent and one "N more need you" follows at the window's
-   end. `alert` and permission asks are exempt.
-
-`feed` records go nowhere but the web app.
+No separate budget: agents are capped at 12 posts an hour to a person (`[hub.limits]`), ingress
+per source (§3.5), and the vault kind fires once per new problem.
 
 ### 3.4 Channels
 
 ```rust
 trait NotifyChannel {
-    fn capabilities(&self) -> ChannelCapabilities; // buttons, text reply, update/clear, formats
-    fn send(&self, rendered: &Rendered) -> Result<ChannelRef, DeliveryError>;
-    fn clear(&self, reference: &ChannelRef) -> Result<(), DeliveryError>; // optional
+    fn capabilities(&self) -> Capabilities;  // buttons, text_reply, clear: three booleans
+    fn send(&self, notification: &Rendered) -> Result<ChannelRef, DeliveryError>;
+    fn clear(&self, reference: &ChannelRef) -> Result<(), DeliveryError>;
 }
 ```
 
-`DeliveryError` distinguishes retryable (network, 5xx, 429), configuration (401, 403, bad
-recipient: no retry, shown in status) and content (rejected payload: resent once in the plainest
-form). The trait is synchronous (blocking HTTP and SMTP); the daemon runs it in
-`spawn_blocking`. The renderer is shared and sanitizes once; channels choose plain text, Markdown
-or HTML from it and apply the person's `detail` (§4).
+`DeliveryError` is retryable (network, 5xx, 429) or configuration (401, 403, unknown service or
+recipient: not retried, shown in status). The trait is synchronous; the daemon calls it in
+`spawn_blocking`. The renderer is shared and sanitizes once (§6.2, §7.1); each channel applies the
+person's `detail` for that channel (§4).
 
-**Settlement:** when a `settles` key settles (an ask answered anywhere, a reminder done, a sync
-problem recovered, an ingress alert resolved), the router clears it on every channel that can
-clear (HA by tag, Telegram by editing), stops re-sends, and sends nothing new by email.
+**Settlement:** when a `settles` key settles anywhere, the router clears the record on HA (best
+effort: iOS may not clear for an app not used recently), stops re-sends, and sends no mail.
+Actions and deliveries never move hub read state; opening a link in the web app does.
 
 ### 3.5 Ingress for other services
 
-`POST <endpoint>/notify` on the daemon's REST listener, authenticated by a per-source token
-configured device-locally. Each source has a name, the person it notifies, the highest level it may
-use and a rate limit (default 30 an hour). It accepts a small JSON body (`subject`, `body`, `level`,
-`link`, `dedupe`, `resolved`) and Alertmanager's webhook format directly, so Alertmanager needs no
-bridge; `resolved` settles the earlier record with the same dedupe key. Records from ingress are
-kind `external` and carry only Open and Acknowledge, never actions that act elsewhere.
+`POST <endpoint>/notify/<vault>` on the MCP HTTP listener (the one already behind the HTTPS
+proxy; the daemon's REST API is loopback only). Authenticated by a vault API token with a new
+`notify` scope, sent only as `Authorization: Bearer`. A source is the token's name; per token:
+the person, `may_alert` (default false: records are capped at `notify`) and a rate limit (30 an
+hour). Body: `subject`, `body`, `level`, `link` (https only), `dedupe`, `resolved`; Alertmanager's
+webhook JSON is also accepted, so it needs no bridge. `resolved` settles the earlier record.
+Records are labelled `External (<source>)` and carry only Open and Acknowledge.
 
 ### 3.6 Operations
 
-- `vulcan notify test --person eric --channel email|ha [--kind ask]` sends a sample with working
-  actions that only answer themselves.
-- `vulcan notify status` shows the sender, each channel's health (last success, last error, the HA
-  websocket state), and pending and failed deliveries; it replaces `vulcan daemon alert-status`.
-- `vulcan doctor` checks that the sender device exists, that every person's routes name
-  configured channels, that SMTP accepts the login, that the HA token works, and that the sending
-  domain publishes SPF, DKIM and DMARC records.
-- **Watchdog:** the sending daemon pings a configured heartbeat URL every 5 minutes with the
-  outbox's health; the monitor alerts on a missing ping through a path that does not depend on
-  Vulcan (§9).
+- `vulcan notify test --person eric --channel email|home_assistant [--kind ask]` sends a sample
+  whose actions answer only themselves.
+- `vulcan notify status`: the device's role (sender, route owner), channel health (last success,
+  last error, HA connection), pending and failed deliveries.
+- `vulcan doctor`: sender and route owners as above, routes naming configured channels, SMTP login,
+  HA token and notify services.
+- **Watchdog:** outbox health (oldest undelivered record, failing channels) is reported on the
+  daemon's existing `/health`; Gandalf's monitoring scrapes it and alerts through a receiver that
+  does not use Vulcan (§9).
 
 ## 4. Routing and configuration
 
-What is routed where lives in the shared vault config; how channels are reached, with their
-credentials, lives in the sender's `daemon.toml`. A new `[notifications]` section is used instead
-of `[hub.humans.*]`, because older versions reject unknown keys there and reminders and sync alerts
-are not hub concepts; people are still named by their `[hub.humans]` names.
+What is routed where lives in the shared vault config; how channels are reached, with
+credentials, lives in each sending device's `daemon.toml`. People are declared in
+`[notifications.people]`, named like `[hub.humans]` entries when a hub exists. This amends
+hub-attention §5.3 and §7.2, which placed static policy and `telegram_detail` under
+`[hub.humans.<name>.attention]` (never implemented).
 
 ```toml
 # .vulcan/config.toml (synced)
@@ -226,26 +239,28 @@ sender = "citadel"
 
 [notifications.people.eric]
 email = "eric@example.org"
-home_assistant = ["mobile_app_pixel"]   # notify services
+home_assistant = ["mobile_app_pixel"]    # notify services
+home_assistant_users = ["8f2c…"]         # HA user ids whose presses count (§5.2)
 time_zone = "Europe/Berlin"
 quiet_hours = "23:00-07:00"
-detail = "full"                          # full | title | minimal
+detail = { email = "full", home_assistant = "title" }   # full | title | minimal
 
 [notifications.people.eric.routes]       # kind → channels
 ask      = ["home_assistant", "email"]
 message  = ["home_assistant"]
-watch    = []
 reminder = ["home_assistant"]
+digest   = ["email"]
+vault    = ["email"]
 sync     = ["email"]
 route    = ["email"]
 external = ["home_assistant", "email"]
 ```
 
 ```toml
-# daemon.toml on the sender
+# daemon.toml on a sending device; beside the existing [notifications] keys
 [notifications.email]
 host = "smtp.example.org"
-port = 587                               # STARTTLS; 465 for implicit TLS
+port = 587                               # STARTTLS; 465 implicit TLS
 username = "vulcan"
 password_env = "VULCAN_SMTP_PASSWORD"
 from = "Vulcan <vulcan@notify.example.org>"
@@ -253,195 +268,189 @@ from = "Vulcan <vulcan@notify.example.org>"
 [notifications.home_assistant]
 url = "https://ha.example.org"
 token_env = "VULCAN_HA_TOKEN"
-
-[notifications.ingress.alertmanager]
-person = "eric"
-token_env = "VULCAN_NOTIFY_ALERTMANAGER_TOKEN"
-max_level = "alert"
-heartbeat_url = "…"                      # under [notifications], not per source
 ```
 
-- Unrouted kinds go nowhere but the web app. Without a `routes` table nothing is sent.
-- A level shows inside each channel: in the email subject and headers (§6.2), as HA priority and
-  interruption level (§7.1).
-- Quiet hours move from the bot's per-user setting to the person, because one device sends.
-- Existing webhook, ntfy, command and desktop sinks are channels too and can be named in routes
-  (`webhook:<name>`); `[hub.humans.<name>] delivery` keeps working until migration ends (§8).
+- `detail` defaults to `full` for email and `title` for HA, because HA push leaves the house
+  through Firebase or Apple (§7.1) and email stays on Eric's infrastructure.
+- Reminder recipients (`[integrations.routes.*.reminders] recipients`, today a `hub_human` name or
+  a numeric Telegram id) become person names; the reminder, mute and action tables keyed by
+  `(platform, chat_id)` in `bot.sqlite` are re-keyed by person for the new path.
+- The daemon's existing `[notifications] reminders` key is the sync-notice reminder flag and is
+  unrelated to the `reminder` kind; the reference documentation says so.
 
 ## 5. Interactivity
 
 ### 5.1 Actions and tokens
 
-A notification record carries a short list of actions, built only from validated fields, never
-from agent or vault text (hub-attention §7.1): answer with a choice, snooze, mute, mark done,
-acknowledge, open, and reply with text. Each channel renders what its capabilities allow (§3) and
-falls back to an **Open** link to the web app for the rest.
+A record carries a short list of actions, built only from validated fields (hub-attention §7.1):
+answer with a choice, snooze, mute, done, acknowledge, open, reply with text. Each channel renders
+what its capabilities allow and falls back to Open.
 
-When a channel sends a notification, the core issues one opaque, unguessable token per action,
-bound to the person, the channel, the notification and the action, with an expiry, and stores it
-in the outbox. This generalizes the bot's `ChatAction` ledger. Channels return only a token (plus
-text for a reply); the core resolves it as the person with `via = <channel>` and calls the same
-hub, task and snooze operations whatever the channel. The ask state machine's first-answer-wins
-rule settles races between channels.
+Each sent action gets an opaque random token (128 bits, case-insensitive alphabet), bound to the
+person, channel, record and action. It expires when its record settles or after 30 days. The
+channel returns only the token (plus text); the core resolves it as the person with `via = email`
+or `via = home_assistant` and calls the same hub, task and snooze operations as Telegram does
+today (`answer_ask`, reminder done and snooze). `via_of`, `PERMISSION_VIAS` and `APPROVING_VIAS`
+learn the new vias. First answer wins across channels, as today.
 
 ### 5.2 Home Assistant return path
 
-The daemon keeps a websocket connection to Home Assistant's API (outbound from the sending host,
-the same direction as sending) and subscribes to `mobile_app_notification_action` events; the
-action id is the token. Nothing has to be configured in Home Assistant and Citadel needs no
-inbound route. A press while the connection is down is lost; the person presses again or uses
-Open. The `@hass` agent is not in the action path; a kind can be routed to it as a hub post (for
-example to announce on speakers).
+*Revisit (§10, question 1).* A press raises `mobile_app_notification_action` in HA with the
+token as `action` and the pressing app's owner as `context.user_id`. HA lets only admin users
+subscribe to that event type over the websocket API, so the decided websocket path needs an admin
+token on the sender. The alternative is one HA automation on that event that posts it (`action`,
+`reply_text`, `context.user_id`) to `<endpoint>/notify/<vault>/actions` with a shared secret; the
+endpoint is already reachable from home through the HTTPS proxy, and the HA token stays a
+non-admin one that may only call notify services.
+
+Either way a press counts only when the token resolves **and** `context.user_id` is one of the
+person's `home_assistant_users`: any HA automation, admin or MCP client can fire the same event,
+and tokens appear in HA's event bus and traces.
+
+Android dismisses a notification when an action is tapped, so a lost press cannot be repeated.
+While the return path is known to be down, HA notifications carry Open only; asks still pending
+when it recovers are re-sent.
 
 ### 5.3 Email links
 
-A link in a mail never acts on a plain GET, because mail scanners and link previews open links.
-Each link opens a small web page with one confirming POST. Which actions need a signed-in session
-and which only the token plus confirmation is settled with replies (step 3). Reply by mail is
-§6.3.
+*Revisit (§10, question 2).* A link never acts on a plain GET (mail scanners open links). The
+decided design opens a confirm page with one POST; the review proposes Open only in the first
+version. Confirm pages, if kept: token in the form, `Cache-Control: no-store`,
+`Referrer-Policy: no-referrer`, no external resources; permission asks never.
 
 ### 5.4 What each channel may do
 
-Extends today's `PERMISSION_VIAS` (web, telegram) to a tier per action:
-
 | Action | Web | Home Assistant | Email |
 |---|---|---|---|
-| snooze, mute, done, acknowledge | yes | yes | yes, by confirmed link |
-| answer a question or decision | yes | yes | confirmed link or reply (step 3) |
-| permission ask | yes | Deny and Open; Allow only with an explicit opt-in | Open only |
+| snooze, mute, done, acknowledge | yes | yes | confirm page (if kept) |
+| answer a question or decision | yes | yes | confirm page or reply (if kept) |
+| permission ask | yes | Deny and Open; Allow only with an opt-in, and then with `authenticationRequired` (device unlocked) | Open only |
 
-Lock-screen actions on Android work without unlocking and iOS can require authentication only per
-action, so Allow from Home Assistant is opt-in.
+### 5.5 Further channels
 
-### 5.5 Other integrations
-
-Channels declare capabilities (button count, text reply, update or clear, formatting, urgency
-mapping), and the router degrades by them, as connector descriptors do in
-`vulcan-app/src/integrations/connectors.rs`. First-party channels are email, Home Assistant, and
-the existing webhook (JSON, ntfy), command and desktop sinks; Telegram stays only for the
-migration. The webhook channel gains the action-token callback, so n8n or another bridge can build
-a further channel (Matrix, Signal, …) without new Rust code.
+A third channel implements `NotifyChannel`. A generic webhook channel with an action callback (for
+n8n bridges to Matrix or Signal) is *revisited* in §10, question 3.
 
 ## 6. Email channel
 
 ### 6.1 Sending
 
-SMTP submission only (STARTTLS on 587 or implicit TLS on 465, with authentication), through a
-synchronous SMTP client. An HTTP mail API is not supported: every provider offers SMTP, and the
-command sink covers anything special.
-
-Each message is `multipart/alternative`: plain text and HTML rendered from the sanitized
-Markdown, with no remote images, no tracking, and links shown with their host as on Telegram. The
-`Open` link and action links (§5.3) are at the top for asks.
+SMTP submission only (587 STARTTLS or 465 TLS, authenticated) with a synchronous client (`lettre`);
+no HTTP mail API. Each message is `multipart/alternative`, plain text and HTML from the sanitized
+Markdown: raw HTML in bodies is escaped, links are `https:` or `mailto:` only and shown with their
+host, no remote images, no tracking. Asks put Open (and actions, if kept) at the top.
 
 ### 6.2 Subject and headers
 
-- Subject: `[<level tag>] <Kind>: <subject> · <vault>`, with the tag only for `alert`
-  (`[urgent]`) and `silent` (`[fyi]`): `[urgent] Ask: Allow pushing the resolver fix? · grimoire`.
-- `X-Vulcan-Kind`, `X-Vulcan-Level`, `X-Vulcan-Vault`, and `List-Id: <kind>.<vault>.vulcan` for
-  filters and push rules.
-- Threading: one hub thread is one mail thread. The first mail for a thread gets a stable
-  `Message-ID` derived from the thread id; later mails set `In-Reply-To` and `References` to it.
-  Reminders and alerts thread by their `settles` key.
+- Subject: `[urgent] ` for `alert`, `[fyi] ` for `silent`, then `<Kind>: <subject> · <vault>`;
+  external records `External (<source>): …`. Subject and vault have CR, LF, other control and bidi
+  characters removed; the library encodes them (RFC 2047).
+- `X-Vulcan-Kind`, `X-Vulcan-Level`, `X-Vulcan-Vault`, `List-Id: <kind>.<vault>.vulcan`.
+- Threading: one hub thread is one mail thread (a stable `Message-ID` from the thread id;
+  `In-Reply-To` and `References` on later mails); reminders and alerts thread by `settles` key.
 
-### 6.3 Replies (step 3)
+### 6.3 Replies by mail
 
-*Proposed:* the `Reply-To` of a mail that accepts replies is `<local>+<token>@<reply domain>`,
-where the token is the reply action's token (§5.1). The daemon reads a dedicated mailbox over IMAP
-(IDLE, with a poll every few minutes as fallback). A reply is accepted only when:
-
-1. the token resolves, is unexpired and belongs to the person;
-2. `From` is the person's configured address, and the receiving server's `Authentication-Results`
-   (only the header added by the configured `authserv-id`) shows DMARC pass for that domain;
-3. its `Message-ID` was not processed before (kept in the outbox for the token's lifetime).
-
-The text above the first quote marker (`On … wrote:`, `>` lines, a signature `-- `) is posted to
-the token's thread as the person with `via = email`; an empty result is rejected with a short
-bounce. A reply answers an open `question` and posts text to other asks, as replies do on every
-surface (hub-attention §4.4). Permission asks never take mail replies. Attachments are ignored in
-the first version. Rejected mail is moved to a folder, never answered beyond the one bounce.
+*Revisit (§10, question 2): a later slice, if at all.* If built: `Reply-To:
+<local>+<token>@<reply domain>`; the sender reads one mailbox over IMAP (IDLE, poll fallback),
+remembering processed mail by UID and UIDVALIDITY. A reply is accepted when the token resolves to
+the person and `From` is the person's address (plus DMARC pass in the topmost
+`Authentication-Results`, if the mail server provides it); the text above the quote is posted to
+the token's thread with `via = email`, answering an open `question` as replies do elsewhere
+(hub-attention §4.4). Never for permission asks. Nothing is ever bounced: rejected mail moves to a
+folder.
 
 ## 7. Home Assistant channel
 
 ### 7.1 Sending
 
-`POST <url>/api/services/notify/<service>` with the long-lived token, once per service listed for
-the person. The payload:
+`POST <url>/api/services/notify/<service>` with the token, once per service listed for the
+person:
 
-- `title` (the subject), `message` (plain text, cut at a paragraph boundary to about 1,000
-  characters, with "… continues in the app"), per `detail`.
-- `data.tag` = the record id, so a later `clear_notification` with that tag removes it, and
-  `data.group` = the vault.
-- `data.clickAction` / `data.url` = the deep link.
-- `data.actions`: up to three, Open first when the actions do not fit; the action id is the token;
-  a reply action uses the text-input behavior.
-- Level: `alert` → Android `priority: high`, `ttl: 0` and a dedicated notification channel
-  (`vulcan-alert`) that the person may let through Do Not Disturb, iOS `interruption-level:
-  time-sensitive`; `notify` → defaults; `silent` → Android channel `vulcan-silent` with low
-  importance, iOS `passive`. Critical alerts are not used.
+- `title` (the subject), `message` (the summary, or the title only under `detail = "title"`).
+  A message that equals an Android companion command (`clear_notification`, `remove_channel`,
+  `TTS`, …) or starts with `command_` gets a visible prefix.
+- `data.tag` = record id (replace and clear), `data.group` = vault, `data.clickAction` (Android)
+  and `data.url` (iOS) = the deep link, https only.
+- `data.actions`: up to three on Android (Open first when they do not fit); `action` = token; a
+  reply uses `behavior: textInput`.
+- Level: `alert` → Android `priority: high`, `ttl: 0`, channel `vulcan-alert` (which Eric may let
+  through Do Not Disturb), iOS `interruption-level: time-sensitive`; `notify` → defaults;
+  `silent` → channel `vulcan-silent` with low importance, iOS `passive`. No critical alerts.
 
-A successful service call means Home Assistant accepted the message, not that the phone showed it:
-companion-app push goes through Firebase (Android) or Apple's service unless the app runs in local
-push mode on the home network.
+A successful call means HA accepted the message. Companion push goes through Firebase or Apple
+(as plain text, at most 500 cloud pushes per device per day) unless the app uses local push on the
+home network.
 
-### 7.2 Actions back
+### 7.2 Failure and fallback
 
-§5.2: a websocket subscription to `mobile_app_notification_action`; the event's `action` is the
-token and `reply_text` the text of a text-input action.
-
-### 7.3 Failure and fallback
-
-When a delivery to Home Assistant fails with a retryable error, it is retried with backoff; if it
-has not succeeded within 2 minutes for `alert` and `notify` records (30 minutes for others), and
-the person has an `email` address, the router sends the record by email as well, marked "(sent by
-email because Home Assistant was unreachable)", unless the routes already include email. A
-configuration error (401, unknown service) falls back at once and shows in status and doctor.
+A retryable failure (including 429 from the push cap) is retried; if the record has not been
+delivered within 2 minutes and the person has an email address not already in the route, it is
+sent by email marked "sent by email because Home Assistant was unreachable". A configuration error
+falls back at once and shows in status. The fallback covers HA being down, not the phone or the
+push relay, which is why asks route to both channels by default.
 
 ## 8. Migration off Telegram (step 3)
 
-*Proposed:* the new pipeline is built beside the existing Telegram paths; Telegram is not ported
-into it. Kinds move one at a time by adding them to the person's routes, while a temporary
-per-kind switch turns the old Telegram path off for that kind:
+*Proposed:* the pipeline is built beside the Telegram paths, which are not ported. Kinds move one
+at a time by adding them to the person's routes; while a kind is routed, the old Telegram path
+skips it:
 
-1. `sync` and `route` (low risk, no actions).
-2. `reminder` (Done, Snooze and Tomorrow as HA actions and email links).
-3. `message` and `watch`.
-4. `ask` (needs the HA return path; permission asks per §5.4).
-5. `external`, once ingress exists, then Gandalf and n8n move their own Telegram senders over.
+1. `sync`, `route`, `vault`, `digest` (no actions).
+2. `reminder` (Done, Snooze, Tomorrow as HA actions).
+3. `message`, `watch`.
+4. `ask` (needs the HA return path).
+5. `external`; then Gandalf and n8n move their own Telegram senders to the ingress.
 
-After all kinds have run on the new channels for a few weeks, the Telegram notification paths
-(hub cards, reminders, sync alerts, the pinned Needs me message) are removed. The conversational
-bot (capture, `/task`, `/find`, …) is a separate decision (§10).
+After a few weeks with every kind on the new channels, the Telegram notification paths (hub
+cards, reminders, sync alerts, the pinned Needs me message) are removed. The conversational bot is
+§10, question 4.
 
 ## 9. Infrastructure requirements (for Gandalf)
 
 Requirements only; the provider is Gandalf's choice.
 
-**Mail**
-- A sending domain or subdomain with SPF, DKIM and DMARC (`p=quarantine` or stricter) aligned
-  for the `From` address.
-- An SMTP submission account for the sending host, credentials delivered to `daemon.env`.
-- For replies: a reply address that accepts plus-addressing (`<local>+<token>@…`) or a catch-all
-  into one mailbox, reachable over IMAP from the sending host, on a server that evaluates DKIM and
-  DMARC and adds `Authentication-Results` with a known `authserv-id`.
-- Eric's own address must send DKIM-signed, DMARC-aligned mail (it is checked on replies).
+**Mail (sending)**
+- A sending domain or subdomain with SPF, DKIM and DMARC aligned for the `From` address.
+- An SMTP submission account for each sending device (normally Citadel only), credentials in
+  `daemon.env`.
+
+**Mail (replies, only if §6.3 is built)**
+- A reply address with plus-addressing or a catch-all into one mailbox, reachable over IMAP from
+  the sender; a server that strips incoming `Authentication-Results` carrying its own
+  `authserv-id`.
 
 **Home Assistant**
-- HA reachable from Citadel over HTTPS with a stable URL (VPN or reverse proxy), for both REST
-  and the websocket API.
-- A long-lived token for a dedicated HA user that may call the notify services and subscribe to
-  `mobile_app_notification_action` (check whether a non-admin user may subscribe to that event).
-- On the phone: the `vulcan-alert` notification channel allowed through Do Not Disturb, if wanted.
+- HA reachable from Citadel over HTTPS (VPN or reverse proxy).
+- A long-lived token: for a non-admin user that may call the notify services, or an admin token if
+  the websocket return path is kept (§10, question 1: an admin token in `daemon.env` controls the
+  whole house).
+- With the automation return path: Citadel's endpoint reachable from HA, and the automation's
+  shared secret.
+- On the phone: the `vulcan-alert` channel allowed through Do Not Disturb, if wanted; local push
+  enabled at home, if wanted.
 
-**Other**
-- A heartbeat monitor that alerts when the sender stops pinging, through a path that does not use
-  Vulcan.
-- Alertmanager (and n8n) pointed at `<endpoint>/notify` with their own tokens.
+**Monitoring**
+- Scrape the sender's `/health` and alert on a stale outbox or a down daemon through a receiver
+  that does not use Vulcan (for example Alertmanager's own email receiver).
+- Alertmanager (and n8n) sending to `<endpoint>/notify/<vault>` with `notify` tokens.
 
 ## 10. Open questions for Eric
 
-*Filled after review.*
-
+1. **HA return path** (revisits a decision). (a) Websocket with an admin token on Citadel, as
+   decided: nothing to set up in HA, but the token controls the house. (b) One HA automation posts
+   presses to the endpoint with a secret; the HA token stays non-admin. *Recommended: (b).*
+2. **Email interactivity** (revisits a decision). (a) Confirm-page links in the first version, as
+   decided. (b) Open only at first; confirm pages and replies by mail later, if HA buttons and the
+   web app leave a gap. *Recommended: (b).*
+3. **Generic webhook channel with action callback** (revisits a decision). (a) Build it with the
+   first channels. (b) Defer it until a bridge is wanted; the trait keeps a third channel cheap.
+   *Recommended: (b).*
+4. **The conversational Telegram bot** after migration. (a) Keep capture and commands as they are,
+   without notifications, until a replacement exists. (b) Remove the bot with the notification
+   paths. (c) Keep Telegram as an optional third channel. *Recommended: (a).*
+5. **Migration approach.** (a) Beside the old paths, kind by kind (§8). (b) Port Telegram into the
+   pipeline first. *Recommended: (a).*
 
 ## 11. Decisions
 
