@@ -75,6 +75,9 @@
 - rpg-engine routes read world wikis whose shelves have no role, as rpg-engine's shelf redesign
   serves them, instead of failing to parse the whole wiki; a missing shelf's error names shelves
   by title when they have no role.
+- The agent hub's MCP `inbox` with `expects_reply` and `thread` with `task` return results that
+  match their declared output schemas, so clients that validate structured content no longer
+  reject them.
 - The MCP HTTP server no longer hangs when a request arrives as its index watcher starts a scan.
   The request answered only at its 120 s deadline, indexing stopped, and writers stayed locked
   out of the vault until a restart. A deadline answer now carries `resultType` like every other
