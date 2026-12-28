@@ -921,7 +921,7 @@
             "type": "string"
           },
           "filter": {
-            "description": "Optional Tasks query or DQL fallback filter.",
+            "description": "Tasks query lines, or a Dataview expression over task fields, combined with the structured filters. Archived task notes stay out unless `include_archived`.",
             "type": "string"
           },
           "group_by": {
@@ -945,7 +945,7 @@
             "type": "string"
           },
           "query": {
-            "description": "Tasks plugin query source such as `not done` or `due before tomorrow`. Leave the structured filters unset when using it.",
+            "description": "Tasks plugin query source such as `not done` or `due before tomorrow`, one condition per line. Alone it runs as written; with structured filters it acts as `filter` (they add their conditions, sorting, and grouping, and archived task notes stay out unless `include_archived`). Use `query` or `filter`, not both.",
             "type": "string"
           },
           "sort_by": {

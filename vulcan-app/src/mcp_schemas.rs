@@ -381,7 +381,7 @@ pub fn task_query_input_schema() -> Value {
             (
                 "query",
                 schema_string(
-                    "Tasks plugin query source such as `not done` or `due before tomorrow`. Leave the structured filters unset when using it.",
+                    "Tasks plugin query source such as `not done` or `due before tomorrow`, one condition per line. Alone it runs as written; with structured filters it acts as `filter` (they add their conditions, sorting, and grouping, and archived task notes stay out unless `include_archived`). Use `query` or `filter`, not both.",
                 ),
             ),
             (
@@ -398,7 +398,7 @@ pub fn task_query_input_schema() -> Value {
             ),
             (
                 "filter",
-                schema_string("Optional Tasks query or DQL fallback filter."),
+                schema_string("Tasks query lines, or a Dataview expression over task fields, combined with the structured filters. Archived task notes stay out unless `include_archived`."),
             ),
             (
                 "source",

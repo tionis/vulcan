@@ -222,7 +222,7 @@ skill command tools is listed with the first 64 by name and a diagnostic.
 | `search` | read | ro, idem | Full-text and semantic; paging; `detail` |
 | `query` | read | ro, idem | Query DSL, DQL or structured filters; paging |
 | `daily` | read | ro, idem | `operation`: `latest`, `today`, `show`, `list`, `range` |
-| `task_query` | read | ro, idem | Tasks DSL or structured filters (replaces `task_list` and `task_query`); paging; `detail` |
+| `task_query` | read | ro, idem | Tasks DSL, structured filters, or both (a `query` with structured filters acts as `filter`; replaces `task_list` and `task_query`); paging; `detail` |
 | `task_create` | write | idem with key | A TaskNotes note with its whole frontmatter (`status`, `projects`, `blocked_by`, custom `fields`), its file name (`filename`) and `body`, or an inline checkbox (`kind`) |
 | `task_set` | write | idem | Several fields of one TaskNotes task in one write and one commit; `expected_hash`; values checked against the task configuration; returns the new `content_hash` |
 | `task_complete` | write | idem | |
