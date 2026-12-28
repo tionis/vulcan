@@ -874,7 +874,7 @@ mod tests {
             ("A/A.md", CURRENT),
             ("A/x.md", "x"),
             ("B/B.md", stale),
-            ("B/b.md", "b"),
+            ("B/beta.md", "beta"),
         ]);
         let before = navigation_not_current(&paths).expect("before");
         assert_eq!(before, BTreeSet::from(["B/B.md".to_string()]));
