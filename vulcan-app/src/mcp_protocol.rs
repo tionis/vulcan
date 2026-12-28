@@ -618,7 +618,8 @@ pub struct McpDailyArgs {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct McpTaskQueryArgs {
-    /// Tasks plugin query source; when set, the structured filters must be unset.
+    /// Tasks plugin query source; combined with structured filters it acts
+    /// as `filter`, and it never comes with `filter`.
     #[serde(default)]
     pub query: Option<String>,
     #[serde(default = "default_task_query_limit")]

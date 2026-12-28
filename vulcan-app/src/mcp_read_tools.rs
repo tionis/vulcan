@@ -129,30 +129,35 @@ fn task_query_result(
     guard: &ProfilePermissionGuard,
     args: McpTaskQueryArgs,
 ) -> Result<TasksQueryResult, McpMethodError> {
-    if let Some(query) = args.query.as_deref() {
-        let has_filters = args.filter.is_some()
-            || args.source.is_some()
-            || args.status.is_some()
-            || args.priority.is_some()
-            || args.due_before.is_some()
-            || args.due_after.is_some()
-            || args.project.is_some()
-            || args.context.is_some()
-            || args.group_by.is_some()
-            || args.sort_by.is_some()
-            || args.include_archived;
-        if has_filters {
+    let has_filters = args.source.is_some()
+        || args.status.is_some()
+        || args.priority.is_some()
+        || args.due_before.is_some()
+        || args.due_after.is_some()
+        || args.project.is_some()
+        || args.context.is_some()
+        || args.group_by.is_some()
+        || args.sort_by.is_some()
+        || args.include_archived;
+    let mut filter = args.filter;
+    if let Some(query) = args.query {
+        if filter.is_some() {
             return Err(McpMethodError::invalid_params(
-                "`task_query` takes either `query` or structured filters, not both; put the conditions in the query source",
+                "`task_query` takes `query` or `filter`, not both; put all the conditions in one of them",
             ));
         }
-        return build_tasks_query_result_with_guard(paths, query, guard)
-            .map_err(|error| McpMethodError::tool(error.to_string()));
+        if !has_filters {
+            return build_tasks_query_result_with_guard(paths, &query, guard)
+                .map_err(|error| McpMethodError::tool(error.to_string()));
+        }
+        // With structured arguments the query is their filter, as `filter`
+        // is: the arguments add their conditions, sorting, and grouping.
+        filter = Some(query);
     }
     build_tasks_list_report_with_guard(
         paths,
         &TaskListRequest {
-            filter: args.filter,
+            filter,
             source: parse_tasks_default_source(args.source.as_deref())?,
             status: args.status,
             priority: args.priority,
@@ -1031,6 +1036,43 @@ mod tests {
     }
 
     #[test]
+    fn task_query_combines_a_query_with_structured_filters() {
+        let temporary = tempfile::tempdir().unwrap();
+        let paths = VaultPaths::new(temporary.path());
+        initialize_vulcan_dir(&paths).unwrap();
+        fs::write(
+            temporary.path().join("Tasks.md"),
+            "- [ ] Urgent ⏫\n- [ ] Usual\n- [x] Finished ⏫\n",
+        )
+        .unwrap();
+        scan_vault(&paths, ScanMode::Full).unwrap();
+        let guard =
+            ProfilePermissionGuard::new(&paths, resolve_permission_profile(&paths, None).unwrap());
+        let run = |args: Value| task_query(&paths, &guard, serde_json::from_value(args).unwrap());
+        let texts = |value: Value| {
+            value["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|task| task["text"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            texts(run(json!({"query": "not done", "priority": "high"})).unwrap()),
+            vec!["Urgent ⏫"]
+        );
+        assert_eq!(
+            texts(run(json!({"query": "not done", "sort_by": "description"})).unwrap()),
+            vec!["Urgent ⏫", "Usual"]
+        );
+        let error = run(json!({"query": "not done", "filter": "done"})).unwrap_err();
+        assert!(
+            format!("{error:?}").contains("`query` or `filter`"),
+            "{error:?}"
+        );
+    }
+
+    #[test]
     fn task_queries_reject_stale_selected_grants() {
         let temporary = tempfile::tempdir().unwrap();
         let paths = VaultPaths::new(temporary.path());
@@ -1193,7 +1235,7 @@ mod tests {
         }
         for invalid in [
             json!({"source": "unknown"}),
-            json!({"query": "not done", "status": "open"}),
+            json!({"query": "not done", "filter": "done"}),
         ] {
             assert!(matches!(
                 task_query(&paths, &readable, args(invalid)),
