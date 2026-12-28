@@ -8,9 +8,25 @@
   long help, and finds the Obsidian-workflow commands by their native name or the plugin they
   replace (for example "local images plus" or "wayback archiver"). The guides for link titles,
   attachments, contacts, web archival, language checks and relationships are help topics.
+- Tasks queries support the plugin's `does not include` for `description`, `path`, `heading`,
+  `filename`, tags, contexts and projects, and `tags include` / `tags do not include`. MCP
+  `task_query` accepts `query` together with structured arguments, which add their conditions,
+  sorting and grouping to it.
+
+### Upgrade notes
+
+- **`daily list` windows are open-ended.** Without dates, `vulcan daily list` and the MCP `daily`
+  tool list every daily note instead of only today's (MCP pages them newest first up to
+  `limit`); `--from` alone lists that date onward, and `--to` alone everything up to it.
+  `daily export-ics` keeps its defaults.
 
 ### Fixes
 
+- Tasks `priority` filters rank on the vault's priority scale and take the plugin's relations,
+  `priority [is] [above|below|not] <level>`, also through MCP `task_query`'s `priority`. Before,
+  `priority is above normal` was read as a level named "above normal", and a level such as `high`
+  matched nothing in a vault with numeric TaskNotes priorities; an unknown level is now an error
+  that names the valid ones.
 - Navigation reconcile, relationship reconcile and contact import no longer fail on runs that
   change more than 32 notes.
 - Full scans no longer leave stale canvas, Excalidraw and percent-comment rows in the cache; the
