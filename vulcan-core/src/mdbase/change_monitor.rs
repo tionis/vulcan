@@ -291,6 +291,9 @@ mod tests {
         std::fs::create_dir_all(root.join(".vulcan")).unwrap();
         std::fs::create_dir_all(root.join("notes")).unwrap();
         let monitor = MdbaseChangeMonitor::watch(&root).unwrap();
+        // FSEvents may deliver the directory creations above at any point,
+        // so `start` need not be 0 and the log may hold more generations
+        // than the writes below.
         let start = monitor.generation().unwrap();
         std::fs::write(root.join("notes/a.md"), "a").unwrap();
         std::fs::write(root.join("b.md"), "b").unwrap();
@@ -309,11 +312,18 @@ mod tests {
             .next()
             .is_none());
         assert_eq!(monitor.changed_between(now, now), Some(BTreeSet::new()));
-        // A range the log no longer covers is unknown.
+        // A range the log covers is known, even one reaching past now.
         assert_eq!(monitor.changed_between(0, now + 5).map(|_| ()), Some(()));
+        // A range the log no longer covers is unknown: drop the generation
+        // right after `start`, which the range needs.
         {
             let mut log = lock(&monitor.state.log);
-            log.pop_front();
+            while log
+                .front()
+                .is_some_and(|(generation, _)| *generation <= start + 1)
+            {
+                log.pop_front();
+            }
         }
         assert_eq!(monitor.changed_between(start, now), None);
         monitor.invalidate();
