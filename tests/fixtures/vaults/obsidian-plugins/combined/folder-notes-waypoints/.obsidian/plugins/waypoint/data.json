@@ -1,0 +1,15 @@
+{
+  "waypointFlag": "%% Waypoint %%",
+  "landmarkFlag": "%% Landmark %%",
+  "stopScanAtFolderNotes": false,
+  "showFolderNotes": false,
+  "showNonMarkdownFiles": false,
+  "foldersOnTop": true,
+  "useWikiLinks": true,
+  "useFrontMatterTitle": false,
+  "folderNoteType": "CUSTOM_FILENAME",
+  "folderNoteFilename": "README",
+  "ignorePaths": ["_attachments"],
+  "useSpaces": false,
+  "numSpaces": 2
+}

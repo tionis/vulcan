@@ -1,0 +1,10 @@
+filters:
+  and:
+    - file.inFolder("Decisions")
+    - file.name.startsWith("ADR")
+formulas:
+  rels: file.relationships.length
+views:
+  - type: table
+    name: Decisions
+    order: [file.name, status, formula.rels]

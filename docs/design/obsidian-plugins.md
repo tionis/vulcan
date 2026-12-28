@@ -403,6 +403,25 @@ directory, so no test reads a user's `.obsidian/plugins/` tree.
 | `wayback-archiver` | append annotations after Markdown, bare, and HTML links, a replaced destination, archive.today on `archive.md`, `archive_<key>` lists, an edited link, a pending link, Unicode, plaintext Save Page Now keys | `obsidian_plugin_formats.rs` |
 | `mixed` | malformed settings (truncated JSON, wrong types, a duplicate registry key), legacy settings, case-variant links, Auto Link Title output, a pending waypoint trigger | `obsidian_plugin_formats.rs` |
 
+OBS.10 adds four vaults in `combined/` that put two capabilities in one vault, tested by
+`vulcan-cli/tests/obs_combined_fixtures.rs`. Each is indexed again with a full scan, an incremental
+scan, and a rebuild, and the whole cache (document IDs read as paths, timestamps and scan clocks
+left out) and the derived reports must not change:
+
+| Vault | Covers |
+|---|---|
+| `combined/folder-notes-waypoints` | Waypoint's `CUSTOM_FILENAME` folder notes (`README`), a waypoint passing through a landmark and stopping at a child waypoint, a move with `on_change = "reconcile"` and back byte for byte, a conversion to `{{folder_name}}` notes |
+| `combined/relationships-queries` | a Wikilink Types registry over an mdbase collection whose type declares `supersedes[]` as a link field, a Dataview table and a Bases formula reading `file.relationships`, reconciliation into frontmatter through the mdbase write route |
+| `combined/contacts-avatars` | native contacts with an attachment avatar, a `data:` avatar, and none, under a waypoint; export, re-import, and an avatar move |
+| `combined/assets-archives` | a `data:` image and a remote image followed by its Wayback Archiver annotation; localization leaves every annotation as written and `web archive` plans the same afterwards |
+
+The fixtures found two bugs, fixed with them: full scans left canvas, Excalidraw, and
+percent-comment rows for replaced documents (the last grew with every full scan), and contact
+validation and export read an avatar link a move had shortened as a literal path. They also show
+that moving a note rewrites its still-valid vault-path links (`[[Garden/Beds/README]]`) to the
+shortest unambiguous form, so such a move and its reverse do not restore the note byte for byte;
+that is general move behavior, left as a follow-up.
+
 The tests assert that each vault scans and passes `doctor` without the plugins, that plugin
 markup stays ordinary Markdown, that malformed settings fail only an explicit import (QuickAdd's
 also show in `doctor`'s config section, since they seed the configuration), and that no credential

@@ -1,0 +1,6 @@
+{
+  "relationshipTypes": [
+    { "key": "supersedes", "label": "Supersedes", "description": "Replaces an earlier decision" },
+    { "key": "depends_on", "label": "Depends on", "description": "Needs the target first" }
+  ]
+}
