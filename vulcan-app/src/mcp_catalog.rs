@@ -34,9 +34,9 @@ use crate::mcp_schemas::{
     empty_input_schema, file_get_input_schema, file_put_input_schema, operation_get_input_schema,
 };
 use crate::mcp_schemas::{
-    lint_apply_input_schema, lint_apply_output_schema, lint_language_input_schema,
-    lint_language_output_schema, relationships_reconcile_input_schema,
-    relationships_reconcile_output_schema,
+    link_titles_input_schema, link_titles_output_schema, lint_apply_input_schema,
+    lint_apply_output_schema, lint_language_input_schema, lint_language_output_schema,
+    relationships_reconcile_input_schema, relationships_reconcile_output_schema,
 };
 
 #[allow(clippy::struct_excessive_bools)]
@@ -85,6 +85,7 @@ pub enum McpToolId {
     RelationshipsReconcile,
     LintLanguage,
     LintApply,
+    LinkTitles,
     LinkSuggestions,
     LinkSuggestionResolve,
     WbCheck,
@@ -122,6 +123,8 @@ pub enum McpVisibilityRequirement {
     Read,
     Write,
     Network,
+    /// [`Self::Network`] plus write access to notes.
+    NetworkAndWrite,
     Index,
     ConfigRead,
     ConfigWrite,
@@ -561,6 +564,18 @@ pub const MCP_TOOL_CATALOG: &[McpToolCatalogEntry] = &[
         input_schema: lint_apply_input_schema,
         output_schema: Some(lint_apply_output_schema),
         examples: &["lint_apply {\"report\":{},\"accept\":[{\"id\":\"lt-1a2b\"}]}"],
+    },
+    McpToolCatalogEntry {
+        id: McpToolId::LinkTitles,
+        name: "link_titles",
+        title: "Title Web Links",
+        description: "Give bare URLs and untitled web links in the selected notes the titles of the pages they point to, as `vulcan refactor link-titles` (Auto Link Title's format). Fetches each URL under the profile's network rules; a URL that fails or is refused is reported and its links stay untouched. Previews by default: pass `dry_run: false` to write.",
+        visibility: McpVisibilityRequirement::NetworkAndWrite,
+        destructive: false,
+        annotations: mcp_annotations(false, false, false, true),
+        input_schema: link_titles_input_schema,
+        output_schema: Some(link_titles_output_schema),
+        examples: &["link_titles {\"urls\":[\"https://example.com/\"]}"],
     },
     McpToolCatalogEntry {
         id: McpToolId::ConfigGet,
@@ -1050,6 +1065,7 @@ fn visibility_requirement_name(requirement: McpVisibilityRequirement) -> &'stati
         McpVisibilityRequirement::Read => "read access",
         McpVisibilityRequirement::Write => "write access",
         McpVisibilityRequirement::Network => "network access",
+        McpVisibilityRequirement::NetworkAndWrite => "network and write access",
         McpVisibilityRequirement::Index => "index access",
         McpVisibilityRequirement::ConfigRead => "config read access",
         McpVisibilityRequirement::ConfigWrite => "config write access",
@@ -1141,6 +1157,9 @@ pub fn requirement_met(
         McpVisibilityRequirement::Read => !profile.read.is_none(),
         McpVisibilityRequirement::Write => !profile.write.is_none(),
         McpVisibilityRequirement::Network => profile.network.is_allowed(),
+        McpVisibilityRequirement::NetworkAndWrite => {
+            profile.network.is_allowed() && !profile.write.is_none()
+        }
         McpVisibilityRequirement::Index => matches!(profile.index, PermissionMode::Allow),
         McpVisibilityRequirement::ConfigRead => {
             !matches!(profile.config, ConfigPermissionMode::None)

@@ -876,6 +876,26 @@ pub struct McpLintApplyArgs {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct McpLinkTitlesArgs {
+    #[serde(default)]
+    pub query: Option<String>,
+    #[serde(default)]
+    pub overwrite: bool,
+    #[serde(default)]
+    pub bare_urls: Option<bool>,
+    #[serde(default)]
+    pub autolinks: Option<bool>,
+    #[serde(default)]
+    pub urls: Vec<String>,
+    /// Unlike most write tools, previewing is the default.
+    #[serde(default = "default_true")]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub no_commit: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct McpGraphCommunitiesArgs {
     #[serde(default)]
     pub community: Option<usize>,

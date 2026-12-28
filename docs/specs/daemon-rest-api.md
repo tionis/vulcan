@@ -217,6 +217,7 @@ its outcome for a later replay.
   plans the move first and its changed files are checked before anything is written.
 - `POST /{id}/scan`: an incremental scan, or a full one with `full`.
 - `POST /{id}/lint/apply`: `vulcan lint apply` with a `lint/language` answer as `report`, `accept` (`[{id, replacement}]`) or `all`, and `no_commit`. It previews unless `dry_run` is false and never asks the checker; the profile must read and write every note it edits.
+- `POST /{id}/refactor/link-titles`: `vulcan refactor link-titles` over the notes the profile reads (`query`, `overwrite`, `bare_urls`, `autolinks`, `urls`, `no_commit`). It previews unless `dry_run` is false. Every note with links to title must be writable (403 otherwise); each URL is fetched under the profile's network rules, and one they refuse is reported as failed with its links left alone.
 - `POST /{id}/refactor/relationships/reconcile`: `vulcan refactor relationships reconcile` over the notes the profile reads (`query`, `direction`, `format`, `no_commit`). It previews unless `dry_run` is false; with a `direction`, the profile must allow refactoring every note the change would touch, previews included. Without one it only reports the disagreements.
 - `POST /{id}/update`: `where` filters (at least one), `set` properties, and `unset` properties,
   through `vulcan_app::properties::update_properties_where`. The notes are selected once, before

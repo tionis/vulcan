@@ -57,6 +57,7 @@
       "web_fetch",
       "lint_language",
       "lint_apply",
+      "link_titles",
       "config_get",
       "config_set",
       "index_scan",
@@ -2645,6 +2646,249 @@
         "type": "object"
       },
       "title": "Apply Language Suggestions"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Give bare URLs and untitled web links in the selected notes the titles of the pages they point to, as `vulcan refactor link-titles` (Auto Link Title's format). Fetches each URL under the profile's network rules; a URL that fails or is refused is reported and its links stay untouched. Previews by default: pass `dry_run: false` to write.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "autolinks": {
+            "description": "Title `<https://...>` autolinks; overrides `link_titles.autolinks`.",
+            "type": "boolean"
+          },
+          "bare_urls": {
+            "description": "Title bare URLs; overrides `link_titles.bare_urls`.",
+            "type": "boolean"
+          },
+          "dry_run": {
+            "description": "Fetch the titles and report the rewrites without writing them. Default true: pass false to write.",
+            "type": "boolean"
+          },
+          "no_commit": {
+            "description": "Suppress auto-commit for this mutation.",
+            "type": "boolean"
+          },
+          "overwrite": {
+            "description": "Replace authored link text too, not only missing titles.",
+            "type": "boolean"
+          },
+          "query": {
+            "description": "Native note query selecting the notes; every readable note when absent.",
+            "type": "string"
+          },
+          "urls": {
+            "description": "Only links whose URL starts with one of these.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "name": "link_titles",
+      "outputSchema": {
+        "additionalProperties": true,
+        "properties": {
+          "changed_paths": {
+            "description": "Notes written, or that would be on a dry run.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "dry_run": {
+            "description": "Whether nothing was written.",
+            "type": "boolean"
+          },
+          "fetches": {
+            "description": "Each distinct URL and what fetching it gave; a URL the network rules refuse fails with the reason.",
+            "items": {
+              "properties": {
+                "attempts": {
+                  "type": "integer"
+                },
+                "error": {
+                  "type": "string"
+                },
+                "final_url": {
+                  "type": "string"
+                },
+                "links": {
+                  "type": "integer"
+                },
+                "status": {
+                  "enum": [
+                    "titled",
+                    "untitled",
+                    "failed"
+                  ],
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "title_source": {
+                  "enum": [
+                    "title",
+                    "open_graph",
+                    "twitter",
+                    "file_name"
+                  ],
+                  "type": "string"
+                },
+                "url": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "url",
+                "status",
+                "attempts",
+                "links"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "files": {
+            "description": "The rewrites per note.",
+            "items": {
+              "properties": {
+                "changes": {
+                  "items": {
+                    "properties": {
+                      "after": {
+                        "type": "string"
+                      },
+                      "before": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "enum": [
+                          "bare_url",
+                          "autolink",
+                          "empty_label",
+                          "url_label"
+                        ],
+                        "type": "string"
+                      },
+                      "line": {
+                        "type": "integer"
+                      },
+                      "title_source": {
+                        "enum": [
+                          "title",
+                          "open_graph",
+                          "twitter",
+                          "file_name"
+                        ],
+                        "type": "string"
+                      },
+                      "url": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "line",
+                      "kind",
+                      "url",
+                      "before",
+                      "after",
+                      "title_source"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "changes"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "skipped": {
+            "description": "Links left alone.",
+            "items": {
+              "properties": {
+                "line": {
+                  "type": "integer"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "url": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "line",
+                "url",
+                "reason"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "summary": {
+            "properties": {
+              "failed": {
+                "type": "integer"
+              },
+              "links": {
+                "type": "integer"
+              },
+              "notes": {
+                "type": "integer"
+              },
+              "skipped": {
+                "type": "integer"
+              },
+              "titled": {
+                "type": "integer"
+              },
+              "urls": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "notes",
+              "links",
+              "urls",
+              "titled",
+              "failed",
+              "skipped"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "dry_run",
+          "summary",
+          "files",
+          "fetches",
+          "skipped",
+          "changed_paths"
+        ],
+        "type": "object"
+      },
+      "title": "Title Web Links"
     },
     {
       "annotations": {

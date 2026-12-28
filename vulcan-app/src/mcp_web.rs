@@ -3,7 +3,7 @@
 use serde_json::Value;
 use vulcan_core::{ProfilePermissionGuard, VaultPaths};
 
-use crate::mcp_protocol::{McpMethodError, McpWebFetchArgs, McpWebSearchArgs};
+use crate::mcp_protocol::{McpLinkTitlesArgs, McpMethodError, McpWebFetchArgs, McpWebSearchArgs};
 #[cfg(feature = "web")]
 use crate::web::{
     apply_web_fetch_report_with_permissions, build_web_search_report_with_permissions,
@@ -71,6 +71,53 @@ pub fn web_fetch(
         let _ = (paths, guard, args.url, mode);
         Err(McpMethodError::tool(
             "web fetch requires a build with the `web` feature enabled",
+        ))
+    }
+}
+
+/// `vulcan refactor link-titles` under the connection's guard: titles are
+/// fetched under its network rules and only notes it writes are changed. A
+/// write refreshes the cache and auto-commits.
+pub fn link_titles(
+    paths: &VaultPaths,
+    guard: &ProfilePermissionGuard,
+    profile_name: &str,
+    args: McpLinkTitlesArgs,
+) -> Result<Value, McpMethodError> {
+    #[cfg(feature = "web")]
+    {
+        let request = crate::link_titles::LinkTitlesRequest {
+            query: args.query,
+            query_json: None,
+            overwrite: args.overwrite,
+            bare_urls: args.bare_urls,
+            autolinks: args.autolinks,
+            urls: args.urls,
+            dry_run: args.dry_run,
+            permission_profile: Some(profile_name.to_string()),
+        };
+        let report = crate::link_titles::refactor_link_titles_with_guard(paths, &request, guard)
+            .map_err(|error| McpMethodError::tool(error.to_string()))?;
+        if !args.dry_run && !report.changed_paths.is_empty() {
+            crate::scan::refresh_cache_for_paths(paths, &report.changed_paths)
+                .map_err(|error| McpMethodError::tool(error.to_string()))?;
+            crate::commit::AutoCommitPolicy::for_mutation(paths, args.no_commit)
+                .commit(
+                    paths,
+                    "link-titles",
+                    &report.changed_paths,
+                    Some(profile_name),
+                    vulcan_core::Verbosity::Quiet,
+                )
+                .map_err(|error| McpMethodError::tool(error.clone()))?;
+        }
+        serde_json::to_value(report).map_err(|error| McpMethodError::internal(error.to_string()))
+    }
+    #[cfg(not(feature = "web"))]
+    {
+        let _ = (paths, guard, profile_name, args);
+        Err(McpMethodError::tool(
+            "link titles require a build with the `web` feature enabled",
         ))
     }
 }

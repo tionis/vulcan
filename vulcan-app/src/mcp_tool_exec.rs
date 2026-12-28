@@ -12,13 +12,13 @@ use crate::mcp_catalog::{
 use crate::mcp_protocol::{
     self, McpConfigGetArgs, McpConfigSetArgs, McpDailyArgs, McpGraphBindingsArgs,
     McpGraphCommunitiesArgs, McpGraphRelationshipsArgs, McpIndexScanArgs,
-    McpLinkSuggestionResolveArgs, McpLinkSuggestionsArgs, McpLintApplyArgs, McpLintLanguageArgs,
-    McpMethodError, McpNoteAppendArgs, McpNoteCreateArgs, McpNoteDeleteArgs, McpNoteGetArgs,
-    McpNoteInfoArgs, McpNoteOutlineArgs, McpNotePatchArgs, McpNoteSetArgs, McpQueryArgs,
-    McpRelationshipsReconcileArgs, McpSearchArgs, McpSyncConflictsArgs, McpSyncDoctorArgs,
-    McpSyncTargetArgs, McpTaskCompleteArgs, McpTaskCreateArgs, McpTaskLogArgs, McpTaskQueryArgs,
-    McpTaskReminderAddArgs, McpTaskReminderRemoveArgs, McpTaskRescheduleArgs, McpTaskSetArgs,
-    McpWbCheckArgs, McpWbExplainArgs, McpWebFetchArgs, McpWebSearchArgs,
+    McpLinkSuggestionResolveArgs, McpLinkSuggestionsArgs, McpLinkTitlesArgs, McpLintApplyArgs,
+    McpLintLanguageArgs, McpMethodError, McpNoteAppendArgs, McpNoteCreateArgs, McpNoteDeleteArgs,
+    McpNoteGetArgs, McpNoteInfoArgs, McpNoteOutlineArgs, McpNotePatchArgs, McpNoteSetArgs,
+    McpQueryArgs, McpRelationshipsReconcileArgs, McpSearchArgs, McpSyncConflictsArgs,
+    McpSyncDoctorArgs, McpSyncTargetArgs, McpTaskCompleteArgs, McpTaskCreateArgs, McpTaskLogArgs,
+    McpTaskQueryArgs, McpTaskReminderAddArgs, McpTaskReminderRemoveArgs, McpTaskRescheduleArgs,
+    McpTaskSetArgs, McpWbCheckArgs, McpWbExplainArgs, McpWebFetchArgs, McpWebSearchArgs,
 };
 use crate::{
     browse, mcp_changesets, mcp_config, mcp_custom, mcp_files, mcp_git, mcp_graph, mcp_lint,
@@ -631,6 +631,13 @@ impl McpToolExecution<'_> {
                         &mcp_lint::lint_apply(self.paths, self.guard, self.profile_name, args)?,
                     )
                 }
+                McpToolId::LinkTitles => {
+                    let args: McpLinkTitlesArgs = parse(arguments)?;
+                    self.value(
+                        tool.name,
+                        mcp_web::link_titles(self.paths, self.guard, self.profile_name, args)?,
+                    )
+                }
                 McpToolId::WebFetch => {
                     let args: McpWebFetchArgs = parse(arguments)?;
                     self.value(tool.name, mcp_web::web_fetch(self.paths, self.guard, args)?)
@@ -758,6 +765,7 @@ const fn reports_commit(tool: McpToolId) -> bool {
             | McpToolId::ConfigSet
             | McpToolId::RelationshipsReconcile
             | McpToolId::LintApply
+            | McpToolId::LinkTitles
     )
 }
 
@@ -765,7 +773,7 @@ const fn reports_commit(tool: McpToolId) -> bool {
 const fn previews_by_default(tool: McpToolId) -> bool {
     matches!(
         tool,
-        McpToolId::RelationshipsReconcile | McpToolId::LintApply
+        McpToolId::RelationshipsReconcile | McpToolId::LintApply | McpToolId::LinkTitles
     )
 }
 

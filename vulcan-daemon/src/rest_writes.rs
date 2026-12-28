@@ -17,8 +17,8 @@ use std::sync::Arc;
 use vulcan_app::commit::AutoCommitPolicy;
 use vulcan_app::execution::{MutationGate, Ungated};
 use vulcan_app::mcp_protocol::{
-    McpIndexScanArgs, McpMethodError, McpNoteAppendArgs, McpNoteCreateArgs, McpNoteDeleteArgs,
-    McpNotePatchArgs, McpNoteSetArgs, McpRelationshipsReconcileArgs,
+    McpIndexScanArgs, McpLinkTitlesArgs, McpMethodError, McpNoteAppendArgs, McpNoteCreateArgs,
+    McpNoteDeleteArgs, McpNotePatchArgs, McpNoteSetArgs, McpRelationshipsReconcileArgs,
 };
 use vulcan_core::{PermissionGuard, ProfilePermissionGuard, VaultPaths, Verbosity};
 
@@ -350,6 +350,35 @@ pub(crate) async fn reconcile_relationships(
                 )
                 .map_err(mcp_failure)?,
             )
+        }),
+    )
+    .await
+}
+
+/// `POST /{id}/refactor/link-titles`: give untitled web links their page
+/// titles (`vulcan refactor link-titles`), fetched under the profile's
+/// network rules; previews unless `dry_run` is false.
+pub(crate) async fn link_titles(
+    State(state): State<CompanionHttpState>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<String>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    write_vault(
+        &state,
+        &principal,
+        &id,
+        &method,
+        &uri,
+        &headers,
+        &body,
+        Box::new(|request| {
+            let args: McpLinkTitlesArgs = arguments(request.body, &[])?;
+            vulcan_app::mcp_web::link_titles(request.paths, request.guard, request.profile, args)
+                .map_err(mcp_failure)
         }),
     )
     .await

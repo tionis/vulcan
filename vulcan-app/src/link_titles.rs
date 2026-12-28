@@ -163,6 +163,20 @@ pub fn refactor_link_titles(
     paths: &VaultPaths,
     request: &LinkTitlesRequest,
 ) -> Result<LinkTitlesReport, AppError> {
+    refactor_link_titles_with_guard(paths, request, &permission_guard(paths, request)?)
+}
+
+/// [`refactor_link_titles`] under a caller's guard, such as an MCP
+/// connection's, which a grant may narrow below its profile.
+///
+/// # Errors
+///
+/// As [`refactor_link_titles`].
+pub fn refactor_link_titles_with_guard(
+    paths: &VaultPaths,
+    request: &LinkTitlesRequest,
+    guard: &ProfilePermissionGuard,
+) -> Result<LinkTitlesReport, AppError> {
     let loaded = load_vault_config(paths).config;
     let config = loaded.link_titles;
     config.validate().map_err(AppError::operation)?;
@@ -172,9 +186,9 @@ pub fn refactor_link_titles(
             timeout: Duration::from_secs(config.timeout_seconds),
             ..PageTitleOptions::default()
         },
-        guard: permission_guard(paths, request)?,
+        guard: guard.clone(),
     };
-    refactor_link_titles_with(paths, request, &config, &fetcher)
+    refactor_link_titles_checked(paths, request, &config, &fetcher, guard)
 }
 
 fn permission_guard(
@@ -198,8 +212,23 @@ pub fn refactor_link_titles_with(
     fetcher: &dyn PageTitleFetcher,
 ) -> Result<LinkTitlesReport, AppError> {
     let guard = permission_guard(paths, request)?;
-    let notes = selected_notes(paths, request, &guard)?;
-    let (scanned, skipped) = scan_notes(paths, &notes, request, config, &guard)?;
+    refactor_link_titles_checked(paths, request, config, fetcher, &guard)
+}
+
+/// [`refactor_link_titles_with`] under a caller's guard.
+///
+/// # Errors
+///
+/// As [`refactor_link_titles`].
+pub fn refactor_link_titles_checked(
+    paths: &VaultPaths,
+    request: &LinkTitlesRequest,
+    config: &LinkTitlesConfig,
+    fetcher: &dyn PageTitleFetcher,
+    guard: &ProfilePermissionGuard,
+) -> Result<LinkTitlesReport, AppError> {
+    let notes = selected_notes(paths, request, guard)?;
+    let (scanned, skipped) = scan_notes(paths, &notes, request, config, guard)?;
 
     // Distinct URLs in order of first use, so plans and reports are stable.
     let mut order: Vec<String> = Vec::new();

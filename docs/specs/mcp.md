@@ -160,6 +160,7 @@ A tool is listed and callable exactly when the resolved profile grants its requi
 | refactor | `refactor` (path-scoped) |
 | index | `index` |
 | network | `network` (origin-scoped) |
+| network + write | `network` and `write` (each URL checked against its origin, each note against `write`) |
 | config read / write | `config` |
 | git read / git write | `git` (plus full-vault read for history tools) |
 | skill command | vault trust, `execute`, and the command's declared requirements |
@@ -242,6 +243,7 @@ skill command tools is listed with the first 64 by name and a diagnostic.
 | `web_search` | network | ro, open | |
 | `web_fetch` | network | ro, open | Task-capable |
 | `lint_language` | network | ro, idem, open | `vulcan lint language` over readable notes; refused without `language_check.endpoint` or when the network rules do not allow it; failed requests are reported in the result |
+| `link_titles` | network + write | open | `vulcan refactor link-titles` over readable notes; previews unless `dry_run: false`; each URL is fetched under the network rules and a refused or failed one is reported, its links untouched; every note with links to title must be writable |
 | `lint_apply` | write | – | `vulcan lint apply` with the `lint_language` result as `report` and `accept: [{id, replacement}]` or `all`; previews unless `dry_run: false`; never asks the checker |
 | `config_get` | config read | ro, idem | Renamed from `config_show`; paths relative to the vault |
 | `config_set` | config write + destructive | destr | |

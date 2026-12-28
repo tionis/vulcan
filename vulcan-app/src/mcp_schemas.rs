@@ -1477,6 +1477,141 @@ pub fn lint_apply_output_schema() -> Value {
     )
 }
 
+pub fn link_titles_input_schema() -> Value {
+    schema_object(
+        vec![
+            (
+                "query",
+                schema_string("Native note query selecting the notes; every readable note when absent."),
+            ),
+            (
+                "overwrite",
+                schema_boolean("Replace authored link text too, not only missing titles."),
+            ),
+            (
+                "bare_urls",
+                schema_boolean("Title bare URLs; overrides `link_titles.bare_urls`."),
+            ),
+            (
+                "autolinks",
+                schema_boolean("Title `<https://...>` autolinks; overrides `link_titles.autolinks`."),
+            ),
+            (
+                "urls",
+                schema_array(
+                    serde_json::json!({"type": "string"}),
+                    "Only links whose URL starts with one of these.",
+                ),
+            ),
+            (
+                "dry_run",
+                schema_boolean("Fetch the titles and report the rewrites without writing them. Default true: pass false to write."),
+            ),
+            (
+                "no_commit",
+                schema_boolean("Suppress auto-commit for this mutation."),
+            ),
+        ],
+        &[],
+    )
+}
+
+pub fn link_titles_output_schema() -> Value {
+    let title_source = serde_json::json!({
+        "type": "string",
+        "enum": ["title", "open_graph", "twitter", "file_name"]
+    });
+    output_object(
+        vec![
+            ("dry_run", schema_boolean("Whether nothing was written.")),
+            (
+                "summary",
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "notes": {"type": "integer"},
+                        "links": {"type": "integer"},
+                        "urls": {"type": "integer"},
+                        "titled": {"type": "integer"},
+                        "failed": {"type": "integer"},
+                        "skipped": {"type": "integer"}
+                    },
+                    "required": ["notes", "links", "urls", "titled", "failed", "skipped"]
+                }),
+            ),
+            (
+                "files",
+                schema_array(
+                    serde_json::json!({
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string"},
+                            "changes": {"type": "array", "items": {
+                                "type": "object",
+                                "properties": {
+                                    "line": {"type": "integer"},
+                                    "kind": {"type": "string", "enum": ["bare_url", "autolink", "empty_label", "url_label"]},
+                                    "url": {"type": "string"},
+                                    "before": {"type": "string"},
+                                    "after": {"type": "string"},
+                                    "title_source": title_source
+                                },
+                                "required": ["line", "kind", "url", "before", "after", "title_source"]
+                            }}
+                        },
+                        "required": ["path", "changes"]
+                    }),
+                    "The rewrites per note.",
+                ),
+            ),
+            (
+                "fetches",
+                schema_array(
+                    serde_json::json!({
+                        "type": "object",
+                        "properties": {
+                            "url": {"type": "string"},
+                            "status": {"type": "string", "enum": ["titled", "untitled", "failed"]},
+                            "final_url": {"type": "string"},
+                            "title": {"type": "string"},
+                            "title_source": title_source,
+                            "error": {"type": "string"},
+                            "attempts": {"type": "integer"},
+                            "links": {"type": "integer"}
+                        },
+                        "required": ["url", "status", "attempts", "links"]
+                    }),
+                    "Each distinct URL and what fetching it gave; a URL the network rules refuse fails with the reason.",
+                ),
+            ),
+            (
+                "skipped",
+                schema_array(
+                    serde_json::json!({
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string"},
+                            "line": {"type": "integer"},
+                            "url": {"type": "string"},
+                            "reason": {"type": "string"}
+                        },
+                        "required": ["path", "line", "url", "reason"]
+                    }),
+                    "Links left alone.",
+                ),
+            ),
+            (
+                "changed_paths",
+                schema_array(
+                    serde_json::json!({"type": "string"}),
+                    "Notes written, or that would be on a dry run.",
+                ),
+            ),
+        ],
+        &["dry_run", "summary", "files", "fetches", "skipped", "changed_paths"],
+    )
+}
+
 pub fn link_suggestions_input_schema() -> Value {
     schema_object(
         vec![

@@ -138,6 +138,7 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Vulcan-Protocol-Version: 1
 | `POST /{id}/inbox` | `vulcan inbox` | `text` |
 | `POST /{id}/move` | `vulcan refactor move` | `source`, `destination`, `dry_run` |
 | `POST /{id}/lint/apply` | `vulcan lint apply` | `report` (a `lint/language` answer), `accept` (`[{id, replacement}]`), `all`, `dry_run` (default true), `no_commit` |
+| `POST /{id}/refactor/link-titles` | `vulcan refactor link-titles` | `query`, `overwrite`, `bare_urls`, `autolinks`, `urls`, `dry_run` (default true), `no_commit`; fetches under the profile's network rules |
 | `POST /{id}/refactor/relationships/reconcile` | `vulcan refactor relationships reconcile` | `query`, `direction`, `format`, `dry_run` (default true), `no_commit` |
 | `POST /{id}/update` | `vulcan note update` and `note unset` | `where` (one or more filters), `set` (properties to write), `unset` (properties to remove), `dry_run` |
 | `POST /{id}/scan` | `vulcan scan` | `full` |

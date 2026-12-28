@@ -241,6 +241,10 @@ pub(crate) fn routes() -> Router<CompanionHttpState> {
             axum::routing::post(crate::rest_writes::reconcile_relationships),
         )
         .route(
+            "/{id}/refactor/link-titles",
+            axum::routing::post(crate::rest_writes::link_titles),
+        )
+        .route(
             "/{id}/update",
             axum::routing::post(crate::rest_writes::update),
         )
@@ -1737,6 +1741,12 @@ const WRITE_ROUTES: &[(&str, &str, &str, bool)] = &[
         false,
     ),
     (
+        "/{id}/refactor/link-titles",
+        "post",
+        "Give untitled web links their page titles (`vulcan refactor link-titles`), fetched under the profile's network rules: `query`, `overwrite`, `bare_urls`, `autolinks`, `urls`, `dry_run` (default true)",
+        false,
+    ),
+    (
         "/{id}/refactor/relationships/reconcile",
         "post",
         "Complete typed relationships across alias and frontmatter forms (`vulcan refactor relationships reconcile`): `query`, `direction`, `format`, `dry_run` (default true)",
@@ -3005,6 +3015,14 @@ mod tests {
 
     /// A LanguageTool stand-in that finds nothing.
     fn quiet_language_tool() -> String {
+        stub_server(
+            "application/json",
+            r#"{"language":{"code":"en-US"},"matches":[]}"#,
+        )
+    }
+
+    /// A local HTTP server answering every request with `body`.
+    fn stub_server(content_type: &'static str, body: &'static str) -> String {
         use std::io::{BufRead, BufReader, Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -3024,10 +3042,9 @@ mod tests {
                     }
                 }
                 let _ = reader.read_exact(&mut vec![0; length]);
-                let body = r#"{"language":{"code":"en-US"},"matches":[]}"#;
                 let _ = write!(
                     reader.into_inner(),
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
             }
@@ -3132,6 +3149,82 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn link_titles_previews_by_default_and_follows_the_profile() {
+        let served = served();
+        let device = device(&served);
+        let base = stub_server(
+            "text/html",
+            "<html><head><title>Example Page</title></head></html>",
+        );
+        for id in ["notes", "projects"] {
+            std::fs::write(
+                served.temporary.path().join(id).join("Projects/Links.md"),
+                format!("# Links\n\nSee {base}/page for more.\n"),
+            )
+            .unwrap();
+        }
+        // A read waits for the index to take in the new note.
+        for (bearer, id) in [(&device, "notes"), (&served.token, "projects")] {
+            let (status, _) = get(&served, bearer, &format!("/{id}/notes/Projects/Links.md")).await;
+            assert_eq!(status, StatusCode::OK);
+        }
+        let links = served.temporary.path().join("notes/Projects/Links.md");
+        let route = "/notes/refactor/link-titles";
+        if cfg!(feature = "web") {
+            let (status, preview) = send(
+                &served,
+                &device,
+                Method::POST,
+                route,
+                Some("lt-1"),
+                json!({}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{preview}");
+            assert_eq!(preview["dry_run"], true, "{preview}");
+            assert_eq!(preview["summary"]["titled"], 1, "{preview}");
+            assert!(!std::fs::read_to_string(&links)
+                .unwrap()
+                .contains("[Example Page]"));
+            let (status, written) = send(
+                &served,
+                &device,
+                Method::POST,
+                route,
+                Some("lt-2"),
+                json!({ "dry_run": false, "no_commit": true }),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{written}");
+            assert!(std::fs::read_to_string(&links)
+                .unwrap()
+                .contains("[Example Page]"));
+            // The restricted registration may not write the note.
+            let (status, denied) = send(
+                &served,
+                &served.token,
+                Method::POST,
+                "/projects/refactor/link-titles",
+                Some("lt-3"),
+                json!({}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+        } else {
+            let (status, refused) = send(
+                &served,
+                &device,
+                Method::POST,
+                route,
+                Some("lt-1"),
+                json!({}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

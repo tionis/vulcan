@@ -435,3 +435,73 @@ fn lint_language_needs_network_access_and_a_configured_checker() {
         .contains("127.0.0.1"));
     }
 }
+
+/// A web page titled "Example Page", wherever it is asked for.
+#[cfg(feature = "web")]
+fn titled_page(_path: &str, _body: &str) -> (&'static str, &'static str, String) {
+    (
+        "200 OK",
+        "text/html; charset=utf-8",
+        "<html><head><title>Example Page</title></head><body>Hi</body></html>".to_string(),
+    )
+}
+
+#[cfg(feature = "web")]
+#[test]
+fn link_titles_previews_by_default_and_respects_network_and_write_access() {
+    let base = serve(titled_page);
+    let temporary = language_vault(None);
+    let root = temporary.path();
+    let text = format!("# Links\n\nSee {base}/page for more.\n");
+    write(root, "Links.md", &text);
+    vulcan_core::scan_vault(&VaultPaths::new(root), vulcan_core::ScanMode::Full).unwrap();
+
+    let preview = call(root, "unrestricted", "link_titles", &json!({})).unwrap();
+    assert_eq!(preview["dry_run"], true);
+    assert_eq!(preview["summary"]["titled"], 1, "{preview}");
+    assert_eq!(preview["changed_paths"], json!(["Links.md"]));
+    assert_eq!(
+        preview["files"][0]["changes"][0]["after"],
+        format!("[Example Page]({base}/page)")
+    );
+    assert!(preview.get("commit").is_none(), "{preview}");
+    assert_eq!(
+        std::fs::read_to_string(root.join("Links.md")).unwrap(),
+        text
+    );
+
+    // A profile whose network rules do not allow the host gets the refusal
+    // as the URL's failure, and nothing changes.
+    let refused = call(root, "elsewhere", "link_titles", &json!({"dry_run": false})).unwrap();
+    assert_eq!(refused["summary"]["titled"], 0, "{refused}");
+    assert_eq!(refused["fetches"][0]["status"], "failed");
+    assert!(
+        refused["fetches"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("127.0.0.1"),
+        "{refused}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("Links.md")).unwrap(),
+        text
+    );
+    // Without network and write access the tool is not offered.
+    assert!(
+        tool_error(call(root, "readonly", "link_titles", &json!({})))
+            .contains("requires network and write access")
+    );
+
+    let written = call(
+        root,
+        "unrestricted",
+        "link_titles",
+        &json!({"dry_run": false, "no_commit": true}),
+    )
+    .unwrap();
+    assert_eq!(written["dry_run"], false);
+    assert!(written.get("commit").is_some(), "{written}");
+    assert!(std::fs::read_to_string(root.join("Links.md"))
+        .unwrap()
+        .contains("[Example Page]("));
+}
