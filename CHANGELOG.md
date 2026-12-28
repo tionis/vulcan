@@ -12,6 +12,10 @@
   `filename`, tags, contexts and projects, and `tags include` / `tags do not include`. MCP
   `task_query` accepts `query` together with structured arguments, which add their conditions,
   sorting and grouping to it.
+- `vulcan config import wayback-archiver` seeds `[web.archive]` from Wayback Archiver's settings:
+  each plugin profile becomes `[web.archive.profiles.<id>]`, the date format is converted to
+  `strftime`, and settings Vulcan cannot take over are reported. The Save Page Now keys are never
+  imported.
 
 ### Upgrade notes
 
@@ -38,6 +42,10 @@
   rename fire `on_refactor` hooks after their commit like the other refactors, and contact import
   and the asset commands reconcile or report the generated navigation they make stale.
 - Contact import refuses to overwrite an avatar file that appeared with other bytes while it ran.
+- A move rewrites only the links whose resolution it changes, so a vault-path link such as
+  `[[Garden/Beds/README]]` keeps its form and moving a note back restores it byte for byte.
+- Contact export writes a linked organization's name (the link's alias, else the note's name) to
+  the vCard `ORG` instead of the wikilink brackets, and importing the card back keeps the link.
 
 ## 0.6.2 — 2026-12-28
 
