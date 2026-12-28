@@ -307,6 +307,8 @@ fn folder_notes_and_waypoints_work_together() {
         .success();
     assert!(read(&vault, "Garden/Beds/README.md").contains("- [[Roses]]\n"));
     assert!(read(&vault, "Garden/README.md").contains("\t- [[Roses]]\n"));
+    // A vault-path link that still resolves keeps its form.
+    assert!(read(&vault, "Garden/Beds/Roses.md").contains("[[Garden/Tools/README|tools]]"));
     assert!(current(&vault), "{:?}", navigation_statuses(&vault));
     vulcan(&vault)
         .args(["move", "Garden/Beds/Roses.md", "Garden/Roses.md"])

@@ -4,6 +4,7 @@ use crate::parser::RawLink;
 use crate::paths::{
     normalize_relative_input_path, secure_read, RelativePathError, RelativePathOptions,
 };
+use crate::resolver::{ResolverDocument, ResolverIndex, ResolverLink};
 use crate::rewrite_journal::{
     recover_before_mutation, JournaledRewrite, RewriteJournalError, RewriteSession,
 };
@@ -349,12 +350,14 @@ fn prepare_note_move(
         &destination_path,
         &document_paths_after_move,
     )?;
+    let resolver_after = resolver_after_move(&connection, &source.path, Some(&destination_path))?;
     let rewrite_plans = plan_rewrites(
         paths,
         &source.path,
         &destination_path,
         &move_links,
         &document_paths_after_move,
+        &resolver_after,
         &config,
         config.link_resolution,
         space_after.as_ref(),
@@ -416,12 +419,14 @@ pub fn plan_link_retarget(
         &target.path,
         &document_paths_after,
     )?;
+    let resolver_after = resolver_after_move(&connection, &source.path, None)?;
     let plans = plan_rewrites(
         paths,
         &source.path,
         &target.path,
         &links,
         &document_paths_after,
+        &resolver_after,
         &config,
         config.link_resolution,
         space_after.as_ref(),
@@ -689,6 +694,90 @@ fn load_document_paths(connection: &Connection) -> Result<Vec<String>, MoveError
     rows.collect::<Result<Vec<_>, _>>().map_err(MoveError::from)
 }
 
+/// Link resolution as it will stand after the move: every indexed document
+/// with its file name and aliases, the one at `source_path` at
+/// `destination_path` instead, or gone when that is `None`.
+fn resolver_after_move(
+    connection: &Connection,
+    source_path: &str,
+    destination_path: Option<&str>,
+) -> Result<ResolverIndex, MoveError> {
+    let mut statement =
+        connection.prepare("SELECT path, filename, aliases FROM note_query ORDER BY path")?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })?;
+    let mut documents = Vec::new();
+    for row in rows {
+        let (mut path, mut filename, aliases) = row?;
+        if path == source_path {
+            let Some(destination_path) = destination_path else {
+                continue;
+            };
+            destination_path.clone_into(&mut path);
+            filename = Path::new(destination_path)
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or_default()
+                .to_string();
+        }
+        documents.push(ResolverDocument {
+            id: path.clone(),
+            path,
+            filename,
+            aliases: serde_json::from_str(&aliases).unwrap_or_default(),
+        });
+    }
+    Ok(ResolverIndex::build(&documents))
+}
+
+/// A link's source and target before and after the move.
+struct LinkEnds<'a> {
+    source_before: &'a str,
+    target_before: &'a str,
+    source_after: &'a str,
+    target_after: &'a str,
+}
+
+/// Whether `link` still reaches its target after the move as it is
+/// written. Such a link keeps its authored form, so a move and its reverse
+/// restore it exactly. A link that named its target by the configured
+/// mode's own rule (a relative path in a relative vault) must still do so;
+/// reaching it only through the shortest-path fallback does not count.
+fn still_resolves(
+    resolver_after: &ResolverIndex,
+    link: &RawLink,
+    ends: &LinkEnds<'_>,
+    resolution_mode: LinkResolutionMode,
+) -> bool {
+    let Some(authored) = link.target_path_candidate.as_deref() else {
+        return false;
+    };
+    let (source_path, target_path) = (ends.source_after, ends.target_after);
+    if crate::resolver::names_by_mode(
+        resolution_mode,
+        ends.source_before,
+        authored,
+        ends.target_before,
+    ) {
+        return crate::resolver::names_by_mode(resolution_mode, source_path, authored, target_path);
+    }
+    let result = resolver_after.resolve(
+        &ResolverLink {
+            source_document_id: source_path.to_string(),
+            source_path: source_path.to_string(),
+            target_path_candidate: link.target_path_candidate.clone(),
+            link_kind: link.link_kind,
+        },
+        resolution_mode,
+    );
+    result.problem.is_none() && result.resolved_target_id.as_deref() == Some(target_path)
+}
+
 /// SilverBullet resolution as it will stand after the move, or `None` for
 /// a vault without space folders.
 fn space_links_after_move(
@@ -729,6 +818,7 @@ fn plan_rewrites(
     destination_path: &str,
     move_links: &[CachedMoveLink],
     document_paths_after_move: &[String],
+    resolver_after: &ResolverIndex,
     config: &crate::VaultConfig,
     resolution_mode: LinkResolutionMode,
     space_after: Option<&crate::silverbullet::SpaceLinks>,
@@ -751,6 +841,7 @@ fn plan_rewrites(
                     source_path,
                     destination_path,
                     document_paths_after_move,
+                    resolver_after,
                     config,
                     resolution_mode,
                 },
@@ -791,6 +882,15 @@ fn plan_rewrites(
             let replacement = space_after
                 .and_then(|space| space.rewrite_link(raw_link, &output_path, target_path))
                 .unwrap_or_else(|| {
+                    let ends = LinkEnds {
+                        source_before: &original_path,
+                        target_before: &move_link.target_path,
+                        source_after: &output_path,
+                        target_after: target_path,
+                    };
+                    if still_resolves(resolver_after, raw_link, &ends, resolution_mode) {
+                        return raw_link.raw_text.clone();
+                    }
                     let keeps_path =
                         raw_link
                             .target_path_candidate
@@ -855,6 +955,7 @@ struct CanvasMove<'a> {
     source_path: &'a str,
     destination_path: &'a str,
     document_paths_after_move: &'a [String],
+    resolver_after: &'a ResolverIndex,
     config: &'a crate::VaultConfig,
     resolution_mode: LinkResolutionMode,
 }
@@ -938,6 +1039,20 @@ fn canvas_text_link_edits(
         } else {
             &move_link.target_path
         };
+        let ends = LinkEnds {
+            source_before: canvas_path,
+            target_before: &move_link.target_path,
+            source_after: output_path,
+            target_after: target_path,
+        };
+        if still_resolves(
+            canvas_move.resolver_after,
+            raw_link,
+            &ends,
+            canvas_move.resolution_mode,
+        ) {
+            continue;
+        }
         let link_resolution_mode =
             if raw_link
                 .target_path_candidate
@@ -2149,6 +2264,64 @@ mod tests {
         assert_eq!(
             fs::read_to_string(vault_root.join("Worlds/Chronicles/Orte/Midgard.md")).unwrap(),
             "See [[Worlds/Chronicles/Yggdrasil|**the tree**]].\n"
+        );
+    }
+
+    #[test]
+    fn a_move_and_its_reverse_restore_links_that_still_resolve() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let vault_root = temp_dir.path().join("vault");
+        fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir");
+        fs::create_dir_all(vault_root.join("Garden/Beds")).expect("folder");
+        fs::create_dir_all(vault_root.join("Archive/Old")).expect("folder");
+        fs::write(
+            vault_root.join("Garden/Beds/README.md"),
+            "# Beds\n\n## Soil\n",
+        )
+        .expect("target note");
+        let plan = "# Plan\n\n[[Garden/Beds/README]], [[Garden/Beds/README|the beds]], \
+                    ![[Garden/Beds/README#Soil]], [Beds](Garden/Beds/README.md), \
+                    [[Index]], [[Elsewhere]].\n";
+        fs::write(vault_root.join("Garden/Plan.md"), plan).expect("moved note");
+        fs::write(
+            vault_root.join("Index.md"),
+            "[[Plan]] and [[Garden/Plan]]\n",
+        )
+        .expect("linking note");
+        fs::write(vault_root.join("Elsewhere.md"), "# Elsewhere\n").expect("note");
+        let paths = VaultPaths::new(&vault_root);
+        scan_vault(&paths, ScanMode::Full).expect("scan");
+
+        let summary =
+            move_note(&paths, "Garden/Plan.md", "Archive/Old/Plan.md", false).expect("move");
+        assert_eq!(
+            fs::read_to_string(vault_root.join("Archive/Old/Plan.md")).unwrap(),
+            plan,
+            "links that still resolve keep their form"
+        );
+        // A link the move breaks is rewritten in the configured (shortest)
+        // form; one that still resolves is left alone.
+        assert_eq!(
+            fs::read_to_string(vault_root.join("Index.md")).unwrap(),
+            "[[Plan]] and [[Plan]]\n"
+        );
+        assert_eq!(
+            summary
+                .rewritten_files
+                .iter()
+                .map(|file| file.path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Index.md"]
+        );
+
+        move_note(&paths, "Archive/Old/Plan.md", "Garden/Plan.md", false).expect("move back");
+        assert_eq!(
+            fs::read_to_string(vault_root.join("Garden/Plan.md")).unwrap(),
+            plan
+        );
+        assert_eq!(
+            fs::read_to_string(vault_root.join("Index.md")).unwrap(),
+            "[[Plan]] and [[Plan]]\n"
         );
     }
 

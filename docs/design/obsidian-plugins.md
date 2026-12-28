@@ -464,8 +464,9 @@ from plugin settings reaches the cache.
    language checks (`lint language`, `lint apply`); agents reach them through the CLI today.
 6. ~~`vulcan config import wayback-archiver`: the guide maps its settings by hand.~~ Done
    2026-12-28.
-7. A move rewrites the moved note's still-valid vault-path wikilinks (`[[Garden/Beds/README]]`)
-   to the shortest unambiguous form, so a move and its reverse are not byte-identical for them.
+7. ~~A move rewrites the moved note's still-valid vault-path wikilinks (`[[Garden/Beds/README]]`)
+   to the shortest unambiguous form, so a move and its reverse are not byte-identical for them.~~
+   Done 2026-12-28: a move rewrites only links whose resolution it changes.
 8. ~~A contact's `organization` written as a wikilink (`"[[Acme]]"`) is exported to `ORG` as
    written, brackets included; export should send the link's text.~~ Done 2026-12-28: export
    sends the alias or the target note's name, and an import bringing that text back onto the

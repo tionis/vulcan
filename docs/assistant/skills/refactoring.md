@@ -1,7 +1,7 @@
 ---
 name: refactoring
 description: Safely rename aliases, headings, block refs, properties, and tags, move notes, split large heading-structured documents into wiki trees, convert configured folder-note layouts, keep generated folder-note navigation (Waypoint/Landmark tables of contents) current, give bare or untitled web links their page titles (link-title enrichment, as Auto Link Title writes them), localize remote or data images into vault attachments, merge duplicate or trash orphaned attachments, and reconcile typed relationships between `@type` alias annotations and frontmatter. Use when a structural change must preserve resolved links, assets, shared folder-note configuration, or generated navigation.
-version: 8
+version: 9
 tools:
   - refactor_rename_alias
   - refactor_rename_heading
@@ -28,6 +28,7 @@ Use this skill for coordinated vault-wide rewrites where link safety matters.
 - Start with `--dry-run` whenever the command offers it.
 - Use the most specific refactor command available instead of a generic text replacement.
 - Prefer link-aware operations like `move` and `rename-*` over raw search-and-replace.
+- `move` leaves every link that still reaches its target as written, in the moved note and elsewhere, so moving a note back restores it byte for byte; only links the move breaks are rewritten, in the vault's link resolution style. Do not shorten or normalize the untouched links afterwards.
 - In `[silverbullet]` space folders, `move` (and an editor rename) rewrites links in SilverBullet syntax: full space paths or a still-unique bare name for wiki links, relative destinations for Markdown links, with `#header`, `$name`, positions, carets, and aliases kept; links that still reach the page are left as written. Do not convert them to Obsidian-style shortest paths afterwards.
 - Use `vulcan refactor split-note <source> --from-level <n> --through-level <n> --dry-run` to preview a large document's generated folder-note tree, source-span ownership, and link rewrites before materializing it.
 - Review the split plan's generated paths, duplicate-heading diagnostics, preserved HTML page anchors, inbound rewrites, and asset destinations. Repair unresolved links and ambiguous linked headings before applying the plan.

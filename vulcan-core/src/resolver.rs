@@ -596,6 +596,37 @@ pub(crate) fn explicit_relative_path(source_path: &str, target: &str) -> Option<
     (!escapes_vault_root(&source_dir, target)).then(|| normalize_joined_path(&source_dir, target))
 }
 
+/// Whether `target`, written in `source_path`, names `document_path` by the
+/// configured mode's own rule, before any fallback to shortest-path
+/// matching: as a vault path (absolute) or joined onto the source's folder
+/// (relative, or any explicitly relative target). Shortest mode has no
+/// separate rule and answers `false`.
+pub(crate) fn names_by_mode(
+    mode: LinkResolutionMode,
+    source_path: &str,
+    target: &str,
+    document_path: &str,
+) -> bool {
+    let named = if is_explicit_relative(target) || mode == LinkResolutionMode::Relative {
+        let source_dir = source_directory(source_path);
+        if escapes_vault_root(&source_dir, target) {
+            return false;
+        }
+        normalize_joined_path(&source_dir, target)
+    } else if mode == LinkResolutionMode::Absolute {
+        normalize_path(target)
+    } else {
+        return false;
+    };
+    let document = ResolverDocument {
+        id: String::new(),
+        path: document_path.to_string(),
+        filename: String::new(),
+        aliases: Vec::new(),
+    };
+    matches_exact_path(&document, &named)
+}
+
 fn matches_exact_path(document: &ResolverDocument, target: &str) -> bool {
     let document_path = normalize_path(&document.path);
     let document_path_no_ext = strip_markdown_extension(&document_path);
