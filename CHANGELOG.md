@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- `vulcan help --search` matches every word of a query anywhere in a topic, including commands'
+  long help, and finds the Obsidian-workflow commands by their native name or the plugin they
+  replace (for example "local images plus" or "wayback archiver"). The guides for link titles,
+  attachments, contacts, web archival, language checks and relationships are help topics.
+
+### Fixes
+
+- Navigation reconcile, relationship reconcile and contact import no longer fail on runs that
+  change more than 32 notes.
+- Full scans no longer leave stale canvas, Excalidraw and percent-comment rows in the cache; the
+  percent-comment rows grew with every full scan.
+- Contact validation and export find an avatar whose link a move rewrote to its short form.
+- `vulcan assets localize` checks that it may write every note it would change before it
+  downloads anything.
+- Navigation reconcile, contact import, `assets localize|dedupe|orphans`, `lint apply` and note
+  rename fire `on_refactor` hooks after their commit like the other refactors, and contact import
+  and the asset commands reconcile or report the generated navigation they make stale.
+- Contact import refuses to overwrite an avatar file that appeared with other bytes while it ran.
+
 ## 0.6.2 — 2026-12-28
 
 Vulcan 0.6.2 brings a batch of Obsidian plugin workflows to the command line: link titles, local
