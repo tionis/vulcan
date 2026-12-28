@@ -4365,6 +4365,7 @@ mod tests {
         let result = crate::tasks::evaluate_tasks_query_with_note_index(
             "not done\ngroup by path\nlimit 1",
             &index,
+            &crate::tasks::TasksPriorities::default(),
         )
         .unwrap();
         assert_eq!(result.result_count, 1);

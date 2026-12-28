@@ -408,7 +408,12 @@ pub fn task_query_input_schema() -> Value {
                 ),
             ),
             ("status", schema_string("Filter by status.")),
-            ("priority", schema_string("Filter by priority.")),
+            (
+                "priority",
+                schema_string(
+                    "Filter by priority: a level (`high`), optionally after `above`, `below`, or `not` (`above normal`). Inline tasks rank lowest, low, none (normal), medium, high, highest; TaskNotes tasks rank by the configured priorities, named by value or label. An unknown level is an error naming the valid ones.",
+                ),
+            ),
             (
                 "due_before",
                 schema_string("Filter tasks due before this date."),

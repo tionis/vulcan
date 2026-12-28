@@ -3,6 +3,7 @@ mod dates;
 mod eval;
 mod global_filter;
 mod parse;
+mod priority;
 mod recurrence;
 mod reminder;
 mod toggle;
@@ -17,7 +18,8 @@ use crate::properties::PropertyError;
 use crate::resolve_note_reference;
 
 pub use ast::{
-    TasksDateField, TasksDateRelation, TasksFilter, TasksQuery, TasksQueryCommand, TasksTextField,
+    TasksDateField, TasksDateRelation, TasksFilter, TasksPriorityRelation, TasksQuery,
+    TasksQueryCommand, TasksTextField,
 };
 pub use eval::evaluate_tasks_query_with_note_index;
 pub(crate) use eval::TaskRow;
@@ -28,6 +30,7 @@ pub use eval::{
 };
 pub use global_filter::{strip_global_filter_from_output, tasks_query_source};
 pub use parse::parse_tasks_query;
+pub use priority::TasksPriorities;
 pub(crate) use recurrence::{inject_task_recurrence_fields, task_recurrence_properties};
 pub use recurrence::{
     next_recurrence_occurrence, parse_recurrence_text, parse_task_recurrence,
