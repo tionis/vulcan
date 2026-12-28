@@ -141,7 +141,8 @@ pub fn graph_relationships(
 
 /// `vulcan refactor relationships reconcile` over the notes the authority
 /// reads. With a direction it plans the change first and checks refactor
-/// access to every note it would touch, previews included, as a REST move
+/// and write access to every note it would touch under the guard, which a
+/// grant may narrow below the profile, previews included, as a REST move
 /// does for the moved note.
 pub fn relationships_reconcile(
     paths: &VaultPaths,
@@ -194,6 +195,7 @@ pub fn relationships_reconcile(
     for path in &plan.updated {
         guard
             .check_refactor_path(path)
+            .and_then(|()| guard.check_write_path(path))
             .map_err(|error| McpMethodError::tool(error.to_string()))?;
     }
     if args.dry_run {
