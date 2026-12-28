@@ -3057,7 +3057,7 @@ mod tests {
         let served = served();
         let device = device(&served);
         let base = quiet_language_tool();
-        if cfg!(feature = "web") {
+        if vulcan_app::WEB_ENABLED {
             let (status, unconfigured) = get(&served, &device, "/notes/lint/language").await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{unconfigured}");
             assert!(
@@ -3173,7 +3173,7 @@ mod tests {
         }
         let links = served.temporary.path().join("notes/Projects/Links.md");
         let route = "/notes/refactor/link-titles";
-        if cfg!(feature = "web") {
+        if vulcan_app::WEB_ENABLED {
             let (status, preview) = send(
                 &served,
                 &device,

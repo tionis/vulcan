@@ -173,6 +173,10 @@ pub mod vault_layout;
 pub mod warnings;
 #[cfg(feature = "web")]
 pub mod web;
+/// Whether this build reaches the web (the `web` feature): language checks,
+/// link titles, and web tools refuse without it. Dependents whose own
+/// feature flags may differ from this crate's read this instead.
+pub const WEB_ENABLED: bool = cfg!(feature = "web");
 pub mod web_api;
 pub mod wiki_package;
 pub mod worldbuilding;
