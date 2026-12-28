@@ -5019,7 +5019,7 @@ Core reminder parsing and evaluation ship in 9.15.7. *Delivery* of reminders —
 
 **Depends on:** Phase 10 (daemon for background evaluation). Native chat adapters are optional future consumers rather than prerequisites.
 
-**Superseded by:** [10.11 Chat bot: capture and reminder delivery](#1011-chat-bot-capture-and-reminder-delivery) for Telegram delivery. Desktop, email, and WebUI channels remain deferred.
+**Superseded by:** [10.11 Chat bot: capture and reminder delivery](#1011-chat-bot-capture-and-reminder-delivery) for Telegram delivery. Desktop, email, and WebUI channels remain deferred. Email and Home Assistant delivery are designed in the [NTF candidate](#ntf-notifications-over-email-and-home-assistant).
 
 ### <a id="deferred-task-daemon-api"></a>Task operations in daemon API
 
@@ -9482,7 +9482,7 @@ From Grimoire's *Vulcan Feedback 2026-12* (§5 items 7 and 9, §C): an agent tha
 
 ## Capability tracks and connector appendices
 
-The MDB, QRY, OBS, and KNP tracks preserve candidate implementation research and acceptance criteria without extending the Phase 9 completion gate. The SB appendix is a promoted connector-specific plan referenced by Phases 12 and 15. The WB track is the worldbuilding model and its rpg-engine properties sync, each block gated on an external deliverable. None forms a serial queue: schedule bounded slices through the numbered phase that owns their daemon, sync, UI, or runtime infrastructure.
+The MDB, QRY, OBS, and KNP tracks preserve candidate implementation research and acceptance criteria without extending the Phase 9 completion gate. The SB appendix is a promoted connector-specific plan referenced by Phases 12 and 15. The WB track is the worldbuilding model and its rpg-engine properties sync, each block gated on an external deliverable. The NTF track is the unpromoted candidate for notifications over email and Home Assistant. None forms a serial queue: schedule bounded slices through the numbered phase that owns their daemon, sync, UI, or runtime infrastructure.
 
 ### MDB: mdbase typed Markdown collection interoperability (formerly 9.32)
 
@@ -10266,6 +10266,22 @@ The SilverBullet connector of 15.8. It reuses Outline's route surfaces: `[integr
 - [ ] Pull renderer: props → frontmatter in canonical layout; App-led pulled notes are never edited in saga; audience tag derived from readers; a reference the note's audience may not hold is written as plain text with a diagnostic.
 - [ ] "Hand to app": push with mode app and an owner, then record the pull mapping at the note's existing path.
 - [ ] Shadowrun Outline cutover runbook (final pull, disable `shadowrun_logs` and its bindings, hand typed logs to the app, rebind pull-only, exclude the pull folders from the Outline publish profiles). Eric runs it; agents never run it live.
+
+---
+
+### NTF: Notifications over email and Home Assistant
+
+**Status:** unpromoted candidate (design agreed with Eric, 2026-12-28). **Design:** [`docs/design/notifications.md`](design/notifications.md).
+
+Moves every owner notification that reaches Eric on Telegram (hub posts and asks, reminders, digests, validation, sync and route alerts) onto email (SMTP) and Home Assistant (companion-app push with actionable notifications), through one notification record, a device-local outbox and per-kind routes in `[notifications]` of the vault config. Telegram is retired for notifications; the conversational bot stays. Slices, each to be promoted on its own:
+
+- [ ] NTF.1 Record, outbox, router, routes and quiet hours; the email channel (sending only, Open links); `vulcan notify test|status`; producers `sync`, `route`, `validation`, `digest`; doctor checks.
+- [ ] NTF.2 Home Assistant channel with actions over the websocket API (admin token, presses checked against the person's HA user ids), fallback to email, `reminder`.
+- [ ] NTF.3 Hub producers `message`, `watch`, `ask`; mutes; cross-channel settlement; the `email` and `home_assistant` vias.
+- [ ] NTF.4 Ingress (`POST <endpoint>/notify/<vault>`, a `notify` API-token scope, Alertmanager's webhook format) and the outbox report on `/health`.
+- [ ] NTF.5 Remove the Telegram notification paths after every kind has run on the new channels.
+
+**Infrastructure (Gandalf):** design §9 (sending domain with SPF, DKIM and DMARC; SMTP account; HA reachable from Citadel; admin HA token; monitoring of `/health`). **Later, only if wanted:** email confirm pages and replies by mail, escalation, a cross-source digest, presence-aware routing, a generic webhook channel.
 
 ---
 
