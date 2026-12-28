@@ -697,8 +697,8 @@ Notes:
   --dry-run plans from the notes alone: no provider is contacted and nothing is written.
   Each note is written once its URLs are resolved, so an interrupted run keeps its progress and
   the next run continues; URLs over the budget (`max_urls`, --max-urls) are reported as deferred.
-  Notes annotated by Obsidian's Wayback Archiver plugin are read as they are; its settings have
-  no importer yet and map by hand (docs/guide/web-archive.md).
+  Notes annotated by Obsidian's Wayback Archiver plugin are read as they are; migrating from it,
+  `vulcan config import wayback-archiver` copies its profiles (never its Save Page Now keys).
 
 Examples:
   vulcan web archive --dry-run
@@ -3856,6 +3856,11 @@ pub enum ConfigImportCommand {
         about = "Import Obsidian Wikilink Types plugin settings into the relationship registry"
     )]
     WikilinkTypes,
+    #[command(
+        name = "wayback-archiver",
+        about = "Import Obsidian Wayback Archiver plugin settings into web archive profiles"
+    )]
+    WaybackArchiver,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

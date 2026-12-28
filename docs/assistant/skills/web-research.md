@@ -1,7 +1,7 @@
 ---
 name: web-research
 description: Search the web, fetch article content into a vault-oriented workflow, and archive the external links notes cite.
-version: 3
+version: 4
 tools:
   - web_search
   - web_fetch
@@ -26,7 +26,7 @@ Use this skill when external web material needs to be summarized or incorporated
 - Fetch only the pages that matter instead of crawling broadly.
 - Use article extraction when the page is readable prose; fall back to raw or generic fetch modes for technical content.
 - Save the synthesis into a note instead of leaving the result ephemeral.
-- To protect cited sources against link rot, run `web archive --note <path> --dry-run`, then without `--dry-run`: it records a Wayback Machine snapshot after each external link. Use `--mode lookup` when captures are not wanted or no Save Page Now keys are set.
+- To protect cited sources against link rot, run `web archive --note <path> --dry-run`, then without `--dry-run`: it records a Wayback Machine snapshot after each external link. Use `--mode lookup` when captures are not wanted or no Save Page Now keys are set. A vault that used Obsidian's Wayback Archiver plugin can bring its profiles over with `config import wayback-archiver --dry-run`, then `--apply`.
 <!-- /vulcan:cli -->
 <!-- vulcan:mcp -->
 - Start with `web_search` to narrow the candidates.

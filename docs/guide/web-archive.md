@@ -162,20 +162,28 @@ against its write rules.
 ## Coming from Wayback Archiver
 
 Notes written by the plugin need no conversion: its annotation links, replaced links, and
-`archive_<key>` properties are what Vulcan reads and writes. Its settings map to a profile as
-follows, though Vulcan does not import them automatically yet:
+`archive_<key>` properties are what Vulcan reads and writes. `vulcan config import
+wayback-archiver` (preview with `--dry-run`) turns each of its profiles into a
+`[web.archive.profiles.<id>]` and its active profile into `default_profile`, mapping the settings
+as follows and reporting the rest as skipped:
 
 | Wayback Archiver | Vulcan |
 |---|---|
 | `archiveLinkMode` | `record` (`append`, `replace`) |
 | `archiveLinkText`, `dateFormat` | `link_text`, `date_format` (`strftime` instead of date-fns) |
 | `ignoredDomains`, `ignorePatterns` | `exclude_domains`, `exclude` |
-| `urlPatterns`, `pathPatterns` | `include`, `exclude_paths` |
+| `urlPatterns` | `include` |
+| `pathPatterns` (only notes in these folders) | not imported: select notes with a query, or list other folders in `exclude_paths` |
 | `substitutionRules` | `substitutions` |
 | `archiveBareUrls`, `archiveProperties` | `bare_urls`, `properties` |
 | `archiveFreshnessDays` | `freshness_days` |
-| `defaultArchiveProviders` | `providers` (`wayback`, `archive_today`) |
-| `maxRetries`, SPN keys | device-local `[web.archive.providers.wayback]` and environment variables |
+| `defaultArchiveProviders` | `providers` (`wayback`, `archive_today`; `megalodon` is dropped) |
+| `maxRetries`, `maxFreshCaptureWaitSeconds` | not imported: device-local `retries` and `max_wait_seconds` in `[web.archive.providers.wayback]` |
+| `spnAccessKey`, `spnSecretKey` | never imported: environment variables (`VULCAN_WAYBACK_ACCESS_KEY`, `VULCAN_WAYBACK_SECRET_KEY`) |
+
+A pattern or substitution rule Vulcan's regular expressions do not accept (lookbehind, `$&` in a
+replacement) and a date-fns token without a `strftime` equivalent are reported rather than
+imported.
 
 Editor commands, context menus, the progress modal, the failed-archive log, and archive.today's
 experimental browser submission are plugin UI and are not reproduced.

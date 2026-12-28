@@ -88,6 +88,7 @@ Examples:
       local-images-plus Import Obsidian Local Images Plus plugin settings into asset localization
       languagetool     Import Obsidian LanguageTool plugin settings into language diagnostics
       wikilink-types   Import Obsidian Wikilink Types plugin settings into the relationship registry
+      wayback-archiver Import Obsidian Wayback Archiver plugin settings into web archive profiles
 
 ## Generated Config Reference
 

@@ -248,6 +248,9 @@ pub struct LanguageToolImporter;
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WikilinkTypesImporter;
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WaybackArchiverImporter;
+
 #[must_use]
 pub fn all_importers() -> Vec<Box<dyn PluginImporter>> {
     vec![
@@ -269,7 +272,14 @@ pub fn all_importers() -> Vec<Box<dyn PluginImporter>> {
         Box::new(AutoLinkTitleImporter),
         Box::new(LanguageToolImporter),
         Box::new(WikilinkTypesImporter),
+        Box::new(WaybackArchiverImporter),
     ]
+}
+
+pub fn import_wayback_archiver_plugin_config(
+    paths: &VaultPaths,
+) -> Result<ConfigImportReport, ConfigImportError> {
+    WaybackArchiverImporter.import(paths, ImportTarget::Shared)
 }
 
 pub fn import_languagetool_plugin_config(
@@ -5353,4 +5363,604 @@ fn wikilink_types_registry_entries(
             })
         })
         .collect()
+}
+
+/// Wayback Archiver profile settings with no Vulcan meaning, and why.
+const WAYBACK_ARCHIVER_SKIPPED_PROFILE_KEYS: [(&str, &str); 22] = [
+    (
+        "pathPatterns",
+        "not imported: Vulcan has no folder allowlist; select notes with `vulcan web archive --query` or note arguments, or list the other folders in `exclude_paths`",
+    ),
+    (
+        "wordPatterns",
+        "not imported: Vulcan does not filter notes by their text; select notes with `vulcan web archive --query`",
+    ),
+    (
+        "archivePolicies",
+        "not imported: Vulcan has no per-URL provider policies; use one profile per provider list",
+    ),
+    (
+        "maxRetries",
+        "not imported: retries are device-local; set `web.archive.providers.wayback.retries` in the device config",
+    ),
+    (
+        "maxFreshCaptureWaitSeconds",
+        "not imported: capture waits are device-local; set `web.archive.providers.wayback.max_wait_seconds` in the device config",
+    ),
+    (
+        "apiDelay",
+        "not imported: Vulcan bounds requests with `concurrency` and `max_urls` instead of a delay",
+    ),
+    (
+        "throttleRetryDelayMs",
+        "not imported: Vulcan retries throttled requests itself (`web.archive.providers.wayback.retries`)",
+    ),
+    (
+        "maxThrottleRetries",
+        "not imported: Vulcan retries throttled requests itself (`web.archive.providers.wayback.retries`)",
+    ),
+    (
+        "fallbackToLatestSnapshot",
+        "not imported: Vulcan always falls back to the next provider and records no snapshot it cannot find",
+    ),
+    (
+        "captureScreenshot",
+        "not imported: Vulcan sends no Save Page Now capture options",
+    ),
+    (
+        "captureAll",
+        "not imported: Vulcan sends no Save Page Now capture options",
+    ),
+    (
+        "jsBehaviorTimeout",
+        "not imported: Vulcan sends no Save Page Now capture options",
+    ),
+    (
+        "forceGet",
+        "not imported: Vulcan sends no Save Page Now capture options",
+    ),
+    (
+        "captureOutlinks",
+        "not imported: Vulcan sends no Save Page Now capture options",
+    ),
+    (
+        "autoClearFailedLogs",
+        "not imported: Vulcan keeps no failed-archive log; the notes are the state",
+    ),
+    (
+        "archiveTodayExperimentalSubmit",
+        "not imported: Vulcan never submits to archive.today (a CAPTCHA-guarded browser flow)",
+    ),
+    (
+        "archiveTodaySubmitDelayMs",
+        "not imported: Vulcan never submits to archive.today (a CAPTCHA-guarded browser flow)",
+    ),
+    (
+        "archiveTodayPendingPollIntervalMs",
+        "not imported: Vulcan never submits to archive.today (a CAPTCHA-guarded browser flow)",
+    ),
+    (
+        "archiveTodayPendingPollBatchSize",
+        "not imported: Vulcan never submits to archive.today (a CAPTCHA-guarded browser flow)",
+    ),
+    (
+        "archiveTodayPendingMaxWaitMs",
+        "not imported: Vulcan never submits to archive.today (a CAPTCHA-guarded browser flow)",
+    ),
+    (
+        "archiveTodayMaxPendingCount",
+        "not imported: Vulcan never submits to archive.today (a CAPTCHA-guarded browser flow)",
+    ),
+    (
+        "manualSaveBatchSize",
+        "not imported: Vulcan has no manual-save batches; `max_urls` bounds a run",
+    ),
+];
+
+/// Wayback Archiver top-level keys other than the profiles, and why they
+/// are not imported.
+const WAYBACK_ARCHIVER_SKIPPED_KEYS: [(&str, &str); 7] = [
+    (
+        "spnAccessKey",
+        "never imported: a credential; export it as `VULCAN_WAYBACK_ACCESS_KEY`, or name another variable in the device-local `web.archive.providers.wayback.access_key_env`",
+    ),
+    (
+        "spnSecretKey",
+        "never imported: a credential; export it as `VULCAN_WAYBACK_SECRET_KEY`, or name another variable in the device-local `web.archive.providers.wayback.secret_key_env`",
+    ),
+    (
+        "spnAccessKeySecretName",
+        "not imported: names an Obsidian SecretStorage entry; Vulcan reads the key from an environment variable",
+    ),
+    (
+        "spnSecretKeySecretName",
+        "not imported: names an Obsidian SecretStorage entry; Vulcan reads the key from an environment variable",
+    ),
+    (
+        "spnCredentialStorageMode",
+        "not imported: Vulcan reads Save Page Now keys from environment variables",
+    ),
+    (
+        "failedArchives",
+        "not imported: Vulcan keeps no failed-archive log; rerun `vulcan web archive`",
+    ),
+    (
+        "pendingArchives",
+        "not imported: Vulcan never submits to archive.today, so nothing is pending",
+    ),
+];
+
+impl PluginImporter for WaybackArchiverImporter {
+    fn name(&self) -> &'static str {
+        "wayback-archiver"
+    }
+
+    fn display_name(&self) -> &'static str {
+        "Wayback Archiver plugin"
+    }
+
+    fn source_paths(&self, paths: &VaultPaths) -> Vec<PathBuf> {
+        vec![importer_source_path(
+            paths,
+            ".obsidian/plugins/wayback-archiver/data.json",
+        )]
+    }
+
+    /// Maps each plugin profile onto `web.archive.profiles.<id>` and
+    /// `activeProfileId` onto `web.archive.default_profile`, reviewed against
+    /// Wayback Archiver 3.1.1 (`ishizueitaro/obsidian-wayback-archiver`
+    /// `8f0e35f8`). Only settings present in the profile are written, so
+    /// the rest keep Vulcan's defaults. Patterns are case-insensitive
+    /// regular expressions in both; one Vulcan's engine rejects is reported
+    /// rather than imported. The Save Page Now keys are never imported.
+    fn import_with_mode(
+        &self,
+        paths: &VaultPaths,
+        target: ImportTarget,
+        dry_run: bool,
+    ) -> Result<ConfigImportReport, ConfigImportError> {
+        let source_path = self
+            .source_paths(paths)
+            .into_iter()
+            .next()
+            .expect("source path");
+        if !source_path.exists() {
+            return Err(ConfigImportError::MissingSource(source_path));
+        }
+        let raw = serde_json::from_str::<Value>(&fs::read_to_string(&source_path)?)?;
+        let Value::Object(raw) = raw else {
+            return Err(ConfigImportError::InvalidConfig(
+                "Wayback Archiver settings must be a JSON object".to_string(),
+            ));
+        };
+        let mut settings = Vec::new();
+        let mut skipped = Vec::new();
+
+        import_wayback_archiver_profiles(&raw, &mut settings, &mut skipped)?;
+        match raw.get("activeProfileId") {
+            Some(Value::String(id))
+                if raw
+                    .get("profiles")
+                    .and_then(Value::as_object)
+                    .is_some_and(|profiles| profiles.get(id).is_some_and(Value::is_object)) =>
+            {
+                import_setting(
+                    &mut settings,
+                    "activeProfileId",
+                    &["web", "archive", "default_profile"],
+                    id,
+                )?;
+            }
+            Some(value) => skipped.push(ImportSkippedSetting {
+                source: "activeProfileId".to_string(),
+                reason: format!("not imported: {value} names no imported profile"),
+            }),
+            None => {}
+        }
+        for (key, reason) in WAYBACK_ARCHIVER_SKIPPED_KEYS {
+            if raw.contains_key(key) {
+                skipped.push(ImportSkippedSetting {
+                    source: key.to_string(),
+                    reason: reason.to_string(),
+                });
+            }
+        }
+        for key in raw.keys() {
+            if !matches!(key.as_str(), "profiles" | "activeProfileId")
+                && !WAYBACK_ARCHIVER_SKIPPED_KEYS
+                    .iter()
+                    .any(|(known, _)| known == key)
+            {
+                skipped.push(ImportSkippedSetting {
+                    source: key.clone(),
+                    reason: "unknown Wayback Archiver setting".to_string(),
+                });
+            }
+        }
+
+        let mut report = apply_import_settings(
+            paths,
+            self.name(),
+            source_path.clone(),
+            vec![source_path],
+            &settings,
+            target,
+            dry_run,
+        )?;
+        report.skipped = skipped;
+        Ok(report)
+    }
+}
+
+/// Imports each Wayback Archiver profile into `web.archive.profiles.<id>`.
+fn import_wayback_archiver_profiles(
+    raw: &serde_json::Map<String, Value>,
+    settings: &mut Vec<ImportSetting>,
+    skipped: &mut Vec<ImportSkippedSetting>,
+) -> Result<(), ConfigImportError> {
+    match raw.get("profiles") {
+        Some(Value::Object(profiles)) => {
+            for (id, profile) in profiles {
+                let source = format!("profiles.{id}");
+                let Value::Object(profile) = profile else {
+                    skipped.push(ImportSkippedSetting {
+                        source,
+                        reason: format!("unsupported value: expected an object, got {profile}"),
+                    });
+                    continue;
+                };
+                let target = ["web", "archive", "profiles", id.as_str()];
+                for (key, value, reason) in wayback_archiver_profile(profile) {
+                    let source = format!("{source}.{key}");
+                    match (value, reason) {
+                        (Some(value), reason) => {
+                            let mut path =
+                                target.iter().map(ToString::to_string).collect::<Vec<_>>();
+                            path.push(key_target(key).to_string());
+                            import_setting_path(settings, &source, path, &value)?;
+                            if let Some(reason) = reason {
+                                skipped.push(ImportSkippedSetting { source, reason });
+                            }
+                        }
+                        (None, Some(reason)) => {
+                            skipped.push(ImportSkippedSetting { source, reason });
+                        }
+                        (None, None) => {}
+                    }
+                }
+            }
+        }
+        Some(value) => skipped.push(ImportSkippedSetting {
+            source: "profiles".to_string(),
+            reason: format!("unsupported value: expected an object, got {value}"),
+        }),
+        None => {}
+    }
+    Ok(())
+}
+
+/// The profile field a Wayback Archiver profile key maps to.
+fn key_target(key: &str) -> &'static str {
+    match key {
+        "archiveLinkMode" => "record",
+        "archiveLinkText" => "link_text",
+        "dateFormat" => "date_format",
+        "ignorePatterns" => "exclude",
+        "ignoredDomains" => "exclude_domains",
+        "urlPatterns" => "include",
+        "substitutionRules" => "substitutions",
+        "archiveBareUrls" => "bare_urls",
+        "archiveProperties" => "properties",
+        "archiveFreshnessDays" => "freshness_days",
+        "defaultArchiveProviders" => "providers",
+        _ => unreachable!("unmapped Wayback Archiver key {key}"),
+    }
+}
+
+/// One profile's keys as `(key, imported value, reason reported)`: a value
+/// without a reason is imported whole, a reason without a value is skipped,
+/// and both is a partial import whose dropped parts the reason names.
+fn wayback_archiver_profile(
+    profile: &serde_json::Map<String, Value>,
+) -> Vec<(&str, Option<Value>, Option<String>)> {
+    let mut entries = Vec::new();
+    for (key, value) in profile {
+        let key = key.as_str();
+        let entry = match key {
+            "archiveLinkMode" => match value.as_str() {
+                Some(mode @ ("append" | "replace")) => (Some(Value::from(mode)), None),
+                _ => (
+                    None,
+                    Some(format!(
+                        "unsupported value: expected \"append\" or \"replace\", got {value}"
+                    )),
+                ),
+            },
+            "archiveLinkText" => match value {
+                Value::String(_) => (Some(value.clone()), None),
+                _ => (None, Some(format!("unsupported value: expected a string, got {value}"))),
+            },
+            "dateFormat" => match value.as_str().map(date_fns_to_strftime) {
+                Some(Ok(format)) => (Some(Value::String(format)), None),
+                Some(Err(token)) => (
+                    None,
+                    Some(format!(
+                        "not imported: the date-fns token `{token}` has no `strftime` equivalent; set `date_format` by hand"
+                    )),
+                ),
+                None => (None, Some(format!("unsupported value: expected a string, got {value}"))),
+            },
+            "ignorePatterns" | "urlPatterns" => wayback_archiver_patterns(value),
+            "ignoredDomains" => match string_list(value) {
+                Some(domains) => (
+                    Some(Value::from(
+                        domains
+                            .into_iter()
+                            .map(|domain| domain.trim().to_string())
+                            .filter(|domain| !domain.is_empty())
+                            .collect::<Vec<_>>(),
+                    )),
+                    None,
+                ),
+                None => (
+                    None,
+                    Some(format!("unsupported value: expected a list of strings, got {value}")),
+                ),
+            },
+            "substitutionRules" => wayback_archiver_substitutions(value),
+            "archiveBareUrls" | "archiveProperties" => match value {
+                Value::Bool(_) => (Some(value.clone()), None),
+                _ => (None, Some(format!("unsupported value: expected a boolean, got {value}"))),
+            },
+            "archiveFreshnessDays" => match value.as_u64() {
+                Some(days) if days <= 36_500 => (Some(Value::from(days)), None),
+                _ => (
+                    None,
+                    Some(format!(
+                        "unsupported value: expected a whole number of days from 0 to 36500, got {value}"
+                    )),
+                ),
+            },
+            "defaultArchiveProviders" => wayback_archiver_providers(value),
+            _ => match WAYBACK_ARCHIVER_SKIPPED_PROFILE_KEYS
+                .iter()
+                .find(|(known, _)| *known == key)
+            {
+                Some((_, reason)) => (None, Some((*reason).to_string())),
+                None => (None, Some("unknown Wayback Archiver setting".to_string())),
+            },
+        };
+        entries.push((key, entry.0, entry.1));
+    }
+    entries
+}
+
+fn string_list(value: &Value) -> Option<Vec<&str>> {
+    value
+        .as_array()?
+        .iter()
+        .map(Value::as_str)
+        .collect::<Option<Vec<_>>>()
+}
+
+/// The plugin tests each pattern as a case-insensitive regular expression
+/// (falling back to a substring for one JavaScript rejects); Vulcan tests
+/// the same, so a pattern Vulcan's engine accepts carries over unchanged.
+fn wayback_archiver_patterns(value: &Value) -> (Option<Value>, Option<String>) {
+    let Some(patterns) = string_list(value) else {
+        return (
+            None,
+            Some(format!(
+                "unsupported value: expected a list of strings, got {value}"
+            )),
+        );
+    };
+    let (accepted, rejected): (Vec<&str>, Vec<&str>) = patterns
+        .into_iter()
+        .filter(|pattern| !pattern.trim().is_empty())
+        .partition(|pattern| regex::Regex::new(&format!("(?i){pattern}")).is_ok());
+    let reason = (!rejected.is_empty()).then(|| {
+        format!(
+            "not imported: {} (not a regular expression Vulcan accepts; rewrite it by hand)",
+            rejected.join(", ")
+        )
+    });
+    (Some(Value::from(accepted)), reason)
+}
+
+fn wayback_archiver_substitutions(value: &Value) -> (Option<Value>, Option<String>) {
+    let Some(rules) = value.as_array() else {
+        return (
+            None,
+            Some(format!("unsupported value: expected a list, got {value}")),
+        );
+    };
+    let mut accepted = Vec::new();
+    let mut rejected = Vec::new();
+    for rule in rules {
+        let find = rule.get("find").and_then(Value::as_str).unwrap_or_default();
+        let replace = rule
+            .get("replace")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let regex = rule.get("regex").and_then(Value::as_bool).unwrap_or(false);
+        if find.is_empty() {
+            // The plugin skips such rules too.
+            continue;
+        }
+        let replace = if regex {
+            match js_replacement_to_rust(replace) {
+                Some(replace) if regex::Regex::new(find).is_ok() => replace,
+                _ => {
+                    rejected.push(find.to_string());
+                    continue;
+                }
+            }
+        } else {
+            replace.to_string()
+        };
+        accepted.push(serde_json::json!({
+            "find": find,
+            "replace": replace,
+            "regex": regex,
+        }));
+    }
+    let reason = (!rejected.is_empty()).then(|| {
+        format!(
+            "not imported: the rules finding {} (a pattern or replacement Vulcan's regular expressions do not accept; rewrite them by hand)",
+            rejected.join(", ")
+        )
+    });
+    (Some(Value::Array(accepted)), reason)
+}
+
+/// A JavaScript `String.replace` replacement in the `regex` crate's syntax:
+/// `$1` becomes `${1}` so a following letter does not extend the group name.
+/// `$&`, `` $` ``, `$'`, and named groups have no equivalent.
+fn js_replacement_to_rust(replace: &str) -> Option<String> {
+    let mut result = String::new();
+    let mut chars = replace.chars().peekable();
+    while let Some(character) = chars.next() {
+        if character != '$' {
+            result.push(character);
+            continue;
+        }
+        match chars.peek() {
+            Some('$') => {
+                chars.next();
+                result.push_str("$$");
+            }
+            Some(digit) if digit.is_ascii_digit() => {
+                let mut group = String::new();
+                while let Some(digit) = chars.peek().filter(|digit| digit.is_ascii_digit()) {
+                    group.push(*digit);
+                    chars.next();
+                }
+                result.push_str("${");
+                result.push_str(&group);
+                result.push('}');
+            }
+            Some('&' | '`' | '\'' | '<') => return None,
+            _ => result.push_str("$$"),
+        }
+    }
+    Some(result)
+}
+
+fn wayback_archiver_providers(value: &Value) -> (Option<Value>, Option<String>) {
+    let Some(providers) = string_list(value) else {
+        return (
+            None,
+            Some(format!(
+                "unsupported value: expected a list of strings, got {value}"
+            )),
+        );
+    };
+    let mut accepted = Vec::new();
+    let mut rejected = Vec::new();
+    for provider in providers {
+        let id = match provider {
+            "wayback" => "wayback",
+            "archiveToday" => "archive_today",
+            other => {
+                rejected.push(other);
+                continue;
+            }
+        };
+        if !accepted.contains(&id) {
+            accepted.push(id);
+        }
+    }
+    let reason = (!rejected.is_empty()).then(|| {
+        format!(
+            "not imported: {} (Vulcan has adapters for `wayback` and `archive_today` only)",
+            rejected.join(", ")
+        )
+    });
+    if accepted.is_empty() {
+        return (
+            None,
+            Some(reason.unwrap_or_else(|| {
+                "not imported: an empty list; Vulcan's default `wayback` applies".to_string()
+            })),
+        );
+    }
+    (Some(Value::from(accepted)), reason)
+}
+
+/// A date-fns format (as Wayback Archiver's `dateFormat` uses) in
+/// `strftime` syntax, or the first token with no equivalent.
+pub(super) fn date_fns_to_strftime(format: &str) -> Result<String, String> {
+    let chars = format.chars().collect::<Vec<_>>();
+    let mut result = String::new();
+    let mut index = 0;
+    while index < chars.len() {
+        let character = chars[index];
+        if character == '\'' {
+            // Quoted literal text; `''` is a single quote.
+            if chars.get(index + 1) == Some(&'\'') {
+                result.push('\'');
+                index += 2;
+                continue;
+            }
+            index += 1;
+            while index < chars.len() {
+                if chars[index] == '\'' {
+                    if chars.get(index + 1) == Some(&'\'') {
+                        result.push('\'');
+                        index += 2;
+                        continue;
+                    }
+                    break;
+                }
+                push_literal(&mut result, chars[index]);
+                index += 1;
+            }
+            index += 1;
+            continue;
+        }
+        if !character.is_ascii_alphabetic() {
+            push_literal(&mut result, character);
+            index += 1;
+            continue;
+        }
+        let run = chars[index..]
+            .iter()
+            .take_while(|next| **next == character)
+            .count();
+        let token = chars[index..index + run].iter().collect::<String>();
+        let converted = match (character, run) {
+            ('y', 4) => "%Y",
+            ('y', 2) => "%y",
+            ('M', 1) => "%-m",
+            ('M', 2) => "%m",
+            ('M', 3) => "%b",
+            ('M', 4) => "%B",
+            ('d', 1) => "%-d",
+            ('d', 2) => "%d",
+            ('E', 1..=3) => "%a",
+            ('E', 4) => "%A",
+            ('H', 1) => "%-H",
+            ('H', 2) => "%H",
+            ('h', 1) => "%-I",
+            ('h', 2) => "%I",
+            ('m', 1) => "%-M",
+            ('m', 2) => "%M",
+            ('s', 1) => "%-S",
+            ('s', 2) => "%S",
+            ('a', 1..=3) => "%p",
+            _ => return Err(token),
+        };
+        result.push_str(converted);
+        index += run;
+    }
+    Ok(result)
+}
+
+fn push_literal(result: &mut String, character: char) {
+    if character == '%' {
+        result.push_str("%%");
+    } else {
+        result.push(character);
+    }
 }

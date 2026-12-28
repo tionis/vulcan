@@ -55,14 +55,15 @@ pub use importers::{
     import_kanban_plugin_config, import_languagetool_plugin_config,
     import_periodic_notes_plugin_config, import_quickadd_plugin_config,
     import_tasknotes_plugin_config, import_tasks_plugin_config, import_templater_plugin_config,
-    import_vcf_contacts_plugin_config, import_waypoint_plugin_config,
-    import_wikilink_types_plugin_config, AutoLinkTitleImporter, ConfigImportError,
-    ConfigImportMapping, ConfigImportReport, CoreImporter, CustomJsImporter, DataviewImporter,
-    FolderNotesImporter, ImportConflict, ImportMigratedFile, ImportMigratedFileAction,
-    ImportSkippedSetting, ImportTarget, KanbanImporter, LanguageToolImporter,
-    LocalImagesPlusImporter, MetaBindImporter, NumeralsImporter, PeriodicNotesImporter,
-    PluginImporter, QuickAddImporter, TaskNotesImporter, TasksImporter, TemplaterImporter,
-    VcfContactsImporter, WaypointImporter, WikilinkTypesImporter,
+    import_vcf_contacts_plugin_config, import_wayback_archiver_plugin_config,
+    import_waypoint_plugin_config, import_wikilink_types_plugin_config, AutoLinkTitleImporter,
+    ConfigImportError, ConfigImportMapping, ConfigImportReport, CoreImporter, CustomJsImporter,
+    DataviewImporter, FolderNotesImporter, ImportConflict, ImportMigratedFile,
+    ImportMigratedFileAction, ImportSkippedSetting, ImportTarget, KanbanImporter,
+    LanguageToolImporter, LocalImagesPlusImporter, MetaBindImporter, NumeralsImporter,
+    PeriodicNotesImporter, PluginImporter, QuickAddImporter, TaskNotesImporter, TasksImporter,
+    TemplaterImporter, VcfContactsImporter, WaybackArchiverImporter, WaypointImporter,
+    WikilinkTypesImporter,
 };
 mod obsidian;
 

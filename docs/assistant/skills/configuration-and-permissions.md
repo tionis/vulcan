@@ -1,7 +1,7 @@
 ---
 name: configuration-and-permissions
 description: Configure Vulcan safely, manage device-local wiki registrations and groups, inspect settings, manage permission profiles, schedule vault jobs, and understand trust boundaries. Use when the user asks about registered vaults, daemon.toml, setting up a device (`daemon plan`/`apply`), config, permissions, profiles, access control, sandboxing, trust, scheduled or recurring jobs, the Telegram chat bot, setup, or why a command/tool is denied.
-version: 64
+version: 65
 tools:
   - config_get
   - config_get
@@ -142,6 +142,7 @@ permission profiles, or diagnoses permission and trust failures.
 - `vulcan config import wikilink-types` seeds the `[relationships]` registry and sets `frontmatter = "mirror"`; it writes no notes. Review its `skipped` entries (unsafe or repeated keys, a fallback to the plugin's defaults) with the user.
 - `vulcan config import waypoint` seeds `[navigation]` and, from Waypoint's folder-note type, `[folder_notes]`; it writes no notes. Review its `skipped` entries (JavaScript-only regexes, invalid flags) with the user, then run `vulcan navigation plan`.
 - `vulcan config import auto-link-title` seeds `[link_titles]` (exclusions and the title length) for `vulcan refactor link-titles`; it never imports the plugin's LinkPreview API key. Review its `skipped` entries (paste settings, blacklist entries with a path but no scheme) with the user.
+- `vulcan config import wayback-archiver` seeds `[web.archive]` profiles (record mode, link text, date format, exclusions, substitutions, providers) for `vulcan web archive`; it writes no notes and never imports the Save Page Now keys. If the user wants captures, ask them to export the keys as `VULCAN_WAYBACK_ACCESS_KEY` and `VULCAN_WAYBACK_SECRET_KEY`. Review its `skipped` entries (folder allowlists, per-URL policies, rejected patterns) with the user.
 - `vulcan config import languagetool` seeds `[language_check]` (server, account name, language, variants, rules, categories, dictionary) for `vulcan lint language`; it never imports the plugin's API key. If the user has a premium account, ask them to export the key in an environment variable and set `language_check.api_key_env` to its name. An imported public `serverUrl` sends note text to that service: confirm it with the user, or point `endpoint` at a self-hosted server.
 - `vulcan config import local-images-plus` seeds `[assets.localize]` (folder, file-name template, frontmatter, retries, exclusions) from the Local Images Plus plugin; it downloads nothing. Review its `skipped` entries with the user (`${date}` names, conversion, automatic processing), then preview with `vulcan assets localize --dry-run`. Credential profiles and `allow_private_addresses` belong in `config.local.toml`; a shared `config.toml` cannot set credentials.
 - `vulcan sync status` and `vulcan sync run` both inspect repository and remote state and therefore require the selected profile's Git permission; `--dry-run` prevents mutation but does not bypass that permission boundary.

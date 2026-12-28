@@ -13,7 +13,8 @@ use vulcan_app::hedgedoc::read_binding;
 use vulcan_app::navigation::navigation_doctor_issues;
 use vulcan_core::config::{
     import_auto_link_title_plugin_config, import_languagetool_plugin_config,
-    import_quickadd_plugin_config, import_waypoint_plugin_config,
+    import_quickadd_plugin_config, import_wayback_archiver_plugin_config,
+    import_waypoint_plugin_config,
 };
 use vulcan_core::{doctor_vault, query_links, scan_vault, DoctorReport, ScanMode, VaultPaths};
 
@@ -421,6 +422,40 @@ fn auto_link_title_settings_import_without_the_api_key() {
     let config = std::fs::read_to_string(paths.vault_root().join(".vulcan/config.toml")).unwrap();
     assert!(!config.contains("0123456789abcdef"));
     assert_cache_lacks(&paths, &["0123456789abcdef0123456789abcdef"]);
+}
+
+#[test]
+fn wayback_archiver_settings_import_without_the_keys() {
+    let (_dir, paths) = fixture("wayback-archiver");
+    let report = import_wayback_archiver_plugin_config(&paths).unwrap();
+    let archive = vulcan_core::load_vault_config(&paths).config.web.archive;
+    assert_eq!(archive.default_profile, "default");
+    let profile = &archive.profiles["default"];
+    assert_eq!(profile.date_format, "%Y-%m-%d");
+    assert_eq!(
+        profile.exclude_domains,
+        vec!["intranet.example".to_string()]
+    );
+    assert!(profile.properties);
+    assert_eq!(
+        profile.providers,
+        vec![
+            vulcan_core::web_archive::ArchiveProviderId::Wayback,
+            vulcan_core::web_archive::ArchiveProviderId::ArchiveToday
+        ]
+    );
+    for key in ["spnAccessKey", "spnSecretKey"] {
+        assert!(
+            report.skipped.iter().any(|setting| setting.source == key),
+            "{key} should be reported"
+        );
+    }
+    let config = fs::read_to_string(paths.vault_root().join(".vulcan/config.toml")).unwrap();
+    assert!(!config.contains("WAYBACK-FIXTURE"));
+    assert_cache_lacks(
+        &paths,
+        &["WAYBACK-FIXTURE-ACCESS", "WAYBACK-FIXTURE-SECRET"],
+    );
 }
 
 #[cfg(feature = "web")]

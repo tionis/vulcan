@@ -5473,7 +5473,8 @@ fn importer_registry_dispatches_existing_importers_in_priority_order() {
             "waypoint",
             "auto-link-title",
             "languagetool",
-            "wikilink-types"
+            "wikilink-types",
+            "wayback-archiver"
         ]
     );
 }
@@ -7845,4 +7846,154 @@ key = "references"
         relationships.frontmatter,
         crate::relationships::RelationshipFrontmatter::Mirror
     );
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn import_wayback_archiver_plugin_config_maps_profiles_and_never_the_keys() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path();
+    let plugin = vault_root.join(".obsidian/plugins/wayback-archiver");
+    fs::create_dir_all(&plugin).expect("plugin dir");
+    fs::create_dir_all(vault_root.join(".vulcan")).expect("vulcan dir");
+    fs::write(
+        plugin.join("data.json"),
+        r#"{
+            "activeProfileId": "research",
+            "profiles": {
+                "default": {
+                    "dateFormat": "yyyy-MM-dd",
+                    "archiveLinkMode": "append",
+                    "archiveBareUrls": true
+                },
+                "research": {
+                    "dateFormat": "d MMM yyyy 'at' HH:mm",
+                    "archiveLinkMode": "replace",
+                    "archiveLinkText": "[{provider}, {date}]",
+                    "ignorePatterns": ["web.archive.org/", "(?<=x)y"],
+                    "ignoredDomains": ["intranet.example", " "],
+                    "urlPatterns": ["^https://"],
+                    "archiveProperties": true,
+                    "substitutionRules": [
+                        {"find": "m.wikipedia.org", "replace": "wikipedia.org", "regex": false},
+                        {"find": "^http://(.*)$", "replace": "https://$1x", "regex": true},
+                        {"find": "a", "replace": "$&", "regex": true}
+                    ],
+                    "archiveFreshnessDays": 30,
+                    "defaultArchiveProviders": ["archiveToday", "megalodon", "wayback"],
+                    "pathPatterns": ["^Sources/"],
+                    "maxRetries": 5,
+                    "futureSetting": 1
+                }
+            },
+            "spnCredentialStorageMode": "plaintext",
+            "spnAccessKey": "WAYBACK-TEST-ACCESS",
+            "spnSecretKey": "WAYBACK-TEST-SECRET",
+            "failedArchives": [],
+            "somethingNew": true
+        }"#,
+    )
+    .expect("plugin config");
+    let paths = VaultPaths::new(vault_root);
+
+    let preview = WaybackArchiverImporter
+        .dry_run(&paths)
+        .expect("preview should succeed");
+    assert!(preview.dry_run);
+    assert!(load_vault_config(&paths)
+        .config
+        .web
+        .archive
+        .profiles
+        .is_empty());
+
+    let report = import_wayback_archiver_plugin_config(&paths).expect("import should succeed");
+    assert_eq!(report.plugin, "wayback-archiver");
+    let archive = load_vault_config(&paths).config.web.archive;
+    assert_eq!(archive.default_profile, "research");
+    let default = &archive.profiles["default"];
+    assert_eq!(default.date_format, "%Y-%m-%d");
+    assert_eq!(default.record, crate::web_archive::ArchiveRecord::Append);
+    let research = &archive.profiles["research"];
+    assert_eq!(research.date_format, "%-d %b %Y at %H:%M");
+    assert_eq!(research.record, crate::web_archive::ArchiveRecord::Replace);
+    assert_eq!(research.link_text, "[{provider}, {date}]");
+    assert_eq!(research.exclude, vec!["web.archive.org/".to_string()]);
+    assert_eq!(
+        research.exclude_domains,
+        vec!["intranet.example".to_string()]
+    );
+    assert_eq!(research.include, vec!["^https://".to_string()]);
+    assert!(research.properties);
+    assert_eq!(research.freshness_days, 30);
+    assert_eq!(
+        research.providers,
+        vec![
+            crate::web_archive::ArchiveProviderId::ArchiveToday,
+            crate::web_archive::ArchiveProviderId::Wayback
+        ]
+    );
+    assert_eq!(research.substitutions.len(), 2);
+    assert_eq!(
+        research.substitute("http://m.wikipedia.org/a"),
+        "https://wikipedia.org/ax"
+    );
+    research.validate("research").expect("valid profile");
+
+    let skipped = report
+        .skipped
+        .iter()
+        .map(|setting| setting.source.as_str())
+        .collect::<Vec<_>>();
+    for key in [
+        "profiles.research.ignorePatterns",
+        "profiles.research.substitutionRules",
+        "profiles.research.defaultArchiveProviders",
+        "profiles.research.pathPatterns",
+        "profiles.research.maxRetries",
+        "profiles.research.futureSetting",
+        "spnAccessKey",
+        "spnSecretKey",
+        "spnCredentialStorageMode",
+        "failedArchives",
+        "somethingNew",
+    ] {
+        assert!(
+            skipped.contains(&key),
+            "{key} should be reported: {skipped:?}"
+        );
+    }
+    let written = fs::read_to_string(vault_root.join(".vulcan/config.toml")).expect("config");
+    assert!(!written.contains("WAYBACK-TEST"));
+    assert!(!serde_json::to_string(&report)
+        .expect("report json")
+        .contains("WAYBACK-TEST"));
+
+    fs::write(
+        plugin.join("data.json"),
+        r#"{"activeProfileId": "missing", "profiles": {"default": {"dateFormat": "yyyy-QQ", "defaultArchiveProviders": []}}}"#,
+    )
+    .expect("plugin config");
+    let report = import_wayback_archiver_plugin_config(&paths).expect("import should succeed");
+    assert!(report.mappings.is_empty(), "{:?}", report.mappings);
+    assert_eq!(report.skipped.len(), 3, "{:?}", report.skipped);
+}
+
+#[test]
+fn date_fns_formats_convert_to_strftime() {
+    use super::importers::date_fns_to_strftime;
+    assert_eq!(
+        date_fns_to_strftime("yyyy-MM-dd").as_deref(),
+        Ok("%Y-%m-%d")
+    );
+    assert_eq!(
+        date_fns_to_strftime("EEEE, MMMM d, yy h:mm a").as_deref(),
+        Ok("%A, %B %-d, %y %-I:%M %p")
+    );
+    assert_eq!(
+        date_fns_to_strftime("'it''s' 100% dd").as_deref(),
+        Ok("it's 100%% %d")
+    );
+    assert_eq!(date_fns_to_strftime("do MMM"), Err("o".to_string()));
+    assert_eq!(date_fns_to_strftime("yyy"), Err("yyy".to_string()));
 }

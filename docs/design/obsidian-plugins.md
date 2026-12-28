@@ -35,7 +35,7 @@ watchers; **web app** = behavior that needs an editor and belongs to the web app
 | LanguageTool | language diagnostics, `vulcan-core/src/language_check.rs`, `vulcan-app/src/language_check.rs` (OBS.8) | done: `lt-language` (and `lt_language`), `lt-picky`, `lt-dictionary`, `lt-disabledRules`, `lt-disabledCategories` are per-note check options through the `languagetool` property adapter | done: `vulcan config import languagetool` (server, account name, language, variants, mother tongue, picky mode, rules, categories, dictionary; never the API key) | none | done: the LanguageTool `/v2/check` API behind the `LanguageChecker` boundary, annotated text with UTF-16 offsets | done: `vulcan lint language`, `vulcan lint apply` | none (scans, doctor, and the daemon never check) | inline underlines, hover, accept/reject, checking as you type |
 | Auto Link Title | link-title enrichment, `vulcan-core/src/link_titles.rs`, `vulcan-app/src/link_titles.rs` (OBS.9) | done: `[Title](url)` with its escaping and `...` truncation; leftover `Fetching Title#` placeholders are missing titles | done: `vulcan config import auto-link-title` (`websiteBlacklist`, `maximumTitleLength`; never the API key) | none | done: `fetch_page_title`, the guarded fetch with checked redirects | done: `vulcan refactor link-titles` | none (scans and doctor never fetch) | paste/drop interception |
 | @ Symbol Linking | ordinary link semantics (no adapter; boundary confirmed in §6) | done: its output needs no parser mode | none: its settings drive the suggestion popup only | none | none | none needed | none | the trigger-symbol suggestion popup |
-| Wayback Archiver (listed, not in OBS.1's list) | web archival, `vulcan-core/src/web_archive/`, `vulcan-app/src/web_archive/` (OBS.7) | done: annotation links after the original (`[(Archived on …)](snapshot)`, `<a>` after HTML), replaced destinations, `archive_<key>` properties | none yet: the guide maps the settings by hand; never the SPN keys | none | done: `wayback` (CDX lookup, Save Page Now 2 capture) and `archive_today` (`TimeMap` lookup only); Web Gyotaku recognized, no adapter | done: `vulcan web archive` | none (scans and doctor never contact an archive) | editor commands, context menus, progress modal, failed-archive log |
+| Wayback Archiver (listed, not in OBS.1's list) | web archival, `vulcan-core/src/web_archive/`, `vulcan-app/src/web_archive/` (OBS.7) | done: annotation links after the original (`[(Archived on …)](snapshot)`, `<a>` after HTML), replaced destinations, `archive_<key>` properties | done: `vulcan config import wayback-archiver` (profiles, the active profile; never the SPN keys) | none | done: `wayback` (CDX lookup, Save Page Now 2 capture) and `archive_today` (`TimeMap` lookup only); Web Gyotaku recognized, no adapter | done: `vulcan web archive` | none (scans and doctor never contact an archive) | editor commands, context menus, progress modal, failed-archive log |
 
 ## 2. Reviewed upstream versions
 
@@ -266,7 +266,12 @@ Vulcan's shared configuration, notes, cache, or logs.
   freshness window); lookups use the CDX server and archive.today's Memento `TimeMap` rather than
   its `/latest/` redirect. archive.today submission (a CAPTCHA-guarded browser flow) and Web
   Gyotaku captures are not attempted. No queue or log is kept: the notes are the state, and a
-  rerun continues from them.
+  rerun continues from them. `vulcan config import wayback-archiver` (2026-12-28) turns each
+  profile into `web.archive.profiles.<id>` and `activeProfileId` into `default_profile`, writing
+  only the settings a profile holds; `dateFormat` is converted to `strftime`. `pathPatterns` (an
+  allowlist of note paths) has no Vulcan equivalent, nor do `wordPatterns`, `archivePolicies`, or
+  the Megalodon provider: they are reported, as are patterns Rust's regular expressions reject
+  (the plugin falls back to a substring match only for patterns JavaScript rejects).
 
 ### @ Symbol Linking
 
@@ -457,7 +462,8 @@ from plugin settings reaches the cache.
 
 5. MCP tools and REST routes for typed relationships (`graph relationships`, reconciliation) and
    language checks (`lint language`, `lint apply`); agents reach them through the CLI today.
-6. `vulcan config import wayback-archiver`: the guide maps its settings by hand.
+6. ~~`vulcan config import wayback-archiver`: the guide maps its settings by hand.~~ Done
+   2026-12-28.
 7. A move rewrites the moved note's still-valid vault-path wikilinks (`[[Garden/Beds/README]]`)
    to the shortest unambiguous form, so a move and its reverse are not byte-identical for them.
 8. A contact's `organization` written as a wikilink (`"[[Acme]]"`) is exported to `ORG` as
@@ -484,7 +490,7 @@ named otherwise; "combined" names the OBS.10 vaults.
 | LanguageTool diagnostics | `languagetool` | `lint_language_cli.rs`; `apply_language_suggestions` tests in `vulcan-app/src/language_check.rs` (stale notes, moved ranges, overlapping edits refused) | underlines, hover, accept/reject, checking as you type (web app); scans and the daemon never check | MCP tool and REST route (follow-up 5) |
 | Auto Link Title enrichment | `mixed` | `link_titles_cli.rs` (overwrite only when asked, notes edited during fetching fail the run) | paste and selection actions (web app); the plugin's title API | MCP tool |
 | @ Symbol Linking output | `at-symbol-linking` | `obsidian_plugin_boundaries.rs` move roundtrip | the trigger-symbol popup (web app) | none: no adapter is needed |
-| Wayback Archiver annotations | `wayback-archiver`, combined `assets-archives` | `web_archive_cli.rs` (offline dry runs, idempotent repeats, permission denial), per-note journaled writes | editor commands, context menus, progress modal, failed-archive log; archive.today captures (CAPTCHA) | settings importer (follow-up 6) |
+| Wayback Archiver annotations | `wayback-archiver`, combined `assets-archives` | `web_archive_cli.rs` (offline dry runs, idempotent repeats, permission denial), per-note journaled writes | editor commands, context menus, progress modal, failed-archive log; archive.today captures (CAPTCHA) | none |
 
 Every surface is pinned in §2, scans and passes `doctor` without its plugin (§7), and keeps its
 credentials out of configuration, notes, and the cache.
