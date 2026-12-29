@@ -124,6 +124,7 @@ pub mod metabind;
 pub mod navigation;
 pub mod note_writes;
 pub mod notes;
+pub mod notify;
 pub mod numerals;
 pub mod obsidian_companion;
 pub mod outline_markdown;
