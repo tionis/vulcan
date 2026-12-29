@@ -1997,6 +1997,43 @@ Waypoint and landmark markers and how generated folder-note tables of contents a
   Trigger comment that turns a folder note into a waypoint; generated trees stop at child waypoints. Must be `%%`-delimited text.
   Example: `vulcan config set navigation.waypoint_marker <value>`
 
+### Notifications
+
+Who receives which kinds of notification on which channels, and when they stay quiet. Channel credentials live in each sending device's `daemon.toml`; see `vulcan help notify`.
+
+- `notifications.people.<name>` — type: `object`; target: `shared|local|device`
+  A person notifications are for, named like their `[hub.humans]` entry when the vault has a hub.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set notifications.people.<name> <value>`
+- `notifications.people.<name>.detail` — type: `object`; target: `shared|local|device`
+  How much each channel carries, by channel: `full` (subject and body), `title` (the subject only) or `minimal` (kind and vault). Defaults to `full` for `email` and `title` for `home_assistant`.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set notifications.people.<name>.detail <value>`
+- `notifications.people.<name>.digest_time` — type: `string`; target: `shared|local|device`
+  When the daily digest goes out, local time (`HH:MM`); 07:00 when unset.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set notifications.people.<name>.digest_time <value>`
+- `notifications.people.<name>.email` — type: `string`; target: `shared|local|device`
+  The address the email channel sends to.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set notifications.people.<name>.email <value>`
+- `notifications.people.<name>.quiet_hours` — type: `string`; target: `shared|local|device`
+  A local range such as `23:00-07:00` (it may wrap midnight) in which everything but `alert` goes without sound. Email is unaffected.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set notifications.people.<name>.quiet_hours <value>`
+- `notifications.people.<name>.routes` — type: `object`; target: `shared|local|device`
+  Kind → channels, such as `sync = ["email"]`. Kinds: `ask`, `message`, `watch`, `reminder`, `digest`, `validation`, `sync`, `route`, `external`; channels: `email` (and `home_assistant`, accepted ahead of its channel). An unrouted kind reaches only the web app.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set notifications.people.<name>.routes <value>`
+- `notifications.people.<name>.time_zone` — type: `string`; target: `shared|local|device`
+  The IANA time zone of `quiet_hours` and `digest_time`, such as `Europe/Berlin`; UTC when unset.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set notifications.people.<name>.time_zone <value>`
+- `notifications.sender` — type: `string`; target: `shared|local|device`
+  The device that sends this vault's digests and validation alerts: a device ID from `vulcan device show` or a `VULCAN_RUNNER` name, checked as a route's `owner_device` is. Unset, no device sends them. Sync notices go from each device for its own clone, route results from the device that ran the route.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set notifications.sender <value>`
+
 ### Numerals
 
 Numerals-compatible calculator blocks (```math) and inline calculations, evaluated with the bundled mathjs.

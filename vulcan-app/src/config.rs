@@ -1904,6 +1904,50 @@ fn dynamic_config_descriptors() -> Vec<ConfigDescriptor> {
         None,
         &["passthrough", "sanitize", "strip"],
     );
+    push(
+        "notifications.sender",
+        ConfigValueKind::String,
+        ConfigTargetSupport::SharedAndLocal,
+        Some("vulcan config set"),
+        None,
+        &[],
+    );
+    push(
+        "notifications.people.<name>",
+        ConfigValueKind::Object,
+        ConfigTargetSupport::SharedAndLocal,
+        Some("vulcan config set"),
+        None,
+        &[],
+    );
+    for key in [
+        "notifications.people.<name>.email",
+        "notifications.people.<name>.time_zone",
+        "notifications.people.<name>.quiet_hours",
+        "notifications.people.<name>.digest_time",
+    ] {
+        push(
+            key,
+            ConfigValueKind::String,
+            ConfigTargetSupport::SharedAndLocal,
+            Some("vulcan config set"),
+            None,
+            &[],
+        );
+    }
+    for key in [
+        "notifications.people.<name>.detail",
+        "notifications.people.<name>.routes",
+    ] {
+        push(
+            key,
+            ConfigValueKind::Object,
+            ConfigTargetSupport::SharedAndLocal,
+            Some("vulcan config set"),
+            None,
+            &[],
+        );
+    }
 
     descriptors
 }
@@ -2516,6 +2560,11 @@ fn category_descriptor(display_segments: &[String]) -> CategoryDescriptor {
             title: "SilverBullet",
             description: "Vault folders read as SilverBullet 3.0 spaces, with SilverBullet's link resolution and anchors.",
         },
+        Some("notifications") => CategoryDescriptor {
+            key: "notifications",
+            title: "Notifications",
+            description: "Who receives which kinds of notification on which channels, and when they stay quiet. Channel credentials live in each sending device's `daemon.toml`; see `vulcan help notify`.",
+        },
         Some("mcp") => CategoryDescriptor {
             key: "mcp",
             title: "MCP",
@@ -2740,6 +2789,14 @@ fn config_path_description(path: &str) -> String {
         "navigation.indent" => "Indent nested entries with tabs or spaces.".to_string(),
         "navigation.indent_width" => "Spaces per level when `indent = \"spaces\"`.".to_string(),
         "navigation.export" => "What exports, site builds, and publications do with generated regions: publish them as stored (`source`), refuse stale ones (`require_current`), publish them as stored with a warning for each stale one (`warn`), or publish regenerated regions without writing the source (`regenerate`).".to_string(),
+        "notifications.sender" => "The device that sends this vault's digests and validation alerts: a device ID from `vulcan device show` or a `VULCAN_RUNNER` name, checked as a route's `owner_device` is. Unset, no device sends them. Sync notices go from each device for its own clone, route results from the device that ran the route.".to_string(),
+        "notifications.people.<name>" => "A person notifications are for, named like their `[hub.humans]` entry when the vault has a hub.".to_string(),
+        "notifications.people.<name>.email" => "The address the email channel sends to.".to_string(),
+        "notifications.people.<name>.time_zone" => "The IANA time zone of `quiet_hours` and `digest_time`, such as `Europe/Berlin`; UTC when unset.".to_string(),
+        "notifications.people.<name>.quiet_hours" => "A local range such as `23:00-07:00` (it may wrap midnight) in which everything but `alert` goes without sound. Email is unaffected.".to_string(),
+        "notifications.people.<name>.digest_time" => "When the daily digest goes out, local time (`HH:MM`); 07:00 when unset.".to_string(),
+        "notifications.people.<name>.detail" => "How much each channel carries, by channel: `full` (subject and body), `title` (the subject only) or `minimal` (kind and vault). Defaults to `full` for `email` and `title` for `home_assistant`.".to_string(),
+        "notifications.people.<name>.routes" => "Kind → channels, such as `sync = [\"email\"]`. Kinds: `ask`, `message`, `watch`, `reminder`, `digest`, `validation`, `sync`, `route`, `external`; channels: `email` (and `home_assistant`, accepted ahead of its channel). An unrouted kind reaches only the web app.".to_string(),
         "relationships.types" => "The relationship registry, in order: each entry's `key` is both the `@key` annotation in wikilink aliases and the frontmatter property listing the related notes, with an optional `label` and `description`. Keys hold ASCII letters, digits, `_`, and `-`.".to_string(),
         "relationships.frontmatter" => "Whether frontmatter properties declare relationships on their own (`independent`) or mirror the alias annotations, as the Wikilink Types plugin keeps them (`mirror`, where doctor reports drift between the two).".to_string(),
         "navigation.on_change" => "When moves leave generated regions stale: `report` them, or `reconcile` them in the same operation (the daemon reconciles after file changes only with `reconcile`).".to_string(),

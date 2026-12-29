@@ -45,6 +45,7 @@ pub(super) struct PartialVulcanConfig {
     pub(super) mcp_remote: Option<PartialMcpRemoteConfig>,
     pub(super) mcp: Option<PartialMcpConfig>,
     pub(super) hub: Option<PartialHubConfig>,
+    pub(super) notifications: Option<PartialNotificationsConfig>,
     pub(super) silverbullet: Option<PartialSilverBulletConfig>,
 }
 
@@ -447,6 +448,13 @@ impl PartialContactsConfig {
             config.template = (!template.trim().is_empty()).then_some(template);
         }
     }
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub(super) struct PartialNotificationsConfig {
+    pub(super) sender: Option<String>,
+    /// Merged by name: a local layer adds or replaces whole people.
+    pub(super) people: Option<BTreeMap<String, NotificationPersonConfig>>,
 }
 
 #[derive(Debug, Deserialize, Default)]

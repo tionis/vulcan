@@ -76,6 +76,11 @@ pub use hub::{
     DEFAULT_NO_ASK_TYPES, DEFAULT_THREAD_TYPES, HUB_NAME_MAX, PROJECT_NAME_MAX,
     RESERVED_THREAD_TYPES, THREAD_TYPE_MAX,
 };
+mod notifications;
+pub use notifications::{
+    parse_clock, NotificationConfigIssue, NotificationDetail, NotificationKind,
+    NotificationPersonConfig, NotificationsConfig, QuietHours, NOTIFICATION_CHANNELS,
+};
 mod partial;
 mod sites;
 pub use sites::{
@@ -4026,6 +4031,9 @@ pub struct VaultConfig {
     pub mcp: McpConfig,
     #[serde(default)]
     pub hub: HubConfig,
+    /// Notification routing: people, their per-kind channels and quiet
+    /// hours (`docs/design/notifications.md`).
+    pub notifications: NotificationsConfig,
     #[serde(default)]
     pub silverbullet: SilverBulletConfig,
 }
@@ -4276,6 +4284,7 @@ impl Default for VaultConfig {
             mcp: McpConfig::default(),
             silverbullet: SilverBulletConfig::default(),
             hub: HubConfig::default(),
+            notifications: NotificationsConfig::default(),
         }
     }
 }
@@ -7656,6 +7665,14 @@ fn apply_vulcan_overrides(config: &mut VaultConfig, overrides: PartialVulcanConf
     }
     if let Some(hub) = overrides.hub {
         apply_partial_hub_config(&mut config.hub, hub);
+    }
+    if let Some(notifications) = overrides.notifications {
+        if let Some(sender) = notifications.sender {
+            config.notifications.sender = Some(sender);
+        }
+        if let Some(people) = notifications.people {
+            config.notifications.people.extend(people);
+        }
     }
     if let Some(silverbullet) = overrides.silverbullet {
         if let Some(spaces) = silverbullet.spaces {

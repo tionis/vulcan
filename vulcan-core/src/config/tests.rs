@@ -7997,3 +7997,56 @@ fn date_fns_formats_convert_to_strftime() {
     assert_eq!(date_fns_to_strftime("do MMM"), Err("o".to_string()));
     assert_eq!(date_fns_to_strftime("yyy"), Err("yyy".to_string()));
 }
+
+#[test]
+fn notifications_config_defaults_empty_and_local_layer_adds_people() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path();
+    fs::create_dir_all(vault_root.join(".vulcan")).expect("vulcan dir");
+    let paths = VaultPaths::new(vault_root);
+    assert_eq!(
+        load_vault_config(&paths).config.notifications,
+        NotificationsConfig::default()
+    );
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        r#"[notifications]
+sender = "citadel"
+
+[notifications.people.eric]
+email = "eric@example.org"
+quiet_hours = "23:00-07:00"
+detail = { email = "title" }
+
+[notifications.people.eric.routes]
+sync = ["email"]
+"#,
+    )
+    .expect("config");
+    fs::write(
+        vault_root.join(".vulcan/config.local.toml"),
+        r#"[notifications]
+sender = "laptop"
+
+[notifications.people.ada]
+email = "ada@example.org"
+"#,
+    )
+    .expect("local config");
+    let loaded = load_vault_config(&paths);
+    assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+    let notifications = loaded.config.notifications;
+    assert_eq!(notifications.sender.as_deref(), Some("laptop"));
+    assert_eq!(
+        notifications.people.keys().collect::<Vec<_>>(),
+        ["ada", "eric"]
+    );
+    let eric = &notifications.people["eric"];
+    assert_eq!(eric.detail_for("email"), NotificationDetail::Title);
+    assert_eq!(
+        eric.channels_for(NotificationKind::Sync)
+            .collect::<Vec<_>>(),
+        ["email"]
+    );
+    assert!(eric.quiet().is_some());
+}
