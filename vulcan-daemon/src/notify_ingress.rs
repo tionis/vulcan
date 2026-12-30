@@ -111,9 +111,14 @@ fn authorize<C: McpRequestCore>(
         ));
     }
     let paths = VaultPaths::new(&registration.path);
+    // The registry keeps canonical paths; a listener may hold an alias
+    // (`/var` and `/private/var` on macOS).
+    let canonical =
+        |path: &std::path::Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let root = canonical(paths.vault_root());
     if !web_vaults(context)
         .iter()
-        .any(|served| served.paths.vault_root() == paths.vault_root())
+        .any(|served| canonical(served.paths.vault_root()) == root)
     {
         return Err(json_error(
             404,
@@ -307,6 +312,14 @@ mod tests {
             .registration
             .registration_id;
         let state_root = temporary.path().join("state");
+        // The listener reaches the vault through an alias of the registered
+        // (canonical) path, as `/var` and `/private/var` are on macOS.
+        #[cfg(unix)]
+        let vault = {
+            let alias = temporary.path().join("alias");
+            std::os::unix::fs::symlink(&vault, &alias).unwrap();
+            alias
+        };
         let paths = VaultPaths::new(&vault);
         let host = McpHttpHost {
             paths: paths.clone(),
