@@ -1,6 +1,7 @@
 # Stable release flow: fewer steps, fewer ways to get it wrong
 
-Status: draft, 2026-12-30, revised after one adversarial review (§6). Eric asked (2026-12-30) to fix and rework the release
+Status: implemented (slices 1–3 of §5, 2026-12-30); drafted 2026-12-30 and revised after one
+adversarial review (§6). Eric asked (2026-12-30) to fix and rework the release
 workflows so they run as smoothly as possible, after v0.7.0's stable apt and container images were
 not published until a manual run. The trust model does not change: stable releases stay signed by
 the operator on their own machine, and the update-channel contract of
