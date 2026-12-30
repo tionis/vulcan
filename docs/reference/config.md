@@ -139,6 +139,21 @@ effect with `vulcan daemon alert-status`. See `docs/guide/git-sync.md` for what 
 | `network_failure_count` | `3` | Failed jobs before a network notice under `count`; 2–100 (`--network-count`). |
 | `network_failure_minutes` | `15` | Minutes of network failure before a notice under `duration`; 1–1440 (`--network-minutes`). |
 
+`[notifications.email]` is the SMTP account this device sends notifications for people with
+(the vault's `[notifications]` says who receives which kinds; `vulcan help notifications`).
+Edit it by hand and restart the daemon; its `reminders` key above is the sync-notice reminder
+flag and unrelated to the `reminder` notification kind.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `host` | none | The SMTP submission server. |
+| `port` | `465` | 465 for implicit TLS; 587 uses STARTTLS. |
+| `security` | by port | `tls`, `starttls`, or `none` (loopback hosts only). |
+| `username`, `username_env` | none | The login name, or the environment variable holding it. |
+| `password_env` | none | The environment variable holding the password (`daemon.env`); never the password. |
+| `from` | none | The `From` address, such as `Vulcan <vulcan@notify.example.org>`. |
+| `timeout_seconds` | `30` | How long one SMTP exchange may take. |
+
 Derived from Vulcan's config descriptor registry. `config set`, `config unset`, `config list`, the settings TUI, and this help surface share the same supported key metadata.
 
 Precedence: `.vulcan/config.local.toml` > `.vulcan/config.toml` > `.obsidian/*` imports > built-in defaults.

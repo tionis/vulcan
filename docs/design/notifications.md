@@ -2,7 +2,7 @@
 
 Status: design agreed, 2026-12-28, worked out with Eric step by step and revised after two
 rounds of review (architecture, security, fact-check against the code and Home Assistant's
-documentation). Nothing here is implemented. Brief: Grimoire task `vulcan-email-notifications-design` (parent
+documentation). Slice 1 is implemented (2026-12-30, §11.1); the rest is not. Brief: Grimoire task `vulcan-email-notifications-design` (parent
 `notifications-to-email`). Eric decided on 2026-12-27 to move every notification that reaches him
 on Telegram onto his own infrastructure, email and Home Assistant, and to retire Telegram for
 them.
@@ -461,6 +461,53 @@ and the gaps in §2 are accepted.
 
 Later, only if wanted: email confirm pages and replies by mail; escalation; a cross-source digest;
 presence-aware routing through Home Assistant; a generic webhook channel.
+
+### 11.1 Slice notes
+
+Slice 1 landed on 2026-12-30 (code in `vulcan-app/src/notify/`, `vulcan-daemon/src/notify_worker.rs`
+and `vulcan-cli/src/commands/notify.rs`; user guide `docs/guide/notifications.md`). Where this
+design was silent, the smallest fitting choice was made:
+
+- **Configuration.** `[notifications.people.<name>]` gained `digest_time` (`HH:MM`, local; 07:00
+  when unset), since the record has no digest schedule otherwise. `time_zone` defaults to UTC. A
+  local layer adds or replaces whole people. Routes may name `home_assistant` already; the router
+  skips it until NTF.2.
+- **SMTP.** `[notifications.email]` takes `host`, `port` (465 by default), `security` (`tls`,
+  `starttls`, or `none` for loopback hosts only, a local relay or test stand-in; unset means
+  STARTTLS on 587 and implicit TLS otherwise), `username` or `username_env`, `password_env`,
+  `from` and `timeout_seconds`. The password is only ever read from the environment (`daemon.env`).
+  Permanent SMTP answers (5xx: a bad login, an unknown recipient) are configuration errors; 4xx
+  answers, timeouts and TLS or network failures are retried.
+- **Sync and route producers** are a `notify` sink of the existing alert ledger, present when the
+  device has `[notifications.email]`, so they inherit the ledger's durability and dedupe and run
+  beside its other sinks. The dedupe key is the notice id (`sync:<notice>`), so a combined network
+  notice is one record per person. A fixed notice settles the problem's records not yet sent
+  (`settles = sync:<problem>`) and is itself a silent record in the problem's mail thread; a
+  reminder is `notify`, never `alert`. Only failed or interrupted route runs and completed runs
+  with conflicts become records; a clean run settles the route's earlier records
+  (`route:<vault>:<route>`).
+- **Validation and digests** run on the vault's `sender` only, with the registration's permission
+  profile (as the alert ledger and other daemon work use it), not a per-person profile. Validation
+  runs every 15 minutes and keeps the problems already told in the outbox's producer state; the
+  digest is the chat bot's agenda rendering, once per local day at or after `digest_time`, and a day
+  with nothing on it sends nothing. While a vault routes `validation` or `digest`, the Telegram bot
+  skips that kind for it (§8); sync notices go both ways until migration ends (§3.2).
+- **Records** carry no `actions` or `reply_to` yet: mail has only Open (§5.3), and the link is the
+  vault's page in the web app when a named remote serves it over https.
+- **Threading** uses `thread`, else `settles`: the first mail of a thread gets the thread's stable
+  `Message-ID` (`<thread-<hash of vault and key>@<from domain>>`), later ones reply to it. Validation
+  mails of a vault form one thread.
+- **The daemon** runs the sending loop as a thread of the `worker.alert-delivery` service rather
+  than a service of its own, since the service graph is at its readiness budget.
+- **`notify test`** sends directly, outside the outbox, and records the channel's health;
+  `--dry-run` prints the mail. **`notify status --probe`** is the SMTP login check: `vulcan doctor`
+  stays offline and reports configuration problems (`notification-config`), the vault's sender
+  without a channel (`notify-no-channel`), a channel whose last attempt failed
+  (`notify-channel-failing`) and deliveries given up on (`notify-failed-deliveries`). The check
+  that the sender holds the hub store waits for the hub producers (NTF.3), and the route-owner check
+  for reminders for NTF.2.
+- **Dependencies.** `lettre` with rustls, ring and webpki-roots, matching reqwest's TLS stack;
+  its `quoted_printable` dependency is 0BSD, which `deny.toml` now allows.
 
 ## 12. Decisions
 

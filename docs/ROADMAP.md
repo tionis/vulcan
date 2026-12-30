@@ -10271,11 +10271,11 @@ The SilverBullet connector of 15.8. It reuses Outline's route surfaces: `[integr
 
 ### NTF: Notifications over email and Home Assistant
 
-**Status:** unpromoted candidate (design agreed with Eric, 2026-12-28). **Design:** [`docs/design/notifications.md`](design/notifications.md).
+**Status:** slice 1 implemented (2026-12-30); later slices unpromoted (design agreed with Eric, 2026-12-28). **Design:** [`docs/design/notifications.md`](design/notifications.md).
 
 Moves every owner notification that reaches Eric on Telegram (hub posts and asks, reminders, digests, validation, sync and route alerts) onto email (SMTP) and Home Assistant (companion-app push with actionable notifications), through one notification record, a device-local outbox and per-kind routes in `[notifications]` of the vault config. Telegram is retired for notifications; the conversational bot stays. Slices, each to be promoted on its own:
 
-- [ ] NTF.1 Record, outbox, router, routes and quiet hours; the email channel (sending only, Open links); `vulcan notify test|status`; producers `sync`, `route`, `validation`, `digest`; doctor checks.
+- [x] NTF.1 Record, outbox, router, routes and quiet hours; the email channel (sending only, Open links); `vulcan notify test|status`; producers `sync`, `route`, `validation`, `digest`; doctor checks. (2026-12-30: done. `[notifications]` in the vault config, the outbox in `daemon/notify.sqlite`, the SMTP channel in `[notifications.email]` of `daemon.toml` (465 implicit TLS, 587 STARTTLS, the password from the environment), sync notices and route results through the alert ledger's `notify` sink, validation problems and digests from the vault's `sender`, `vulcan notify test|status`, doctor findings `notification-config` and `notify-*`; guide `docs/guide/notifications.md`, choices in the design's slice notes.)
 - [ ] NTF.2 Home Assistant channel with actions over the websocket API (admin token, presses checked against the person's HA user ids), fallback to email, `reminder`.
 - [ ] NTF.3 Hub producers `message`, `watch`, `ask`; mutes; cross-channel settlement; the `email` and `home_assistant` vias.
 - [ ] NTF.4 Ingress (`POST <endpoint>/notify/<vault>`, a `notify` API-token scope, Alertmanager's webhook format) and the outbox report on `/health`.

@@ -1,7 +1,7 @@
 ---
 name: configuration-and-permissions
-description: Configure Vulcan safely, manage device-local wiki registrations and groups, inspect settings, manage permission profiles, schedule vault jobs, and understand trust boundaries. Use when the user asks about registered vaults, daemon.toml, setting up a device (`daemon plan`/`apply`), config, permissions, profiles, access control, sandboxing, trust, scheduled or recurring jobs, the Telegram chat bot, setup, or why a command/tool is denied.
-version: 65
+description: Configure Vulcan safely, manage device-local wiki registrations and groups, inspect settings, manage permission profiles, schedule vault jobs, and understand trust boundaries. Use when the user asks about registered vaults, daemon.toml, setting up a device (`daemon plan`/`apply`), config, permissions, profiles, access control, sandboxing, trust, scheduled or recurring jobs, the Telegram chat bot, notifications by email, setup, or why a command/tool is denied.
+version: 66
 tools:
   - config_get
   - config_get
@@ -65,6 +65,17 @@ permission profiles, or diagnoses permission and trust failures.
     and `--secret-env` signs webhook deliveries with a `Vulcan-Signature` HMAC header. Restart after
     applying configuration and inspect the secret-minimal queue with `daemon alert-status`. Remove
     either kind with `daemon config remove-notification-sink <name> --dry-run`.
+    Notifications for people by email are a separate pipeline (`vulcan help notifications`): who
+    receives which kinds (`sync`, `route`, `validation`, `digest`) on which channels, with quiet
+    hours, lives in the shared `[notifications]` (`sender` names the device sending digests and
+    validation problems; `[notifications.people.<name>]` holds `email`, `time_zone`,
+    `quiet_hours`, `digest_time`, `detail`, and `routes`). The SMTP account lives only in the
+    sending device's `daemon.toml` as `[notifications.email]` (`host`, `port` 465 or 587,
+    `username` or `username_env`, `password_env`, `from`), with the password in `daemon.env`;
+    never put SMTP credentials in the vault config. Check with `vulcan notify status [--probe]`,
+    preview a mail with `vulcan notify test --person <name> --dry-run`, send one sample without
+    `--dry-run` only when the user asks, and read `vulcan doctor`'s `notification-config` and
+    `notify-*` findings. Restart the daemon after changing `[notifications.email]`.
 19. Read `vulcan help mcp-remotes` and manage hosted-client MCP exposure with `vulcan mcp remote init/list/show/set/run/remove`.
     Definitions live in device-global daemon configuration and reference registered wikis plus
     vault-defined permission profiles; they never live in synced `.vulcan/config.toml`. Inspect and
