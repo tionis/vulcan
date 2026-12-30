@@ -5981,6 +5981,8 @@ name = "vulcan-test-support"
 version = "0.6.2"
 dependencies = [
  "assert_cmd",
+ "serde_json",
+ "tungstenite",
 ]
 
 [[package]]

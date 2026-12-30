@@ -9,7 +9,7 @@ license.workspace = true
 default = ["oauth", "vectors", "web"]
 oauth = ["vulcan-core/oauth"]
 vectors = ["vulcan-core/vectors"]
-web = ["dep:reqwest", "dep:roxmltree", "hedgesync-core/blocking", "vulcan-core/web"]
+web = ["dep:roxmltree", "hedgesync-core/blocking", "vulcan-core/web"]
 
 [dependencies]
 blake3.workspace = true
@@ -27,7 +27,7 @@ libc.workspace = true
 lettre.workspace = true
 pulldown-cmark.workspace = true
 regex.workspace = true
-reqwest = { workspace = true, optional = true }
+reqwest.workspace = true
 roxmltree = { workspace = true, optional = true }
 rusqlite.workspace = true
 serde.workspace = true

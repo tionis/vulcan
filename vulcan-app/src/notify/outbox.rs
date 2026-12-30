@@ -725,7 +725,14 @@ impl Outbox {
                     label: action.label(),
                     token,
                     text_input: action.text_input(),
-                    authentication_required: false,
+                    // Allowing a permission needs an unlocked device.
+                    authentication_required: matches!(
+                        action,
+                        NotificationAction::Answer {
+                            permission: Some(super::PermissionAnswer::Allow),
+                            ..
+                        }
+                    ),
                 })
             })
             .collect()

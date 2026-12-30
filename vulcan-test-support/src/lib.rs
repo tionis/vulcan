@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
+pub mod home_assistant;
 pub mod smtp;
 
 /// The factor `VULCAN_TEST_TIME_SCALE` sets (a number of at least 1, default
