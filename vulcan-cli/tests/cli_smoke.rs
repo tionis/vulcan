@@ -19870,7 +19870,10 @@ fn init_agent_files_writes_agents_template_and_default_skills() {
     assert!(permission_skill.contains("vulcan schedule trust status"));
     assert!(permission_skill.contains("vulcan notify status [--probe]"));
     assert!(permission_skill.contains("vulcan notify test --person <name> --dry-run"));
-    assert!(permission_skill.contains("never put SMTP credentials in the vault config"));
+    assert!(permission_skill.contains("never put SMTP or HA credentials in the vault config"));
+    assert!(permission_skill.contains("`[notifications.home_assistant]`"));
+    assert!(permission_skill.contains("`home_assistant_users`"));
+    assert!(permission_skill.contains("add `--channel home_assistant` for a push"));
     assert!(permission_skill.contains("vulcan daemon config set-telegram-bot"));
     assert!(permission_skill.contains("vulcan daemon bot-status"));
     assert!(permission_skill.contains("`vulcan daemon apply`"));

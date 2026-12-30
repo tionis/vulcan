@@ -699,14 +699,14 @@ vulcan navigation reconcile [query] [--query-json JSON] [--format waypoint] [--d
 
 ## Notifications
 
-People, their per-kind routes and quiet hours live in `[notifications]` of the vault config; each sending device's SMTP account lives in `[notifications.email]` of its `daemon.toml`, with the password only in the environment (`daemon.env`). The daemon sends sync notices and route results from each device and digests and validation problems from the vault's `sender`. The [notifications guide](guide/notifications.md) describes the configuration, the mail and the outbox.
+People, their per-kind routes and quiet hours live in `[notifications]` of the vault config; each sending device's SMTP account lives in `[notifications.email]` and its Home Assistant in `[notifications.home_assistant]` of its `daemon.toml`, with the password and the admin token only in the environment (`daemon.env`). The daemon sends sync notices and route results from each device, digests, validation problems and task reminders from the vault's `sender`, and calendar reminders from the route's owner; Home Assistant notifications carry buttons (Done, Snooze, Later on reminders) whose presses come back over HA's websocket. The [notifications guide](guide/notifications.md) describes the configuration, the mail and the outbox.
 
 ```bash
 vulcan notify status [--probe]
-vulcan notify test --person NAME [--channel email] [--kind KIND] [--dry-run]
+vulcan notify test --person NAME [--channel email|home_assistant] [--kind KIND] [--dry-run]
 ```
 
-`status` shows whether this device is the vault's sender, each person's routes, the email channel's settings as this process sees them (`--probe` also logs in), channel health, and pending and failed deliveries in the outbox. `test` sends one sample to the person now, outside the outbox, and records the channel's health; `--dry-run` prints the mail instead.
+`status` shows whether this device is the vault's sender, each person's routes and phones, the channels' settings as this process sees them (`--probe` also logs in to SMTP and checks the Home Assistant token and notify services), the Home Assistant websocket and last press, channel health, and pending and failed deliveries in the outbox. `test` sends one sample to the person now, outside the outbox, and records the channel's health; a Home Assistant sample carries sample buttons that answer only themselves; `--dry-run` prints the mail or the service call instead.
 
 ## Asset localization
 

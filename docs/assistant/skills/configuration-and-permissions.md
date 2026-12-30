@@ -1,6 +1,6 @@
 ---
 name: configuration-and-permissions
-description: Configure Vulcan safely, manage device-local wiki registrations and groups, inspect settings, manage permission profiles, schedule vault jobs, and understand trust boundaries. Use when the user asks about registered vaults, daemon.toml, setting up a device (`daemon plan`/`apply`), config, permissions, profiles, access control, sandboxing, trust, scheduled or recurring jobs, the Telegram chat bot, notifications by email, setup, or why a command/tool is denied.
+description: Configure Vulcan safely, manage device-local wiki registrations and groups, inspect settings, manage permission profiles, schedule vault jobs, and understand trust boundaries. Use when the user asks about registered vaults, daemon.toml, setting up a device (`daemon plan`/`apply`), config, permissions, profiles, access control, sandboxing, trust, scheduled or recurring jobs, the Telegram chat bot, notifications by email or Home Assistant, setup, or why a command/tool is denied.
 version: 66
 tools:
   - config_get
@@ -65,17 +65,24 @@ permission profiles, or diagnoses permission and trust failures.
     and `--secret-env` signs webhook deliveries with a `Vulcan-Signature` HMAC header. Restart after
     applying configuration and inspect the secret-minimal queue with `daemon alert-status`. Remove
     either kind with `daemon config remove-notification-sink <name> --dry-run`.
-    Notifications for people by email are a separate pipeline (`vulcan help notifications`): who
-    receives which kinds (`sync`, `route`, `validation`, `digest`) on which channels, with quiet
-    hours, lives in the shared `[notifications]` (`sender` names the device sending digests and
-    validation problems; `[notifications.people.<name>]` holds `email`, `time_zone`,
-    `quiet_hours`, `digest_time`, `detail`, and `routes`). The SMTP account lives only in the
-    sending device's `daemon.toml` as `[notifications.email]` (`host`, `port` 465 or 587,
-    `username` or `username_env`, `password_env`, `from`), with the password in `daemon.env`;
-    never put SMTP credentials in the vault config. Check with `vulcan notify status [--probe]`,
-    preview a mail with `vulcan notify test --person <name> --dry-run`, send one sample without
-    `--dry-run` only when the user asks, and read `vulcan doctor`'s `notification-config` and
-    `notify-*` findings. Restart the daemon after changing `[notifications.email]`.
+    Notifications for people by email and Home Assistant are a separate pipeline (`vulcan help
+    notifications`): who receives which kinds (`sync`, `route`, `validation`, `digest`,
+    `reminder`) on which channels (`email`, `home_assistant`), with quiet hours, lives in the
+    shared `[notifications]` (`sender` names the device sending digests, validation problems and
+    task reminders; `[notifications.people.<name>]` holds `email`, `home_assistant` (notify
+    services such as `mobile_app_pixel`), `home_assistant_users` (the HA user IDs whose button
+    presses count), `time_zone`, `quiet_hours`, `digest_time`, `detail`, and `routes`). Channel
+    credentials live only in the sending device's `daemon.toml`: `[notifications.email]` (`host`,
+    `port` 465 or 587, `username` or `username_env`, `password_env`, `from`) and
+    `[notifications.home_assistant]` (`url`, `token_env`, default `VULCAN_HA_TOKEN`, an admin
+    token; `allow_permission`), with the secrets in `daemon.env`;
+    never put SMTP or HA credentials in the vault config, and never set `allow_permission` unless the user asks for
+    Allow on permission asks. Calendar reminders name their `recipients` by person. Check with
+    `vulcan notify status [--probe]`, preview a mail with
+    `vulcan notify test --person <name> --dry-run` (add `--channel home_assistant` for a push),
+    send one sample without `--dry-run` only when the user asks, and read `vulcan doctor`'s
+    `notification-config` and `notify-*` findings. Restart the daemon after changing either
+    channel.
 19. Read `vulcan help mcp-remotes` and manage hosted-client MCP exposure with `vulcan mcp remote init/list/show/set/run/remove`.
     Definitions live in device-global daemon configuration and reference registered wikis plus
     vault-defined permission profiles; they never live in synced `.vulcan/config.toml`. Inspect and

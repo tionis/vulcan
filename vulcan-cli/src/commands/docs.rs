@@ -723,6 +723,17 @@ pub(crate) fn render_config_reference_markdown(include_title: bool) -> String {
         "| `password_env` | none | The environment variable holding the password (`daemon.env`); never the password. |",
         "| `from` | none | The `From` address, such as `Vulcan <vulcan@notify.example.org>`. |",
         "| `timeout_seconds` | `30` | How long one SMTP exchange may take. |",
+        "",
+        "`[notifications.home_assistant]` is the Home Assistant this device pushes notifications",
+        "through (companion-app push with buttons) and hears button presses from over its websocket",
+        "API. Edit it by hand and restart the daemon.",
+        "",
+        "| Key | Default | Meaning |",
+        "|---|---|---|",
+        "| `url` | none | Home Assistant's base URL; `https`, or `http` for a loopback host only. |",
+        "| `token_env` | `\"VULCAN_HA_TOKEN\"` | The environment variable holding an admin long-lived access token (`daemon.env`); never the token. Only admins may subscribe to button presses. |",
+        "| `allow_permission` | `false` | Offer Allow on permission asks, pressable only on an unlocked phone; off, they carry Deny and Open. |",
+        "| `timeout_seconds` | `30` | How long one call to Home Assistant may take. |",
     ] {
         lines.push(line.to_string());
     }

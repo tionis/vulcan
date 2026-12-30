@@ -2,7 +2,7 @@
 
 Status: design agreed, 2026-12-28, worked out with Eric step by step and revised after two
 rounds of review (architecture, security, fact-check against the code and Home Assistant's
-documentation). Slice 1 is implemented (2026-12-30, §11.1); the rest is not. Brief: Grimoire task `vulcan-email-notifications-design` (parent
+documentation). Slices 1 and 2 are implemented (2026-12-30, §11.1, §11.2); the rest is not. Brief: Grimoire task `vulcan-email-notifications-design` (parent
 `notifications-to-email`). Eric decided on 2026-12-27 to move every notification that reaches him
 on Telegram onto his own infrastructure, email and Home Assistant, and to retire Telegram for
 them.
@@ -508,6 +508,50 @@ design was silent, the smallest fitting choice was made:
   for reminders for NTF.2.
 - **Dependencies.** `lettre` with rustls, ring and webpki-roots, matching reqwest's TLS stack;
   its `quoted_printable` dependency is 0BSD, which `deny.toml` now allows.
+
+### 11.2 Slice 2 notes
+
+Slice 2 landed on 2026-12-30 (code in `vulcan-app/src/notify/home_assistant.rs` and its `listen`
+module, `vulcan-daemon/src/notify_worker/home_assistant.rs` and `reminders.rs`; the guide covers
+it). Where this design was silent:
+
+- **Configuration.** `[notifications.home_assistant]` takes `url` (https, or http for a loopback
+  host), `token_env` (`VULCAN_HA_TOKEN` when unset), `timeout_seconds` and `allow_permission`, the
+  §5.4 opt-in, kept in the device's `daemon.toml` rather than the synced vault config so that a
+  vault write cannot enable Allow. People name services without the `notify.` domain.
+- **Payload.** Under `title` detail the title is `<Kind> · <vault>` and the message the subject
+  (the subject twice would read badly); under `minimal`, `Vulcan` and `<Kind> · <vault>`.
+- **Buttons.** "Open first when they do not fit" is read as Open being dropped first, since tapping
+  the notification opens the link anyway: a reminder shows Done and the first two snooze options,
+  and Later (a text reply) shows only where there is room. Allow carries `authenticationRequired`.
+  A token is issued per button and send (a retry issues new ones; the old stay valid until the
+  record settles). Tokens are lowercase Crockford base 32.
+- **Several services.** A record goes to each of the person's services; one delivery row covers
+  them, its reference listing `<service>/<tag>` per service. A service failing while another took
+  the record counts as delivered, the failure kept in channel health.
+- **Presses.** On success the notification is left dismissed (Android dismisses it on a press) and
+  the record settles, which clears it on the person's other phones; an outcome is pushed silently in
+  its place only for a test sample, a failure, or a task that changed elsewhere. Acknowledge settles
+  any record. Ask answers wait for the hub producers (NTF.3); the HA-side rules for them (§5.4) are
+  in place and exercised by `notify test --kind ask`.
+- **Withheld buttons.** A delivery sent with Open only while the websocket was down is marked
+  withheld and, when presses are heard again, sent again with its buttons if its record is still
+  open, for every kind, not only asks.
+- **Fallback.** The email fallback is a second delivery row marked as such; Home Assistant keeps
+  retrying beside it. It needs `[notifications.email]` on the same device.
+- **Reminders.** Planning, catch-up, the late mark and the actions are the chat bot's
+  (`chat::reminders`); each person's ledger lives in the outbox. Reminders are read and acted on
+  with the vault registration's permission profile (as validation and digests read), with the
+  daemon's per-vault mutation permit for writes; people have no profile of their own here. Plans
+  are rebuilt every minute (proving the index fresh, which walks the vault; the chat bot's reuse of
+  an unchanged plan is not carried over yet). A device that is not the sender plans only the
+  sources it owns and leaves task entries alone.
+- **Doctor.** The route-owner check NTF.1 left for this slice is `notify-no-channel` on a device
+  that owns a route with reminders while people route `reminder` to a channel it lacks;
+  `notify-presses-unheard` reports a websocket that is down. `notify status --probe` checks the
+  token (`GET /api/`) and that every person's notify service exists (`GET /api/services`).
+- **Transport.** The websocket uses tungstenite over rustls with ring and the webpki roots, the
+  TLS stack lettre and reqwest already bring; reqwest is now a regular dependency of `vulcan-app`.
 
 ## 12. Decisions
 
