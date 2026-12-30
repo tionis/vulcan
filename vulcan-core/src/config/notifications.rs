@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct NotificationsConfig {
     /// The device that sends this vault's vault-wide notifications
-    /// (validation problems, digests): a device ID from `vulcan device show`
+    /// (validation problems, digests, task reminders, the hub's asks,
+    /// messages and watched posts): a device ID from `vulcan device show`
     /// or a `VULCAN_RUNNER` name, checked as a route's `owner_device` is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender: Option<String>,

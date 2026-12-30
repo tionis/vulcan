@@ -1513,7 +1513,7 @@ fn forwarding_keeps_the_cap_and_never_goes_back() {
 }
 
 /// A permission ask is forwarded and taken back like it is answered: by
-/// its person in the web app or Telegram, never through the CLI.
+/// its person through an approving surface (web, Telegram, Home Assistant), never the CLI.
 #[test]
 fn the_cli_neither_forwards_nor_takes_back_a_permission_ask() {
     let mut config = config();

@@ -67,9 +67,11 @@ permission profiles, or diagnoses permission and trust failures.
     either kind with `daemon config remove-notification-sink <name> --dry-run`.
     Notifications for people by email and Home Assistant are a separate pipeline (`vulcan help
     notifications`): who receives which kinds (`sync`, `route`, `validation`, `digest`,
-    `reminder`) on which channels (`email`, `home_assistant`), with quiet hours, lives in the
-    shared `[notifications]` (`sender` names the device sending digests, validation problems and
-    task reminders; `[notifications.people.<name>]` holds `email`, `home_assistant` (notify
+    `reminder`, and the hub's `ask`, `message`, `watch`) on which channels (`email`,
+    `home_assistant`), with quiet hours, lives in the shared `[notifications]` (`sender` names the
+    device sending digests, validation problems, task reminders and hub notifications, which must
+    be the hub host; a person routing a hub kind no longer gets it from the Telegram bot;
+    `[notifications.people.<name>]`, named like the `[hub.humans]` entry, holds `email`, `home_assistant` (notify
     services such as `mobile_app_pixel`), `home_assistant_users` (the HA user IDs whose button
     presses count), `time_zone`, `quiet_hours`, `digest_time`, `detail`, and `routes`). Channel
     credentials live only in the sending device's `daemon.toml`: `[notifications.email]` (`host`,
@@ -81,8 +83,10 @@ permission profiles, or diagnoses permission and trust failures.
     `vulcan notify status [--probe]`, preview a mail with
     `vulcan notify test --person <name> --dry-run` (add `--channel home_assistant` for a push),
     send one sample without `--dry-run` only when the user asks, and read `vulcan doctor`'s
-    `notification-config` and `notify-*` findings. Restart the daemon after changing either
-    channel.
+    `notification-config` and `notify-*` findings. `notify status` also lists hub mutes set from
+    Mute buttons; end one only when the user asks, with
+    `vulcan notify unmute --person <name> --thread <id>|--sender <sender>|--all --dry-run` first.
+    Restart the daemon after changing either channel.
 19. Read `vulcan help mcp-remotes` and manage hosted-client MCP exposure with `vulcan mcp remote init/list/show/set/run/remove`.
     Definitions live in device-global daemon configuration and reference registered wikis plus
     vault-defined permission profiles; they never live in synced `.vulcan/config.toml`. Inspect and

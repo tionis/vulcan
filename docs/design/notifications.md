@@ -2,7 +2,7 @@
 
 Status: design agreed, 2026-12-28, worked out with Eric step by step and revised after two
 rounds of review (architecture, security, fact-check against the code and Home Assistant's
-documentation). Slices 1 and 2 are implemented (2026-12-30, §11.1, §11.2); the rest is not. Brief: Grimoire task `vulcan-email-notifications-design` (parent
+documentation). Slices 1 to 3 are implemented (2026-12-30, §11.1–§11.3); the rest is not. Brief: Grimoire task `vulcan-email-notifications-design` (parent
 `notifications-to-email`). Eric decided on 2026-12-27 to move every notification that reaches him
 on Telegram onto his own infrastructure, email and Home Assistant, and to retire Telegram for
 them.
@@ -552,6 +552,53 @@ it). Where this design was silent:
   token (`GET /api/`) and that every person's notify service exists (`GET /api/services`).
 - **Transport.** The websocket uses tungstenite over rustls with ring and the webpki roots, the
   TLS stack lettre and reqwest already bring; reqwest is now a regular dependency of `vulcan-app`.
+
+### 11.3 Slice 3 notes
+
+Slice 3 landed on 2026-12-30 (code in `vulcan-app/src/notify/hub.rs`,
+`vulcan-daemon/src/notify_worker/hub.rs` and the press handling in `notify_worker/home_assistant.rs`;
+the guide covers it). Where this design was silent:
+
+- **Reading the feed.** The sender reads each person's feed (`Hub::feed`, so loop protection
+  applies) every 5 seconds, the worker's tick, shortened from 30 seconds to match the Telegram bot.
+  The position lives in the outbox's producer state; the first read starts at the hub's end, as the
+  bot and hub webhooks do. A person is read only when they route a hub kind and are declared in
+  `[hub.humans]`. Only a sender holding the hub store reads (`[hub.remote]` is not followed; the
+  remote client has no feed): doctor's `notify-sender-without-hub` reports a sender without one. The
+  other half of the §3.2 check, a sender that is not the hub host, is not reported: with a PicoMQ
+  store every device holds the hub.
+- **Kinds.** An ask the person may answer now is `ask`; a post with `for_you` (addressed to them or a
+  role they hold, or a thread they posted in) `message`; any other post and changes to subscribed
+  paths `watch`. Levels as §3.1, with post priority on top: an urgent message or watched post is
+  `alert`, a high watched post `notify`. The person's own settled asks make no record. Records of one
+  hub thread form one mail thread.
+- **The caller.** The feed is read, and presses act, as the person through `via = home_assistant`,
+  bounded by the vault registration's permission profile and the person's own
+  (`[hub.humans.<name>] profile`), the pair the Telegram bot uses with the bot user's profile in
+  place of the registration's. Reading as `home_assistant` makes a permission ask an `ask` whichever
+  channel carries it.
+- **Actions.** An ask offers its buttons (the hub's `buttons`, so a permission ask Allow and Deny)
+  and Reply where it takes text (`question`, a decision's "other"); Home Assistant shows the first
+  three. A message offers Reply, Mute thread, Mute sender; a watched post the mutes. Allow is checked
+  against `allow_permission` again at the press, so turning the opt-in off disarms Allow buttons
+  already sent. Reply posts the typed text as the person (an ask's text answer, or a reply to the
+  post). A press on a post settles its record; a mute's outcome is shown on the phone, since nothing
+  else shows it took.
+- **Mutes** are the bot's rules: an ask the person may answer, an urgent post and a question in a
+  thread addressed to them pass any mute; a thread or a sender, 7 days, per person and vault, in
+  the sender's outbox. `vulcan notify status` lists them and `vulcan notify unmute` ends them.
+- **Settlement.** Each read also checks the person's open ask records against the hub
+  (`ask_detail`): an ask no longer pending or no longer answerable by them (answered, expired,
+  withdrawn, forwarded, or gone from sight) settles its records, which clears them on Home
+  Assistant. The person's own answer settles them at once, even inside its 5-second retract window
+  (taking it back does not bring the notification back); someone else's answer to a role's ask
+  once the window has passed. A press that answers settles at once. Telegram cards
+  shrink as before, since the bot reads the hub too.
+- **Vias.** `via_of` knows `email` and `home_assistant`; `PERMISSION_VIAS` and `APPROVING_VIAS`
+  gain `home_assistant` only, since mail carries Open alone (§5.4). The transition schema lists both.
+- **Migration.** A person's routed hub kinds are skipped by the Telegram bot for them (by person,
+  not vault-wide as for reminders, since the bot maps a Telegram user to one person). Hub webhooks
+  are unchanged.
 
 ## 12. Decisions
 

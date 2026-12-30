@@ -19874,6 +19874,8 @@ fn init_agent_files_writes_agents_template_and_default_skills() {
     assert!(permission_skill.contains("`[notifications.home_assistant]`"));
     assert!(permission_skill.contains("`home_assistant_users`"));
     assert!(permission_skill.contains("add `--channel home_assistant` for a push"));
+    assert!(permission_skill.contains("the hub's `ask`, `message`, `watch`"));
+    assert!(permission_skill.contains("vulcan notify unmute --person <name>"));
     assert!(permission_skill.contains("vulcan daemon config set-telegram-bot"));
     assert!(permission_skill.contains("vulcan daemon bot-status"));
     assert!(permission_skill.contains("`vulcan daemon apply`"));

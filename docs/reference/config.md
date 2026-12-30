@@ -162,7 +162,7 @@ API. Edit it by hand and restart the daemon.
 |---|---|---|
 | `url` | none | Home Assistant's base URL; `https`, or `http` for a loopback host only. |
 | `token_env` | `"VULCAN_HA_TOKEN"` | The environment variable holding an admin long-lived access token (`daemon.env`); never the token. Only admins may subscribe to button presses. |
-| `allow_permission` | `false` | Offer Allow on permission asks, pressable only on an unlocked phone; off, they carry Deny and Open. |
+| `allow_permission` | `false` | Offer Allow on permission asks, pressable only on an unlocked phone; off, they carry Deny and Open, and an Allow sent earlier no longer counts. |
 | `timeout_seconds` | `30` | How long one call to Home Assistant may take. |
 
 Derived from Vulcan's config descriptor registry. `config set`, `config unset`, `config list`, the settings TUI, and this help surface share the same supported key metadata.
@@ -2064,7 +2064,7 @@ Who receives which kinds of notification on which channels, and when they stay q
   Preferred command: `vulcan config set`
   Example: `vulcan config set notifications.people.<name>.time_zone <value>`
 - `notifications.sender` — type: `string`; target: `shared|local|device`
-  The device that sends this vault's digests and validation alerts: a device ID from `vulcan device show` or a `VULCAN_RUNNER` name, checked as a route's `owner_device` is. Unset, no device sends them. Sync notices go from each device for its own clone, route results from the device that ran the route.
+  The device that sends this vault's digests, validation alerts, task reminders and hub notifications (asks, messages, watched posts; it must hold the hub store): a device ID from `vulcan device show` or a `VULCAN_RUNNER` name, checked as a route's `owner_device` is. Unset, no device sends them. Sync notices go from each device for its own clone, route results from the device that ran the route.
   Preferred command: `vulcan config set`
   Example: `vulcan config set notifications.sender <value>`
 

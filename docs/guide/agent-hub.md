@@ -334,7 +334,7 @@ person who answered may take it back for 5 seconds, and the asker hears of the a
 that; an ask nobody answers by its `deadline` (default 7 days, at most 30) expires, and nothing is
 ever decided for a person; an Allow lapses after 15 minutes if the asker has not recorded what it
 did (`ask_outcome`); an asker never answers its own ask. A permission ask is answered only by its
-person, in the web app or Telegram, and other readers of the thread see only that it exists.
+person, in the web app, Telegram or a Home Assistant notification (never by email), and other readers of the thread see only that it exists.
 Inside those 5 seconds the answer is visible only to who gave it: the asker still sees the ask
 pending and may neither record an outcome nor withdraw it. Asks of a revoked connection are
 withdrawn by the hub, and those the Claude Code channel made for a session that stopped polling
@@ -480,6 +480,7 @@ of a reader: its inbox items in stream order, posts as `post.created` and subscr
 | Web UI live tail, `GET <endpoint>/hub/api/feed` | people; programs with a bearer token | `[hub.humans.<name>] me` and IndieAuth on the listener |
 | Telegram | people | the device's chat bot, `--hub-human`, `delivery = ["telegram"]` |
 | Webhooks (JSON CloudEvents or ntfy) | people, other systems | a notification webhook with `--hub-human`, `delivery = ["webhook:<sink>"]` |
+| Email and Home Assistant | people | the notification pipeline: `[notifications.people.<name>.routes]` naming `ask`, `message` or `watch`, sent from the vault's `[notifications] sender` ([notifications guide](notifications.md)) |
 
 **Loop protection:** a post in a thread whose last `agent_only_streak` posts (default 8) are all
 by agents, with no person in between, is held back from every push. It still reaches inboxes.
@@ -573,8 +574,8 @@ thread "Claude Code permission requests". Answer with a post that is just `yes <
 replying in Telegram. A `yes` in any other thread is an ordinary message and approves nothing.
 Whichever answer comes first, terminal or hub, wins.
 
-- Only that person's answers count, and only through the web UI or Telegram, where the hub knows
-  who they are. `vulcan hub post --as-human` does not count: any program with a shell on the
+- Only that person's answers count, and only through the web UI, Telegram or a Home Assistant
+  press from one of their HA users, where the hub knows who they are. `vulcan hub post --as-human` does not count: any program with a shell on the
   device could post that, including the agent asking.
 - The channel's profile must be allowed to address the person (`hub.address`), and each prompt
   is a post to a person, so it counts against `human_posts_per_hour` (12 by default). A prompt
@@ -673,6 +674,18 @@ backoff up to 5 minutes. `json` sends a CloudEvents envelope (`dev.tionis.vulcan
 with `{vault, human, position, kind, event}`); `ntfy` sends the sender and thread title as the
 title, the body, and the post's priority. The vault registration's profile must allow network
 access to the URL. Restart the daemon after changing webhooks.
+
+### Email and Home Assistant
+
+The notification pipeline ([notifications guide](notifications.md)) carries a person's feed as
+`ask`, `message` and `watch` notifications to email and Home Assistant, for the kinds their
+`[notifications.people.<name>.routes]` name, without a `delivery` entry. The vault's
+`[notifications] sender` reads the feed every 5 seconds, starting at the hub's end. A Home
+Assistant button answers an ask as the person through `via = home_assistant` (a permission ask's
+Allow only where the device sets `allow_permission`), Reply… posts in the thread, and Mute thread or
+Mute sender holds posts back for 7 days. Mail carries only an Open link; a permission ask is never
+answered by email. An ask answered anywhere is cleared from the phones. While a person routes a
+kind there, the Telegram bot no longer sends it to them.
 
 ### Delayed posts
 

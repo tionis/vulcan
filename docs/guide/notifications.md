@@ -6,7 +6,7 @@ and each channel sends what is due. The design is [`docs/design/notifications.md
 
 This release has two channels: **email** (sending only, each mail carrying one Open link into the
 web app) and **Home Assistant** (companion-app push with buttons whose presses come back over HA's
-websocket API), and five kinds of notification:
+websocket API), and eight kinds of notification:
 
 | Kind | What | Level |
 |---|---|---|
@@ -15,10 +15,13 @@ websocket API), and five kinds of notification:
 | `validation` | notes that newly fail their mdbase schema, each problem told once | `notify` |
 | `digest` | the vault's agenda for the day, once a day | `silent` |
 | `reminder` | task, calendar and birthday reminders, with Done, Snooze and Later | `notify` |
+| `ask` | hub asks the person may answer, with a button per answer | `notify`; urgent `alert`; an `ack` `silent` |
+| `message` | hub posts for the person: in a thread addressed to them or a role they hold, or one they posted in | `notify`; urgent `alert` |
+| `watch` | other hub posts they read (subscribed threads and topics) and changes to subscribed paths | `silent`; high `notify`; urgent `alert` |
 
-The hub kinds (`ask`, `message`, `watch`) and the ingress for other services (`external`) come in
-later slices. Until then the Telegram bot, the alert ledger's desktop, webhook, ntfy and command
-sinks, and hub webhooks keep working as before.
+The ingress for other services (`external`) comes in a later slice. The Telegram bot, the alert
+ledger's desktop, webhook, ntfy and command sinks, and hub webhooks keep working as before for
+whatever is not routed here.
 
 ## Who receives what: the vault config
 
@@ -44,6 +47,9 @@ route = ["email"]
 validation = ["email"]
 digest = ["email"]
 reminder = ["home_assistant"]
+ask = ["home_assistant", "email"]
+message = ["home_assistant"]
+watch = ["email"]
 ```
 
 - A kind without a route reaches nobody (later, only the web app).
@@ -95,21 +101,28 @@ user is best. Nothing is set up in Home Assistant, and HA needs no route back to
 - **Sync notices:** every device with `[notifications.email]`, for its own clone, beside the alert
   ledger's other sinks (`vulcan daemon alert-status` lists the `notify` sink).
 - **Route results:** the device that ran the route (its `owner_device`, when set).
-- **Validation problems, digests and task reminders:** only the vault's `[notifications] sender`.
+- **Validation problems, digests, task reminders and hub notifications:** only the vault's
+  `[notifications] sender`. For `ask`, `message` and `watch` the sender must hold the hub store (the
+  hub host, or a device sharing it through PicoMQ); a vault whose hub is on another device
+  (`[hub.remote]`) gets no hub notifications, and `vulcan doctor` reports
+  `notify-sender-without-hub`.
 - **Calendar and birthday reminders:** the device that owns their route (`owner_device`). Name the
   route's `recipients` by person (`[integrations.routes.<name>.reminders] recipients = ["eric"]`).
 
 A device with neither `[notifications.email]` nor `[notifications.home_assistant]` sends nothing
 through the pipeline and keeps its desktop or Termux notices. While a vault routes `validation`,
-`digest` or `reminder`, the Telegram bot stops sending that kind for it.
+`digest` or `reminder`, the Telegram bot stops sending that kind for it; while a person routes
+`ask`, `message` or `watch`, the bot stops sending them that kind of hub post.
 
 ## Mail
 
 - Subject: `[urgent] ` for `alert`, `[fyi] ` for `silent`, then `<Kind>: <subject> · <vault>`.
 - Headers for filters: `X-Vulcan-Kind`, `X-Vulcan-Level`, `X-Vulcan-Vault`, and
   `List-Id: <kind.vault.vulcan>`.
-- Threading: the notices of one sync problem, one route or one vault's validation form one mail
-  thread.
+- Threading: the notices of one sync problem, one route, one vault's validation or one hub thread
+  form one mail thread.
+- A mail has no buttons: an ask by mail is answered through its Open link in the web app, and a
+  permission ask is never answered by email.
 - Plain text and HTML. Raw HTML in a body is shown as text, only `https:` and `mailto:` links are
   kept (with their host shown), and nothing is loaded from elsewhere.
 - Open links into the web app appear when a named MCP remote serves the vault over https.
@@ -126,9 +139,11 @@ tapped:
   `vulcan-silent` channel with low importance, passive on iOS.
 - Buttons: up to three (Android's limit). Reminders get Done and the first two snooze options
   (`[bot.reminders] snooze_options`, by default Snooze 1h and Tomorrow); tapping the notification
-  opens the web app, and an Open button is added when there is room. On a permission ask (a later
-  slice) Home Assistant offers Deny and Open; Allow only with `allow_permission = true`, and then
-  only on an unlocked phone.
+  opens the web app, and an Open button is added when there is room. An ask gets a button per answer
+  (the first three), and Reply… where it takes a typed answer (a question, a decision's "other").
+  A permission ask offers Deny and Open; Allow only with `allow_permission = true`, and then only on
+  an unlocked phone (an Allow sent while it was on no longer counts once it is off). A message gets
+  Reply…, Mute thread and Mute sender; a watched post Mute thread and Mute sender.
 - Each button carries a random token that stands for this person, channel, notification and action,
   and lives until the notification settles (or 30 days). A press counts only from one of the
   person's `home_assistant_users`; the first answer on any channel wins.
@@ -137,6 +152,13 @@ tapped:
 - Done completes the task (the instance of a recurring one), a snooze moves it, Later snoozes it to
   a typed time. The notification then disappears from every phone. If the task changed elsewhere in
   the meantime, the phone says so.
+- An answer answers the ask on the hub as the person, through `via = home_assistant`, bounded by the
+  vault registration's permission profile and the person's own: the hub checks it exactly as it
+  checks an answer in the web app, so a button never does more than the person could there. Reply…
+  posts the typed text: an ask's answer, or a reply in a message's thread.
+- Mute thread and Mute sender hold back that thread's (or sender's) posts for 7 days, on every
+  channel of the pipeline. An ask the person may answer, an urgent post and a question addressed to
+  them pass any mute. `vulcan notify status` lists mutes and `vulcan notify unmute` ends them.
 
 If Home Assistant does not take a notification within two minutes (it is down, or answers 5xx or
 429, the companion push cap), or at once after a configuration error (a refused token, an unknown
@@ -150,18 +172,24 @@ The outbox is `daemon/notify.sqlite` in the user state directory. A delivery tha
 network problem, a 4xx answer or a timeout is retried, from 30 seconds doubling to an hour; one that
 fails with a configuration error (a bad login, an unknown recipient, a missing variable) is not, and
 shows in status. A fixed sync problem cancels its notices still unsent; a clean route run does the
-same for the route's failures, and a reminder done or moved elsewhere for its reminder. What already
+same for the route's failures, and a reminder done or moved elsewhere for its reminder. An ask
+answered, expired, withdrawn or forwarded anywhere (the web app, Telegram, a phone) settles its
+notifications within seconds, so its buttons stop working and no mail goes out for it. What already
 reached Home Assistant is cleared from the phones. Bodies are dropped 7 days after delivery and rows
-after 30 days. The outbox also holds the button tokens and each person's reminder ledger.
+after 30 days. The outbox also holds the button tokens, each person's reminder ledger and mutes,
+and where each person's hub feed was last read (the first read starts at the hub's end, not its
+history).
 
 ## Commands
 
 ```sh
-vulcan notify status                     # this device's role, the channels, the HA websocket, the outbox
+vulcan notify status                     # this device's role, the channels, the HA websocket, mutes, the outbox
 vulcan notify status --probe             # also log in to SMTP and check the HA token and services
 vulcan notify test --person eric --dry-run
 vulcan notify test --person eric --kind validation
 vulcan notify test --person eric --channel home_assistant --kind reminder
+vulcan notify unmute --person eric --thread 01J… --dry-run
+vulcan notify unmute --person eric --all
 ```
 
 `notify test` sends one sample right away, not through the outbox, and records the channel's health.

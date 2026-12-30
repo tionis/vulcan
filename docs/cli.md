@@ -699,14 +699,15 @@ vulcan navigation reconcile [query] [--query-json JSON] [--format waypoint] [--d
 
 ## Notifications
 
-People, their per-kind routes and quiet hours live in `[notifications]` of the vault config; each sending device's SMTP account lives in `[notifications.email]` and its Home Assistant in `[notifications.home_assistant]` of its `daemon.toml`, with the password and the admin token only in the environment (`daemon.env`). The daemon sends sync notices and route results from each device, digests, validation problems and task reminders from the vault's `sender`, and calendar reminders from the route's owner; Home Assistant notifications carry buttons (Done, Snooze, Later on reminders) whose presses come back over HA's websocket. The [notifications guide](guide/notifications.md) describes the configuration, the mail and the outbox.
+People, their per-kind routes and quiet hours live in `[notifications]` of the vault config; each sending device's SMTP account lives in `[notifications.email]` and its Home Assistant in `[notifications.home_assistant]` of its `daemon.toml`, with the password and the admin token only in the environment (`daemon.env`). The daemon sends sync notices and route results from each device, digests, validation problems, task reminders and the hub's asks, messages and watched posts from the vault's `sender`, and calendar reminders from the route's owner; Home Assistant notifications carry buttons (Done, Snooze, Later on reminders; an ask's answers; Reply and Mute on hub posts) whose presses come back over HA's websocket and act as the person through the hub's own checks. The [notifications guide](guide/notifications.md) describes the configuration, the mail and the outbox.
 
 ```bash
 vulcan notify status [--probe]
 vulcan notify test --person NAME [--channel email|home_assistant] [--kind KIND] [--dry-run]
+vulcan notify unmute --person NAME (--thread ID | --sender SENDER | --all) [--dry-run]
 ```
 
-`status` shows whether this device is the vault's sender, each person's routes and phones, the channels' settings as this process sees them (`--probe` also logs in to SMTP and checks the Home Assistant token and notify services), the Home Assistant websocket and last press, channel health, and pending and failed deliveries in the outbox. `test` sends one sample to the person now, outside the outbox, and records the channel's health; a Home Assistant sample carries sample buttons that answer only themselves; `--dry-run` prints the mail or the service call instead.
+`status` shows whether this device is the vault's sender, each person's routes and phones, the channels' settings as this process sees them (`--probe` also logs in to SMTP and checks the Home Assistant token and notify services), the Home Assistant websocket and last press, the hub mutes in force, channel health, and pending and failed deliveries in the outbox. `unmute` ends mutes set with Mute thread or Mute sender. `test` sends one sample to the person now, outside the outbox, and records the channel's health; a Home Assistant sample carries sample buttons that answer only themselves; `--dry-run` prints the mail or the service call instead.
 
 ## Asset localization
 
