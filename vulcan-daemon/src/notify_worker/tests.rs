@@ -24,14 +24,14 @@ digest = ["email"]
 email = "ada@example.org"
 "#;
 
-struct Setup {
+pub(super) struct Setup {
     _temporary: tempfile::TempDir,
-    vault: std::path::PathBuf,
-    state_root: std::path::PathBuf,
-    registry: WikiRegistry,
+    pub(super) vault: std::path::PathBuf,
+    pub(super) state_root: std::path::PathBuf,
+    pub(super) registry: WikiRegistry,
 }
 
-fn setup(config: &str) -> Setup {
+pub(super) fn setup(config: &str) -> Setup {
     let temporary = tempfile::tempdir().expect("temp");
     let vault = temporary.path().join("vault");
     std::fs::create_dir_all(vault.join(".vulcan")).expect("vault");
@@ -62,7 +62,7 @@ fn setup(config: &str) -> Setup {
     }
 }
 
-fn alert(event: &str, notice: &str, reason: Option<SyncAlertReason>) -> SyncAlert {
+pub(super) fn alert(event: &str, notice: &str, reason: Option<SyncAlertReason>) -> SyncAlert {
     SyncAlert {
         version: 1,
         event: event.to_string(),
@@ -83,7 +83,7 @@ fn alert(event: &str, notice: &str, reason: Option<SyncAlertReason>) -> SyncAler
     }
 }
 
-fn with_email(config: DaemonConfig, port: u16, password_env: &str) -> DaemonConfig {
+pub(super) fn with_email(config: DaemonConfig, port: u16, password_env: &str) -> DaemonConfig {
     let mut config = config;
     config.notifications.email = Some(
         toml::from_str::<EmailChannelConfig>(&format!(
@@ -108,6 +108,7 @@ fn deliveries(outbox: &Outbox) -> Vec<(String, String, String)> {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // One story from opening to fix.
 fn sync_notices_become_mails_and_a_fix_settles_what_was_not_sent() {
     let setup = setup(ROUTES);
     produce_sync(
@@ -150,7 +151,7 @@ fn sync_notices_become_mails_and_a_fix_settles_what_was_not_sent() {
         "VULCAN_TEST_NOTIFY_SYNC_PASSWORD",
     );
     let now = vulcan_core::current_utc_timestamp_ms();
-    assert_eq!(deliver_due(&outbox, &config, now), 1);
+    assert_eq!(deliver_due(&outbox, &config, now, false), 1);
     let mails = server.mails();
     assert_eq!(mails.len(), 1);
     assert_eq!(mails[0].to, ["eric@example.org"]);
@@ -195,7 +196,12 @@ fn sync_notices_become_mails_and_a_fix_settles_what_was_not_sent() {
         ]
     );
     assert_eq!(
-        deliver_due(&outbox, &config, vulcan_core::current_utc_timestamp_ms()),
+        deliver_due(
+            &outbox,
+            &config,
+            vulcan_core::current_utc_timestamp_ms(),
+            false
+        ),
         1
     );
     let mails = server.mails();
@@ -367,7 +373,12 @@ fn a_person_without_an_address_fails_as_configuration() {
     );
     let outbox = Outbox::open(&setup.state_root).expect("outbox");
     assert_eq!(
-        deliver_due(&outbox, &config, vulcan_core::current_utc_timestamp_ms()),
+        deliver_due(
+            &outbox,
+            &config,
+            vulcan_core::current_utc_timestamp_ms(),
+            false
+        ),
         0
     );
     assert_eq!(deliveries(&outbox)[0].2, FAILED);
@@ -404,7 +415,12 @@ fn doctor_reports_a_sender_without_a_channel_and_a_failing_channel() {
     )
     .expect("opening");
     let outbox = Outbox::open(&setup.state_root).expect("outbox");
-    deliver_due(&outbox, &config, vulcan_core::current_utc_timestamp_ms());
+    deliver_due(
+        &outbox,
+        &config,
+        vulcan_core::current_utc_timestamp_ms(),
+        false,
+    );
     assert_eq!(
         codes(&config, &|_| true),
         ["notify-channel-failing", "notify-failed-deliveries"]

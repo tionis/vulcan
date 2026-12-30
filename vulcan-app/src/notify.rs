@@ -21,7 +21,7 @@ pub const SUBJECT_MAX: usize = 120;
 pub const SUMMARY_MAX: usize = 280;
 
 /// The channels this Vulcan delivers.
-pub const IMPLEMENTED_CHANNELS: &[&str] = &["email"];
+pub const IMPLEMENTED_CHANNELS: &[&str] = &["email", "home_assistant"];
 /// The channels that can take back a sent notification once its record
 /// settles.
 pub const CLEARABLE_CHANNELS: &[&str] = &["home_assistant"];
@@ -341,7 +341,11 @@ pub fn plan_deliveries(
     person
         .channels_for(notification.kind)
         .filter(|channel| IMPLEMENTED_CHANNELS.contains(channel))
-        .filter(|channel| *channel != "email" || person.email.is_some())
+        .filter(|channel| match *channel {
+            "email" => person.email.is_some(),
+            "home_assistant" => !person.home_assistant.is_empty(),
+            _ => true,
+        })
         .map(|channel| PlannedDelivery {
             channel: channel.to_string(),
             detail: person.detail_for(channel),
@@ -521,10 +525,28 @@ mod tests {
             sync = ["home_assistant", "email"]
             "#,
         );
+        let with_phone = person(
+            r#"
+            email = "eric@example.org"
+            home_assistant = ["mobile_app_pixel"]
+            [routes]
+            sync = ["home_assistant", "email"]
+            "#,
+        );
         let record = |kind, level| {
             Notification::new(kind, level, "eric", "grimoire", "k", "Subject", "Body")
         };
         let notify = record(NotificationKind::Sync, NotificationLevel::Notify);
+        assert_eq!(
+            plan_deliveries(&notify, &with_phone, at(12, 0))
+                .into_iter()
+                .map(|delivery| (delivery.channel, delivery.detail))
+                .collect::<Vec<_>>(),
+            [
+                ("home_assistant".to_string(), NotificationDetail::Title),
+                ("email".to_string(), NotificationDetail::Full),
+            ]
+        );
         assert_eq!(
             plan_deliveries(&notify, &eric, at(12, 0)),
             [PlannedDelivery {

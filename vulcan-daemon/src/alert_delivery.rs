@@ -971,8 +971,7 @@ fn configured_sinks(
         .chain(telegram.cloned().map(DeliverySink::Telegram))
         .chain(
             config
-                .email
-                .is_some()
+                .has_channel()
                 .then(|| DeliverySink::Notify(state_root.to_path_buf())),
         )
         .collect()

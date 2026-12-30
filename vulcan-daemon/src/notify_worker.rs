@@ -9,21 +9,26 @@
 //! migration ends (§3.2, §8). Validation problems and digests are produced
 //! here, on the vault's `[notifications] sender` only.
 //!
-//! Only a device with `[notifications.email]` runs any of it, in the
+//! Only a device with `[notifications.email]` or
+//! `[notifications.home_assistant]` runs any of it, in the
 //! `worker.alert-delivery` service beside the ledger; a device without a
-//! channel keeps its desktop or Termux notice.
+//! channel keeps its desktop or Termux notice. With Home Assistant, a
+//! second thread holds the websocket that hears button presses
+//! ([`home_assistant`]).
 
 use crate::alert_delivery::RouteRunEvent;
 use crate::alerts::{SyncAlert, SyncAlertReason, SYNC_RECOVERED, SYNC_REMINDER};
 use crate::registry::{DaemonConfig, WikiRegistration, WikiRegistry};
 use crate::shutdown::ShutdownSignal;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use vulcan_app::notify::email::EmailChannel;
-use vulcan_app::notify::outbox::Outbox;
+use vulcan_app::notify::home_assistant::{home_assistant_actions, HomeAssistantChannel};
+use vulcan_app::notify::outbox::{DueDelivery, Outbox};
 use vulcan_app::notify::{
-    plan_deliveries, DeliveryError, Notification, NotificationKind, NotificationLevel,
-    NotificationsConfig, NotifyChannel, Rendered,
+    plan_deliveries, ChannelRef, DeliveryError, Notification, NotificationAction, NotificationKind,
+    NotificationLevel, NotificationPersonConfig, NotificationsConfig, NotifyChannel, Rendered,
 };
 use vulcan_core::{
     load_vault_config, resolve_device_permission_profile, PermissionGuard, ProfilePermissionGuard,
@@ -41,7 +46,7 @@ const BATCH: usize = 50;
 /// Whether this device runs the pipeline: it has a channel configured.
 #[must_use]
 pub fn notify_worker_needed(config: &DaemonConfig) -> bool {
-    config.notifications.email.is_some()
+    config.notifications.has_channel()
 }
 
 /// The sending loop: produces validation alerts and digests where this
@@ -53,32 +58,61 @@ pub fn run_notify_worker(
     stop: &ShutdownSignal,
 ) -> Result<(), String> {
     let mut outbox = Outbox::open(state_root).map_err(|error| error.to_string())?;
-    let mut next_validation = Instant::now();
-    let mut next_prune = Instant::now();
-    loop {
-        if let Ok(config) = registry.poll() {
-            let now = vulcan_core::current_utc_timestamp_ms();
-            if Instant::now() >= next_validation {
-                next_validation = Instant::now() + VALIDATION_INTERVAL;
-                produce_validation(&mut outbox, &config, now, &is_local_owner);
-            }
-            produce_digests(&mut outbox, &config, now, &is_local_owner);
-            deliver_due(&outbox, &config, now);
-            if Instant::now() >= next_prune {
-                next_prune = Instant::now() + PRUNE_INTERVAL;
-                if let Err(error) = outbox.prune(now) {
-                    log_failure("outbox", &error.to_string());
+    let heard = AtomicBool::new(false);
+    let listens = registry
+        .poll()
+        .is_ok_and(|config| config.notifications.home_assistant.is_some());
+    std::thread::scope(|scope| {
+        if listens {
+            std::thread::Builder::new()
+                .name("vulcan-notify-ha".to_string())
+                .spawn_scoped(scope, || {
+                    home_assistant::run_listener(registry, state_root, stop, &heard);
+                })
+                .map_err(|error| format!("Home Assistant listener: {error}"))?;
+        }
+        let mut next_validation = Instant::now();
+        let mut next_prune = Instant::now();
+        loop {
+            if let Ok(config) = registry.poll() {
+                let now = vulcan_core::current_utc_timestamp_ms();
+                if Instant::now() >= next_validation {
+                    next_validation = Instant::now() + VALIDATION_INTERVAL;
+                    produce_validation(&mut outbox, &config, now, &is_local_owner);
+                }
+                produce_digests(&mut outbox, &config, now, &is_local_owner);
+                deliver_due(&outbox, &config, now, heard.load(Ordering::SeqCst));
+                if Instant::now() >= next_prune {
+                    next_prune = Instant::now() + PRUNE_INTERVAL;
+                    if let Err(error) = outbox.prune(now) {
+                        log_failure("outbox", &error.to_string());
+                    }
                 }
             }
+            if stop.wait_timeout(TICK) {
+                return Ok(());
+            }
         }
-        if stop.wait_timeout(TICK) {
-            return Ok(());
-        }
-    }
+    })
 }
 
-/// Sends every due delivery through its channel and records the outcome.
-pub fn deliver_due(outbox: &Outbox, config: &DaemonConfig, now: i64) -> usize {
+/// How long a record may wait on Home Assistant before it goes by email
+/// (design §7.2).
+pub const FALLBACK_AFTER_MS: i64 = 2 * 60 * 1_000;
+
+/// What a channel did with a delivery.
+struct Sent {
+    reference: String,
+    /// Sent without its buttons, to be sent again once presses are heard.
+    withheld: bool,
+}
+
+/// Sends every due delivery through its channel and records the outcome,
+/// adds email fallbacks for records Home Assistant did not deliver, and
+/// takes back notifications whose records settled. `heard` says whether
+/// Home Assistant presses are heard now (its websocket is up).
+pub fn deliver_due(outbox: &Outbox, config: &DaemonConfig, now: i64, heard: bool) -> usize {
+    fall_back_overdue(outbox, config, now);
     let due = match outbox.due(now, BATCH) {
         Ok(due) => due,
         Err(error) => {
@@ -86,37 +120,42 @@ pub fn deliver_due(outbox: &Outbox, config: &DaemonConfig, now: i64) -> usize {
             return 0;
         }
     };
-    let channel = config.notifications.email.clone().map(EmailChannel::new);
+    let email = config.notifications.email.clone().map(EmailChannel::new);
+    let home_assistant = config
+        .notifications
+        .home_assistant
+        .clone()
+        .map(HomeAssistantChannel::new);
     let mut sent = 0;
     for delivery in due {
         let record = &delivery.notification;
-        let result = match (delivery.channel.as_str(), &channel) {
-            ("email", Some(channel)) => person_email(config, &record.vault, &record.person)
-                .ok_or_else(|| {
-                    DeliveryError::Configuration(format!(
-                        "person `{}` has no email address in vault `{}`",
-                        record.person, record.vault
-                    ))
-                })
-                .and_then(|recipient| {
-                    channel.send(&Rendered {
-                        notification: record,
-                        detail: delivery.detail,
-                        quiet: delivery.quiet,
-                        recipient: &recipient,
-                        follows_thread: delivery.follows_thread,
-                        actions: &[],
-                        fallback: delivery.fallback,
-                    })
-                }),
-            (other, _) => Err(DeliveryError::Configuration(format!(
+        let person = person_config(config, &record.vault, &record.person);
+        let result = match delivery.channel.as_str() {
+            "email" => send_email(email.as_ref(), person.as_ref(), &delivery),
+            "home_assistant" => send_home_assistant(
+                outbox,
+                home_assistant.as_ref(),
+                person.as_ref(),
+                &delivery,
+                heard,
+                now,
+            ),
+            other => Err(DeliveryError::Configuration(format!(
                 "this device has no `{other}` channel configured"
             ))),
         };
         let outcome = match result {
-            Ok(reference) => {
+            Ok(done) => {
                 sent += 1;
-                outbox.mark_delivered(&record.id, &delivery.channel, Some(&reference.0), now)
+                outbox
+                    .mark_delivered(&record.id, &delivery.channel, Some(&done.reference), now)
+                    .and_then(|()| {
+                        if done.withheld {
+                            outbox.mark_withheld(&record.id, &delivery.channel)
+                        } else {
+                            Ok(())
+                        }
+                    })
             }
             Err(error) => outbox
                 .mark_failed(&record.id, &delivery.channel, &error, now)
@@ -124,28 +163,210 @@ pub fn deliver_due(outbox: &Outbox, config: &DaemonConfig, now: i64) -> usize {
                     if attempts == 1 || attempts.is_power_of_two() || !error.is_retryable() {
                         log_failure(&delivery.channel, &error.to_string());
                     }
+                    // A configuration error will not heal by waiting.
+                    if delivery.channel == "home_assistant" && !error.is_retryable() {
+                        fall_back(outbox, config, record, person.as_ref(), now);
+                    }
                 }),
         };
         if let Err(error) = outcome {
             log_failure("outbox", &error.to_string());
         }
     }
+    clear_settled(outbox, home_assistant.as_ref(), now);
     sent
 }
 
-/// The address of `person` in the configuration of vault `vault`.
-fn person_email(config: &DaemonConfig, vault: &str, person: &str) -> Option<String> {
-    let registration = config
-        .vaults
-        .iter()
-        .find(|registration| registration.id.as_str() == vault)?;
+fn send_email(
+    channel: Option<&EmailChannel>,
+    person: Option<&NotificationPersonConfig>,
+    delivery: &DueDelivery,
+) -> Result<Sent, DeliveryError> {
+    let record = &delivery.notification;
+    let channel = channel.ok_or_else(|| {
+        DeliveryError::Configuration(
+            "this device has no `[notifications.email]` in daemon.toml".to_string(),
+        )
+    })?;
+    let recipient = person
+        .and_then(|person| person.email.clone())
+        .ok_or_else(|| {
+            DeliveryError::Configuration(format!(
+                "person `{}` has no email address in vault `{}`",
+                record.person, record.vault
+            ))
+        })?;
+    channel
+        .send(&Rendered {
+            notification: record,
+            detail: delivery.detail,
+            quiet: delivery.quiet,
+            recipient: &recipient,
+            follows_thread: delivery.follows_thread,
+            actions: &[],
+            fallback: delivery.fallback,
+        })
+        .map(|reference| Sent {
+            reference: reference.0,
+            withheld: false,
+        })
+}
+
+/// Sends to every notify service of the person. The buttons get their
+/// tokens first; while presses are not heard only Open goes out and the
+/// delivery is marked withheld. A service that fails while another took
+/// the notification counts as delivered, with the failure in the channel's
+/// health; otherwise the first failure is the delivery's.
+fn send_home_assistant(
+    outbox: &Outbox,
+    channel: Option<&HomeAssistantChannel>,
+    person: Option<&NotificationPersonConfig>,
+    delivery: &DueDelivery,
+    heard: bool,
+    now: i64,
+) -> Result<Sent, DeliveryError> {
+    let record = &delivery.notification;
+    let channel = channel.ok_or_else(|| {
+        DeliveryError::Configuration(
+            "this device has no `[notifications.home_assistant]` in daemon.toml".to_string(),
+        )
+    })?;
+    let services = person
+        .map(|person| person.home_assistant.clone())
+        .filter(|services| !services.is_empty())
+        .ok_or_else(|| {
+            DeliveryError::Configuration(format!(
+                "person `{}` has no `home_assistant` notify services in vault `{}`",
+                record.person, record.vault
+            ))
+        })?;
+    let actions = home_assistant_actions(record, channel.config().allow_permission, heard);
+    let withheld = !heard
+        && record
+            .actions
+            .iter()
+            .any(|action| *action != NotificationAction::Open);
+    let buttons = outbox
+        .issue_tokens(record, "home_assistant", &actions, now)
+        .map_err(|error| DeliveryError::Retryable(error.to_string()))?;
+    let mut references = Vec::new();
+    let mut failure = None;
+    for service in &services {
+        match channel.send(&Rendered {
+            notification: record,
+            detail: delivery.detail,
+            quiet: delivery.quiet,
+            recipient: service,
+            follows_thread: delivery.follows_thread,
+            actions: &buttons,
+            fallback: delivery.fallback,
+        }) {
+            Ok(reference) => references.push(reference.0),
+            Err(error) => {
+                failure.get_or_insert(error);
+            }
+        }
+    }
+    match failure {
+        Some(error) if references.is_empty() || error.is_retryable() => Err(error),
+        Some(error) => {
+            let _ = outbox.record_channel_failure("home_assistant", &error, now);
+            log_failure("home_assistant", &error.to_string());
+            Ok(Sent {
+                reference: references.join("\n"),
+                withheld,
+            })
+        }
+        None => Ok(Sent {
+            reference: references.join("\n"),
+            withheld,
+        }),
+    }
+}
+
+/// Records Home Assistant has not delivered within two minutes go by
+/// email too (design §7.2), for people with an address whose route did
+/// not already include email.
+fn fall_back_overdue(outbox: &Outbox, config: &DaemonConfig, now: i64) {
+    if config.notifications.email.is_none() || config.notifications.home_assistant.is_none() {
+        return;
+    }
+    match outbox.undelivered_without("home_assistant", "email", now - FALLBACK_AFTER_MS) {
+        Ok(records) => {
+            for record in records {
+                let person = person_config(config, &record.vault, &record.person);
+                fall_back(outbox, config, &record, person.as_ref(), now);
+            }
+        }
+        Err(error) => log_failure("outbox", &error.to_string()),
+    }
+}
+
+fn fall_back(
+    outbox: &Outbox,
+    config: &DaemonConfig,
+    record: &Notification,
+    person: Option<&NotificationPersonConfig>,
+    now: i64,
+) {
+    let Some(person) = person.filter(|person| person.email.is_some()) else {
+        return;
+    };
+    if config.notifications.email.is_none() {
+        return;
+    }
+    match outbox.fall_back(&record.id, "email", person.detail_for("email"), false, now) {
+        Ok(true) => eprintln!(
+            "level=info event=notification_fallback channel=home_assistant to=email notification={}",
+            record.id
+        ),
+        Ok(false) => {}
+        Err(error) => log_failure("outbox", &error.to_string()),
+    }
+}
+
+/// Takes back, on Home Assistant, the notifications whose records settled
+/// (best effort: iOS may not clear for an app not used recently).
+fn clear_settled(outbox: &Outbox, channel: Option<&HomeAssistantChannel>, now: i64) {
+    let clears = match outbox.due_clears(now, BATCH) {
+        Ok(clears) => clears,
+        Err(error) => {
+            log_failure("outbox", &error.to_string());
+            return;
+        }
+    };
+    for clear in clears {
+        let error = match (clear.channel.as_str(), channel) {
+            ("home_assistant", Some(channel)) => clear
+                .reference
+                .lines()
+                .find_map(|reference| channel.clear(&ChannelRef(reference.to_string())).err()),
+            _ => Some(DeliveryError::Configuration(format!(
+                "this device cannot clear on `{}`",
+                clear.channel
+            ))),
+        };
+        if let Err(error) =
+            outbox.mark_cleared(&clear.notification, &clear.channel, error.as_ref(), now)
+        {
+            log_failure("outbox", &error.to_string());
+        }
+    }
+}
+
+/// The settings of `person` in the configuration of vault `vault`.
+pub(crate) fn person_config(
+    config: &DaemonConfig,
+    vault: &str,
+    person: &str,
+) -> Option<NotificationPersonConfig> {
+    let registration = registration(config, vault)?;
     load_vault_config(&VaultPaths::new(&registration.path))
         .config
         .notifications
         .people
-        .get(person)?
-        .email
-        .clone()
+        .get(person)
+        .cloned()
 }
 
 /// Records `build(person)` for every person of `notifications` who routes
@@ -602,5 +823,8 @@ fn log_failure(sink: &str, reason: &str) {
     eprintln!("level=warning event=notification_delivery_failed sink=notify:{sink}; {reason}");
 }
 
+pub(crate) mod home_assistant;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_home_assistant;

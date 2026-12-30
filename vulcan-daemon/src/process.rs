@@ -534,7 +534,7 @@ fn daemon_worker_registrations(
     let alert_enabled = config.notifications.desktop
         || !config.notifications.webhooks.is_empty()
         || !config.notifications.commands.is_empty()
-        || config.notifications.email.is_some()
+        || config.notifications.has_channel()
         || telegram_alerts.is_some();
     let alert_sender = Arc::new(Mutex::new(None::<AlertDeliverySender>));
     let problems = load_problems(config, &context.state_root, supervisor)?;

@@ -467,6 +467,11 @@ pub struct DaemonNotificationConfig {
     /// sends with. Its password comes from the environment only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub email: Option<vulcan_app::notify::email::EmailChannelConfig>,
+    /// The Home Assistant channel (design §7): the HA this device pushes
+    /// through and hears button presses from. Its admin token comes from
+    /// the environment only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home_assistant: Option<vulcan_app::notify::home_assistant::HomeAssistantChannelConfig>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -530,6 +535,7 @@ impl Default for DaemonNotificationConfig {
             webhooks: Vec::new(),
             commands: Vec::new(),
             email: None,
+            home_assistant: None,
         }
     }
 }
@@ -546,6 +552,13 @@ pub struct NotificationPolicyChange {
 }
 
 impl DaemonNotificationConfig {
+    /// Whether this device has a channel of the notification pipeline
+    /// (email or Home Assistant), and so runs the pipeline.
+    #[must_use]
+    pub const fn has_channel(&self) -> bool {
+        self.email.is_some() || self.home_assistant.is_some()
+    }
+
     const fn is_default(&self) -> bool {
         !self.desktop
             && is_default_network_mode(&self.network_mode)
@@ -556,6 +569,7 @@ impl DaemonNotificationConfig {
             && self.webhooks.is_empty()
             && self.commands.is_empty()
             && self.email.is_none()
+            && self.home_assistant.is_none()
     }
 }
 
@@ -2329,6 +2343,11 @@ fn validate_notification_config(config: &DaemonNotificationConfig) -> Result<(),
     if let Some(email) = &config.email {
         email.validate().map_err(|error| {
             RegistryError::InvalidDaemonSetting(format!("[notifications.email]: {error}"))
+        })?;
+    }
+    if let Some(home_assistant) = &config.home_assistant {
+        home_assistant.validate().map_err(|error| {
+            RegistryError::InvalidDaemonSetting(format!("[notifications.home_assistant]: {error}"))
         })?;
     }
     Ok(())
@@ -4155,6 +4174,33 @@ from = "Vulcan <vulcan@tionis.dev>"
             registry.load(),
             Err(RegistryError::InvalidDaemonSetting(message)) if message.contains("loopback")
         ));
+    }
+
+    #[test]
+    fn the_home_assistant_channel_loads_from_daemon_toml_and_is_validated() {
+        let temporary = tempdir().expect("temporary directory");
+        let path = temporary.path().join("daemon.toml");
+        fs::write(
+            &path,
+            "[notifications.home_assistant]\nurl = \"https://ha.example.org\"\n",
+        )
+        .expect("daemon.toml");
+        let registry = WikiRegistry::at(path.clone());
+        let home_assistant = registry
+            .load()
+            .expect("load")
+            .notifications
+            .home_assistant
+            .expect("home assistant channel");
+        assert_eq!(home_assistant.token_env, "VULCAN_HA_TOKEN");
+        assert!(!home_assistant.allow_permission);
+        for bad in [
+            "url = \"http://ha.example.org\"",
+            "url = \"https://ha.example.org\"\ntoken = \"secret\"",
+        ] {
+            fs::write(&path, format!("[notifications.home_assistant]\n{bad}\n")).expect("toml");
+            assert!(registry.load().is_err(), "{bad}");
+        }
     }
 
     #[test]
