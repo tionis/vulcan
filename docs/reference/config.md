@@ -165,6 +165,11 @@ API. Edit it by hand and restart the daemon.
 | `allow_permission` | `false` | Offer Allow on permission asks, pressable only on an unlocked phone; off, they carry Deny and Open, and an Allow sent earlier no longer counts. |
 | `timeout_seconds` | `30` | How long one call to Home Assistant may take. |
 
+The ingress for other services (`POST <endpoint>/notify/<vault>` on the MCP listener) needs no
+configuration key: each sender has a `notify` API token, made with `vulcan vault token create
+<vault> --notify --person <name> --label <source>`, which holds its person, `--may-alert` and
+`--per-hour` (30 by default). The person routes the `external` kind like any other.
+
 Derived from Vulcan's config descriptor registry. `config set`, `config unset`, `config list`, the settings TUI, and this help surface share the same supported key metadata.
 
 Precedence: `.vulcan/config.local.toml` > `.vulcan/config.toml` > `.obsidian/*` imports > built-in defaults.

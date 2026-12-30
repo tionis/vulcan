@@ -79,8 +79,9 @@ curl -s -H "Authorization: Bearer $TOKEN" -H "Vulcan-Protocol-Version: 1" \
 | `GET /{id}/diff/{path}?from=<commit>&to=<commit>` | one file between two commits, or from a commit to the working tree when `to` is left out |
 | `GET /{id}/tasks.ics?from=...&to=...&name=...` | `vulcan tasks export-ics`, as an iCalendar feed (see [Calendar feed](#calendar-feed)) |
 | `GET /{id}/agenda.ics?from=...&to=...&name=...` | The task feed plus daily-note events, calendar sources, and birthdays (see [Calendar feed](#calendar-feed)) |
-| `GET /health` | each visible vault: whether it is served, its cache state and last scan error, and each watcher component (`observer`, `index`, `sync`, `auto-commit`) with whether it runs, how often it restarted, and its last error; `healthy` summarizes |
+| `GET /health` | each visible vault: whether it is served, its cache state and last scan error, and each watcher component (`observer`, `index`, `sync`, `auto-commit`) with whether it runs, how often it restarted, and its last error; `healthy` summarizes; `notify` reports the notification outbox ([Notifications](notifications.md#monitoring-the-outbox)) |
 | `GET /{id}/health` | the same for one vault |
+| `GET /metrics` | vault health and the notification outbox as Prometheus gauges, with a bearer token but no protocol header, for a scraper on this host |
 | `GET /vaults` | registered vaults visible to the token |
 | `GET /openapi.json` | an OpenAPI 3.1 description of these routes |
 | `GET /capabilities` | the protocol version and features, with `rest.vault_route_groups` listing the per-vault route groups this daemon serves |

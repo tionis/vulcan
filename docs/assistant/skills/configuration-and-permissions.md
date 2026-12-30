@@ -67,7 +67,7 @@ permission profiles, or diagnoses permission and trust failures.
     either kind with `daemon config remove-notification-sink <name> --dry-run`.
     Notifications for people by email and Home Assistant are a separate pipeline (`vulcan help
     notifications`): who receives which kinds (`sync`, `route`, `validation`, `digest`,
-    `reminder`, and the hub's `ask`, `message`, `watch`) on which channels (`email`,
+    `reminder`, the hub's `ask`, `message`, `watch`, and `external`) on which channels (`email`,
     `home_assistant`), with quiet hours, lives in the shared `[notifications]` (`sender` names the
     device sending digests, validation problems, task reminders and hub notifications, which must
     be the hub host; a person routing a hub kind no longer gets it from the Telegram bot;
@@ -86,7 +86,12 @@ permission profiles, or diagnoses permission and trust failures.
     `notification-config` and `notify-*` findings. `notify status` also lists hub mutes set from
     Mute buttons; end one only when the user asks, with
     `vulcan notify unmute --person <name> --thread <id>|--sender <sender>|--all --dry-run` first.
-    Restart the daemon after changing either channel.
+    Restart the daemon after changing either channel. Other services (Alertmanager, n8n) send
+    `external` notifications to `POST <endpoint>/notify/<vault>` on the MCP listener with a token
+    from `vulcan vault token create <wiki> --notify --person <name> --label <source> [--may-alert]
+    [--per-hour <n>] --dry-run` first; it reaches nothing else, the person must route `external`,
+    and without `--may-alert` its notifications are capped at `notify`. The daemon's loopback
+    `GET /health` (`notify`) and `GET /metrics` report the outbox for monitoring.
 19. Read `vulcan help mcp-remotes` and manage hosted-client MCP exposure with `vulcan mcp remote init/list/show/set/run/remove`.
     Definitions live in device-global daemon configuration and reference registered wikis plus
     vault-defined permission profiles; they never live in synced `.vulcan/config.toml`. Inspect and

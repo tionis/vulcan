@@ -400,7 +400,7 @@ pub fn builtin_help_topics() -> Vec<HelpTopicReport> {
         static_help_topic(
             "notifications",
             HelpTopicKind::Guide,
-            "Notifications over email: people and per-kind routes in [notifications], quiet hours, the SMTP channel in daemon.toml, which device sends, the outbox, notify test and status.",
+            "Notifications over email and Home Assistant: people and per-kind routes in [notifications], quiet hours, the channels in daemon.toml, which device sends, the outbox, the ingress for other services (notify tokens, Alertmanager), monitoring on /health and /metrics, notify test and status.",
             include_str!("../../docs/guide/notifications.md"),
             &["notify", "daemon", "config", "doctor"],
         ),

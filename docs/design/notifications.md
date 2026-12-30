@@ -600,6 +600,39 @@ the guide covers it). Where this design was silent:
   not vault-wide as for reminders, since the bot maps a Telegram user to one person). Hub webhooks
   are unchanged.
 
+### 11.4 Slice 4 notes
+
+Slice 4 landed on 2026-12-30 (code in `vulcan-app/src/notify/ingress.rs` and `health.rs`,
+`vulcan-daemon/src/notify_ingress.rs`, the `notify` scope in `vulcan-daemon/src/api_tokens.rs`, and
+`/health` and `/metrics` in `vulcan-daemon/src/rest.rs`; the guide covers it). Where this design was
+silent:
+
+- **Tokens.** A `notify` token is a vault API token (`vulcan vault token create --notify --person
+  <name> --label <source> [--may-alert] [--per-hour <n>]`), not an MCP connection token, since the
+  design names a vault token. The label is required: it is the source. The person must be declared
+  when the token is made and again when a request arrives (409 otherwise). Every REST route refuses a
+  notify token; the ingress refuses every other credential and a token of another vault.
+- **Listener.** The ingress records into the outbox of the device the listener runs on, reading the
+  registry and token store from its device state, so it works in the daemon and in a listener run on
+  its own; that device sends only if its `daemon.toml` has the channels. The vault must be one the
+  listener serves.
+- **Formats.** Vulcan's format rejects unknown fields (so a sender cannot ask for a kind, a target or
+  actions) and the `feed` level. Without `dedupe` every request is its own record. Alertmanager
+  alerts are keyed by fingerprint (else a hash of the labels) and deduped per start, so a repeat
+  is a duplicate and a re-fire after resolution is new; the `severity` label sets the level. At most
+  100 alerts and 256 KiB per request; bodies are cut at 16 KiB.
+- **Labelling.** The kind's label stays `External`; the subject is `<source>: <subject>` and the
+  body ends in `External (<source>)`, since the record has no source field and the renderers show
+  the subject everywhere.
+- **Rate limit.** Counted from the outbox (records of the token made in the last hour), so it holds
+  across restarts and listeners; resolutions, duplicates and unrouted requests are not counted. A
+  request whose notifications were all refused gets 429 with `Retry-After: 600`.
+- **Monitoring.** `/health` gains `notify`; failure messages only for the companion credential, since
+  a vault token may sit on another device. Because Prometheus cannot send the protocol header,
+  `GET /metrics` exposes the same as gauges with a bearer credential but no protocol header; it is
+  on the same loopback listener. The names are in the guide (`vulcan_notify_outbox_*`,
+  `vulcan_notify_channel_*`, `vulcan_daemon_up`, `vulcan_daemon_vault_healthy`).
+
 ## 12. Decisions
 
 - **2026-12-27, Eric:** full migration of owner notifications off Telegram onto his own

@@ -32,9 +32,10 @@ A bearer credential resolves to exactly one principal:
 | Credential | Principal | Reach | Permission profile |
 | --- | --- | --- | --- |
 | Companion credential (`vulcan daemon companion`) | Device | Every route and every registered vault | The registration's `permissions_profile` (default `unrestricted`) |
-| API token (`vulcan vault token create`) | Vault | The REST routes of its own vault, `GET /capabilities`, `GET /health`, and `GET /vaults` (listing only its vault) | The registration's `permissions_profile` |
+| API token (`vulcan vault token create`) | Vault | The REST routes of its own vault, `GET /capabilities`, `GET /health`, `GET /metrics`, and `GET /vaults` (listing only its vault) | The registration's `permissions_profile` |
 | Read-only API token (`vulcan vault token create --read-only`) | Vault, read-only | As an API token, but only `GET` (and `HEAD`): any other method is refused with 403 before the route runs | The registration's `permissions_profile` |
 | Feed token (`vulcan vault token create --feed`) | Feed | Only `GET /{id}/tasks.ics` and `GET /{id}/agenda.ics` of its own vault | The registration's `permissions_profile` |
+| Notify token (`vulcan vault token create --notify --person <name> --label <source>`) | none here | No REST route: every request is refused with 401. It reaches only `POST <endpoint>/notify/<vault>` on the MCP listener (see `docs/guide/notifications.md`) | none: it only records notifications for its person |
 
 The registration's `permissions_profile` is the device's limit for the vault, so it resolves from
 built-in profiles and the vault's `config.local.toml` only (`resolve_device_permission_profile`).
@@ -48,7 +49,7 @@ plans), jobs, events, routed `ops`, or shutdown. Those stay device-only. A vault
 names another vault's ID gets 404, so a token cannot probe other registrations. A feed principal
 gets 404 for every route but its vault's calendar feed.
 
-Calendar applications cannot send headers, so the feeds `GET /{id}/tasks.ics` and `GET /{id}/agenda.ics` alone need no protocol header
+Calendar applications cannot send headers, so the feeds `GET /{id}/tasks.ics` and `GET /{id}/agenda.ics` alone need no protocol header (as does `GET /metrics`, for scrapers, which still needs a bearer credential)
 and also accepts a credential as `?token=` or as the HTTP Basic password (the user name is
 ignored); a 401 there carries a `WWW-Authenticate: Basic` challenge. Only a feed token is accepted
 in those two places. A vault token or the companion credential still works as a bearer header, but
@@ -79,11 +80,15 @@ configuration checks fail with 403 and the guard's message. The daemon adds no p
   and adding another with the same ID does not revive old tokens. Removing a registration makes
   its tokens fail; `vault token list` reports them as orphaned and `vault token revoke` deletes
   them.
-- **Scope.** A token's `scope` is `vault` (the default), `read`, or `feed`. The store keeps version
-  1 while every token has the `vault` scope and writes version 2 once a feed or read token exists,
-  so a daemon that predates scopes refuses the store instead of treating either as a vault token (a
-  daemon that knows only `feed` fails to parse `read` and refuses the store the same way).
-- **Commands.** `vulcan vault token create <wiki> [--label <text>] [--feed | --read-only] [--dry-run]`,
+- **Scope.** A token's `scope` is `vault` (the default), `read`, `feed`, or `notify`. The store keeps
+  version 1 while every token has the `vault` scope and writes version 2 once another scope exists,
+  so a daemon that predates scopes refuses the store instead of treating any as a vault token (a
+  daemon that knows only some scopes fails to parse an unknown one and refuses the store the same
+  way). A `notify` token also stores `notify`: the `person`, `may_alert`, and `per_hour` (30 by
+  default); a record with one but not the other is refused.
+- **Commands.** `vulcan vault token create <wiki> [--label <text>] [--feed | --read-only | --notify --person <name> [--may-alert] [--per-hour <n>]] [--dry-run]`
+  (a notify token needs `--label`, and its person must be declared in the vault's
+  `[notifications.people]`),
   `vulcan vault token list [<wiki>]`, and `vulcan vault token revoke <token-id> [--dry-run]`, all
   with JSON output. Listings never include secrets or hashes.
 
@@ -108,6 +113,16 @@ configuration checks fail with 403 and the guard's message. The daemon adds no p
   its restart count, and its last exit error. `healthy` is true when every wanted component runs and
   no cache error is recorded. `GET /{id}/health` reports one vault. The trigger runtime records
   exits when it reaps them and publishes which components run after each reconcile pass.
+  `notify` reports this device's notification outbox: `present`, `pending` (deliveries waiting,
+  retries included), `failed`, `oldest_pending_ms` and `oldest_pending_age_seconds`, and per
+  channel `last_success_ms`, `last_error_ms`, `failing`, and `last_error` (the message, only for the
+  companion credential).
+- `GET /metrics`: the same as Prometheus text-format gauges (`vulcan_daemon_up`,
+  `vulcan_daemon_vault_healthy{vault}`, `vulcan_notify_outbox_present`, `_pending`, `_failed`,
+  `_oldest_pending_age_seconds`, `vulcan_notify_channel_last_success_timestamp_seconds{channel}`,
+  `_last_error_timestamp_seconds{channel}`, `_failing{channel}`; the guide's table explains each).
+  It needs a bearer credential but no protocol header, so a Prometheus scraper on this device can
+  read it; vault gauges list only the vaults the principal sees.
 - `GET /vaults`: registered vaults visible to the principal.
 - `GET /openapi.json`: an OpenAPI 3.1 document for the REST routes, with an HTTP bearer security
   scheme and a note that each request is constrained by the principal's permission profile.

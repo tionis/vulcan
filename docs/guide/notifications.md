@@ -6,7 +6,7 @@ and each channel sends what is due. The design is [`docs/design/notifications.md
 
 This release has two channels: **email** (sending only, each mail carrying one Open link into the
 web app) and **Home Assistant** (companion-app push with buttons whose presses come back over HA's
-websocket API), and eight kinds of notification:
+websocket API), and nine kinds of notification:
 
 | Kind | What | Level |
 |---|---|---|
@@ -18,8 +18,9 @@ websocket API), and eight kinds of notification:
 | `ask` | hub asks the person may answer, with a button per answer | `notify`; urgent `alert`; an `ack` `silent` |
 | `message` | hub posts for the person: in a thread addressed to them or a role they hold, or one they posted in | `notify`; urgent `alert` |
 | `watch` | other hub posts they read (subscribed threads and topics) and changes to subscribed paths | `silent`; high `notify`; urgent `alert` |
+| `external` | other services through the [ingress](#ingress-for-other-services), such as Alertmanager or n8n, with Open and Acknowledge | as sent, at most `notify` unless the token may alert |
 
-The ingress for other services (`external`) comes in a later slice. The Telegram bot, the alert
+The Telegram bot, the alert
 ledger's desktop, webhook, ntfy and command sinks, and hub webhooks keep working as before for
 whatever is not routed here.
 
@@ -179,6 +180,124 @@ reached Home Assistant is cleared from the phones. Bodies are dropped 7 days aft
 after 30 days. The outbox also holds the button tokens, each person's reminder ledger and mutes,
 and where each person's hub feed was last read (the first read starts at the hub's end, not its
 history).
+
+## Ingress for other services
+
+Other services send notifications to `POST <endpoint>/notify/<vault>` on the MCP HTTP listener (the
+one behind your HTTPS proxy; the daemon's REST API stays loopback only), where `<vault>` is the
+registered vault ID. Each service gets its own `notify` token, which names the person its
+notifications go to:
+
+```sh
+vulcan vault token create grimoire --notify --person eric --label alertmanager
+vulcan vault token create grimoire --notify --person eric --label n8n --may-alert --per-hour 60
+```
+
+The label is the source the notifications are shown with (`alertmanager: Disk almost full`, and
+`External (alertmanager)` under the body). The person must be declared in `[notifications.people]`
+and route `external` to a channel; a notification they route nowhere is not kept. A notify token
+works only on this endpoint, sent as `Authorization: Bearer <token>`; every REST route refuses it,
+and the endpoint refuses every other credential. Revoke it with `vulcan vault token revoke`.
+
+The body is JSON, at most 256 KiB, in one of two formats:
+
+```json
+{ "subject": "Backup failed", "body": "Markdown…", "level": "notify",
+  "link": "https://…", "dedupe": "backup-nightly" }
+```
+
+`subject` is required; `level` is `alert`, `notify` (the default) or `silent`; `link` must be https.
+While a notification with a `dedupe` key is open, the same key again is a duplicate;
+`{"dedupe": "backup-nightly", "resolved": true}` settles it, which clears it on Home Assistant and
+stops a mail not yet sent. Without `dedupe` every request is a notification of its own.
+
+**Alertmanager's** webhook JSON is taken as it is, so no bridge is needed:
+
+```yaml
+receivers:
+  - name: vulcan
+    webhook_configs:
+      - url: https://vulcan.example.org/mcp/notify/grimoire
+        send_resolved: true
+        http_config:
+          authorization:
+            credentials_file: /etc/alertmanager/vulcan-notify-token
+```
+
+Each alert is one notification, keyed by its fingerprint and start: a repeat of a firing alert is a
+duplicate, and its resolution settles it. The subject is the `summary` annotation (else the
+`alertname` label), the body the `description` annotation and the labels, the link the
+`generatorURL` when it is https. The level comes from the `severity` label: `critical`, `page` or
+`emergency` alert, `info`, `none` or `low` silent, anything else notify.
+
+An ingress notification never carries hub authority: its kind is always `external`, it answers no
+ask, and its only buttons are Open and Acknowledge. Without `--may-alert` it is capped at `notify`,
+so it never breaks through quiet hours. A token takes 30 new notifications per rolling hour unless
+`--per-hour` says otherwise (resolutions and duplicates do not count); past that it gets 429 with
+`Retry-After`. Other answers: 200 with what was done (`recorded` IDs, `duplicates`, `settled`,
+`unrouted`, `rate_limited`), 400 for a body it does not take, 401 for a missing or unknown token,
+403 for another scope or another vault's token, 404 for a vault this listener does not serve, 409
+for a person not declared, 413 and 415.
+
+The notifications are written to the outbox of the device serving the listener, so that device's
+`daemon.toml` needs the channels ([How a device sends](#how-a-device-sends-daemontoml)).
+
+## Monitoring the outbox
+
+The daemon's `GET /health` (on the loopback REST API, with an API token or the companion credential)
+reports this device's outbox under `notify`:
+
+```json
+"notify": {
+  "present": true, "pending": 0, "failed": 0, "oldest_pending_age_seconds": 0,
+  "channels": [ { "channel": "email", "last_success_ms": 1767088800000, "failing": false } ]
+}
+```
+
+`pending` counts deliveries waiting to be sent, retries included; `oldest_pending_ms` and
+`oldest_pending_age_seconds` say how long the oldest has waited (0 when none waits); `failed` counts
+deliveries given up on. Each channel has `last_success_ms`, `last_error_ms`, and `failing` (its last
+attempt failed); `last_error`, the message, only for the companion credential.
+
+`GET /metrics` reports the same as Prometheus gauges. It needs a bearer token (a `read` token is
+enough) but not the `Vulcan-Protocol-Version` header, so Prometheus can scrape it from the same
+host:
+
+| Metric | Labels | Meaning |
+|---|---|---|
+| `vulcan_daemon_up` | | 1 while the daemon answers; a failed scrape (`up == 0`) means it is down |
+| `vulcan_daemon_vault_healthy` | `vault` | 1 when the vault is served with a healthy cache and watcher |
+| `vulcan_notify_outbox_present` | | 1 when this device has an outbox |
+| `vulcan_notify_outbox_pending` | | deliveries waiting, retries included |
+| `vulcan_notify_outbox_failed` | | deliveries given up on |
+| `vulcan_notify_outbox_oldest_pending_age_seconds` | | age of the oldest waiting delivery; 0 when none |
+| `vulcan_notify_channel_last_success_timestamp_seconds` | `channel` | Unix time of the channel's last delivery |
+| `vulcan_notify_channel_last_error_timestamp_seconds` | `channel` | Unix time of its last failure |
+| `vulcan_notify_channel_failing` | `channel` | 1 when its last attempt failed |
+
+```yaml
+scrape_configs:
+  - job_name: vulcan
+    static_configs: [{ targets: ["127.0.0.1:3210"] }]
+    authorization: { credentials_file: /etc/prometheus/vulcan-read-token }
+
+groups:
+  - name: vulcan-notify
+    rules:
+      - alert: VulcanNotifyDaemonDown
+        expr: up{job="vulcan"} == 0 or absent(up{job="vulcan"})
+        for: 5m
+      - alert: VulcanNotifyOutboxStale
+        expr: vulcan_notify_outbox_oldest_pending_age_seconds > 900
+        for: 5m
+      - alert: VulcanNotifyChannelFailing
+        expr: vulcan_notify_channel_failing == 1
+        for: 15m
+```
+
+Send these alerts through a receiver that does not depend on Vulcan (Alertmanager's own email, for
+example). The REST listener's address is in `vulcan daemon config show`; `/health` and `/metrics` stay
+loopback only, so the scraper runs on the sending host.
 
 ## Commands
 
