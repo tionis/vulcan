@@ -21,7 +21,6 @@ The packages ship no maintainer scripts (`package_deb.py` writes only
 from __future__ import annotations
 
 import argparse
-import base64
 import email.utils
 import functools
 import gzip
@@ -42,7 +41,6 @@ KEYRING_ASSET = "vulcan-archive-keyring.asc"
 # The public key hosts install; published next to each repository as well.
 KEYRING_PATH = pathlib.Path(__file__).resolve().parents[2] / "packaging/apt" / KEYRING_ASSET
 ARCHITECTURES = ("amd64", "arm64")
-SPKI_ED25519_PREFIX = bytes.fromhex("302a300506032b6570032100")
 
 
 class Channel(NamedTuple):
@@ -106,93 +104,9 @@ def run(arguments: list[str], *, input: bytes | None = None, env: dict | None = 
 # Descriptor signatures -------------------------------------------------------
 
 
-def verify_ed25519(payload: bytes, signature: bytes, public_key: str) -> bool:
-    raw = base64.b64decode(public_key, validate=True)
-    der = SPKI_ED25519_PREFIX + raw
-    pem = (
-        "-----BEGIN PUBLIC KEY-----\n"
-        + base64.b64encode(der).decode("ascii")
-        + "\n-----END PUBLIC KEY-----\n"
-    )
-    with tempfile.TemporaryDirectory(prefix="vulcan-apt-verify-") as directory:
-        root = pathlib.Path(directory)
-        (root / "key.pem").write_text(pem, encoding="ascii")
-        (root / "payload").write_bytes(payload)
-        (root / "signature").write_bytes(signature)
-        result = subprocess.run(
-            [
-                "openssl", "pkeyutl", "-verify", "-pubin", "-inkey", str(root / "key.pem"),
-                "-rawin", "-in", str(root / "payload"), "-sigfile", str(root / "signature"),
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            check=False,
-        )
-    return result.returncode == 0
-
-
-def verify_sshsig(payload: bytes, signature: bytes, public_key: str) -> bool:
-    raw = base64.b64decode(public_key, validate=True)
-    blob = b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20" + raw
-    encoded = base64.b64encode(signature).decode("ascii")
-    armored = (
-        "-----BEGIN SSH SIGNATURE-----\n"
-        + "\n".join(encoded[index : index + 70] for index in range(0, len(encoded), 70))
-        + "\n-----END SSH SIGNATURE-----\n"
-    )
-    with tempfile.TemporaryDirectory(prefix="vulcan-apt-verify-") as directory:
-        root = pathlib.Path(directory)
-        allowed = root / "allowed_signers"
-        allowed.write_text(
-            "vulcan ssh-ed25519 " + base64.b64encode(blob).decode("ascii") + "\n",
-            encoding="ascii",
-        )
-        (root / "signature").write_text(armored, encoding="ascii")
-        result = subprocess.run(
-            [
-                "ssh-keygen", "-Y", "verify", "-f", str(allowed), "-I", "vulcan",
-                "-n", signer.SSHSIG_NAMESPACE, "-s", str(root / "signature"),
-            ],
-            input=payload,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            check=False,
-        )
-    return result.returncode == 0
-
-
-def verified_descriptor_commit(
-    descriptor: pathlib.Path, expected_keys: dict[str, tuple[str, str]]
-) -> str:
-    """Return the source commit of a descriptor every signature of which is
-    valid and from one of `expected_keys`; at least one signature is required."""
-    envelope = signer.load_json(descriptor, "update-channel envelope")
-    signatures = envelope.get("signatures")
-    if not isinstance(signatures, list) or not signatures:
-        raise ValueError("the update descriptor is not signed yet")
-    try:
-        payload = base64.b64decode(envelope["payload"], validate=True)
-    except (KeyError, TypeError, ValueError) as error:
-        raise ValueError("the update descriptor has an invalid payload") from error
-    for entry in signatures:
-        if not isinstance(entry, dict):
-            raise ValueError("the update descriptor has a malformed signature")
-        key = expected_keys.get(entry.get("key_id"))
-        if key is None or entry.get("algorithm") != key[0]:
-            raise ValueError(
-                f"the update descriptor is signed by an unexpected key {entry.get('key_id')!r}"
-            )
-        try:
-            signature = base64.b64decode(entry.get("signature", ""), validate=True)
-        except ValueError as error:
-            raise ValueError("the update descriptor has a malformed signature") from error
-        verify = verify_ed25519 if key[0] == signer.ED25519_ALGORITHM else verify_sshsig
-        if not verify(payload, signature, key[1]):
-            raise ValueError(f"the update descriptor's {entry['key_id']} signature is invalid")
-    commit = json.loads(payload).get("source_commit")
-    if not isinstance(commit, str):
-        raise ValueError("the update descriptor names no source commit")
-    return commit
+verify_ed25519 = signer.verify_ed25519
+verify_sshsig = signer.verify_sshsig
+verified_descriptor_commit = signer.verified_descriptor_commit
 
 
 # Repository metadata ---------------------------------------------------------

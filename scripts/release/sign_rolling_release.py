@@ -67,6 +67,8 @@ class ValidatedRelease(NamedTuple):
     published_at: str
     payload: bytes
     descriptor: pathlib.Path
+    # The validated manifest's artifact records, in manifest order.
+    artifacts: tuple[dict, ...] = ()
 
 
 def run(arguments: list[str]) -> str:
@@ -523,6 +525,7 @@ def validate_downloaded_release(
         published_at=published_at,
         payload=payload_bytes,
         descriptor=descriptor,
+        artifacts=tuple(artifacts),
     )
 
 
@@ -597,6 +600,109 @@ def already_signed_descriptor(
     )
 
 
+SPKI_ED25519_PREFIX = bytes.fromhex("302a300506032b6570032100")
+
+
+def verify_ed25519(payload: bytes, signature: bytes, public_key: str) -> bool:
+    raw = base64.b64decode(public_key, validate=True)
+    der = SPKI_ED25519_PREFIX + raw
+    pem = (
+        "-----BEGIN PUBLIC KEY-----\n"
+        + base64.b64encode(der).decode("ascii")
+        + "\n-----END PUBLIC KEY-----\n"
+    )
+    with tempfile.TemporaryDirectory(prefix="vulcan-verify-") as directory:
+        root = pathlib.Path(directory)
+        (root / "key.pem").write_text(pem, encoding="ascii")
+        (root / "payload").write_bytes(payload)
+        (root / "signature").write_bytes(signature)
+        result = subprocess.run(
+            [
+                "openssl", "pkeyutl", "-verify", "-pubin", "-inkey", str(root / "key.pem"),
+                "-rawin", "-in", str(root / "payload"), "-sigfile", str(root / "signature"),
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+    return result.returncode == 0
+
+
+def verify_sshsig(payload: bytes, signature: bytes, public_key: str) -> bool:
+    raw = base64.b64decode(public_key, validate=True)
+    blob = b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20" + raw
+    encoded = base64.b64encode(signature).decode("ascii")
+    armored = (
+        "-----BEGIN SSH SIGNATURE-----\n"
+        + "\n".join(encoded[index : index + 70] for index in range(0, len(encoded), 70))
+        + "\n-----END SSH SIGNATURE-----\n"
+    )
+    with tempfile.TemporaryDirectory(prefix="vulcan-verify-") as directory:
+        root = pathlib.Path(directory)
+        allowed = root / "allowed_signers"
+        allowed.write_text(
+            "vulcan ssh-ed25519 " + base64.b64encode(blob).decode("ascii") + "\n",
+            encoding="ascii",
+        )
+        (root / "signature").write_text(armored, encoding="ascii")
+        result = subprocess.run(
+            [
+                "ssh-keygen", "-Y", "verify", "-f", str(allowed), "-I", "vulcan",
+                "-n", SSHSIG_NAMESPACE, "-s", str(root / "signature"),
+            ],
+            input=payload,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+    return result.returncode == 0
+
+
+def verify_descriptor_signatures(
+    descriptor: pathlib.Path, expected_keys: dict[str, tuple[str, str]]
+) -> tuple[bytes, list[str]]:
+    """Return the payload and signing key IDs of a descriptor every signature of
+    which is valid and from one of `expected_keys`; at least one is required."""
+    envelope = load_json(descriptor, "update-channel envelope")
+    signatures = envelope.get("signatures")
+    if not isinstance(signatures, list) or not signatures:
+        raise ValueError("the update descriptor is not signed yet")
+    try:
+        payload = base64.b64decode(envelope["payload"], validate=True)
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError("the update descriptor has an invalid payload") from error
+    key_ids = []
+    for entry in signatures:
+        if not isinstance(entry, dict):
+            raise ValueError("the update descriptor has a malformed signature")
+        key = expected_keys.get(entry.get("key_id"))
+        if key is None or entry.get("algorithm") != key[0]:
+            raise ValueError(
+                f"the update descriptor is signed by an unexpected key {entry.get('key_id')!r}"
+            )
+        try:
+            signature = base64.b64decode(entry.get("signature", ""), validate=True)
+        except ValueError as error:
+            raise ValueError("the update descriptor has a malformed signature") from error
+        verify = verify_ed25519 if key[0] == ED25519_ALGORITHM else verify_sshsig
+        if not verify(payload, signature, key[1]):
+            raise ValueError(f"the update descriptor's {entry['key_id']} signature is invalid")
+        key_ids.append(entry["key_id"])
+    return payload, key_ids
+
+
+def verified_descriptor_commit(
+    descriptor: pathlib.Path, expected_keys: dict[str, tuple[str, str]]
+) -> str:
+    """Return the source commit of a descriptor every signature of which is
+    valid and from one of `expected_keys`; at least one signature is required."""
+    payload, _ = verify_descriptor_signatures(descriptor, expected_keys)
+    commit = json.loads(payload).get("source_commit")
+    if not isinstance(commit, str):
+        raise ValueError("the update descriptor names no source commit")
+    return commit
+
+
 def descriptor_source_commit(descriptor: pathlib.Path) -> str | None:
     """Return the source commit an envelope names, without trusting it."""
     try:
@@ -646,14 +752,15 @@ def fetch_latest_tag(repo: str) -> str | None:
     return tag if isinstance(tag, str) else None
 
 
-def promote_signed_release(repo: str, tag: str) -> bool:
+def promote_signed_release(repo: str, tag: str, github: GitHub | None = None) -> bool:
     """Mark a signed stable release as latest; return whether it now is."""
-    latest = fetch_latest_tag(repo)
+    github = github or GitHub(repo)
+    latest = github.latest_tag()
     if latest == tag:
         return True
     if not should_promote(tag, latest):
         return False
-    run(["gh", "release", "edit", tag, "--repo", repo, "--latest"])
+    github.mark_latest(tag)
     return True
 
 
@@ -774,6 +881,109 @@ def fetch_runs(repo: str, workflow: str, source_commit: str) -> object:
     )
 
 
+class GitHub:
+    """Every GitHub call the signers make, so tests can substitute a fake.
+
+    Reads go through the module-level helpers (`fetch_release`, `fetch_runs`,
+    `fetch_latest_tag`), which keep their existing callers and tests.
+    """
+
+    def __init__(self, repo: str) -> None:
+        self.repo = repo
+
+    def release(self, tag: str, *, prerelease: bool, release_kind: str) -> tuple[dict, str]:
+        return fetch_release(self.repo, tag, prerelease=prerelease, release_kind=release_kind)
+
+    def tag_ref(self, tag: str) -> dict:
+        """The object `refs/tags/<tag>` names: an annotated tag or a commit."""
+        ref = gh_json(["api", f"repos/{self.repo}/git/ref/tags/{tag}"])
+        target = ref.get("object") if isinstance(ref, dict) else None
+        if not isinstance(target, dict):
+            raise ValueError(f"GitHub returned malformed data for tag {tag}")
+        return target
+
+    def runs(self, workflow: str, commit: str) -> object:
+        return fetch_runs(self.repo, workflow, commit)
+
+    def download(self, tag: str, directory: pathlib.Path, pattern: str | None = None) -> None:
+        arguments = ["gh", "release", "download", tag, "--repo", self.repo]
+        if pattern is not None:
+            arguments += ["--pattern", pattern]
+        run([*arguments, "--dir", str(directory)])
+
+    def upload(self, tag: str, path: pathlib.Path) -> None:
+        run(["gh", "release", "upload", tag, str(path), "--repo", self.repo, "--clobber"])
+
+    def delete_asset(self, tag: str, name: str) -> None:
+        delete_asset(self.repo, tag, name)
+
+    def latest_tag(self) -> str | None:
+        return fetch_latest_tag(self.repo)
+
+    def mark_latest(self, tag: str) -> None:
+        run(["gh", "release", "edit", tag, "--repo", self.repo, "--latest"])
+
+    def dispatch(self, workflow: str, *, ref: str, inputs: dict[str, str]) -> None:
+        fields = [item for key, value in inputs.items() for item in ("-f", f"{key}={value}")]
+        run(["gh", "workflow", "run", workflow, "--repo", self.repo, "--ref", ref, *fields])
+
+
+class Approval(NamedTuple):
+    """The operator boundary of an approval-gated (stable) signing run.
+
+    With an approval, existing signatures are verified against the pinned keys
+    instead of being re-signed and compared, so an already-signed release needs
+    neither the signing key nor the prompt; the signer is called once, after
+    the prompt and the race recheck; and the report carries the post-signing
+    checks.
+    """
+
+    # Shows the summary and, unless it is a dry run, asks; True proceeds.
+    confirm: Callable[[dict, bool], bool]
+    # Raises unless clients of `version` trust at least one of `key_ids`.
+    check_key_ids: Callable[[list[str], str], None]
+    # Starts downstream publication once the tag is `latest`; returns its report.
+    on_latest: Callable[[], dict] | None = None
+
+
+def required_source_commit(
+    tag_commit: str,
+    expected_commit: str | None,
+    *,
+    tag_is_source: bool,
+    release_kind: str,
+) -> str:
+    if tag_is_source:
+        if expected_commit and tag_commit != expected_commit:
+            raise ValueError(f"{release_kind} tag does not match --expected-commit")
+        return tag_commit
+    if not expected_commit or not re.fullmatch(r"[0-9a-f]{40}", expected_commit):
+        raise ValueError(f"{release_kind} signing requires an explicit full --expected-commit")
+    return expected_commit
+
+
+def artifact_hashes(validated: ValidatedRelease) -> dict[str, str]:
+    return {record["name"]: record["sha256"] for record in validated.artifacts}
+
+
+def release_summary(
+    validated: ValidatedRelease, tag: str, latest_tag: str | None
+) -> dict:
+    archives = [record for record in validated.artifacts if record["kind"] == "archive"]
+    linux = next(
+        (record for record in archives if record["target"] == "x86_64-unknown-linux-gnu"),
+        None,
+    )
+    return {
+        "tag": tag,
+        "source_commit": validated.source_commit,
+        "version": validated.version,
+        "archive_count": len(archives),
+        "linux_x86_64_sha256": linux["sha256"] if linux else None,
+        "latest_tag": latest_tag,
+    }
+
+
 def sign_published_release(
     repo: str,
     signers: list[Signer],
@@ -792,38 +1002,68 @@ def sign_published_release(
     promote_latest: bool = False,
     await_public: Callable[[str, bytes], float] = await_public_descriptor,
     run_commits: dict[str, str] | None = None,
+    github: GitHub | None = None,
+    approval: Approval | None = None,
+    sign: Callable[[bytes, list[Signer]], bytes] = signed_envelope,
 ) -> dict:
-    def publish_signed(signed: bytes) -> float:
+    """Validate, (with an approval) summarize and ask, recheck, sign, upload.
+
+    Without an approval this is the unattended rolling flow, unchanged: an
+    existing signature is detected by re-signing and comparing bytes.
+    """
+    github = github or GitHub(repo)
+
+    def report(action: str, validated: ValidatedRelease, **extra: object) -> dict:
+        return {
+            "action": action,
+            "repo": repo,
+            "tag": tag,
+            "version": validated.version,
+            "source_commit": validated.source_commit,
+            "key_ids": key_ids,
+            "dry_run": dry_run,
+            **extra,
+        }
+
+    def publish_signed(signed: bytes) -> dict:
+        """Promote if asked, start downstream publication, await the public URL."""
+        details: dict = {}
+        if approval is not None:
+            details["package_publication"] = None
         # Stable releases are created without `latest` so the channel URL never
         # resolves to an unsigned descriptor; promotion follows the signature.
-        if promote_latest and promote_signed_release(repo, tag):
-            return await_public(latest_descriptor_url(repo), signed)
-        return await_public(public_descriptor_url(repo, tag), signed)
+        if promote_latest and promote_signed_release(repo, tag, github):
+            url = latest_descriptor_url(repo)
+            # Publishers read `latest` through the API, so they start before the
+            # CDN converges and a propagation timeout cannot skip them.
+            if approval is not None and approval.on_latest is not None:
+                details["package_publication"] = approval.on_latest()
+        else:
+            url = public_descriptor_url(repo, tag)
+        if approval is None:
+            details["public_propagation_seconds"] = await_public(url, signed)
+            return details
+        try:
+            details["public_propagation_seconds"] = await_public(url, signed)
+        except ValueError as error:
+            details["public_propagation_seconds"] = None
+            details["public_propagation_error"] = str(error)
+        details["latest_tag"] = github.latest_tag()
+        return details
 
+    # Validate -------------------------------------------------------------
     validate_signers(signers, expected_keys, release_kind)
     key_ids = [signer.key_id for signer in signers]
-    release, tag_commit = fetch_release(
-        repo,
-        tag,
-        prerelease=prerelease,
-        release_kind=release_kind,
+    release, tag_commit = github.release(tag, prerelease=prerelease, release_kind=release_kind)
+    source_commit = required_source_commit(
+        tag_commit, expected_commit, tag_is_source=tag_is_source, release_kind=release_kind
     )
-    if tag_is_source:
-        if expected_commit and tag_commit != expected_commit:
-            raise ValueError(f"{release_kind} tag does not match --expected-commit")
-        source_commit = tag_commit
-    else:
-        if not expected_commit or not re.fullmatch(r"[0-9a-f]{40}", expected_commit):
-            raise ValueError(
-                f"{release_kind} signing requires an explicit full --expected-commit"
-            )
-        source_commit = expected_commit
     for workflow_file, workflow_label, required_event, expected_branch in required_runs:
         # A required run can name a later commit than the one it built (the
         # rolling gate walks back to the newest commit with green CI).
         run_commit = (run_commits or {}).get(workflow_file, source_commit)
         validate_successful_runs(
-            fetch_runs(repo, workflow_file, run_commit),
+            github.runs(workflow_file, run_commit),
             run_commit,
             workflow=workflow_label,
             required_event=required_event,
@@ -846,22 +1086,9 @@ def sign_published_release(
     existing = None
     # The probe re-signs to compare bytes; skip it where its answer is unused
     # so a hardware signer is only asked once per run.
-    if fast_already_signed and (canonical_present or not staged_descriptor):
+    if approval is None and fast_already_signed and (canonical_present or not staged_descriptor):
         with tempfile.TemporaryDirectory(prefix=f"vulcan-{channel}-probe-") as probe:
-            run(
-                [
-                    "gh",
-                    "release",
-                    "download",
-                    tag,
-                    "--repo",
-                    repo,
-                    "--pattern",
-                    CANONICAL_DESCRIPTOR,
-                    "--dir",
-                    probe,
-                ]
-            )
+            github.download(tag, pathlib.Path(probe), CANONICAL_DESCRIPTOR)
             probed = pathlib.Path(probe, CANONICAL_DESCRIPTOR)
             # In the staged layout the canonical descriptor normally still
             # names the previous build; it is replaced, not validated, here.
@@ -874,40 +1101,19 @@ def sign_published_release(
                     prerelease=prerelease,
                     release_kind=release_kind,
                 )
-    if existing is not None and fast_already_signed:
+    if existing is not None:
         if staged_descriptor and staged_present and not dry_run:
             # A previous run published the signature but stopped before
             # removing the staged envelope. Never touch a newer build's one.
             with tempfile.TemporaryDirectory(prefix=f"vulcan-{channel}-staged-") as staged:
-                run(
-                    [
-                        "gh",
-                        "release",
-                        "download",
-                        tag,
-                        "--repo",
-                        repo,
-                        "--pattern",
-                        STAGED_DESCRIPTOR,
-                        "--dir",
-                        staged,
-                    ]
-                )
+                github.download(tag, pathlib.Path(staged), STAGED_DESCRIPTOR)
                 staged_commit = descriptor_source_commit(pathlib.Path(staged, STAGED_DESCRIPTOR))
             if staged_commit == source_commit:
-                delete_asset(repo, tag, STAGED_DESCRIPTOR)
-        return {
-            "action": "already_signed",
-            "repo": repo,
-            "tag": tag,
-            "version": existing.version,
-            "source_commit": existing.source_commit,
-            "key_ids": key_ids,
-            "dry_run": dry_run,
-        }
+                github.delete_asset(tag, STAGED_DESCRIPTOR)
+        return report("already_signed", existing)
     with tempfile.TemporaryDirectory(prefix=f"vulcan-{channel}-sign-") as temporary:
         directory = pathlib.Path(temporary)
-        run(["gh", "release", "download", tag, "--repo", repo, "--dir", str(directory)])
+        github.download(tag, directory)
         validated = validate_downloaded_release(
             directory,
             release,
@@ -919,95 +1125,128 @@ def sign_published_release(
             release_kind=release_kind,
             descriptor_name=STAGED_DESCRIPTOR if staged_descriptor else CANONICAL_DESCRIPTOR,
         )
-        signed = signed_envelope(validated.payload, signers)
         current = validated.descriptor.read_bytes()
         envelope = load_json(validated.descriptor, "update-channel envelope")
-        if current == signed:
-            return {
-                "action": "already_signed",
-                "repo": repo,
-                "tag": tag,
-                "version": validated.version,
-                "source_commit": validated.source_commit,
-                "key_ids": key_ids,
-                "dry_run": dry_run,
+        signed = None
+        if approval is None:
+            signed = sign(validated.payload, signers)
+            if current == signed:
                 # Repairs a run that signed but stopped before promotion.
-                "public_propagation_seconds": (
-                    publish_signed(signed) if promote_latest and not dry_run else None
-                ),
-            }
+                published = (
+                    publish_signed(signed)
+                    if promote_latest and not dry_run
+                    else {"public_propagation_seconds": None}
+                )
+                return report("already_signed", validated, **published)
         if envelope["signatures"]:
-            raise ValueError("refusing to replace an unexpected signed update descriptor")
+            if approval is None:
+                raise ValueError("refusing to replace an unexpected signed update descriptor")
+            return approved_already_signed(
+                validated, current, envelope, expected_keys, approval, report, publish_signed,
+                dry_run=dry_run, promote_latest=promote_latest,
+            )
         if current != canonical_pretty(envelope):
             raise ValueError("unsigned update-channel envelope is not canonical")
-        action = "would_sign" if dry_run else "signed"
-        propagation_seconds = None
-        if not dry_run:
-            latest_release, latest_commit = fetch_release(
-                repo,
-                tag,
+
+        # Summary and prompt -----------------------------------------------
+        details: dict = {}
+        if approval is not None:
+            summary = release_summary(validated, tag, github.latest_tag())
+            proceed = approval.confirm(summary, dry_run)
+            if not dry_run and not proceed:
+                raise ValueError(f"signing {tag} was declined; nothing was signed or published")
+            details = {
+                "latest_tag": summary["latest_tag"],
+                "artifacts": artifact_hashes(validated),
+            }
+        if dry_run:
+            return report("would_sign", validated, public_propagation_seconds=None, **details)
+
+        # Recheck: the prompt widens the window this guards ----------------
+        latest_release, latest_commit = github.release(
+            tag, prerelease=prerelease, release_kind=release_kind
+        )
+        if (
+            release_snapshot(
+                latest_release,
+                latest_commit,
+                tag=tag,
                 prerelease=prerelease,
                 release_kind=release_kind,
             )
-            if (
-                release_snapshot(
-                    latest_release,
-                    latest_commit,
-                    tag=tag,
-                    prerelease=prerelease,
-                    release_kind=release_kind,
-                )
-                != before
-            ):
-                raise ValueError(f"{release_kind} release changed while it was being validated")
-            # gh names the uploaded asset after the file, so the signed bytes
-            # always land under the canonical client-facing name.
-            upload_directory = directory / "signed"
-            upload_directory.mkdir()
-            upload = upload_directory / CANONICAL_DESCRIPTOR
-            upload.write_bytes(signed)
-            run(
-                [
-                    "gh",
-                    "release",
-                    "upload",
-                    tag,
-                    str(upload),
-                    "--repo",
-                    repo,
-                    "--clobber",
-                ]
-            )
-            with tempfile.TemporaryDirectory(prefix=f"vulcan-{channel}-readback-") as readback:
-                run(
-                    [
-                        "gh",
-                        "release",
-                        "download",
-                        tag,
-                        "--repo",
-                        repo,
-                        "--pattern",
-                        CANONICAL_DESCRIPTOR,
-                        "--dir",
-                        readback,
-                    ]
-                )
-                if pathlib.Path(readback, CANONICAL_DESCRIPTOR).read_bytes() != signed:
-                    raise ValueError("signed descriptor readback did not match uploaded bytes")
-            if staged_descriptor:
-                delete_asset(repo, tag, STAGED_DESCRIPTOR)
-            propagation_seconds = publish_signed(signed)
-    return {
-        "action": action,
-        "repo": repo,
-        "tag": tag,
-        "version": validated.version,
-        "source_commit": validated.source_commit,
-        "key_ids": key_ids,
-        "dry_run": dry_run,
-        "public_propagation_seconds": propagation_seconds,
+            != before
+        ):
+            raise ValueError(f"{release_kind} release changed while it was being validated")
+
+        # Sign ---------------------------------------------------------------
+        if signed is None:
+            signed = sign(validated.payload, signers)
+
+        # Upload -------------------------------------------------------------
+        # gh names the uploaded asset after the file, so the signed bytes
+        # always land under the canonical client-facing name.
+        upload_directory = directory / "signed"
+        upload_directory.mkdir()
+        upload = upload_directory / CANONICAL_DESCRIPTOR
+        upload.write_bytes(signed)
+        github.upload(tag, upload)
+        with tempfile.TemporaryDirectory(prefix=f"vulcan-{channel}-readback-") as readback:
+            github.download(tag, pathlib.Path(readback), CANONICAL_DESCRIPTOR)
+            if pathlib.Path(readback, CANONICAL_DESCRIPTOR).read_bytes() != signed:
+                raise ValueError("signed descriptor readback did not match uploaded bytes")
+        if staged_descriptor:
+            github.delete_asset(tag, STAGED_DESCRIPTOR)
+        published = publish_signed(signed)
+        if approval is not None:
+            published["signature_key_ids"] = [
+                entry["key_id"] for entry in json.loads(signed)["signatures"]
+            ]
+            published["artifacts"] = details["artifacts"]
+    return report("signed", validated, **published)
+
+
+def approved_already_signed(
+    validated: ValidatedRelease,
+    current: bytes,
+    envelope: dict,
+    expected_keys: dict[str, tuple[str, str]],
+    approval: Approval,
+    report: Callable[..., dict],
+    publish_signed: Callable[[bytes], dict],
+    *,
+    dry_run: bool,
+    promote_latest: bool,
+) -> dict:
+    """Accept an existing signature only if it verifies against the pinned keys.
+
+    No key and no prompt are needed, so this also repairs a run that signed
+    but stopped before promotion.
+    """
+    if current != canonical_pretty(envelope):
+        raise ValueError("signed update-channel envelope is not canonical")
+    try:
+        payload, signature_key_ids = verify_descriptor_signatures(
+            validated.descriptor, expected_keys
+        )
+    except ValueError as error:
+        raise ValueError(
+            f"refusing to replace an unexpected signed update descriptor: {error}"
+        ) from error
+    if payload != validated.payload:
+        raise ValueError("signed update-channel payload does not match the validated release")
+    if len(set(signature_key_ids)) != len(signature_key_ids):
+        raise ValueError("the update descriptor carries two signatures from one key")
+    approval.check_key_ids(signature_key_ids, validated.version)
+    details: dict = {
+        "signature_key_ids": signature_key_ids,
+        "artifacts": artifact_hashes(validated),
     }
+    if promote_latest and not dry_run:
+        details.update(publish_signed(current))
+    else:
+        details["public_propagation_seconds"] = None
+        details["package_publication"] = None
+    return report("already_signed", validated, **details)
 
 
 def sign_rolling_release(

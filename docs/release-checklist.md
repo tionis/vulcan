@@ -14,14 +14,17 @@ workspace test gate and every archive build succeed.
 - [ ] Decode `vulcan-update-channel.json`, verify its exact payload signature against a documented
   trusted key, and confirm the stable channel, version, source commit, timestamp, six archive URLs,
   sizes, hashes, formats, and top-level directories match the canonical manifest.
-- [ ] After the version-tag workflow succeeds, independently resolve the immutable tag to its full
-  commit ID. Run `scripts/release/sign_stable_release.py` first with `--dry-run`, then without it,
-  supplying that exact `--tag`, `--expected-commit`, and `--ssh-signing-key` with the public key
-  of the card-held `stable-2026-10` identity. Require
-  `signed` or `already_signed` plus exact readback and a reported `public_propagation_seconds`;
-  never copy the private key into Actions. The release stays out of `latest` until this step
-  promotes it, so the stable channel never serves its unsigned descriptor; confirm GitHub now
-  shows it as the latest release.
+- [ ] After the version-tag workflow succeeds, run `scripts/release/sign_stable_release.py --tag
+  v<version>` once, from the clone that created and pushed the tag (elsewhere, add
+  `--expected-commit` with the full commit ID from a source independent of GitHub). Check the
+  summary it prints (tag object, commit, `release: Vulcan <version>` subject, archive count, the
+  linux-x86_64 SHA-256, current `latest`), answer `y`, and confirm the card prompt; `--key-id`
+  selects another stable key (see `docs/specs/update-channels.md`). Require `signed` or
+  `already_signed`, a reported `public_propagation_seconds`, `latest_tag` equal to the new tag, the
+  expected `signature_key_ids`, and `package_publication.status: dispatched` (the stable apt
+  repository and container image workflows; follow them with the `find_runs` commands). Hand other
+  projects the hashes from the report's `artifacts`. A non-zero exit after signing names what to
+  rerun. Never copy the private key into Actions.
 - [ ] From a post-bootstrap portable build, run `vulcan self-update check` without
   `--allow-unsigned` and require `signature_verified: true` with
   `verified_key_id: stable-2026-10`. Binaries older than `v0.3.0` do not trust that key; update

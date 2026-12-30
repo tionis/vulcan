@@ -12,6 +12,7 @@ import sys
 import tarfile
 import tempfile
 import textwrap
+import types
 import unittest
 from unittest import mock
 import zipfile
@@ -56,6 +57,103 @@ def read_ar(path: pathlib.Path) -> dict[str, bytes]:
         members[name] = contents[offset : offset + size]
         offset += size + size % 2
     return members
+
+
+class FakeGitHub:
+    """The GitHub side of a stable signing run, in memory.
+
+    `events` is shared with the terminal and the public-URL wait of a test, so
+    tests can assert the order of the prompt, the recheck, the signature, the
+    dispatch and the wait.
+    """
+
+    def __init__(
+        self,
+        release: dict,
+        commit: str,
+        directory: pathlib.Path,
+        events: list,
+        *,
+        tag_object: str,
+        latest: str | None = None,
+    ) -> None:
+        self.release_data = release
+        self.commit = commit
+        self.files = {path.name: path.read_bytes() for path in directory.iterdir() if path.is_file()}
+        self.events = events
+        self.tag_object = tag_object
+        self.latest = latest
+        self.dispatched: list[tuple[str, str, dict]] = []
+        self.dispatch_failures: set[str] = set()
+        self.uploads: list[str] = []
+
+    def release(self, tag: str, *, prerelease: bool, release_kind: str) -> tuple[dict, str]:
+        self.events.append("release")
+        return json.loads(json.dumps(self.release_data)), self.commit
+
+    def tag_ref(self, tag: str) -> dict:
+        return {"type": "tag", "sha": self.tag_object}
+
+    def runs(self, workflow: str, commit: str) -> list[dict]:
+        return [
+            {
+                "headSha": commit,
+                "headBranch": self.release_data["tag_name"],
+                "status": "completed",
+                "conclusion": "success",
+                "event": "push",
+            }
+        ]
+
+    def download(self, tag: str, directory: pathlib.Path, pattern: str | None = None) -> None:
+        names = [name for name in self.files if pattern is None or name == pattern]
+        if not names:
+            raise ValueError("gh command failed: no assets match the file pattern")
+        for name in names:
+            (directory / name).write_bytes(self.files[name])
+
+    def upload(self, tag: str, path: pathlib.Path) -> None:
+        self.events.append("upload")
+        self.uploads.append(path.name)
+        self.files[path.name] = path.read_bytes()
+        for asset in self.release_data["assets"]:
+            if asset["name"] == path.name:
+                asset["size"] = len(self.files[path.name])
+
+    def delete_asset(self, tag: str, name: str) -> None:
+        del self.files[name]
+
+    def latest_tag(self) -> str | None:
+        return self.latest
+
+    def mark_latest(self, tag: str) -> None:
+        self.events.append("promote")
+        self.latest = tag
+
+    def dispatch(self, workflow: str, *, ref: str, inputs: dict[str, str]) -> None:
+        self.events.append(("dispatch", workflow))
+        if workflow in self.dispatch_failures:
+            raise ValueError("gh command failed: HTTP 403: Resource not accessible")
+        self.dispatched.append((workflow, ref, inputs))
+
+
+class FakeTerminal:
+    def __init__(self, events: list, answer: str = "y", available: bool = True) -> None:
+        self.events = events
+        self.answer = answer
+        self.available = available
+        self.shown: list[str] = []
+        self.asked: list[str] = []
+        self.on_ask = lambda: None
+
+    def show(self, text: str) -> None:
+        self.shown.append(text)
+
+    def ask(self, question: str) -> str:
+        self.events.append("ask")
+        self.asked.append(question)
+        self.on_ask()
+        return self.answer
 
 
 class ReleasePackagingTests(unittest.TestCase):
@@ -521,9 +619,8 @@ class ReleasePackagingTests(unittest.TestCase):
         return release, source_commit, version
 
     def stable_release_fixture(
-        self, version: str = "1.2.3"
+        self, version: str = "1.2.3", source_commit: str = "b" * 40
     ) -> tuple[dict, str, str, str]:
-        source_commit = "b" * 40
         tag = f"v{version}"
         targets = set(update_channel_script.target_formats(version))
         for target in manifest_script.EXPECTED_TARGETS & targets:
@@ -705,11 +802,12 @@ class ReleasePackagingTests(unittest.TestCase):
             "vulcan-update-channel.json",
         )
 
-    def ssh_keypair(self, name: str) -> pathlib.Path:
-        key = self.root / name
+    def ssh_keypair(self, name: str, directory: pathlib.Path | None = None) -> pathlib.Path:
+        key = (directory or self.root) / name
         subprocess.run(
             ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", name, "-f", str(key)],
             check=True,
+            stdin=subprocess.DEVNULL,
         )
         return key
 
@@ -809,15 +907,30 @@ class ReleasePackagingTests(unittest.TestCase):
         cli = (repository / "vulcan-cli/src/commands/update.rs").read_text(encoding="utf-8")
         self.assertIn(f'"{rolling_signer_script.SSHSIG_NAMESPACE}"', client)
         self.assertIn(f'"{rolling_signer_script.SSHSIG_ALGORITHM}"', client)
-        self.assertIn(stable_signer_script.STABLE_KEY_ID, cli)
-        self.assertIn(stable_signer_script.STABLE_PUBLIC_KEY, cli)
+        for key_id, (_, public_key) in stable_signer_script.STABLE_KEYS.items():
+            self.assertIn(f'"{key_id}"', cli)
+            self.assertIn(public_key, cli)
         # The retired file-held key must stay untrusted and unusable.
         self.assertNotIn('"stable-2026-09"', cli)
         self.assertNotIn("sOrBt76ruZ2kSR+4glX9k/ZjSoS1YSvmK9yMSVCiWpE=", cli)
         self.assertEqual(
             stable_signer_script.STABLE_KEYS,
-            {"stable-2026-10": (rolling_signer_script.SSHSIG_ALGORITHM, stable_signer_script.STABLE_PUBLIC_KEY)},
+            {
+                "stable-2026-10": (
+                    rolling_signer_script.SSHSIG_ALGORITHM,
+                    "dk91fcu3uqtH5h0q/FWJ/qjlBb65wGojrngIuiusEU4=",
+                ),
+                "stable-2026-12": (
+                    rolling_signer_script.SSHSIG_ALGORITHM,
+                    "mvt0ADRpBCDMEs3vZzTFu1/4a4Tj3lFXiOWETH86DL0=",
+                ),
+            },
         )
+        self.assertEqual(stable_signer_script.STABLE_KEY_ID, "stable-2026-10")
+        ring = stable_signer_script.STABLE_KEY_RING
+        self.assertEqual(ring["stable-2026-10"].first_version, (0, 3, 0))
+        # Trusted from the first release containing commit 050e45d2.
+        self.assertEqual(ring["stable-2026-12"].first_version, (0, 7, 1))
 
     def test_stable_promotion_never_moves_latest_backwards(self) -> None:
         promote = rolling_signer_script.should_promote
@@ -1039,21 +1152,19 @@ class ReleasePackagingTests(unittest.TestCase):
         self.assertIn(stable_signer_script.STABLE_KEY_ID, update_command)
         self.assertIn(stable_signer_script.STABLE_PUBLIC_KEY, update_command)
 
-        with self.assertRaisesRegex(ValueError, "exactly v"):
-            stable_signer_script.sign_stable_release(
-                "tionis/vulcan",
-                "main",
-                "a" * 40,
-                self.root / "unused.pub",
-                True,
+        unused = [
+            rolling_signer_script.Signer(
+                "stable-2026-10", rolling_signer_script.SSHSIG_ALGORITHM, self.root / "unused.pub"
             )
+        ]
+        for tag in ("main", "v1.2.3-rc.1", "1.2.3"):
+            with self.assertRaisesRegex(ValueError, "exactly v"):
+                stable_signer_script.sign_stable_release(
+                    "tionis/vulcan", tag, signers=unused, dry_run=True
+                )
         with self.assertRaisesRegex(ValueError, "full lowercase"):
             stable_signer_script.sign_stable_release(
-                "tionis/vulcan",
-                "v1.2.3",
-                "abc123",
-                self.root / "unused.pub",
-                True,
+                "tionis/vulcan", "v1.2.3", signers=unused, expected_commit="abc123", dry_run=True
             )
 
         successful = [
@@ -1080,6 +1191,447 @@ class ReleasePackagingTests(unittest.TestCase):
                 required_event="push",
                 expected_head_branch="main",
             )
+
+    # Stable signer: one run, one prompt --------------------------------------
+
+    def stable_git_repository(
+        self,
+        version: str,
+        *,
+        subject: str | None = None,
+        annotated: bool = True,
+        on_main: bool = True,
+    ) -> tuple[pathlib.Path, str, str | None]:
+        """A clone with the release commit, its tag and `origin/main`."""
+        repository = pathlib.Path(tempfile.mkdtemp(prefix="clone-", dir=self.root))
+        environment = {
+            **os.environ,
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_AUTHOR_NAME": "Release Test",
+            "GIT_AUTHOR_EMAIL": "release@example.invalid",
+            "GIT_COMMITTER_NAME": "Release Test",
+            "GIT_COMMITTER_EMAIL": "release@example.invalid",
+        }
+
+        def git(*arguments: str) -> str:
+            return subprocess.run(
+                ["git", "-C", str(repository), *arguments],
+                env=environment,
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+
+        git("init", "-q", "-b", "main")
+        git("commit", "-q", "--allow-empty", "-m", "Changelog: the last change")
+        git("commit", "-q", "--allow-empty", "-m", subject or f"release: Vulcan {version}")
+        commit = git("rev-parse", "HEAD")
+        if on_main:
+            git("update-ref", "refs/remotes/origin/main", "HEAD")
+        else:
+            git("update-ref", "refs/remotes/origin/main", "HEAD~1")
+        tag = f"v{version}"
+        if annotated:
+            git("tag", "-a", tag, "-m", f"Vulcan {version}")
+        else:
+            git("tag", tag)
+        tag_object = git("rev-parse", f"refs/tags/{tag}") if annotated else None
+        return repository, commit, tag_object
+
+    def stable_signing(
+        self, version: str = "1.2.3", *, latest: str | None = "v1.2.2", **git_options: object
+    ) -> types.SimpleNamespace:
+        """A published, unsigned stable release, the clone that tagged it, two
+        stand-in stable keys with the real keys' first trusting versions, and
+        the fakes around the signer."""
+        repository, commit, tag_object = self.stable_git_repository(version, **git_options)
+        release, _, _, tag = self.stable_release_fixture(version, source_commit=commit)
+        events: list = []
+        keys = {}
+        key_ring = {}
+        key_directory = pathlib.Path(tempfile.mkdtemp(prefix="keys-", dir=self.root))
+        for key_id, real in stable_signer_script.STABLE_KEY_RING.items():
+            public = self.ssh_keypair(key_id, key_directory).with_suffix(".pub")
+            keys[key_id] = public
+            raw = rolling_signer_script.ssh_ed25519_public_key(public.read_text(encoding="utf-8"))
+            key_ring[key_id] = stable_signer_script.StableKey(
+                base64.b64encode(raw).decode("ascii"), real.first_version
+            )
+        signatures: list[list[str]] = []
+
+        def sign(payload: bytes, signers: list) -> bytes:
+            # Private key files stand in for the agent-held keys.
+            events.append("sign")
+            signatures.append([signer.key_id for signer in signers])
+            return rolling_signer_script.signed_envelope(
+                payload, [signer._replace(path=signer.path.with_suffix("")) for signer in signers]
+            )
+
+        def await_public(url: str, expected: bytes) -> float:
+            events.append(("await", url))
+            if fixture.propagation_error:
+                raise ValueError(f"signed descriptor was uploaded, but {url} still did not serve it")
+            return 1.5
+
+        github = FakeGitHub(
+            release, commit, self.output, events, tag_object=tag_object or "0" * 40, latest=latest
+        )
+        fixture = types.SimpleNamespace(
+            repository=repository,
+            commit=commit,
+            tag_object=tag_object,
+            tag=tag,
+            version=version,
+            events=events,
+            keys=keys,
+            key_ring=key_ring,
+            signatures=signatures,
+            sign=sign,
+            await_public=await_public,
+            github=github,
+            terminal=FakeTerminal(events),
+            propagation_error=False,
+        )
+        return fixture
+
+    def stable_signers(self, fixture: types.SimpleNamespace, *key_ids: str) -> list:
+        return [
+            rolling_signer_script.Signer(key_id, rolling_signer_script.SSHSIG_ALGORITHM, fixture.keys[key_id])
+            for key_id in key_ids or ("stable-2026-10",)
+        ]
+
+    def sign_stable(self, fixture: types.SimpleNamespace, *key_ids: str, **options: object) -> dict:
+        arguments = {
+            "signers": self.stable_signers(fixture, *key_ids),
+            "github": fixture.github,
+            "terminal": fixture.terminal,
+            "repository": fixture.repository,
+            "key_ring": fixture.key_ring,
+            "sign": fixture.sign,
+            "await_public": fixture.await_public,
+            **options,
+        }
+        return stable_signer_script.sign_stable_release("tionis/vulcan", fixture.tag, **arguments)
+
+    def presign(self, fixture: types.SimpleNamespace, *key_ids: str) -> None:
+        """Publish a signature as an earlier run would have."""
+        name = update_channel_script.CANONICAL_DESCRIPTOR
+        envelope = json.loads(fixture.github.files[name])
+        signed = fixture.sign(base64.b64decode(envelope["payload"]), self.stable_signers(fixture, *key_ids))
+        fixture.github.files[name] = signed
+        for asset in fixture.github.release_data["assets"]:
+            if asset["name"] == name:
+                asset["size"] = len(signed)
+        fixture.events.clear()
+        fixture.signatures.clear()
+
+    def test_stable_signer_signs_once_after_one_prompt_and_starts_publication(self) -> None:
+        fixture = self.stable_signing()
+        report = self.sign_stable(fixture)
+
+        self.assertEqual(report["action"], "signed")
+        self.assertEqual(fixture.signatures, [["stable-2026-10"]])
+        self.assertEqual(fixture.terminal.asked, ["Sign and publish v1.2.3? [y/N] "])
+        # Validate, prompt, recheck, sign, upload, promote, dispatch, then wait.
+        self.assertEqual(
+            fixture.events,
+            [
+                "release",
+                "ask",
+                "release",
+                "sign",
+                "upload",
+                "promote",
+                ("dispatch", "apt-repository.yml"),
+                ("dispatch", "container-image.yml"),
+                ("await", rolling_signer_script.latest_descriptor_url("tionis/vulcan")),
+            ],
+        )
+        self.assertEqual(
+            fixture.github.dispatched,
+            [
+                ("apt-repository.yml", "main", {"channel": "stable"}),
+                ("container-image.yml", "main", {"channel": "stable"}),
+            ],
+        )
+        self.assertEqual(report["package_publication"]["status"], "dispatched")
+        self.assertIn(
+            "gh run list --repo tionis/vulcan --workflow apt-repository.yml"
+            " --event workflow_dispatch -L1",
+            report["package_publication"]["find_runs"],
+        )
+        self.assertFalse(stable_signer_script.failed(report))
+
+        # The report carries the post-signing checks.
+        self.assertEqual(report["latest_tag"], "v1.2.3")
+        self.assertEqual(report["signature_key_ids"], ["stable-2026-10"])
+        self.assertEqual(report["public_propagation_seconds"], 1.5)
+        self.assertEqual((report["tag_object"], report["subject"]), (fixture.tag_object, "release: Vulcan 1.2.3"))
+        manifest = json.loads((self.output / "vulcan-1.2.3-manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            report["artifacts"], {record["name"]: record["sha256"] for record in manifest["artifacts"]}
+        )
+        linux = next(
+            record["sha256"]
+            for record in manifest["artifacts"]
+            if record["kind"] == "archive" and record["target"] == "x86_64-unknown-linux-gnu"
+        )
+        summary = fixture.terminal.shown[0]
+        for value in (fixture.tag_object, fixture.commit, "release: Vulcan 1.2.3", linux, "v1.2.2"):
+            self.assertIn(value, summary)
+
+        # What was uploaded verifies against the key ring.
+        descriptor = self.root / "uploaded.json"
+        descriptor.write_bytes(fixture.github.files[update_channel_script.CANONICAL_DESCRIPTOR])
+        expected_keys = {
+            key_id: (rolling_signer_script.SSHSIG_ALGORITHM, key.public_key)
+            for key_id, key in fixture.key_ring.items()
+        }
+        self.assertEqual(
+            rolling_signer_script.verified_descriptor_commit(descriptor, expected_keys), fixture.commit
+        )
+
+    def test_stable_signer_refuses_without_a_terminal(self) -> None:
+        fixture = self.stable_signing()
+        fixture.terminal.available = False
+        with self.assertRaisesRegex(ValueError, "without a terminal"):
+            self.sign_stable(fixture)
+        self.assertEqual(fixture.events, [])
+
+    def test_stable_signer_signs_nothing_when_the_operator_declines(self) -> None:
+        for answer in ("n", "", "no", "sure"):
+            with self.subTest(answer=answer):
+                fixture = self.stable_signing()
+                fixture.terminal.answer = answer
+                with self.assertRaisesRegex(ValueError, "declined; nothing was signed"):
+                    self.sign_stable(fixture)
+                self.assertEqual(fixture.signatures, [])
+                self.assertEqual(fixture.github.uploads, [])
+                self.assertEqual(fixture.github.latest, "v1.2.2")
+                self.assertEqual(fixture.github.dispatched, [])
+                shutil.rmtree(fixture.repository)
+                shutil.rmtree(self.output)
+
+    def test_stable_signer_rechecks_the_release_after_the_prompt(self) -> None:
+        fixture = self.stable_signing()
+
+        def replace_an_asset() -> None:
+            fixture.github.release_data["assets"][0]["updated_at"] = "2026-09-02T13:00:00Z"
+
+        fixture.terminal.on_ask = replace_an_asset
+        with self.assertRaisesRegex(ValueError, "changed while it was being validated"):
+            self.sign_stable(fixture)
+        self.assertEqual(fixture.events, ["release", "ask", "release"])
+        self.assertEqual(fixture.signatures, [])
+
+    def test_stable_dry_run_never_calls_the_signer(self) -> None:
+        fixture = self.stable_signing()
+        # A dry run needs no terminal: the summary then goes to stderr.
+        fixture.terminal.available = False
+        report = self.sign_stable(fixture, dry_run=True)
+        self.assertEqual(report["action"], "would_sign")
+        self.assertTrue(report["dry_run"])
+        self.assertEqual(fixture.signatures, [])
+        self.assertEqual(fixture.terminal.asked, [])
+        self.assertEqual(fixture.terminal.shown[-1], "NOT SIGNED — dry run")
+        self.assertEqual(fixture.github.uploads, [])
+        self.assertEqual(fixture.github.latest, "v1.2.2")
+        self.assertEqual(fixture.github.dispatched, [])
+        self.assertEqual(
+            report["package_publication"], {"status": "not_started", "reason": "dry run"}
+        )
+
+    def test_stable_signer_verifies_an_existing_signature_without_the_key(self) -> None:
+        fixture = self.stable_signing()
+        self.presign(fixture)
+        report = self.sign_stable(fixture)
+        self.assertEqual(report["action"], "already_signed")
+        self.assertEqual(report["signature_key_ids"], ["stable-2026-10"])
+        self.assertEqual(fixture.signatures, [])
+        self.assertEqual(fixture.terminal.asked, [])
+        # A missed promotion is repaired, and publication starts.
+        self.assertEqual(fixture.github.latest, "v1.2.3")
+        self.assertEqual(report["latest_tag"], "v1.2.3")
+        self.assertEqual(len(fixture.github.dispatched), 2)
+        self.assertEqual(fixture.github.uploads, [])
+
+        # Already latest: nothing to promote, publication still starts.
+        fixture.github.dispatched.clear()
+        fixture.events.clear()
+        report = self.sign_stable(fixture)
+        self.assertEqual(report["action"], "already_signed")
+        self.assertNotIn("promote", fixture.events)
+        self.assertEqual(len(fixture.github.dispatched), 2)
+
+        # A dry run reports it and changes nothing.
+        fixture.github.latest = "v1.2.2"
+        fixture.github.dispatched.clear()
+        report = self.sign_stable(fixture, dry_run=True)
+        self.assertEqual(report["action"], "already_signed")
+        self.assertEqual(fixture.github.latest, "v1.2.2")
+        self.assertEqual(fixture.github.dispatched, [])
+
+    def test_stable_signer_refuses_an_existing_signature_it_cannot_verify(self) -> None:
+        fixture = self.stable_signing()
+        self.presign(fixture)
+        # Same key IDs, other keys: the signatures no longer verify.
+        stranger = self.ssh_keypair("stranger").with_suffix(".pub")
+        raw = rolling_signer_script.ssh_ed25519_public_key(stranger.read_text(encoding="utf-8"))
+        fixture.key_ring["stable-2026-10"] = fixture.key_ring["stable-2026-10"]._replace(
+            public_key=base64.b64encode(raw).decode("ascii")
+        )
+        fixture.keys["stable-2026-10"] = stranger
+        with self.assertRaisesRegex(ValueError, "unexpected signed update descriptor.*signature is invalid"):
+            self.sign_stable(fixture)
+        self.assertEqual(fixture.signatures, [])
+        self.assertEqual(fixture.github.latest, "v1.2.2")
+
+    def test_stable_signer_key_choice_follows_the_pinned_keys_and_client_trust(self) -> None:
+        # The real ring: a public key file must match the pinned standby key.
+        other = self.ssh_keypair("not-the-standby").with_suffix(".pub")
+        with self.assertRaisesRegex(ValueError, "does not match the compiled stable-channel public key"):
+            stable_signer_script.sign_stable_release(
+                "tionis/vulcan",
+                "v1.2.3",
+                signers=[
+                    rolling_signer_script.Signer(
+                        "stable-2026-12", rolling_signer_script.SSHSIG_ALGORITHM, other
+                    )
+                ],
+                dry_run=True,
+            )
+        with self.assertRaisesRegex(ValueError, "does not accept key ID stable-2026-09"):
+            stable_signer_script.sign_stable_release(
+                "tionis/vulcan",
+                "v1.2.3",
+                signers=[
+                    rolling_signer_script.Signer(
+                        "stable-2026-09", rolling_signer_script.SSHSIG_ALGORITHM, other
+                    )
+                ],
+                dry_run=True,
+            )
+        check = stable_signer_script.check_key_trust
+        check(["stable-2026-12"], "0.7.1")
+        check(["stable-2026-10"], "0.7.0")
+        with self.assertRaisesRegex(ValueError, r"trusted from v0\.7\.1"):
+            check(["stable-2026-12"], "0.7.0")
+
+        # 0.7.0 clients do not trust the standby key: alone it is refused,
+        # beside stable-2026-10 it signs too.
+        fixture = self.stable_signing("0.7.0", latest="v0.6.2")
+        with self.assertRaisesRegex(ValueError, "trust none of the signing keys"):
+            self.sign_stable(fixture, "stable-2026-12")
+        self.assertEqual(fixture.events, [])
+        report = self.sign_stable(fixture, "stable-2026-10", "stable-2026-12")
+        self.assertEqual(report["action"], "signed")
+        self.assertEqual(report["signature_key_ids"], ["stable-2026-10", "stable-2026-12"])
+        self.assertEqual(fixture.signatures, [["stable-2026-10", "stable-2026-12"]])
+
+    def test_stable_signer_takes_the_commit_from_the_local_annotated_tag(self) -> None:
+        cases = [
+            ({"annotated": False}, {}, "is lightweight"),
+            ({"subject": "Changelog: not a release"}, {}, "not 'release: Vulcan 1.2.3'"),
+            ({"on_main": False}, {}, "first-parent history of origin/main"),
+            ({}, {"tag_object": "f" * 40}, "is not the local annotated tag object"),
+            ({}, {"expected_commit": "e" * 40}, "does not match local tag"),
+        ]
+        for git_options, overrides, message in cases:
+            with self.subTest(message=message):
+                fixture = self.stable_signing(**git_options)
+                options = {}
+                if "tag_object" in overrides:
+                    fixture.github.tag_object = overrides["tag_object"]
+                if "expected_commit" in overrides:
+                    options["expected_commit"] = overrides["expected_commit"]
+                with self.assertRaisesRegex(ValueError, message):
+                    self.sign_stable(fixture, **options)
+                self.assertEqual(fixture.signatures, [])
+                self.assertNotIn("release", fixture.events)
+                shutil.rmtree(fixture.repository)
+                shutil.rmtree(self.output)
+
+        # Without a local tag only an independent --expected-commit will do.
+        fixture = self.stable_signing()
+        subprocess.run(
+            ["git", "-C", str(fixture.repository), "tag", "-d", fixture.tag],
+            check=True,
+            capture_output=True,
+        )
+        with self.assertRaisesRegex(ValueError, "no local tag v1.2.3"):
+            self.sign_stable(fixture)
+        report = self.sign_stable(fixture, expected_commit=fixture.commit, dry_run=True)
+        self.assertEqual((report["action"], report["tag_object"]), ("would_sign", None))
+
+    def test_stable_signer_starts_publication_only_when_the_tag_is_latest(self) -> None:
+        # Re-signing an older tag leaves `latest` alone and dispatches nothing.
+        fixture = self.stable_signing(latest="v9.0.0")
+        report = self.sign_stable(fixture)
+        self.assertEqual(report["action"], "signed")
+        self.assertEqual(fixture.github.latest, "v9.0.0")
+        self.assertEqual(fixture.github.dispatched, [])
+        self.assertEqual(
+            report["package_publication"],
+            {"status": "not_started", "reason": "v1.2.3 is not the latest release"},
+        )
+        self.assertIn(
+            ("await", rolling_signer_script.public_descriptor_url("tionis/vulcan", "v1.2.3")),
+            fixture.events,
+        )
+
+    def test_stable_signer_opt_out_skips_publication(self) -> None:
+        fixture = self.stable_signing()
+        report = self.sign_stable(fixture, publish_packages=False)
+        self.assertEqual(fixture.github.latest, "v1.2.3")
+        self.assertEqual(fixture.github.dispatched, [])
+        self.assertEqual(report["package_publication"]["reason"], "--no-publish-packages")
+
+    def test_stable_signer_dispatches_before_the_public_descriptor_wait(self) -> None:
+        fixture = self.stable_signing()
+        fixture.propagation_error = True
+        report = self.sign_stable(fixture)
+        self.assertEqual(report["action"], "signed")
+        self.assertEqual(len(fixture.github.dispatched), 2)
+        self.assertIsNone(report["public_propagation_seconds"])
+        self.assertIn("still did not serve it", report["public_propagation_error"])
+        self.assertTrue(stable_signer_script.failed(report))
+
+    def test_stable_signer_keeps_the_signature_when_a_dispatch_fails(self) -> None:
+        fixture = self.stable_signing()
+        fixture.github.dispatch_failures.add("apt-repository.yml")
+        report = self.sign_stable(fixture)
+        self.assertEqual(report["action"], "signed")
+        self.assertEqual(fixture.github.uploads, [update_channel_script.CANONICAL_DESCRIPTOR])
+        self.assertEqual(fixture.github.latest, "v1.2.3")
+        publication = report["package_publication"]
+        self.assertEqual(publication["status"], "failed")
+        self.assertEqual(
+            publication["run_instead"],
+            ["gh workflow run apt-repository.yml --repo tionis/vulcan --ref main -f channel=stable"],
+        )
+        self.assertIn("Actions write permission", publication["note"])
+        # The container image still started.
+        self.assertEqual([entry[0] for entry in fixture.github.dispatched], ["container-image.yml"])
+        self.assertTrue(stable_signer_script.failed(report))
+
+    def test_stable_signer_pairs_key_ids_with_public_key_files(self) -> None:
+        directory = self.root / "release-signing"
+        directory.mkdir()
+        (directory / "stable-2026-10.pub").write_text("ssh-ed25519 AAAA\n", encoding="utf-8")
+        signers = stable_signer_script.stable_signers(["stable-2026-10"], [], directory)
+        self.assertEqual(signers[0].path, directory / "stable-2026-10.pub")
+        self.assertEqual(signers[0].algorithm, rolling_signer_script.SSHSIG_ALGORITHM)
+        with self.assertRaisesRegex(ValueError, "no public key for stable-2026-12"):
+            stable_signer_script.stable_signers(["stable-2026-12"], [], directory)
+        with self.assertRaisesRegex(ValueError, "once per --key-id"):
+            stable_signer_script.stable_signers(
+                ["stable-2026-10", "stable-2026-12"], [directory / "a.pub"], directory
+            )
+        explicit = stable_signer_script.stable_signers(
+            ["stable-2026-12"], [directory / "elsewhere.pub"], directory
+        )
+        self.assertEqual(explicit[0].path, (directory / "elsewhere.pub").resolve())
 
     def test_release_workflows_publish_bounded_update_channels(self) -> None:
         workflows = SCRIPT_ROOT.parents[1] / ".github/workflows"

@@ -285,38 +285,65 @@ release, and it is the recovery path if `stable-2026-10` is lost:
   `secrets/vulcan/update-stable-2026-12.key.gpg` (gpg-encrypted to the operator's key, listed in
   Grimoire's `wiki/Infrastructure/Secrets.md`) and a second copy in the operator's Bitwarden. The
   OpenSSH key itself has no passphrase.
-- authority: `stable` only; it signs nothing until the operator moves stable signing to it, at
-  which point `sign_stable_release.py` gains it as a signer
+- authority: `stable` only; it signs nothing until the operator moves stable signing to it with
+  `sign_stable_release.py --key-id stable-2026-12`. The signer refuses it as the only signer of a
+  release older than `v0.7.1`, whose clients do not trust it.
 
 Stable signing is approval-gated rather than scheduled: there is no service, timer, Actions secret,
 or unattended stable signer.
 
-After a version-tag workflow succeeds, an operator supplies both the exact immutable tag and its
-full commit ID. The signer requires the non-prerelease tag to be exactly `v<version>`, verifies the
-successful `release.yml` tag run for that commit, downloads and validates the complete release with
-the same canonical artifact checks as the rolling signer, rechecks the release for races, replaces
-only the descriptor, and verifies API readback. The version-tag workflow creates the release with
-`make_latest: false`, so `releases/latest`, which the stable channel URL resolves through, keeps
-pointing at the previous signed release until the signer promotes the new one. Promotion happens
-only after the signature is published and never moves `latest` to an older version than the current
-one; rerunning the signer on an already-signed release completes a missed promotion. The signer then
-polls the client-facing `releases/latest/download/vulcan-update-channel.json` URL until it serves the
-signed bytes:
+After a version-tag workflow succeeds, the operator runs the signer once, from the clone that
+created and pushed the tag:
 
 ```sh
-python scripts/release/sign_stable_release.py \
-  --tag v<version> \
-  --expected-commit <full-40-character-commit> \
-  --ssh-signing-key ~/.config/vulcan/release-signing/stable-2026-10.pub \
-  --dry-run
-python scripts/release/sign_stable_release.py \
-  --tag v<version> \
-  --expected-commit <full-40-character-commit> \
-  --ssh-signing-key ~/.config/vulcan/release-signing/stable-2026-10.pub
+python scripts/release/sign_stable_release.py --tag v<version>
 ```
 
-The dry run also signs, so the card is asked once per run. `ssh-agent` (here `gpg-agent`) must be
-able to prompt for the PIN on the operator's terminal.
+The signer requires the non-prerelease tag to be exactly `v<version>`. It reads the commit from the
+local annotated tag and refuses a lightweight or missing tag, a tag whose commit subject is not
+`release: Vulcan <version>`, a commit off the local `origin/main` first-parent history, and a GitHub
+tag whose annotated tag object differs from the local one. The local tag is independent of GitHub
+only in the clone that created it, since fetching copies tags from GitHub; elsewhere, pass
+`--expected-commit <full-40-character-commit>` from an independent source, which must then agree
+with any local tag. The signer then verifies the successful `release.yml` tag run for that commit,
+downloads and validates the complete release with the same canonical artifact checks as the rolling
+signer, and prints a summary on the terminal (tag, tag object, commit, subject, version, archive
+count, the `x86_64-unknown-linux-gnu` archive's SHA-256, and the current `latest`). It asks
+`Sign and publish v<version>? [y/N]` on `/dev/tty`; stdout carries only the JSON report. Without a
+terminal it refuses: there is no `--yes` and no unattended path. After a yes it rechecks the release
+for races (the pause widens the window), signs once, replaces only the descriptor, and verifies API
+readback.
+
+The version-tag workflow creates the release with `make_latest: false`, so `releases/latest`, which
+the stable channel URL resolves through, keeps pointing at the previous signed release until the
+signer promotes the new one. Promotion happens only after the signature is published and never moves
+`latest` to an older version than the current one. When the run promoted the tag, or found it
+already `latest`, the signer dispatches `apt-repository.yml` and `container-image.yml` with
+`channel=stable` on `main`, before it polls the client-facing
+`releases/latest/download/vulcan-update-channel.json` URL until it serves the signed bytes; both
+publishers read `latest` through the API, so a slow CDN cannot hold them back. The report names the
+two workflows and how to find their runs (the dispatch API returns no run ID), the read-back
+`latest` tag, the descriptor's signature key IDs, and every artifact's SHA-256 from the validated
+manifest, so hashes handed to other projects come from the signer's own verified download. A failed
+dispatch or a propagation timeout keeps the signature, is named in the report with the commands to
+run instead (a fine-grained `GH_TOKEN` needs Actions write permission to dispatch), and makes the
+signer exit non-zero. `--no-publish-packages` skips the dispatch; the daily scheduled runs of both
+workflows remain the safety net and revalidate older releases.
+
+An existing signature is detected by verifying it against the pinned stable keys, not by signing
+again, so rerunning the signer on an already-signed release (`already_signed`) needs neither the
+card nor the prompt and completes a missed promotion and the dispatch. Any other existing signature
+fails closed. `--dry-run` validates and prints the same summary, ending in `NOT SIGNED — dry run`,
+but never calls the signer, so the card is not asked; its report says `would_sign`.
+
+`--key-id` selects the signing key, `stable-2026-10` by default or `stable-2026-12`, and may be given
+twice so an overlap release carries both signatures. The signer knows each key's pinned public key
+and the first release whose clients trust it, and refuses to sign unless at least one of the chosen
+keys is trusted by the release being signed. The SSH public key is read from
+`~/.config/vulcan/release-signing/<key-id>.pub` unless `--ssh-signing-key` names another file (once
+per `--key-id`, in order); `ssh-agent` (here `gpg-agent` for the card) holds the private half and
+must be able to prompt for the PIN on the operator's terminal. The apt repository and container
+image publishers accept a stable release signed by any of these keys.
 
 The `v0.1.0` release predates this descriptor contract, so there is no older stable descriptor to
 retrofit or sign.
