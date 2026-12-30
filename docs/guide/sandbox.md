@@ -69,6 +69,13 @@ content: replacing a whole note (`note set`), deleting a note, overwriting a fil
 changeset, and over MCP `config_set` and `task_reminder_remove`. It adds to `write`, which must
 still allow the path. Creating, appending and patching notes need only `write`.
 
+`browser_cookies` (`"allow"` or `"deny"`, denied when unset) governs reading cookies from a web
+browser's own cookie store, which `vulcan assets localize --credentials <name>` does for a
+credential profile with a `browser` source (see [asset localization](assets.md#browser-cookies)).
+It is separate from `network`: a profile that may fetch the web may not read browser cookies unless
+it says so, and the requests still need `network` for every host. Only `unrestricted` allows it;
+grants issued before it existed deny it.
+
 `sources` names the calendar and contact sources (`[integrations.routes]` with a `webcal`, `caldav`
 or `carddav` connector) a profile may read or write: `sources = { read = ["team", "family"] }`,
 `"all"`, or `"none"`. Only `unrestricted` allows every source; every other built-in profile, and

@@ -2434,6 +2434,14 @@ pub enum PermissionMode {
     Deny,
 }
 
+impl PermissionMode {
+    #[must_use]
+    #[allow(clippy::trivially_copy_pass_by_ref)] // shaped for `skip_serializing_if`
+    pub fn is_deny(&self) -> bool {
+        matches!(self, Self::Deny)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum ConfigPermissionMode {
@@ -2560,6 +2568,11 @@ pub struct PermissionProfile {
     pub execute: PermissionMode,
     #[serde(default)]
     pub shell: PermissionMode,
+    /// Read cookies from a browser's cookie store for an asset credential
+    /// profile with a `browser` source. Separate from `network`, which
+    /// still governs where requests go; denied when unset.
+    #[serde(default, skip_serializing_if = "PermissionMode::is_deny")]
+    pub browser_cookies: PermissionMode,
     #[serde(default)]
     pub cpu_limit_ms: PermissionLimit,
     #[serde(default)]
@@ -2690,6 +2703,7 @@ impl Default for PermissionProfile {
             config: ConfigPermissionMode::None,
             execute: PermissionMode::Deny,
             shell: PermissionMode::Deny,
+            browser_cookies: PermissionMode::Deny,
             cpu_limit_ms: PermissionLimit::Keyword(PermissionLimitKeyword::Unlimited),
             memory_limit_mb: PermissionLimit::Keyword(PermissionLimitKeyword::Unlimited),
             stack_limit_kb: PermissionLimit::Keyword(PermissionLimitKeyword::Unlimited),
@@ -2717,6 +2731,7 @@ impl PermissionProfile {
             config: ConfigPermissionMode::Write,
             execute: PermissionMode::Allow,
             shell: PermissionMode::Allow,
+            browser_cookies: PermissionMode::Allow,
             cpu_limit_ms: PermissionLimit::Keyword(PermissionLimitKeyword::Unlimited),
             memory_limit_mb: PermissionLimit::Keyword(PermissionLimitKeyword::Unlimited),
             stack_limit_kb: PermissionLimit::Keyword(PermissionLimitKeyword::Unlimited),
@@ -7779,6 +7794,9 @@ fn apply_partial_permission_profile(
     }
     if let Some(shell) = overrides.shell {
         profile.shell = shell;
+    }
+    if let Some(browser_cookies) = overrides.browser_cookies {
+        profile.browser_cookies = browser_cookies;
     }
     if let Some(cpu_limit_ms) = overrides.cpu_limit_ms {
         profile.cpu_limit_ms = cpu_limit_ms;

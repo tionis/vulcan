@@ -1169,6 +1169,7 @@ fn dynamic_config_descriptors() -> Vec<ConfigDescriptor> {
         "permissions.profiles.<name>.index",
         "permissions.profiles.<name>.execute",
         "permissions.profiles.<name>.shell",
+        "permissions.profiles.<name>.browser_cookies",
     ] {
         push(
             key,

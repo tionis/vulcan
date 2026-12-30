@@ -1610,6 +1610,7 @@ mod tests {
             config_write: false,
             execute: false,
             shell: false,
+            browser_cookies: false,
             limits: ResourceLimits::default(),
             sources_read: vulcan_core::permissions::SourceScope::default(),
             sources_write: vulcan_core::permissions::SourceScope::default(),

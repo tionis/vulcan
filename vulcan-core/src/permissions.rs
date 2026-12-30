@@ -57,6 +57,10 @@ pub struct PermissionGrant {
     pub config_write: bool,
     pub execute: bool,
     pub shell: bool,
+    /// Reading cookies from a browser's cookie store, separate from
+    /// `network`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub browser_cookies: bool,
     pub limits: ResourceLimits,
     /// Calendar and contact sources that may be read.
     #[serde(default, skip_serializing_if = "SourceScope::is_none")]
@@ -251,6 +255,8 @@ struct PermissionGrantRecord {
     config_write: bool,
     execute: bool,
     shell: bool,
+    #[serde(default)]
+    browser_cookies: bool,
     limits: ResourceLimits,
     #[serde(default)]
     sources_read: SourceScope,
@@ -276,6 +282,7 @@ impl From<PermissionGrantRecord> for PermissionGrant {
             config_write: record.config_write,
             execute: record.execute,
             shell: record.shell,
+            browser_cookies: record.browser_cookies,
             limits: record.limits,
             sources_read: record.sources_read,
             sources_write: record.sources_write,
@@ -627,6 +634,19 @@ pub trait PermissionGuard {
         }
     }
 
+    /// Reading cookies from a browser's cookie store (an asset credential
+    /// profile with a `browser` source). Network access is checked apart.
+    fn check_browser_cookies(&self) -> Result<(), PermissionError> {
+        if self.grant().browser_cookies {
+            self.check_policy_decision("browser_cookies", None)
+        } else {
+            Err(PermissionError::CapabilityDenied {
+                profile: self.profile_name().to_string(),
+                capability: "browser cookie access",
+            })
+        }
+    }
+
     fn check_execute(&self) -> Result<(), PermissionError> {
         if self.grant().execute {
             self.check_policy_decision("execute", None)
@@ -953,6 +973,7 @@ impl PermissionGrant {
             config_write: matches!(profile.config, ConfigPermissionMode::Write),
             execute: matches!(profile.execute, PermissionMode::Allow),
             shell: matches!(profile.shell, PermissionMode::Allow),
+            browser_cookies: matches!(profile.browser_cookies, PermissionMode::Allow),
             limits: ResourceLimits {
                 cpu_limit_ms: permission_limit_value(&profile.cpu_limit_ms),
                 memory_limit_mb: permission_limit_value(&profile.memory_limit_mb),
@@ -982,6 +1003,7 @@ impl PermissionGrant {
             && capability_is_subset(self.config_write, active.config_write)
             && capability_is_subset(self.execute, active.execute)
             && capability_is_subset(self.shell, active.shell)
+            && capability_is_subset(self.browser_cookies, active.browser_cookies)
             && limit_is_subset(self.limits.cpu_limit_ms, active.limits.cpu_limit_ms)
             && limit_is_subset(self.limits.memory_limit_mb, active.limits.memory_limit_mb)
             && limit_is_subset(self.limits.stack_limit_kb, active.limits.stack_limit_kb)
@@ -1750,6 +1772,7 @@ fn policy_hook_profile() -> PermissionProfile {
         config: ConfigPermissionMode::None,
         execute: PermissionMode::Allow,
         shell: PermissionMode::Deny,
+        browser_cookies: PermissionMode::Deny,
         cpu_limit_ms: PermissionLimit::Value(100),
         memory_limit_mb: PermissionLimit::Value(32),
         stack_limit_kb: PermissionLimit::Value(128),
@@ -2279,6 +2302,31 @@ mod tests {
     }
 
     #[test]
+    fn browser_cookies_is_a_separate_capability_only_unrestricted_has() {
+        for (name, profile) in crate::config::builtin_permission_profiles() {
+            let grant = PermissionGrant::from_profile(&profile);
+            assert_eq!(grant.browser_cookies, name == "unrestricted", "{name}");
+        }
+        // Network access does not imply it.
+        let grant = PermissionGrant::from_profile(&PermissionProfile::maintainer());
+        assert!(grant.network && !grant.browser_cookies);
+        // Grants recorded before the capability existed lack it.
+        let mut value = serde_json::to_value(PermissionGrant::from_profile(
+            &PermissionProfile::unrestricted(),
+        ))
+        .expect("serialize");
+        value
+            .as_object_mut()
+            .expect("object")
+            .remove("browser_cookies");
+        let old: PermissionGrant = serde_json::from_value(value).expect("deserialize");
+        assert!(!old.browser_cookies);
+        assert!(
+            !PermissionGrant::from_profile(&PermissionProfile::unrestricted()).is_subset_of(&old)
+        );
+    }
+
+    #[test]
     fn permission_grant_maps_profile_capabilities_and_limits() {
         let profile = PermissionProfile {
             read: PathPermissionConfig::Rules(PathPermissionRules {
@@ -2297,6 +2345,7 @@ mod tests {
             config: ConfigPermissionMode::Read,
             execute: PermissionMode::Allow,
             shell: PermissionMode::Deny,
+            browser_cookies: PermissionMode::Allow,
             cpu_limit_ms: PermissionLimit::Value(2500),
             memory_limit_mb: PermissionLimit::Value(64),
             stack_limit_kb: PermissionLimit::Value(512),
@@ -2319,6 +2368,7 @@ mod tests {
         assert!(!grant.config_write);
         assert!(grant.execute);
         assert!(!grant.shell);
+        assert!(grant.browser_cookies);
         assert_eq!(
             grant.limits,
             ResourceLimits {
@@ -2592,6 +2642,7 @@ mod tests {
             config_write: false,
             execute: true,
             shell: false,
+            browser_cookies: false,
             limits: ResourceLimits {
                 cpu_limit_ms: Some(5_000),
                 memory_limit_mb: Some(64),
@@ -2617,6 +2668,7 @@ mod tests {
             config_write: false,
             execute: true,
             shell: false,
+            browser_cookies: false,
             limits: ResourceLimits {
                 cpu_limit_ms: Some(100),
                 memory_limit_mb: Some(32),

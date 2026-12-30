@@ -732,6 +732,7 @@ pub(super) struct PartialPermissionProfile {
     pub(super) config: Option<ConfigPermissionMode>,
     pub(super) execute: Option<PermissionMode>,
     pub(super) shell: Option<PermissionMode>,
+    pub(super) browser_cookies: Option<PermissionMode>,
     pub(super) cpu_limit_ms: Option<PermissionLimit>,
     pub(super) memory_limit_mb: Option<PermissionLimit>,
     pub(super) stack_limit_kb: Option<PermissionLimit>,
