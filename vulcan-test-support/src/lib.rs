@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
+pub mod smtp;
+
 /// The factor `VULCAN_TEST_TIME_SCALE` sets (a number of at least 1, default
 /// 1). CI raises it on runners that start processes and serve sockets
 /// several times slower than the others under the suite's parallel load.

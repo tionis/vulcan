@@ -5,6 +5,7 @@
 //!
 //! Everything here is synchronous; the daemon calls it from a worker thread.
 
+pub mod email;
 pub mod outbox;
 pub mod render;
 

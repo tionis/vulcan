@@ -462,6 +462,11 @@ pub struct DaemonNotificationConfig {
     pub webhooks: Vec<DaemonWebhookNotificationConfig>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<DaemonCommandNotificationConfig>,
+    /// The email channel of the notification pipeline
+    /// (`docs/design/notifications.md` §6): the SMTP account this device
+    /// sends with. Its password comes from the environment only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<vulcan_app::notify::email::EmailChannelConfig>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -524,6 +529,7 @@ impl Default for DaemonNotificationConfig {
             reminders: true,
             webhooks: Vec::new(),
             commands: Vec::new(),
+            email: None,
         }
     }
 }
@@ -549,6 +555,7 @@ impl DaemonNotificationConfig {
             && self.reminders
             && self.webhooks.is_empty()
             && self.commands.is_empty()
+            && self.email.is_none()
     }
 }
 
@@ -2318,6 +2325,11 @@ fn validate_notification_config(config: &DaemonNotificationConfig) -> Result<(),
                 command.name
             )));
         }
+    }
+    if let Some(email) = &config.email {
+        email.validate().map_err(|error| {
+            RegistryError::InvalidDaemonSetting(format!("[notifications.email]: {error}"))
+        })?;
     }
     Ok(())
 }
@@ -4106,6 +4118,43 @@ profile = "files_only"
                 Err(RegistryError::InvalidDaemonSetting(_))
             ));
         }
+    }
+
+    #[test]
+    fn the_email_channel_loads_from_daemon_toml_and_is_validated() {
+        let temporary = tempdir().expect("temporary directory");
+        let path = temporary.path().join("daemon.toml");
+        fs::write(
+            &path,
+            r#"[notifications.email]
+host = "mail.tionis.dev"
+username_env = "VULCAN_SMTP_USER"
+password_env = "VULCAN_SMTP_PASSWORD"
+from = "Vulcan <vulcan@tionis.dev>"
+"#,
+        )
+        .expect("daemon.toml");
+        let registry = WikiRegistry::at(path.clone());
+        let email = registry
+            .load()
+            .expect("load")
+            .notifications
+            .email
+            .expect("email channel");
+        assert_eq!(email.port, 465);
+        assert_eq!(
+            email.effective_security(),
+            vulcan_app::notify::email::EmailSecurity::Tls
+        );
+        fs::write(
+            &path,
+            "[notifications.email]\nhost = \"mail.example.org\"\nsecurity = \"none\"\nfrom = \"v@example.org\"\n",
+        )
+        .expect("daemon.toml");
+        assert!(matches!(
+            registry.load(),
+            Err(RegistryError::InvalidDaemonSetting(message)) if message.contains("loopback")
+        ));
     }
 
     #[test]
