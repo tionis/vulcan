@@ -697,6 +697,17 @@ vulcan navigation reconcile [query] [--query-json JSON] [--format waypoint] [--d
 
 `plan` reports each note with navigation as `current`, `stale`, `pending` (an unexpanded trigger), or `invalid`, with the generated lines and problems in `--output json`, and never writes. `reconcile` writes every stale or pending note in one batch; it writes nothing while any selected note is invalid (malformed or duplicate markers, navigation outside a folder note, case-only path collisions). Only the lines between a region's marker lines change. `doctor` lists the same problems under `navigation`. `move`, `note rename`, and `refactor folder-notes` report the navigation they leave stale on stderr, or reconcile it in the same operation and commit with `[navigation] on_change = "reconcile"`; with that setting the daemon also reconciles after it indexes file changes. `[navigation] export` makes exports, site builds, and publications refuse stale regions (`require_current`), warn about them on stderr while publishing as stored (`warn`), or publish regenerated ones without writing the source (`regenerate`).
 
+## Notifications
+
+People, their per-kind routes and quiet hours live in `[notifications]` of the vault config; each sending device's SMTP account lives in `[notifications.email]` of its `daemon.toml`, with the password only in the environment (`daemon.env`). The daemon sends sync notices and route results from each device and digests and validation problems from the vault's `sender`. The [notifications guide](guide/notifications.md) describes the configuration, the mail and the outbox.
+
+```bash
+vulcan notify status [--probe]
+vulcan notify test --person NAME [--channel email] [--kind KIND] [--dry-run]
+```
+
+`status` shows whether this device is the vault's sender, each person's routes, the email channel's settings as this process sees them (`--probe` also logs in), channel health, and pending and failed deliveries in the outbox. `test` sends one sample to the person now, outside the outbox, and records the channel's health; `--dry-run` prints the mail instead.
+
 ## Asset localization
 
 `vulcan assets localize` turns remote images and `data:` images in notes into ordinary vault attachments. The [asset localization guide](guide/assets.md) describes the configuration, naming, and safety rules.

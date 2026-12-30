@@ -172,7 +172,8 @@ fn enqueue_for_people(
 }
 
 /// The web app's home of `vault`, when a named remote serves it over https.
-fn vault_link(config: &DaemonConfig, vault: &str) -> Option<String> {
+#[must_use]
+pub fn vault_link(config: &DaemonConfig, vault: &str) -> Option<String> {
     crate::telegram_bot::hub::AppLinks::for_vault(config, vault).vault_home(vault)
 }
 

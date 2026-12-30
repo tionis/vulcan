@@ -1113,6 +1113,23 @@ Examples:
   vulcan navigation reconcile --dry-run
   vulcan --output json navigation reconcile";
 
+const NOTIFY_COMMAND_AFTER_HELP: &str = "\
+Notes:
+  Notifications go to the people of `[notifications.people]` in the vault config, by kind, on
+  the channels their `routes` name; quiet hours and per-channel detail apply. Each sending
+  device reaches its channels with `[notifications.email]` in its daemon.toml (SMTP submission,
+  implicit TLS on 465 or STARTTLS on 587, the password from `password_env` only). The daemon
+  sends sync notices and route results from each device, and digests and validation problems
+  from the vault's `[notifications] sender`. `test` sends one sample directly; `status` shows
+  this device's role, the channel and the outbox (`--probe` also logs in to the SMTP server).
+  See `vulcan help notifications`.
+
+Examples:
+  vulcan notify status
+  vulcan notify status --probe
+  vulcan notify test --person eric --dry-run
+  vulcan notify test --person eric --kind validation";
+
 const KANBAN_COMMAND_AFTER_HELP: &str = "\
 Notes:
   `kanban show` defaults to column counts; add `--cards` to include cards.
@@ -8796,6 +8813,42 @@ pub enum NavigationCommand {
     },
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum NotifyChannelArg {
+    /// SMTP mail through `[notifications.email]`.
+    #[default]
+    Email,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum NotifyCommand {
+    #[command(about = "Send a sample notification to a person now, through one channel")]
+    Test {
+        #[arg(long, help = "The person, a name in `[notifications.people]`")]
+        person: String,
+        #[arg(
+            long,
+            value_enum,
+            default_value_t,
+            help = "The channel to send through"
+        )]
+        channel: NotifyChannelArg,
+        #[arg(
+            long,
+            default_value = "sync",
+            help = "The kind the sample is labelled with (ask, message, watch, reminder, digest, validation, sync, route, external)"
+        )]
+        kind: String,
+        #[arg(long, help = "Show the mail that would be sent without sending it")]
+        dry_run: bool,
+    },
+    #[command(about = "Show this device's role, its channels and the notification outbox")]
+    Status {
+        #[arg(long, help = "Also log in to the SMTP server, without sending")]
+        probe: bool,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum LintCommand {
     #[command(
@@ -11091,6 +11144,14 @@ pub enum Command {
     Navigation {
         #[command(subcommand)]
         command: NavigationCommand,
+    },
+    #[command(
+        about = "Test and inspect notifications sent over email",
+        after_help = NOTIFY_COMMAND_AFTER_HELP
+    )]
+    Notify {
+        #[command(subcommand)]
+        command: NotifyCommand,
     },
     #[command(
         about = "Inspect JSON Canvas files and Excalidraw drawings: summaries, nodes, edges, file references, validation",

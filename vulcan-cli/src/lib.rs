@@ -444,23 +444,23 @@ pub use cli::{
     LintCommand, LoginModeArg, McpCommand, McpConnectionsCommand, McpRemoteCommand,
     McpRequestFilters, McpRequestsCommand, McpTransportArg, MdbaseCommand,
     MdbaseWriteRepairCommand, MetabindCommand, NavigationCommand, NavigationFormatArg,
-    NoteAppendPeriodicArg, NoteCheckboxState, NoteCommand, NoteGetMode, NumeralsCommand,
-    OrdinaryWriteRepairCommand, OutlineBlockReferencePolicyArg, OutlineCollectionPermissionArg,
-    OutlineCollectionsCommand, OutlineCommand, OutlineExcludedTargetPolicyArg, OutputFormat,
-    PeriodicOpenArgs, PeriodicSubcommand, PinTargetArg, PluginCommand, PluginEventArg,
-    PluginSandboxArg, PropertySortArg, PublishCommand, PullCommand, QueryEngineArg, QueryFormatArg,
-    RefactorCommand, RefreshMode, RenderArgs, RenderMode, RepairCommand, SavedCommand,
-    SavedCreateCommand, ScheduleCommand, SearchBackendArg, SearchMode, SearchSortArg, SiteCommand,
-    SkillCommand, SpaceExcludedTargetPolicyArg, SpaceRuntimePolicyArg, SuggestCommand,
-    SuggestLinkStatusArg, SyncCommand, SyncDeviceCommand, SyncForgeCommand, SyncScheduleCommand,
-    SyncSelectionArgs, SyncTargetArgs, SyncTransportCommand, TagSortArg, TasksCommand,
-    TasksListSourceArg, TasksPomodoroCommand, TasksReminderCommand, TasksTrackCommand,
-    TasksTrackSummaryPeriodArg, TasksViewCommand, TemplateEngineArg, TemplateRenderArgs,
-    TemplateSubcommand, TermuxNetworkArg, TextBundleCommand, ToolCommand, ToolInitTemplateArg,
-    TransportPolicyArg, TrustCommand, UpdateChannelArg, UpdateChannelArgs, UpdateCommand,
-    UpdateNetworkArg, UpdatePolicyArgs, UpdateScheduleCommand, VaultCommand, VectorQueueCommand,
-    VectorsCommand, WbCommand, WebArchiveArgs, WebCollabCommand, WebCommand, WebFetchMode,
-    WikiPackageCommand, WikiSourceLocatorsArg,
+    NoteAppendPeriodicArg, NoteCheckboxState, NoteCommand, NoteGetMode, NotifyChannelArg,
+    NotifyCommand, NumeralsCommand, OrdinaryWriteRepairCommand, OutlineBlockReferencePolicyArg,
+    OutlineCollectionPermissionArg, OutlineCollectionsCommand, OutlineCommand,
+    OutlineExcludedTargetPolicyArg, OutputFormat, PeriodicOpenArgs, PeriodicSubcommand,
+    PinTargetArg, PluginCommand, PluginEventArg, PluginSandboxArg, PropertySortArg, PublishCommand,
+    PullCommand, QueryEngineArg, QueryFormatArg, RefactorCommand, RefreshMode, RenderArgs,
+    RenderMode, RepairCommand, SavedCommand, SavedCreateCommand, ScheduleCommand, SearchBackendArg,
+    SearchMode, SearchSortArg, SiteCommand, SkillCommand, SpaceExcludedTargetPolicyArg,
+    SpaceRuntimePolicyArg, SuggestCommand, SuggestLinkStatusArg, SyncCommand, SyncDeviceCommand,
+    SyncForgeCommand, SyncScheduleCommand, SyncSelectionArgs, SyncTargetArgs, SyncTransportCommand,
+    TagSortArg, TasksCommand, TasksListSourceArg, TasksPomodoroCommand, TasksReminderCommand,
+    TasksTrackCommand, TasksTrackSummaryPeriodArg, TasksViewCommand, TemplateEngineArg,
+    TemplateRenderArgs, TemplateSubcommand, TermuxNetworkArg, TextBundleCommand, ToolCommand,
+    ToolInitTemplateArg, TransportPolicyArg, TrustCommand, UpdateChannelArg, UpdateChannelArgs,
+    UpdateCommand, UpdateNetworkArg, UpdatePolicyArgs, UpdateScheduleCommand, VaultCommand,
+    VectorQueueCommand, VectorsCommand, WbCommand, WebArchiveArgs, WebCollabCommand, WebCommand,
+    WebFetchMode, WikiPackageCommand, WikiSourceLocatorsArg,
 };
 use vulcan_core::Verbosity;
 
@@ -6169,6 +6169,9 @@ fn dispatch(cli: &Cli) -> Result<(), CliError> {
         ),
         Command::Navigation { ref command } => {
             commands::navigation::handle_navigation_command(cli, &paths, command)
+        }
+        Command::Notify { ref command } => {
+            commands::notify::handle_notify_command(cli, &paths, command)
         }
         Command::Assets { ref command } => {
             commands::assets::handle_assets_command(cli, &paths, command)

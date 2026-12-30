@@ -398,6 +398,13 @@ pub fn builtin_help_topics() -> Vec<HelpTopicReport> {
             &["hub", "mcp-clients", "mcp-remotes", "permissions", "daemon"],
         ),
         static_help_topic(
+            "notifications",
+            HelpTopicKind::Guide,
+            "Notifications over email: people and per-kind routes in [notifications], quiet hours, the SMTP channel in daemon.toml, which device sends, the outbox, notify test and status.",
+            include_str!("../../docs/guide/notifications.md"),
+            &["notify", "daemon", "config", "doctor"],
+        ),
+        static_help_topic(
             "device-config",
             HelpTopicKind::Guide,
             "Declarative daemon.toml: vaults with source, device profiles, per-vault settings, daemon plan/apply, drift and --prune, managed_by.",

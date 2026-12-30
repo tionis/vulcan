@@ -35,6 +35,7 @@ pub(crate) mod mdbase;
 pub(crate) mod metabind;
 pub(crate) mod navigation;
 pub(crate) mod note;
+pub(crate) mod notify;
 pub(crate) mod numerals;
 pub(crate) mod open;
 pub(crate) mod outline_report;

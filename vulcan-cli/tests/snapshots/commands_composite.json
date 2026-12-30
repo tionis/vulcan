@@ -4674,6 +4674,91 @@
         ]
       },
       {
+        "about": "Test and inspect notifications sent over email",
+        "after_help": "Notes:\n  Notifications go to the people of `[notifications.people]` in the vault config, by kind, on\n  the channels their `routes` name; quiet hours and per-channel detail apply. Each sending\n  device reaches its channels with `[notifications.email]` in its daemon.toml (SMTP submission,\n  implicit TLS on 465 or STARTTLS on 587, the password from `password_env` only). The daemon\n  sends sync notices and route results from each device, and digests and validation problems\n  from the vault's `[notifications] sender`. `test` sends one sample directly; `status` shows\n  this device's role, the channel and the outbox (`--probe` also logs in to the SMTP server).\n  See `vulcan help notifications`.\n\nExamples:\n  vulcan notify status\n  vulcan notify status --probe\n  vulcan notify test --person eric --dry-run\n  vulcan notify test --person eric --kind validation",
+        "name": "notify",
+        "options": [],
+        "subcommands": [
+          {
+            "about": "Send a sample notification to a person now, through one channel",
+            "name": "test",
+            "options": [
+              {
+                "help": "The person, a name in `[notifications.people]`",
+                "id": "person",
+                "long": "person",
+                "possible_values": [],
+                "required": true,
+                "short": null,
+                "value_names": [
+                  "PERSON"
+                ]
+              },
+              {
+                "help": "The channel to send through",
+                "id": "channel",
+                "long": "channel",
+                "possible_values": [
+                  "email"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "CHANNEL"
+                ]
+              },
+              {
+                "help": "The kind the sample is labelled with (ask, message, watch, reminder, digest, validation, sync, route, external)",
+                "id": "kind",
+                "long": "kind",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "KIND"
+                ]
+              },
+              {
+                "help": "Show the mail that would be sent without sending it",
+                "id": "dry_run",
+                "long": "dry-run",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "DRY_RUN"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
+            "about": "Show this device's role, its channels and the notification outbox",
+            "name": "status",
+            "options": [
+              {
+                "help": "Also log in to the SMTP server, without sending",
+                "id": "probe",
+                "long": "probe",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "PROBE"
+                ]
+              }
+            ],
+            "subcommands": []
+          }
+        ]
+      },
+      {
         "about": "Inspect JSON Canvas files and Excalidraw drawings: summaries, nodes, edges, file references, validation",
         "name": "canvas",
         "options": [
