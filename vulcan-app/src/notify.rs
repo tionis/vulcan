@@ -7,6 +7,7 @@
 
 pub mod email;
 pub mod home_assistant;
+pub mod hub;
 pub mod outbox;
 pub mod render;
 
@@ -175,6 +176,18 @@ impl Notification {
 pub enum ActionTarget {
     /// A task, calendar or birthday reminder occurrence.
     Reminder { occurrence: String },
+    /// A hub ask in the record's vault, answered as the person.
+    Ask { ask: String, thread: String },
+    /// A hub post in the record's vault: a reply goes to its thread, a
+    /// mute holds back its thread or its sender.
+    Post {
+        thread: String,
+        post: String,
+        thread_title: String,
+        /// The sender as a mute names it (`human:<name>` or a grant name).
+        sender: String,
+        sender_label: String,
+    },
     /// A sample from `vulcan notify test`: its actions answer only
     /// themselves.
     Test,
@@ -194,6 +207,12 @@ pub enum NotificationAction {
     /// Asks when to remind again: the typed reply is the time.
     Later,
     Acknowledge,
+    /// Asks for text: an ask's answer, or a reply in a post's thread.
+    Reply,
+    /// Holds back the post's thread for 7 days.
+    MuteThread,
+    /// Holds back the post's sender for 7 days.
+    MuteSender,
     /// Answers an ask with one of its choices.
     Answer {
         choice: String,
@@ -223,6 +242,9 @@ impl NotificationAction {
             Self::Snooze { option } => format!("Snooze {option}"),
             Self::Later => "Later…".to_string(),
             Self::Acknowledge => "Acknowledge".to_string(),
+            Self::Reply => "Reply…".to_string(),
+            Self::MuteThread => "Mute thread".to_string(),
+            Self::MuteSender => "Mute sender".to_string(),
             Self::Answer { label, .. } => cut(&strip_controls(label), 40),
         }
     }
@@ -230,7 +252,7 @@ impl NotificationAction {
     /// Whether pressing it asks for text first.
     #[must_use]
     pub const fn text_input(&self) -> bool {
-        matches!(self, Self::Later)
+        matches!(self, Self::Later | Self::Reply)
     }
 
     /// The action as stored with a token.

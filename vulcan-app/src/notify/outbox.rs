@@ -6,8 +6,10 @@
 //! the vault or the cache. Bodies are dropped 7 days after delivery; rows
 //! live 30 days. Producers also keep their small state here (which
 //! validation problems were told, the last digest day, the reminder
-//! ledger), and the action tokens of sent buttons live here (design §5.1).
+//! ledger, hub feed positions), and the action tokens of sent buttons and
+//! the person's mutes live here (design §3.3, §5.1).
 
+use super::hub::{Mute, MuteKind};
 use super::{
     ActionTarget, ChannelAction, DeliveryError, Notification, NotificationAction,
     NotificationDetail, NotificationKind, NotificationLevel, PlannedDelivery, CLEARABLE_CHANNELS,
@@ -19,7 +21,7 @@ use serde::Serialize;
 use std::path::{Path, PathBuf};
 
 const OUTBOX_FILE: &str = "daemon/notify.sqlite";
-const OUTBOX_VERSION: i64 = 2;
+const OUTBOX_VERSION: i64 = 3;
 /// Clearing a sent notification is tried this often at most.
 const CLEAR_ATTEMPTS: u32 = 5;
 const RETRY_BASE_MS: i64 = 30_000;
@@ -100,10 +102,20 @@ const SCHEMA: &str = "PRAGMA journal_mode = WAL;
         notification TEXT,
         updated_ms INTEGER NOT NULL,
         PRIMARY KEY (person, vault, occurrence_id)
+    );
+    CREATE TABLE IF NOT EXISTS mutes (
+        person TEXT NOT NULL,
+        vault TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        value TEXT NOT NULL,
+        label TEXT NOT NULL,
+        until_ms INTEGER NOT NULL,
+        PRIMARY KEY (person, vault, kind, value)
     );";
 
 /// Version 1 lacked actions, fallbacks, withheld buttons, tokens and the
-/// reminder ledger; the tables are added by [`SCHEMA`].
+/// reminder ledger; the tables are added by [`SCHEMA`], as is version 2's
+/// missing `mutes`.
 const MIGRATE_FROM_1: &str = "ALTER TABLE notifications ADD COLUMN target TEXT;
     ALTER TABLE notifications ADD COLUMN actions TEXT;
     ALTER TABLE deliveries ADD COLUMN fallback INTEGER NOT NULL DEFAULT 0;
@@ -885,6 +897,9 @@ impl Outbox {
             )
             .map_err(AppError::operation)?;
         self.connection
+            .execute("DELETE FROM mutes WHERE until_ms <= ?1", params![now_ms])
+            .map_err(AppError::operation)?;
+        self.connection
             .execute(
                 "DELETE FROM reminders WHERE state IN ('expired', 'resolved') AND updated_ms < ?1",
                 params![now_ms - ROW_RETENTION_MS],
@@ -982,6 +997,114 @@ impl Outbox {
             .collect::<Result<Vec<_>, _>>()
             .map_err(AppError::operation);
         rows
+    }
+
+    /// Mutes `mute`'s thread or sender until its `until_ms`, replacing an
+    /// earlier mute of the same.
+    pub fn put_mute(&self, mute: &Mute) -> Result<(), AppError> {
+        self.connection
+            .execute(
+                "INSERT INTO mutes (person, vault, kind, value, label, until_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT (person, vault, kind, value)
+                 DO UPDATE SET label = excluded.label, until_ms = excluded.until_ms",
+                params![
+                    mute.person,
+                    mute.vault,
+                    mute.kind.as_str(),
+                    mute.value,
+                    mute.label,
+                    mute.until_ms
+                ],
+            )
+            .map(|_| ())
+            .map_err(AppError::operation)
+    }
+
+    /// The mutes in force at `now_ms`, of `person` when given, soonest to
+    /// end first; ended ones are deleted.
+    pub fn mutes(&self, person: Option<&str>, now_ms: i64) -> Result<Vec<Mute>, AppError> {
+        self.connection
+            .execute("DELETE FROM mutes WHERE until_ms <= ?1", params![now_ms])
+            .map_err(AppError::operation)?;
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT person, vault, kind, value, label, until_ms FROM mutes
+                 WHERE ?1 IS NULL OR person = ?1 ORDER BY until_ms, person, vault, value",
+            )
+            .map_err(AppError::operation)?;
+        let rows = statement
+            .query_map(params![person], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, i64>(5)?,
+                ))
+            })
+            .map_err(AppError::operation)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(AppError::operation)?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(person, vault, kind, value, label, until_ms)| {
+                Some(Mute {
+                    person,
+                    vault,
+                    kind: MuteKind::parse(&kind)?,
+                    value,
+                    label,
+                    until_ms,
+                })
+            })
+            .collect())
+    }
+
+    /// Ends the mutes of `person` that `filter` keeps. Returns how many.
+    pub fn remove_mutes(
+        &self,
+        person: Option<&str>,
+        now_ms: i64,
+        filter: impl Fn(&Mute) -> bool,
+    ) -> Result<usize, AppError> {
+        let mut removed = 0;
+        for mute in self.mutes(person, now_ms)? {
+            if filter(&mute) {
+                removed += self
+                    .connection
+                    .execute(
+                        "DELETE FROM mutes
+                         WHERE person = ?1 AND vault = ?2 AND kind = ?3 AND value = ?4",
+                        params![mute.person, mute.vault, mute.kind.as_str(), mute.value],
+                    )
+                    .map_err(AppError::operation)?;
+            }
+        }
+        Ok(removed)
+    }
+
+    /// The `settles` keys starting with `prefix` of records not yet settled,
+    /// each with its person, such as the asks whose records wait for them
+    /// to settle on the hub.
+    pub fn open_settle_keys(&self, prefix: &str) -> Result<Vec<(String, String)>, AppError> {
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT DISTINCT person, settles FROM notifications
+                 WHERE settled_ms IS NULL AND settles IS NOT NULL
+                   AND substr(settles, 1, length(?1)) = ?1
+                 ORDER BY person, settles",
+            )
+            .map_err(AppError::operation)?;
+        let keys = statement
+            .query_map(params![prefix], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(AppError::operation)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(AppError::operation);
+        keys
     }
 
     /// A value a producer keeps under `key`.
@@ -1447,5 +1570,63 @@ mod tests {
             .enqueue(&record, &home_assistant(), 1_000)
             .expect("enqueue");
         assert_eq!(outbox.due(1_000, 1).expect("due")[0].notification, record);
+    }
+
+    #[test]
+    fn mutes_hold_for_their_time_and_asks_wait_for_settlement() {
+        let temp = tempfile::tempdir().expect("temp");
+        let mut outbox = Outbox::open(temp.path()).expect("outbox");
+        let mute = |person: &str, kind, value: &str, until_ms| Mute {
+            person: person.to_string(),
+            vault: "notes".to_string(),
+            kind,
+            value: value.to_string(),
+            label: value.to_string(),
+            until_ms,
+        };
+        outbox
+            .put_mute(&mute("eric", MuteKind::Thread, "01THREAD", 5_000))
+            .expect("mute");
+        outbox
+            .put_mute(&mute("eric", MuteKind::Sender, "agent@box", 9_000))
+            .expect("mute");
+        outbox
+            .put_mute(&mute("ada", MuteKind::Thread, "01THREAD", 9_000))
+            .expect("mute");
+        // Muting again extends the mute.
+        outbox
+            .put_mute(&mute("eric", MuteKind::Thread, "01THREAD", 7_000))
+            .expect("mute");
+        let eric = outbox.mutes(Some("eric"), 1_000).expect("mutes");
+        assert_eq!(
+            eric.iter()
+                .map(|mute| (mute.value.as_str(), mute.until_ms))
+                .collect::<Vec<_>>(),
+            [("01THREAD", 7_000), ("agent@box", 9_000)]
+        );
+        assert_eq!(outbox.mutes(None, 8_000).expect("mutes").len(), 2);
+        assert_eq!(
+            outbox
+                .remove_mutes(Some("eric"), 8_000, |mute| mute.kind == MuteKind::Sender)
+                .expect("unmute"),
+            1
+        );
+        assert_eq!(outbox.mutes(None, 8_000).expect("mutes").len(), 1);
+
+        for (dedupe, settles) in [
+            ("hub:notes:1", Some("ask:notes:01A")),
+            ("hub:notes:2", Some("ask:notes:01B")),
+            ("hub:other:3", Some("ask:other:01C")),
+            ("sync:1", Some("sync:problem")),
+        ] {
+            outbox
+                .enqueue(&record(dedupe, settles), &email(), 1_000)
+                .expect("enqueue");
+        }
+        outbox.settle("ask:notes:01B", 2_000).expect("settle");
+        assert_eq!(
+            outbox.open_settle_keys("ask:notes:").expect("keys"),
+            [("eric".to_string(), "ask:notes:01A".to_string())]
+        );
     }
 }
