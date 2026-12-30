@@ -48,9 +48,9 @@ getrandom.workspace = true
 unicode-normalization.workspace = true
 url.workspace = true
 webpki-roots.workspace = true
-vulcan-core = { path = "../vulcan-core", version = "0.6.2", default-features = false }
-vulcan-sync = { path = "../vulcan-sync", version = "0.6.2" }
-vulcan-secrets = { path = "../vulcan-secrets", version = "0.6.2" }
+vulcan-core = { path = "../vulcan-core", version = "0.7.0", default-features = false }
+vulcan-sync = { path = "../vulcan-sync", version = "0.7.0" }
+vulcan-secrets = { path = "../vulcan-secrets", version = "0.7.0" }
 yaml_serde.workspace = true
 yrs.workspace = true
 zeroize.workspace = true
@@ -61,7 +61,7 @@ zip.workspace = true
 rustix = { version = "1", default-features = false, features = ["process", "std"] }
 
 [target.'cfg(windows)'.dependencies]
-vulcan-winacl = { path = "../vulcan-winacl", version = "0.6.2" }
+vulcan-winacl = { path = "../vulcan-winacl", version = "0.7.0" }
 
 [dev-dependencies]
 hedgesync-testserver.workspace = true

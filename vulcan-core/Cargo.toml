@@ -46,8 +46,8 @@ tempfile.workspace = true
 toml.workspace = true
 ulid.workspace = true
 unicode-normalization.workspace = true
-vulcan-embed = { path = "../vulcan-embed", version = "0.6.2", optional = true }
-vulcan-sync = { path = "../vulcan-sync", version = "0.6.2" }
+vulcan-embed = { path = "../vulcan-embed", version = "0.7.0", optional = true }
+vulcan-sync = { path = "../vulcan-sync", version = "0.7.0" }
 yaml_serde.workspace = true
 zip.workspace = true
 serde_ignored.workspace = true

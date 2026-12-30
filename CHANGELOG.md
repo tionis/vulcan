@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 — 2026-12-30
+
+Vulcan 0.7.0 adds notifications: the daemon delivers sync problems, route results, validation
+problems, daily digests, reminders and agent hub messages by email or as Home Assistant pushes
+whose buttons complete tasks and answer asks, and it takes notifications from other systems such
+as Alertmanager. Typed relationships, language checks and link titles are reachable over MCP and
+REST, Tasks queries gain `does not include` and priority relations, and `daily list` without
+dates now lists every daily note. The release fixes reconciles and imports of more than 32 notes,
+stale cache rows after full scans, and moves that reshaped links they did not break.
+Vulcan is still pre-alpha: keep independent backups and review mutations with `--dry-run`.
 
 ### Highlights
 
