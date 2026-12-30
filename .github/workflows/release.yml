@@ -33,6 +33,12 @@ jobs:
           test "$version" = "$workspace_version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+      # A finished release: plain vX.Y.Z tag, every version reference bumped,
+      # a dated changelog section without the prepare_stable.py placeholder.
+      - name: Check release consistency
+        if: github.ref_type == 'tag'
+        run: python scripts/release/prepare_stable.py --check --tag "$GITHUB_REF_NAME"
+
       - name: Install pinned Rust
         uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30
         with:
