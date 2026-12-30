@@ -1,0 +1,509 @@
+//! `POST <endpoint>/notify/<vault>` on the MCP listener: the notification
+//! ingress for other services (`docs/design/notifications.md` §3.5).
+//!
+//! Only a vault API token with the `notify` scope, sent as
+//! `Authorization: Bearer`, is taken; it names the person, whether its
+//! notifications may alert, and its hourly limit. The body is bounded and
+//! is Vulcan's own JSON or Alertmanager's webhook JSON
+//! ([`vulcan_app::notify::ingress`]). Records go to this device's outbox,
+//! which its daemon sends from.
+
+use serde_json::json;
+use vulcan_app::notify::ingress::{
+    parse_ingress, record_ingress, IngressError, IngressSource, MAX_INGRESS_BODY_BYTES,
+};
+use vulcan_app::notify::outbox::Outbox;
+use vulcan_core::{load_vault_config, VaultPaths};
+
+use crate::api_tokens::{looks_like_api_token, ApiTokenScope, ApiTokenStore};
+use crate::hub_web::{json_error, json_response};
+use crate::mcp_execution::McpRequestCore;
+use crate::mcp_http_codec::{McpHttpRequest, McpHttpResponse};
+use crate::mcp_http_driver::McpHttpDriver;
+use crate::web_app_api::web_vaults;
+
+/// Handles one ingress request for the vault `vault`.
+pub(crate) fn handle_notify_ingress<C: McpRequestCore>(
+    context: &McpHttpDriver<'_, C>,
+    request: &McpHttpRequest,
+    vault: &str,
+) -> McpHttpResponse {
+    match authorize(context, request, vault) {
+        Ok(sender) => record(request, vault, &sender),
+        Err(response) => response,
+    }
+}
+
+/// An authorized request's sender and where its records go.
+struct Sender {
+    state_root: std::path::PathBuf,
+    config: crate::registry::DaemonConfig,
+    paths: VaultPaths,
+    record: crate::api_tokens::ApiTokenRecord,
+    settings: crate::api_tokens::NotifyTokenSettings,
+}
+
+/// Checks the method, the token and its vault, and the body's bounds.
+// The error is the response sent to the client as is.
+#[allow(clippy::result_large_err)]
+fn authorize<C: McpRequestCore>(
+    context: &McpHttpDriver<'_, C>,
+    request: &McpHttpRequest,
+    vault: &str,
+) -> Result<Sender, McpHttpResponse> {
+    if request.method != "POST" {
+        let mut response = json_error(405, "method_not_allowed", "the ingress takes POST");
+        response
+            .extra_headers
+            .push(("Allow".to_string(), "POST".to_string()));
+        return Err(response);
+    }
+    let Some(token) = request
+        .headers
+        .get("authorization")
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .map(str::trim)
+        .filter(|token| looks_like_api_token(token))
+    else {
+        return Err(unauthorized());
+    };
+    let Some(process) = context.admin.process.as_ref() else {
+        return Err(json_error(
+            404,
+            "not_found",
+            "this listener has no device state to record notifications in",
+        ));
+    };
+    let record = match ApiTokenStore::at(&process.state_root).authenticate(token) {
+        Ok(Some(record)) => record,
+        Ok(None) => return Err(unauthorized()),
+        Err(error) => {
+            return Err(json_error(
+                500,
+                "internal",
+                &format!("cannot check the token: {error}"),
+            ))
+        }
+    };
+    let (ApiTokenScope::Notify, Some(settings)) = (record.scope, record.notify.clone()) else {
+        return Err(json_error(
+            403,
+            "forbidden",
+            "only a token with the `notify` scope may send notifications",
+        ));
+    };
+    let config = match process.registry.load() {
+        Ok(config) => config,
+        Err(error) => return Err(json_error(500, "internal", &error.to_string())),
+    };
+    let Some(registration) = config
+        .vaults
+        .iter()
+        .find(|wiki| wiki.registration_id == record.registration_id)
+    else {
+        return Err(unauthorized());
+    };
+    if registration.id.as_str() != vault {
+        return Err(json_error(
+            403,
+            "forbidden",
+            "the token belongs to another vault",
+        ));
+    }
+    let paths = VaultPaths::new(&registration.path);
+    if !web_vaults(context)
+        .iter()
+        .any(|served| served.paths.vault_root() == paths.vault_root())
+    {
+        return Err(json_error(
+            404,
+            "not_found",
+            "this listener does not serve the vault",
+        ));
+    }
+    if request.body.len() > MAX_INGRESS_BODY_BYTES {
+        return Err(json_error(
+            413,
+            "payload_too_large",
+            &format!("the request body exceeds {MAX_INGRESS_BODY_BYTES} bytes"),
+        ));
+    }
+    if let Some(content_type) = request.headers.get("content-type") {
+        let media = content_type.split(';').next().unwrap_or_default().trim();
+        if !media.eq_ignore_ascii_case("application/json") {
+            return Err(json_error(
+                415,
+                "unsupported_media_type",
+                "the ingress takes application/json",
+            ));
+        }
+    }
+    Ok(Sender {
+        state_root: process.state_root.clone(),
+        paths,
+        record,
+        settings,
+        config,
+    })
+}
+
+/// Records an authorized request's notifications.
+fn record(request: &McpHttpRequest, vault: &str, sender: &Sender) -> McpHttpResponse {
+    let Sender {
+        state_root,
+        config,
+        paths,
+        record,
+        settings,
+    } = sender;
+    let items = match parse_ingress(&request.body) {
+        Ok(items) => items,
+        Err(error) => return ingress_error(&error),
+    };
+    let person = load_vault_config(paths)
+        .config
+        .notifications
+        .people
+        .get(&settings.person)
+        .cloned();
+    let source = IngressSource {
+        token: record.id.to_string(),
+        name: record
+            .label
+            .clone()
+            .unwrap_or_else(|| record.id.to_string()),
+        person: settings.person.clone(),
+        may_alert: settings.may_alert,
+        per_hour: settings.per_hour,
+    };
+    let link = crate::notify_worker::vault_link(config, vault);
+    let outcome = Outbox::open(state_root)
+        .map_err(IngressError::from)
+        .and_then(|mut outbox| {
+            record_ingress(
+                &mut outbox,
+                person.as_ref(),
+                vault,
+                &source,
+                &items,
+                link.as_deref(),
+                vulcan_core::current_utc_timestamp_ms(),
+            )
+        });
+    match outcome {
+        Ok(outcome)
+            if outcome.rate_limited > 0 && outcome.recorded.is_empty() && outcome.settled == 0 =>
+        {
+            let mut response = json_response(
+                429,
+                &json!({
+                    "error": {
+                        "code": "rate_limited",
+                        "message": format!(
+                            "this token takes {} notifications an hour",
+                            settings.per_hour
+                        ),
+                    },
+                    "outcome": outcome,
+                }),
+            );
+            response
+                .extra_headers
+                .push(("Retry-After".to_string(), "600".to_string()));
+            response
+        }
+        Ok(outcome) => json_response(200, &json!(outcome)),
+        Err(error) => ingress_error(&error),
+    }
+}
+
+fn unauthorized() -> McpHttpResponse {
+    let mut response = json_error(401, "unauthorized", "missing or invalid notify token");
+    response
+        .extra_headers
+        .push(("WWW-Authenticate".to_string(), "Bearer".to_string()));
+    response
+}
+
+fn ingress_error(error: &IngressError) -> McpHttpResponse {
+    let (status, code) = match error {
+        IngressError::Invalid(_) => (400, "invalid_request"),
+        IngressError::UnknownPerson(_) => (409, "unknown_person"),
+        IngressError::Outbox(_) => (500, "internal"),
+    };
+    json_error(status, code, &error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api_tokens::NotifyTokenSettings;
+    use crate::mcp_http_host::{McpHttpHost, McpHttpProtocolConfig};
+    use crate::mcp_session::McpSessionRegistry;
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use std::time::Duration;
+    use ulid::Ulid;
+    use vulcan_app::mcp_session_protocol::{McpProtocolCore, McpProtocolHost};
+
+    #[allow(clippy::needless_pass_by_value)]
+    fn factory(config: McpHttpProtocolConfig) -> Result<McpProtocolCore, String> {
+        McpProtocolCore::new(
+            &config.paths,
+            config.permission_profile.as_deref(),
+            McpProtocolHost {
+                command_help: |_| Err("No host-specific help".into()),
+                help_candidates: |_| Vec::new(),
+                server_version: "test",
+            },
+        )
+        .map_err(|error| error.to_string())
+    }
+
+    struct Fixture {
+        _temporary: tempfile::TempDir,
+        host: McpHttpHost<McpProtocolCore>,
+        state_root: std::path::PathBuf,
+        store: ApiTokenStore,
+        registration: Ulid,
+    }
+
+    const CONFIG: &str = "[notifications.people.eric]\n\
+        email = \"eric@example.org\"\n\
+        [notifications.people.eric.routes]\n\
+        external = [\"email\"]\n";
+
+    fn fixture() -> Fixture {
+        let temporary = tempfile::tempdir().unwrap();
+        let vault = temporary.path().join("notes");
+        std::fs::create_dir_all(vault.join(".vulcan")).unwrap();
+        std::fs::write(vault.join(".vulcan/config.toml"), CONFIG).unwrap();
+        let registry = crate::registry::WikiRegistry::at(temporary.path().join("daemon.toml"));
+        for (id, path) in [
+            ("notes", vault.clone()),
+            ("other", temporary.path().join("other")),
+        ] {
+            std::fs::create_dir_all(&path).unwrap();
+            registry
+                .add(
+                    &crate::registry::AddWikiRequest {
+                        source: None,
+                        profile: None,
+                        id: crate::registry::WikiId::parse(id).unwrap(),
+                        path,
+                        groups: vec![],
+                        git_dir: None,
+                        permissions_profile: None,
+                        sync_backend: Some("none".into()),
+                        platform_profile: None,
+                    },
+                    false,
+                )
+                .unwrap();
+        }
+        let registration = registry
+            .show(&crate::registry::WikiId::parse("notes").unwrap())
+            .unwrap()
+            .registration
+            .registration_id;
+        let state_root = temporary.path().join("state");
+        let paths = VaultPaths::new(&vault);
+        let host = McpHttpHost {
+            paths: paths.clone(),
+            renders: Arc::new(vulcan_app::routed::render::RetainedRenders::new(&paths)),
+            hub_web: Arc::default(),
+            admin: crate::web_admin::AdminSource::at(crate::process::DaemonProcessContext {
+                registry,
+                state_root: state_root.clone(),
+                device_identity: vulcan_app::device_identity::DeviceIdentityStore::at(
+                    state_root.join("identity"),
+                ),
+                verbosity: vulcan_core::Verbosity::Normal,
+            }),
+            collab: Arc::new(vulcan_app::collab::service::CollabService::new("app", 128)),
+            requested_profile: None,
+            endpoint: "/mcp".into(),
+            auth_token: Some("listener-secret".into()),
+            bind_addr: "127.0.0.1:4321".parse().unwrap(),
+            instance_id: Ulid::new(),
+            sessions: Arc::new(McpSessionRegistry::new()),
+            operations: Arc::default(),
+            request_timeout: Duration::from_secs(30),
+            #[cfg(feature = "oauth")]
+            oauth: None,
+            #[cfg(feature = "oauth")]
+            oauth_codes: Arc::default(),
+            #[cfg(feature = "oauth")]
+            oauth_clients: Arc::new(crate::mcp_oauth_clients::OAuthClientRegistry::ephemeral()),
+            #[cfg(feature = "oauth")]
+            oauth_pending_indieauth: Arc::default(),
+            #[cfg(feature = "oauth")]
+            oauth_pending_consent: Arc::default(),
+            #[cfg(feature = "oauth")]
+            oauth_dcr_enabled: false,
+            #[cfg(feature = "oauth")]
+            oauth_dcr_allowed_redirect_hosts: Vec::new(),
+            #[cfg(feature = "oauth")]
+            oauth_indieauth: None,
+            #[cfg(feature = "oauth")]
+            named_runtime: None,
+        };
+        Fixture {
+            _temporary: temporary,
+            host,
+            store: ApiTokenStore::at(&state_root),
+            state_root,
+            registration,
+        }
+    }
+
+    impl Fixture {
+        fn notify_token(&self, per_hour: u32) -> String {
+            self.store
+                .create_notify(
+                    self.registration,
+                    "notes",
+                    "alertmanager",
+                    NotifyTokenSettings {
+                        person: "eric".to_string(),
+                        may_alert: false,
+                        per_hour,
+                    },
+                    false,
+                )
+                .unwrap()
+                .token
+                .unwrap()
+        }
+
+        /// Sends `body` through the listener's routing, as a client would.
+        fn post(&self, path: &str, token: Option<&str>, body: &[u8]) -> (u16, serde_json::Value) {
+            let driver = McpHttpDriver {
+                inner: &self.host,
+                hosted: None,
+                core_factory: factory,
+                #[cfg(feature = "oauth")]
+                indieauth_exchange: crate::mcp_oauth_authorize::default_indieauth_exchange,
+            };
+            let mut headers =
+                BTreeMap::from([("content-type".to_string(), "application/json".to_string())]);
+            if let Some(token) = token {
+                headers.insert("authorization".to_string(), format!("Bearer {token}"));
+            }
+            let request = McpHttpRequest {
+                cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
+                method: "POST".into(),
+                path: path.into(),
+                query: String::new(),
+                headers,
+                body: body.to_vec(),
+            };
+            let route = crate::mcp_http_routes::classify_mcp_http_route(
+                &request, "/mcp", false, false, false,
+            );
+            let crate::mcp_http_routes::McpHttpRoute::NotifyIngress(vault) = route else {
+                panic!("{path} is not the ingress: {route:?}");
+            };
+            let response = handle_notify_ingress(&driver, &request, vault);
+            let body = serde_json::from_slice(&response.body).unwrap_or_default();
+            (response.status, body)
+        }
+
+        fn outbox(&self) -> Outbox {
+            Outbox::open(&self.state_root).unwrap()
+        }
+    }
+
+    #[test]
+    fn a_notify_token_records_external_notifications() {
+        let fixture = fixture();
+        let token = fixture.notify_token(30);
+        let (status, body) = fixture.post(
+            "/mcp/notify/notes",
+            Some(&token),
+            br#"{"subject": "Backup failed", "level": "alert", "dedupe": "backup"}"#,
+        );
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["recorded"].as_array().unwrap().len(), 1);
+        let due = fixture.outbox().due(i64::MAX, 10).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].channel, "email");
+        let record = &due[0].notification;
+        assert_eq!(record.vault, "notes");
+        assert_eq!(record.person, "eric");
+        assert_eq!(record.kind.as_str(), "external");
+        assert_eq!(record.level.as_str(), "notify");
+
+        let (status, body) = fixture.post(
+            "/mcp/notify/notes",
+            Some(&token),
+            br#"{"dedupe": "backup", "resolved": true}"#,
+        );
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["settled"], 1);
+        assert!(fixture.outbox().due(i64::MAX, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn other_credentials_and_vaults_are_refused() {
+        let fixture = fixture();
+        let body = br#"{"subject": "x"}"#;
+        let token = fixture.notify_token(30);
+        assert_eq!(fixture.post("/mcp/notify/notes", None, body).0, 401);
+        assert_eq!(
+            fixture
+                .post("/mcp/notify/notes", Some("listener-secret"), body)
+                .0,
+            401
+        );
+        let mut forged = token.clone();
+        forged.pop();
+        forged.push(if token.ends_with('A') { 'B' } else { 'A' });
+        assert_eq!(
+            fixture.post("/mcp/notify/notes", Some(&forged), body).0,
+            401
+        );
+        for scope in [
+            ApiTokenScope::Vault,
+            ApiTokenScope::Read,
+            ApiTokenScope::Feed,
+        ] {
+            let other = fixture
+                .store
+                .create(fixture.registration, "notes", None, scope, false)
+                .unwrap()
+                .token
+                .unwrap();
+            assert_eq!(
+                fixture.post("/mcp/notify/notes", Some(&other), body).0,
+                403,
+                "{scope:?}"
+            );
+        }
+        assert_eq!(fixture.post("/mcp/notify/other", Some(&token), body).0, 403);
+        let (status, _) = fixture.post(
+            "/mcp/notify/notes",
+            Some(&token),
+            &vec![b' '; MAX_INGRESS_BODY_BYTES + 1],
+        );
+        assert_eq!(status, 413);
+        assert_eq!(
+            fixture
+                .post("/mcp/notify/notes", Some(&token), br#"{"subject": 1}"#)
+                .0,
+            400
+        );
+        assert!(fixture.outbox().due(i64::MAX, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_source_over_its_limit_gets_429() {
+        let fixture = fixture();
+        let token = fixture.notify_token(1);
+        let body = br#"{"subject": "Ping"}"#;
+        assert_eq!(fixture.post("/mcp/notify/notes", Some(&token), body).0, 200);
+        let (status, body) = fixture.post("/mcp/notify/notes", Some(&token), body);
+        assert_eq!(status, 429, "{body}");
+        assert_eq!(body["outcome"]["rate_limited"], 1);
+    }
+}

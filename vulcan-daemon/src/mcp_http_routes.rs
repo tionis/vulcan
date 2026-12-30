@@ -31,6 +31,9 @@ pub enum McpHttpRoute<'a> {
     /// `<endpoint>/app…`: the web app's files, API and live stream, with
     /// the rest of the path.
     WebApp(&'a str),
+    /// `<endpoint>/notify/<vault>`: the notification ingress for other
+    /// services, with the vault ID.
+    NotifyIngress(&'a str),
     McpEndpoint,
     NotFound,
 }
@@ -86,6 +89,11 @@ pub trait McpHttpRouteHandler {
     /// The hub's web UI and JSON API (`<endpoint>/hub…`), which
     /// authenticates on its own: a web session cookie or a bearer token.
     fn hub_web(&self, _request: &McpHttpRequest, _rest: &str) -> McpHttpResponse {
+        route_error(404, "Not Found")
+    }
+    /// The notification ingress (`POST <endpoint>/notify/<vault>`), which
+    /// authenticates on its own: only a `notify` API token.
+    fn notify_ingress(&self, _request: &McpHttpRequest, _vault: &str) -> McpHttpResponse {
         route_error(404, "Not Found")
     }
     /// The web app's API and live stream (`<endpoint>/app/api/…`,
@@ -170,6 +178,7 @@ pub fn dispatch_mcp_http_request<H: McpHttpRouteHandler>(
         },
         McpHttpRoute::NotFound => route_error(404, "Not Found"),
         McpHttpRoute::HubWeb(rest) => handler.hub_web(request, rest),
+        McpHttpRoute::NotifyIngress(vault) => handler.notify_ingress(request, vault),
         McpHttpRoute::WebApp(rest)
             if rest.starts_with("/api/") || rest == "/live" || rest == "/collab" =>
         {
@@ -310,6 +319,12 @@ pub fn classify_mcp_http_route<'a>(
             return McpHttpRoute::WebApp(rest);
         }
     }
+    let notify = format!("{}/notify/", endpoint.trim_end_matches('/'));
+    if let Some(vault) = request.path.strip_prefix(notify.as_str()) {
+        if !vault.is_empty() && !vault.contains('/') {
+            return McpHttpRoute::NotifyIngress(vault);
+        }
+    }
     let hub = format!("{}/hub", endpoint.trim_end_matches('/'));
     if let Some(rest) = request.path.strip_prefix(hub.as_str()) {
         if rest.is_empty() || rest.starts_with('/') {
@@ -403,6 +418,26 @@ mod tests {
             classify_mcp_http_route(&request("GET", "/mcp/apple"), "/mcp", false, false, false),
             McpHttpRoute::NotFound
         );
+    }
+
+    #[test]
+    fn the_notify_ingress_lives_under_the_endpoint() {
+        for endpoint in ["/mcp", "/"] {
+            let path = format!("{}/notify/notes", endpoint.trim_end_matches('/'));
+            assert_eq!(
+                classify_mcp_http_route(&request("POST", &path), endpoint, false, false, false),
+                McpHttpRoute::NotifyIngress("notes")
+            );
+        }
+        for path in ["/mcp/notify/", "/mcp/notify/a/b", "/mcp/notify"] {
+            assert!(
+                !matches!(
+                    classify_mcp_http_route(&request("POST", path), "/mcp", false, false, false),
+                    McpHttpRoute::NotifyIngress(_)
+                ),
+                "{path}"
+            );
+        }
     }
 
     #[test]

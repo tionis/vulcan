@@ -225,6 +225,10 @@ impl<C: McpRequestCore> McpHttpRouteHandler for McpHttpDriver<'_, C> {
         crate::hub_web::handle_hub_web(self, request, rest)
     }
 
+    fn notify_ingress(&self, request: &McpHttpRequest, vault: &str) -> McpHttpResponse {
+        crate::notify_ingress::handle_notify_ingress(self, request, vault)
+    }
+
     fn web_app(
         &self,
         request: &McpHttpRequest,
