@@ -1,0 +1,375 @@
+use super::*;
+use crate::alerts::{AlertSeverity, SyncNoticeFields};
+use crate::registry::{AddWikiRequest, WikiId};
+use vulcan_app::notify::email::EmailChannelConfig;
+use vulcan_app::notify::outbox::{DELIVERED, FAILED, SETTLED};
+use vulcan_sync::{SyncErrorCategory, SyncJobState};
+use vulcan_test_support::smtp::SmtpStandIn;
+
+const ROUTES: &str = r#"[notifications]
+sender = "citadel"
+
+[notifications.people.eric]
+email = "eric@example.org"
+time_zone = "UTC"
+digest_time = "06:00"
+
+[notifications.people.eric.routes]
+sync = ["email"]
+route = ["email"]
+validation = ["email"]
+digest = ["email"]
+
+[notifications.people.ada]
+email = "ada@example.org"
+"#;
+
+struct Setup {
+    _temporary: tempfile::TempDir,
+    vault: std::path::PathBuf,
+    state_root: std::path::PathBuf,
+    registry: WikiRegistry,
+}
+
+fn setup(config: &str) -> Setup {
+    let temporary = tempfile::tempdir().expect("temp");
+    let vault = temporary.path().join("vault");
+    std::fs::create_dir_all(vault.join(".vulcan")).expect("vault");
+    std::fs::write(vault.join(".vulcan/config.toml"), config).expect("config");
+    let registry = WikiRegistry::at(temporary.path().join("daemon.toml"));
+    registry
+        .add(
+            &AddWikiRequest {
+                source: None,
+                profile: None,
+                id: WikiId::parse("notes").expect("id"),
+                path: vault.clone(),
+                groups: vec![],
+                git_dir: None,
+                permissions_profile: Some("unrestricted".to_string()),
+                sync_backend: Some("none".to_string()),
+                platform_profile: None,
+            },
+            false,
+        )
+        .expect("register");
+    let state_root = temporary.path().join("state");
+    Setup {
+        _temporary: temporary,
+        vault,
+        state_root,
+        registry,
+    }
+}
+
+fn alert(event: &str, notice: &str, reason: Option<SyncAlertReason>) -> SyncAlert {
+    SyncAlert {
+        version: 1,
+        event: event.to_string(),
+        severity: AlertSeverity::Error,
+        job_id: "job-1".to_string(),
+        wiki_id: "notes".to_string(),
+        state: SyncJobState::Failed,
+        category: Some(SyncErrorCategory::Network),
+        retryable: true,
+        reason,
+        branch_pause: None,
+        detail: None,
+        wikis: Vec::new(),
+        notice: SyncNoticeFields {
+            notice_id: Some(notice.to_string()),
+            ..SyncNoticeFields::default()
+        },
+    }
+}
+
+fn with_email(config: DaemonConfig, port: u16, password_env: &str) -> DaemonConfig {
+    let mut config = config;
+    config.notifications.email = Some(
+        toml::from_str::<EmailChannelConfig>(&format!(
+            "host = \"127.0.0.1\"\nport = {port}\nsecurity = \"none\"\nusername = \"vulcan\"\n\
+             password_env = \"{password_env}\"\nfrom = \"Vulcan <vulcan@notify.example.org>\"\n\
+             timeout_seconds = 5\n"
+        ))
+        .expect("email config"),
+    );
+    config
+}
+
+fn deliveries(outbox: &Outbox) -> Vec<(String, String, String)> {
+    outbox
+        .status(50)
+        .expect("status")
+        .recent
+        .into_iter()
+        .rev()
+        .map(|row| (row.person, row.level, row.state))
+        .collect()
+}
+
+#[test]
+fn sync_notices_become_mails_and_a_fix_settles_what_was_not_sent() {
+    let setup = setup(ROUTES);
+    produce_sync(
+        &setup.state_root,
+        &setup.registry,
+        &alert(
+            "sync_failed",
+            "p1:opened",
+            Some(SyncAlertReason::BranchPaused),
+        ),
+    )
+    .expect("opening");
+    // The ledger may hand the same notice over twice.
+    produce_sync(
+        &setup.state_root,
+        &setup.registry,
+        &alert(
+            "sync_failed",
+            "p1:opened",
+            Some(SyncAlertReason::BranchPaused),
+        ),
+    )
+    .expect("again");
+    let outbox = Outbox::open(&setup.state_root).expect("outbox");
+    // Ada routes nothing.
+    assert_eq!(
+        deliveries(&outbox),
+        [(
+            "eric".to_string(),
+            "alert".to_string(),
+            "pending".to_string()
+        )]
+    );
+
+    let server = SmtpStandIn::start("vulcan", "s3cret");
+    std::env::set_var("VULCAN_TEST_NOTIFY_SYNC_PASSWORD", "s3cret");
+    let config = with_email(
+        setup.registry.load().expect("config"),
+        server.port,
+        "VULCAN_TEST_NOTIFY_SYNC_PASSWORD",
+    );
+    let now = vulcan_core::current_utc_timestamp_ms();
+    assert_eq!(deliver_due(&outbox, &config, now), 1);
+    let mails = server.mails();
+    assert_eq!(mails.len(), 1);
+    assert_eq!(mails[0].to, ["eric@example.org"]);
+    assert!(
+        mails[0].data.contains("Subject: [urgent] Sync: "),
+        "{}",
+        mails[0].data
+    );
+    assert!(mails[0].data.contains("X-Vulcan-Vault: notes"));
+
+    // A reminder waits (no channel run) and the fix settles it.
+    produce_sync(
+        &setup.state_root,
+        &setup.registry,
+        &alert(SYNC_REMINDER, "p1:reminder-1", None),
+    )
+    .expect("reminder");
+    produce_sync(
+        &setup.state_root,
+        &setup.registry,
+        &alert(SYNC_RECOVERED, "p1:fixed", None),
+    )
+    .expect("fixed");
+    assert_eq!(
+        deliveries(&outbox),
+        [
+            (
+                "eric".to_string(),
+                "alert".to_string(),
+                DELIVERED.to_string()
+            ),
+            (
+                "eric".to_string(),
+                "notify".to_string(),
+                SETTLED.to_string()
+            ),
+            (
+                "eric".to_string(),
+                "silent".to_string(),
+                "pending".to_string()
+            ),
+        ]
+    );
+    assert_eq!(
+        deliver_due(&outbox, &config, vulcan_core::current_utc_timestamp_ms()),
+        1
+    );
+    let mails = server.mails();
+    let fixed = &mails[1].data;
+    assert!(fixed.contains("Subject: [fyi] Sync: "), "{fixed}");
+    // The fix replies to the opening's mail.
+    let opening_id = mails[0]
+        .data
+        .lines()
+        .find_map(|line| line.strip_prefix("Message-ID: "))
+        .expect("message id");
+    assert!(
+        fixed.contains(&format!("In-Reply-To: {opening_id}")),
+        "{fixed}"
+    );
+}
+
+#[test]
+fn route_failures_are_told_and_a_clean_run_settles_them() {
+    let setup = setup(ROUTES);
+    let event = |operation: &str, outcome: &str, conflicts: usize| RouteRunEvent {
+        version: 1,
+        event: "integration_route_failed".to_string(),
+        wiki_id: "notes".to_string(),
+        route: "wiki".to_string(),
+        operation_id: operation.to_string(),
+        outcome: outcome.to_string(),
+        origin: Some("timer".to_string()),
+        started_unix_seconds: 1,
+        completed_unix_seconds: 2,
+        counts: Some(vulcan_app::integrations::RouteRunCounts {
+            conflicts,
+            ..Default::default()
+        }),
+        message: None,
+    };
+    produce_route(
+        &setup.state_root,
+        &setup.registry,
+        &event("op1", "failed", 0),
+    )
+    .expect("failed");
+    produce_route(
+        &setup.state_root,
+        &setup.registry,
+        &event("op2", "completed", 0),
+    )
+    .expect("clean");
+    produce_route(
+        &setup.state_root,
+        &setup.registry,
+        &event("op3", "completed", 2),
+    )
+    .expect("conflicts");
+    let outbox = Outbox::open(&setup.state_root).expect("outbox");
+    assert_eq!(
+        deliveries(&outbox),
+        [
+            (
+                "eric".to_string(),
+                "notify".to_string(),
+                SETTLED.to_string()
+            ),
+            (
+                "eric".to_string(),
+                "notify".to_string(),
+                "pending".to_string()
+            ),
+        ]
+    );
+    let status = outbox.status(10).expect("status");
+    assert_eq!(status.recent[0].subject, "wiki finished with 2 conflicts");
+}
+
+#[test]
+fn validation_problems_are_told_once_and_only_by_the_sender() {
+    let setup = setup(ROUTES);
+    let task_type = "---\nkind: mdbase.type\nname: task\nmatch:\n  where:\n    type: task\nschema:\n  dialect: json-schema-2020-12\n  value: {type: object, properties: {due: {type: string, format: date}}}\n---\n";
+    std::fs::write(setup.vault.join("mdbase.yaml"), "spec_version: '0.3.0'\n").expect("mdbase");
+    std::fs::create_dir_all(setup.vault.join("_types")).expect("types");
+    std::fs::write(setup.vault.join("_types/task.md"), task_type).expect("type");
+    std::fs::write(
+        setup.vault.join("bad.md"),
+        "---\ntype: task\ndue: soon\n---\n",
+    )
+    .expect("note");
+    let config = setup.registry.load().expect("config");
+    let mut outbox = Outbox::open(&setup.state_root).expect("outbox");
+    let now = vulcan_core::current_utc_timestamp_ms();
+    produce_validation(&mut outbox, &config, now, &|owner| owner == "laptop");
+    assert!(deliveries(&outbox).is_empty(), "not the sender");
+    let citadel = |owner: &str| owner == "citadel";
+    produce_validation(&mut outbox, &config, now, &citadel);
+    produce_validation(&mut outbox, &config, now, &citadel);
+    let status = outbox.status(10).expect("status");
+    assert_eq!(status.recent.len(), 1, "{:?}", status.recent);
+    assert_eq!(status.recent[0].subject, "1 note fails its mdbase schema");
+    std::fs::write(
+        setup.vault.join("worse.md"),
+        "---\ntype: task\ndue: later\n---\n",
+    )
+    .expect("note");
+    produce_validation(&mut outbox, &config, now, &citadel);
+    let status = outbox.status(10).expect("status");
+    assert_eq!(status.recent.len(), 2);
+    assert_eq!(status.recent[0].subject, "1 note fails its mdbase schema");
+}
+
+#[test]
+fn digests_go_once_a_day_after_their_time() {
+    let setup = setup(ROUTES);
+    let day = |hour: i8| {
+        jiff::civil::date(2026, 12, 29)
+            .at(hour, 0, 0, 0)
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .expect("zoned")
+            .timestamp()
+            .as_millisecond()
+    };
+    std::fs::write(
+        setup.vault.join("Tasks.md"),
+        "- [ ] Water plants 📅 2026-12-29\n",
+    )
+    .expect("tasks");
+    std::fs::write(
+        setup.vault.join(".vulcan/config.toml"),
+        format!("{ROUTES}\n[tasks.reminders]\ntimezone = \"UTC\"\n"),
+    )
+    .expect("config");
+    vulcan_core::scan_vault(&VaultPaths::new(&setup.vault), vulcan_core::ScanMode::Full)
+        .expect("scan");
+    let config = setup.registry.load().expect("config");
+    let mut outbox = Outbox::open(&setup.state_root).expect("outbox");
+    let citadel = |owner: &str| owner == "citadel";
+    produce_digests(&mut outbox, &config, day(5), &citadel);
+    assert!(deliveries(&outbox).is_empty(), "before digest_time");
+    produce_digests(&mut outbox, &config, day(6), &citadel);
+    produce_digests(&mut outbox, &config, day(7), &citadel);
+    assert_eq!(
+        deliveries(&outbox),
+        [(
+            "eric".to_string(),
+            "silent".to_string(),
+            "pending".to_string()
+        )]
+    );
+}
+
+#[test]
+fn a_person_without_an_address_fails_as_configuration() {
+    let setup = setup(ROUTES);
+    produce_sync(
+        &setup.state_root,
+        &setup.registry,
+        &alert("sync_failed", "p2:opened", None),
+    )
+    .expect("opening");
+    std::fs::write(
+        setup.vault.join(".vulcan/config.toml"),
+        ROUTES.replace("email = \"eric@example.org\"\n", ""),
+    )
+    .expect("config");
+    let server = SmtpStandIn::start("vulcan", "s3cret");
+    std::env::set_var("VULCAN_TEST_NOTIFY_NOADDR_PASSWORD", "s3cret");
+    let config = with_email(
+        setup.registry.load().expect("config"),
+        server.port,
+        "VULCAN_TEST_NOTIFY_NOADDR_PASSWORD",
+    );
+    let outbox = Outbox::open(&setup.state_root).expect("outbox");
+    assert_eq!(
+        deliver_due(&outbox, &config, vulcan_core::current_utc_timestamp_ms()),
+        0
+    );
+    assert_eq!(deliveries(&outbox)[0].2, FAILED);
+    assert!(server.mails().is_empty());
+}

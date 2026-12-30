@@ -152,6 +152,14 @@ fn local_owner_identity() -> Option<(String, bool)> {
         .map(|id| (id, false))
 }
 
+/// Whether this process is `owner` for owner checks: its `VULCAN_RUNNER`
+/// name when set, else this device's ID (case-insensitive). Used for a
+/// vault's notification `sender` (`docs/design/notifications.md` §3.2).
+#[must_use]
+pub fn is_local_owner(owner: &str) -> bool {
+    check_owner("", owner.trim(), local_owner_identity()).is_ok()
+}
+
 /// Refuses to apply a route on any device other than its configured owner.
 ///
 /// Route mappings, pending creates, and run locks are device-local state, so the shared route

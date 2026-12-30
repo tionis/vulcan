@@ -812,7 +812,7 @@ fn post_ids(event: &FeedEvent) -> Option<(String, String)> {
 /// vault served by a named remote with an `https` public URL has one
 /// (`docs/specs/hub-attention.md` §7.4).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct AppLinks {
+pub(crate) struct AppLinks {
     /// `https://host/endpoint/app/`.
     base: Option<String>,
     origin: Option<String>,
@@ -840,7 +840,7 @@ impl AppLinks {
     /// The app of the named remote serving `vault`, if any.
     /// A remote with an `https` address is preferred, since only those give
     /// links.
-    pub(super) fn for_vault(config: &crate::registry::DaemonConfig, vault: &str) -> Self {
+    pub(crate) fn for_vault(config: &crate::registry::DaemonConfig, vault: &str) -> Self {
         config
             .mcp_remotes
             .iter()
@@ -860,6 +860,11 @@ impl AppLinks {
             own_origin: self.origin.as_deref(),
             app_path: self.app_path.as_deref(),
         }
+    }
+
+    /// The app's page of `vault`.
+    pub(crate) fn vault_home(&self, vault: &str) -> Option<String> {
+        self.route(vault, "")
     }
 
     fn route(&self, vault: &str, rest: &str) -> Option<String> {

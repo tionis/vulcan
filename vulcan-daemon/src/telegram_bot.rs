@@ -1267,9 +1267,18 @@ impl Bot<'_> {
                     continue;
                 };
                 let paths = VaultPaths::new(&wiki.path);
-                let Ok(settings) = ReminderSettings::from_config(
-                    &load_vault_config(&paths).config.tasks.reminders,
-                ) else {
+                let vault_config = load_vault_config(&paths).config;
+                // A vault that routes digests to the notification pipeline
+                // gets them there instead (`docs/design/notifications.md`
+                // §8).
+                if vault_config
+                    .notifications
+                    .routes_kind(vulcan_core::config::NotificationKind::Digest)
+                {
+                    continue;
+                }
+                let Ok(settings) = ReminderSettings::from_config(&vault_config.tasks.reminders)
+                else {
                     continue;
                 };
                 let local = settings.timezone.local_datetime(now);
@@ -1330,6 +1339,16 @@ impl Bot<'_> {
                 let Ok(wiki) = self.user_vault(user, vault.as_str()) else {
                     continue;
                 };
+                // A vault that routes validation problems to the
+                // notification pipeline gets them there instead
+                // (`docs/design/notifications.md` §8).
+                if load_vault_config(&VaultPaths::new(&wiki.path))
+                    .config
+                    .notifications
+                    .routes_kind(vulcan_core::config::NotificationKind::Validation)
+                {
+                    continue;
+                }
                 // An unchanged vault has the same problems, all reported
                 // already: validating it again would find nothing to send.
                 let key = (user.telegram_id, vault.to_string());
@@ -1792,7 +1811,7 @@ fn sanitize_error(message: &str, vault_root: &Path) -> String {
     message.chars().take(500).collect()
 }
 
-mod hub;
+pub(crate) mod hub;
 mod hub_asks;
 mod hub_commands;
 pub(crate) mod markdown;

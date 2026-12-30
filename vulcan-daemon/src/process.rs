@@ -534,6 +534,7 @@ fn daemon_worker_registrations(
     let alert_enabled = config.notifications.desktop
         || !config.notifications.webhooks.is_empty()
         || !config.notifications.commands.is_empty()
+        || config.notifications.email.is_some()
         || telegram_alerts.is_some();
     let alert_sender = Arc::new(Mutex::new(None::<AlertDeliverySender>));
     let problems = load_problems(config, &context.state_root, supervisor)?;
@@ -551,6 +552,10 @@ fn daemon_worker_registrations(
     let alert_registry = context.registry.clone();
     let alert_problems = Arc::clone(&problems);
     let alert_slot = Arc::clone(&alert_sender);
+    // The notification pipeline's producers and sending run beside the
+    // ledger in this service, on a device with a channel
+    // (`docs/design/notifications.md`).
+    let notify_enabled = crate::notify_worker::notify_worker_needed(config);
     registrations.push(ServiceRegistration::new(
         alert_definition,
         move |service| {
@@ -583,11 +588,37 @@ fn daemon_worker_registrations(
             *alert_slot
                 .lock()
                 .map_err(|_| "alert delivery sender lock is poisoned".to_string())? = Some(sender);
+            let notify = if notify_enabled {
+                let (registry, state_root, stop) = (
+                    alert_registry.clone(),
+                    alert_state_root.clone(),
+                    Arc::clone(service.stop()),
+                );
+                Some(
+                    std::thread::Builder::new()
+                        .name("vulcan-notify".to_string())
+                        .spawn(move || {
+                            crate::notify_worker::run_notify_worker(&registry, &state_root, &stop)
+                        })
+                        .map_err(|error| format!("notification worker: {error}"))?,
+                )
+            } else {
+                None
+            };
             service.ready()?;
             while !service.stop().wait_timeout(Duration::from_millis(50)) {}
             *alert_slot
                 .lock()
                 .map_err(|_| "alert delivery sender lock is poisoned".to_string())? = None;
+            if let Some(notify) = notify {
+                match notify.join() {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => eprintln!(
+                        "level=warning event=notification_delivery_failed sink=notify; {error}"
+                    ),
+                    Err(_) => return Err("notification worker panicked".to_string()),
+                }
+            }
             worker
                 .join()
                 .map_err(|_| "alert delivery worker panicked".to_string())

@@ -110,7 +110,7 @@ impl RouteRunEvent {
         }
     }
 
-    fn body(&self) -> String {
+    pub(crate) fn body(&self) -> String {
         let via = self
             .origin
             .as_deref()
@@ -483,7 +483,7 @@ pub fn alert_delivery_status(
     telegram: Option<&DaemonTelegramBotConfig>,
     state_root: &Path,
 ) -> Result<AlertDeliveryStatus, AlertDeliveryError> {
-    let sinks = configured_sinks(config, telegram);
+    let sinks = configured_sinks(config, telegram, state_root);
     let legacy = DeliveryLedger::load(state_root.join("daemon").join(LEDGER_FILE))?;
     let notices = DeliveryLedger::load_notices(state_root.join("daemon").join(NOTICES_FILE))?;
     let records = legacy
@@ -524,33 +524,7 @@ pub fn alert_delivery_status(
         network_failure_minutes: config.network_failure_minutes,
         transient_minutes: config.transient_minutes,
         reminders: config.reminders,
-        configured_sinks: sinks
-            .iter()
-            .filter_map(|sink| match sink {
-                DeliverySink::Desktop => None,
-                DeliverySink::Webhook(config) => Some(AlertSinkStatus {
-                    name: config.name.clone(),
-                    kind: match config.format {
-                        DaemonWebhookFormat::Json => "webhook",
-                        DaemonWebhookFormat::Ntfy => "ntfy",
-                    },
-                    events: config.events.clone(),
-                    signed: config.secret_env.is_some(),
-                }),
-                DeliverySink::Command(config) => Some(AlertSinkStatus {
-                    name: config.name.clone(),
-                    kind: "command",
-                    events: config.events.clone(),
-                    signed: false,
-                }),
-                DeliverySink::Telegram(_) => Some(AlertSinkStatus {
-                    name: "telegram".to_string(),
-                    kind: "telegram",
-                    events: vec![NotificationEvent::Sync],
-                    signed: false,
-                }),
-            })
-            .collect(),
+        configured_sinks: sinks.iter().filter_map(DeliverySink::status).collect(),
         retained_events: records.len(),
         pending_deliveries,
         recent_events: recent
@@ -643,7 +617,7 @@ pub fn spawn_alert_delivery(
     tracker: SharedProblems,
     stop: Arc<ShutdownSignal>,
 ) -> Result<Option<(AlertDeliverySender, AlertDeliveryWorker)>, AlertDeliveryError> {
-    let sinks = configured_sinks(config, telegram);
+    let sinks = configured_sinks(config, telegram, state_root);
     if sinks.is_empty() {
         return Ok(None);
     }
@@ -807,6 +781,10 @@ enum DeliverySink {
     /// Chat bot users with `alerts = true`, resolved again at delivery so
     /// allowlist changes apply.
     Telegram(DaemonTelegramBotConfig),
+    /// The notification pipeline's outbox under this state root
+    /// (`docs/design/notifications.md`): sync notices and route results
+    /// become records for the people who route them.
+    Notify(PathBuf),
 }
 
 /// The Telegram bot configuration when some bot user receives alerts.
@@ -826,6 +804,46 @@ impl DeliverySink {
             Self::Webhook(config) => format!("webhook:{}", config.name),
             Self::Command(config) => format!("command:{}", config.name),
             Self::Telegram(_) => "telegram".to_string(),
+            Self::Notify(_) => "notify".to_string(),
+        }
+    }
+
+    /// What status shows of the sink, without endpoints or programs; the
+    /// desktop is shown on its own.
+    fn status(&self) -> Option<AlertSinkStatus> {
+        match self {
+            Self::Desktop => None,
+            Self::Webhook(config) => Some(AlertSinkStatus {
+                name: config.name.clone(),
+                kind: match config.format {
+                    DaemonWebhookFormat::Json => "webhook",
+                    DaemonWebhookFormat::Ntfy => "ntfy",
+                },
+                events: config.events.clone(),
+                signed: config.secret_env.is_some(),
+            }),
+            Self::Command(config) => Some(AlertSinkStatus {
+                name: config.name.clone(),
+                kind: "command",
+                events: config.events.clone(),
+                signed: false,
+            }),
+            Self::Telegram(_) => Some(AlertSinkStatus {
+                name: "telegram".to_string(),
+                kind: "telegram",
+                events: vec![NotificationEvent::Sync],
+                signed: false,
+            }),
+            Self::Notify(_) => Some(AlertSinkStatus {
+                name: "notify".to_string(),
+                kind: "notify",
+                events: vec![
+                    NotificationEvent::Sync,
+                    NotificationEvent::IntegrationRouteCompleted,
+                    NotificationEvent::IntegrationRouteFailed,
+                ],
+                signed: false,
+            }),
         }
     }
 
@@ -835,13 +853,21 @@ impl DeliverySink {
             Self::Webhook(config) => &config.name,
             Self::Command(config) => &config.name,
             Self::Telegram(_) => "telegram",
+            Self::Notify(_) => "notify",
         }
     }
 
     /// Desktop and Telegram show sync alerts only; webhooks and commands
-    /// receive the events they list.
+    /// receive the events they list; the outbox takes sync notices and
+    /// route results, and its people's routes decide what is sent.
     fn accepts(&self, event: NotificationEvent) -> bool {
         match self {
+            Self::Notify(_) => matches!(
+                event,
+                NotificationEvent::Sync
+                    | NotificationEvent::IntegrationRouteCompleted
+                    | NotificationEvent::IntegrationRouteFailed
+            ),
             Self::Desktop | Self::Telegram(_) => event == NotificationEvent::Sync,
             Self::Webhook(config) => config.events.contains(&event),
             Self::Command(config) => config.events.contains(&event),
@@ -928,6 +954,7 @@ fn finished_route_runs(paths: &VaultPaths, wiki_id: &str) -> Vec<RouteRunEvent> 
 fn configured_sinks(
     config: &DaemonNotificationConfig,
     telegram: Option<&DaemonTelegramBotConfig>,
+    state_root: &Path,
 ) -> Vec<DeliverySink> {
     config
         .desktop
@@ -942,6 +969,12 @@ fn configured_sinks(
                 .chain(config.commands.iter().cloned().map(DeliverySink::Command)),
         )
         .chain(telegram.cloned().map(DeliverySink::Telegram))
+        .chain(
+            config
+                .email
+                .is_some()
+                .then(|| DeliverySink::Notify(state_root.to_path_buf())),
+        )
         .collect()
 }
 
@@ -979,6 +1012,12 @@ fn process_pending(
                 .and_then(|()| match (sink, &event) {
                 (DeliverySink::Telegram(fallback), DeliveryEvent::Sync(alert)) => {
                     deliver_telegram(registry, fallback, alert)
+                }
+                (DeliverySink::Notify(state_root), DeliveryEvent::Sync(alert)) => {
+                    crate::notify_worker::produce_sync(state_root, registry, alert)
+                }
+                (DeliverySink::Notify(state_root), DeliveryEvent::Route(event)) => {
+                    crate::notify_worker::produce_route(state_root, registry, event)
                 }
                 _ => deliver_sink(sink, &event, client),
             });
@@ -1025,7 +1064,7 @@ fn authorize_sink(
     match sink {
         // Recipients are filtered by vault at delivery, like the bot's own
         // replies, which no network permission gates either.
-        DeliverySink::Desktop | DeliverySink::Telegram(_) => Ok(()),
+        DeliverySink::Desktop | DeliverySink::Telegram(_) | DeliverySink::Notify(_) => Ok(()),
         DeliverySink::Webhook(config) => guard
             .check_network(&config.url)
             .map_err(|_| "network_permission_denied"),
@@ -1049,6 +1088,7 @@ fn deliver_sink(
         }
         (DeliverySink::Command(config), _) => deliver_command(config, event),
         (DeliverySink::Telegram(_), DeliveryEvent::Sync(_)) => Err("telegram_requires_registry"),
+        (DeliverySink::Notify(_), _) => Err("notify_requires_registry"),
         (DeliverySink::Desktop | DeliverySink::Telegram(_), DeliveryEvent::Route(_)) => {
             Err("unsupported_event")
         }
@@ -2732,6 +2772,30 @@ mod tests {
                 .expect("record");
         }
         DeliveryLedger::load(path).expect("a ledger holding every alert kind reloads");
+    }
+
+    #[test]
+    fn an_email_channel_adds_the_notify_sink_for_sync_and_route_events() {
+        let temporary = tempdir().expect("temporary directory");
+        let mut config = DaemonNotificationConfig::default();
+        assert!(configured_sinks(&config, None, temporary.path()).is_empty());
+        config.email = Some(
+            toml::from_str("host = \"mail.example.org\"\nfrom = \"vulcan@example.org\"\n")
+                .expect("email config"),
+        );
+        let sinks = configured_sinks(&config, None, temporary.path());
+        assert_eq!(
+            sinks.iter().map(DeliverySink::id).collect::<Vec<_>>(),
+            ["notify"]
+        );
+        for event in [
+            NotificationEvent::Sync,
+            NotificationEvent::IntegrationRouteCompleted,
+            NotificationEvent::IntegrationRouteFailed,
+        ] {
+            assert_eq!(sink_ids_for(&sinks, event), ["notify"]);
+        }
+        assert!(sink_ids_for(&sinks, NotificationEvent::Hub).is_empty());
     }
 
     #[test]
