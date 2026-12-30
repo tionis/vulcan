@@ -1107,6 +1107,20 @@ impl Outbox {
         keys
     }
 
+    /// How many records whose dedupe key starts with `prefix` were made
+    /// after `since_ms`: an ingress source's records for its rate limit.
+    pub fn count_since(&self, prefix: &str, since_ms: i64) -> Result<usize, AppError> {
+        self.connection
+            .query_row(
+                "SELECT COUNT(*) FROM notifications
+                 WHERE substr(dedupe, 1, length(?1)) = ?1 AND created_ms > ?2",
+                params![prefix, since_ms],
+                |row| row.get::<_, i64>(0),
+            )
+            .map(|count| usize::try_from(count).unwrap_or_default())
+            .map_err(AppError::operation)
+    }
+
     /// A value a producer keeps under `key`.
     pub fn state(&self, key: &str) -> Result<Option<String>, AppError> {
         self.connection

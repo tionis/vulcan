@@ -8,6 +8,7 @@
 pub mod email;
 pub mod home_assistant;
 pub mod hub;
+pub mod ingress;
 pub mod outbox;
 pub mod render;
 
