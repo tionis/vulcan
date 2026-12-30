@@ -12,6 +12,7 @@
 use super::{log_failure, person_config};
 use crate::registry::{DaemonConfig, WikiRegistry};
 use crate::shutdown::ShutdownSignal;
+use crate::worker_gate::HostedWorkerGate;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -56,6 +57,7 @@ pub struct LastPress {
 pub fn run_listener(
     registry: &WikiRegistry,
     state_root: &Path,
+    gate: Option<&HostedWorkerGate>,
     stop: &ShutdownSignal,
     heard: &AtomicBool,
 ) {
@@ -108,7 +110,7 @@ pub fn run_listener(
                 }
                 ListenEvent::Press(press) => {
                     let registry_config = registry.poll().unwrap_or_else(|_| config.clone());
-                    handle_press(&outbox, &registry_config, &channel, &press, now);
+                    handle_press(&outbox, &registry_config, gate, &channel, &press, now);
                 }
             }
         });
@@ -153,6 +155,7 @@ fn save<T: Serialize>(outbox: &Outbox, key: &str, value: &T) {
 pub fn handle_press(
     outbox: &Outbox,
     config: &DaemonConfig,
+    gate: Option<&HostedWorkerGate>,
     channel: &HomeAssistantChannel,
     press: &ActionPress,
     now: i64,
@@ -199,7 +202,14 @@ pub fn handle_press(
         );
         return;
     }
-    let outcome = act(outbox, &resolved, press.reply_text.as_deref(), now);
+    let outcome = act(
+        outbox,
+        config,
+        gate,
+        &resolved,
+        press.reply_text.as_deref(),
+        now,
+    );
     eprintln!(
         "level=info event=home_assistant_press notification={} action={} outcome={:?}",
         record.id,
@@ -250,8 +260,10 @@ struct Done {
 /// late: first answer wins.
 fn act(
     outbox: &Outbox,
+    config: &DaemonConfig,
+    gate: Option<&HostedWorkerGate>,
     resolved: &ResolvedAction,
-    _reply_text: Option<&str>,
+    reply_text: Option<&str>,
     now: i64,
 ) -> Result<Done, String> {
     let record = &resolved.notification;
@@ -264,6 +276,34 @@ fn act(
             tell: false,
         }),
         // A sample's buttons answer only themselves.
+        (Some(ActionTarget::Reminder { occurrence }), action) => {
+            let registration = config
+                .vaults
+                .iter()
+                .find(|registration| registration.id.as_str() == record.vault)
+                .ok_or_else(|| format!("Vault {} is not registered here.", record.vault))?;
+            let message = super::reminders::run_reminder_press(
+                registration,
+                gate,
+                occurrence,
+                action,
+                reply_text,
+                now,
+            )?;
+            // The task changed elsewhere: say so; otherwise the reminder
+            // going away is the answer.
+            let tell = message.contains("nothing was done");
+            outbox
+                .settle(
+                    &super::reminders::reminder_key(&record.vault, occurrence),
+                    now,
+                )
+                .and_then(|_| {
+                    outbox.resolve_reminder(&resolved.person, &record.vault, occurrence, now)
+                })
+                .map_err(|error| error.to_string())?;
+            Ok(Done { message, tell })
+        }
         (Some(ActionTarget::Test), action) => Ok(Done {
             message: format!("Test press received: {}.", action.label()),
             tell: true,

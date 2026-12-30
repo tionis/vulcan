@@ -274,12 +274,13 @@ fn buttons_wait_for_the_websocket_and_presses_count_only_from_the_person() {
     handle_press(
         &outbox,
         &config,
+        None,
         &channel,
         &press(&deny, Some("intruder")),
         now,
     );
     assert!(!last_press(&outbox).accepted);
-    handle_press(&outbox, &config, &channel, &press(&deny, None), now);
+    handle_press(&outbox, &config, None, &channel, &press(&deny, None), now);
     assert!(!last_press(&outbox).accepted);
     assert_eq!(
         ha.calls().len(),
@@ -290,6 +291,7 @@ fn buttons_wait_for_the_websocket_and_presses_count_only_from_the_person() {
     handle_press(
         &outbox,
         &config,
+        None,
         &channel,
         &press("ALARM", Some("user-eric")),
         now,
@@ -299,6 +301,7 @@ fn buttons_wait_for_the_websocket_and_presses_count_only_from_the_person() {
     handle_press(
         &outbox,
         &config,
+        None,
         &channel,
         &press(&deny, Some("user-eric")),
         now,
@@ -313,6 +316,7 @@ fn buttons_wait_for_the_websocket_and_presses_count_only_from_the_person() {
     handle_press(
         &outbox,
         &config,
+        None,
         &channel,
         &press(&acknowledge, Some("user-eric")),
         now,
@@ -374,7 +378,7 @@ fn the_listener_hears_presses_and_resends_withheld_buttons() {
     let heard = AtomicBool::new(false);
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            home_assistant::run_listener(&setup.registry, &setup.state_root, &stop, &heard);
+            home_assistant::run_listener(&setup.registry, &setup.state_root, None, &stop, &heard);
         });
         let subscribed = ha.wait_for_subscriber();
         if !subscribed {
@@ -414,4 +418,120 @@ fn the_listener_hears_presses_and_resends_withheld_buttons() {
     });
     assert!(!heard.load(Ordering::SeqCst));
     let _ = record;
+}
+
+/// `minutes` from now as a `⏰` wall-clock time in UTC.
+fn remind_at(minutes: i64) -> String {
+    (jiff::Timestamp::now() + jiff::SignedDuration::from_mins(minutes))
+        .strftime("%Y-%m-%d %H:%M")
+        .to_string()
+}
+
+#[test]
+fn reminders_go_to_the_phone_and_done_completes_the_task() {
+    let setup = setup(
+        r#"[tasks.reminders]
+timezone = "UTC"
+
+[bot.reminders]
+catch_up_window = "1d"
+
+[notifications]
+sender = "citadel"
+
+[notifications.people.eric]
+home_assistant = ["mobile_app_pixel"]
+home_assistant_users = ["user-eric"]
+
+[notifications.people.eric.routes]
+reminder = ["home_assistant"]
+"#,
+    );
+    std::fs::write(
+        setup.vault.join("Calls.md"),
+        format!(
+            "- [ ] Call the bank ⏰ {}\n- [ ] Call the dentist ⏰ {}\n- [ ] Much later ⏰ 2999-01-01 10:00\n",
+            remind_at(-1),
+            remind_at(-2),
+        ),
+    )
+    .expect("note");
+    let secret = token();
+    let ha = HomeAssistantStandIn::start(&secret, &["mobile_app_pixel"]);
+    std::env::set_var("VULCAN_TEST_NOTIFY_HA_REMINDER", &secret);
+    let config = with_home_assistant(
+        setup.registry.load().expect("config"),
+        &ha.url(),
+        "VULCAN_TEST_NOTIFY_HA_REMINDER",
+    );
+    let mut outbox = Outbox::open(&setup.state_root).expect("outbox");
+    let now = vulcan_core::current_utc_timestamp_ms();
+    // Not the sender: no task reminders from this device.
+    reminders::produce_reminders(&mut outbox, &config, now, &|_| false);
+    assert!(outbox.status(10).expect("status").recent.is_empty());
+    reminders::produce_reminders(&mut outbox, &config, now, &|owner| owner == "citadel");
+    reminders::produce_reminders(&mut outbox, &config, now, &|owner| owner == "citadel");
+    deliver_due(&outbox, &config, now, true);
+    let calls = ha.calls();
+    assert_eq!(calls.len(), 2, "each due reminder once: {calls:?}");
+    let bank = calls
+        .iter()
+        .find(|call| call.body["message"] == "Call the bank")
+        .expect("bank reminder");
+    assert_eq!(bank.body["title"], "Reminder · notes");
+    let titles = bank.body["data"]["actions"]
+        .as_array()
+        .expect("buttons")
+        .iter()
+        .map(|button| button["title"].as_str().unwrap_or_default())
+        .collect::<Vec<_>>();
+    assert_eq!(titles, ["Done", "Snooze 1h", "Tomorrow"]);
+    let done = bank.body["data"]["actions"][0]["action"]
+        .as_str()
+        .expect("token")
+        .to_string();
+    let channel = channel_of(&config);
+    let press = |action: &str, reply: Option<&str>| ActionPress {
+        action: action.to_string(),
+        reply_text: reply.map(str::to_string),
+        user_id: Some("user-eric".to_string()),
+    };
+    handle_press(&outbox, &config, None, &channel, &press(&done, None), now);
+    let note = std::fs::read_to_string(setup.vault.join("Calls.md")).expect("note");
+    assert!(note.contains("- [x] Call the bank"), "{note}");
+    // The settled reminder is cleared on the phone, and the next plan
+    // leaves it alone.
+    reminders::produce_reminders(&mut outbox, &config, now, &|owner| owner == "citadel");
+    deliver_due(&outbox, &config, now, true);
+    let clears = ha
+        .calls()
+        .into_iter()
+        .filter(|call| call.body["message"] == "clear_notification")
+        .count();
+    assert_eq!(clears, 1);
+    assert_eq!(
+        ha.calls()
+            .iter()
+            .filter(|call| call.body["message"] == "Call the bank")
+            .count(),
+        1
+    );
+
+    // Snooze 1h on the dentist moves the task, which stays open.
+    let dentist = ha
+        .calls()
+        .into_iter()
+        .find(|call| call.body["message"] == "Call the dentist")
+        .expect("dentist");
+    let snooze = dentist.body["data"]["actions"][1]["action"]
+        .as_str()
+        .expect("token")
+        .to_string();
+    handle_press(&outbox, &config, None, &channel, &press(&snooze, None), now);
+    let note = std::fs::read_to_string(setup.vault.join("Calls.md")).expect("note");
+    assert!(note.contains("- [ ] Call the dentist"), "{note}");
+    assert!(
+        !note.contains(&format!("Call the dentist ⏰ {}", remind_at(-2))),
+        "{note}"
+    );
 }

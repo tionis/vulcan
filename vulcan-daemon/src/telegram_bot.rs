@@ -1431,6 +1431,17 @@ impl Bot<'_> {
         for user in users.iter().filter(|user| user.reminders) {
             for vault in &user.vaults {
                 let wiki = self.user_vault(user, vault.as_str());
+                // A vault that routes reminders to the notification
+                // pipeline gets them there instead
+                // (`docs/design/notifications.md` §8).
+                if wiki.as_ref().is_ok_and(|wiki| {
+                    load_vault_config(&VaultPaths::new(&wiki.path))
+                        .config
+                        .notifications
+                        .routes_kind(vulcan_core::config::NotificationKind::Reminder)
+                }) {
+                    continue;
+                }
                 let inputs = wiki
                     .as_ref()
                     .ok()

@@ -57,6 +57,23 @@ pub struct PlannedReminder {
 }
 
 impl PlannedReminder {
+    /// The reminder a ledger entry recorded, planned as it was sent: for a
+    /// planner that must leave the entry alone.
+    #[must_use]
+    pub fn recorded(entry: &ReminderLedgerEntry) -> Self {
+        Self {
+            occurrence_id: entry.occurrence_id.clone(),
+            task_key: entry.task_key.clone(),
+            task: entry.task.clone(),
+            path: entry.path.clone(),
+            notify_ms: entry.notify_ms,
+            when: String::new(),
+            heading: entry.text.clone(),
+            actions: Vec::new(),
+            silent: false,
+        }
+    }
+
     /// The message text, marked when it is sent late.
     #[must_use]
     pub fn message(&self, late: bool) -> String {
@@ -142,6 +159,27 @@ pub fn plan_chat_reminders_from_index(vault: &ChatVault<'_>) -> Result<ReminderP
         .collect();
     Ok(ReminderPlan {
         reminders,
+        catch_up_ms,
+        sources_from_ms: None,
+        skipped_sources: Vec::new(),
+    })
+}
+
+/// An empty plan of `vault` with its catch-up window, for a device that
+/// sends only the reminders of the sources it owns
+/// ([`add_source_reminders`]), not the vault's task reminders.
+pub fn plan_without_tasks(vault: &ChatVault<'_>) -> Result<ReminderPlan, AppError> {
+    let config = load_vault_config(vault.paths).config;
+    let catch_up_ms = parse_duration_string(config.bot.reminders.catch_up_window.trim())
+        .filter(|window| *window >= 0)
+        .ok_or_else(|| {
+            AppError::operation(format!(
+                "bot.reminders.catch_up_window is not a duration: {}",
+                config.bot.reminders.catch_up_window
+            ))
+        })?;
+    Ok(ReminderPlan {
+        reminders: Vec::new(),
         catch_up_ms,
         sources_from_ms: None,
         skipped_sources: Vec::new(),

@@ -20,6 +20,7 @@ use crate::alert_delivery::RouteRunEvent;
 use crate::alerts::{SyncAlert, SyncAlertReason, SYNC_RECOVERED, SYNC_REMINDER};
 use crate::registry::{DaemonConfig, WikiRegistration, WikiRegistry};
 use crate::shutdown::ShutdownSignal;
+use crate::worker_gate::HostedWorkerGate;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -39,6 +40,8 @@ use vulcan_core::{
 const TICK: Duration = Duration::from_secs(30);
 /// How often validation runs (the chat bot's interval).
 const VALIDATION_INTERVAL: Duration = Duration::from_mins(15);
+/// How often reminder plans are checked (the chat bot's interval).
+const REMINDER_INTERVAL: Duration = Duration::from_mins(1);
 const PRUNE_INTERVAL: Duration = Duration::from_hours(1);
 /// Deliveries sent per tick at most.
 const BATCH: usize = 50;
@@ -55,6 +58,7 @@ pub fn notify_worker_needed(config: &DaemonConfig) -> bool {
 pub fn run_notify_worker(
     registry: &WikiRegistry,
     state_root: &Path,
+    gate: Option<&HostedWorkerGate>,
     stop: &ShutdownSignal,
 ) -> Result<(), String> {
     let mut outbox = Outbox::open(state_root).map_err(|error| error.to_string())?;
@@ -67,11 +71,12 @@ pub fn run_notify_worker(
             std::thread::Builder::new()
                 .name("vulcan-notify-ha".to_string())
                 .spawn_scoped(scope, || {
-                    home_assistant::run_listener(registry, state_root, stop, &heard);
+                    home_assistant::run_listener(registry, state_root, gate, stop, &heard);
                 })
                 .map_err(|error| format!("Home Assistant listener: {error}"))?;
         }
         let mut next_validation = Instant::now();
+        let mut next_reminders = Instant::now();
         let mut next_prune = Instant::now();
         loop {
             if let Ok(config) = registry.poll() {
@@ -81,6 +86,10 @@ pub fn run_notify_worker(
                     produce_validation(&mut outbox, &config, now, &is_local_owner);
                 }
                 produce_digests(&mut outbox, &config, now, &is_local_owner);
+                if Instant::now() >= next_reminders {
+                    next_reminders = Instant::now() + REMINDER_INTERVAL;
+                    reminders::produce_reminders(&mut outbox, &config, now, &is_local_owner);
+                }
                 deliver_due(&outbox, &config, now, heard.load(Ordering::SeqCst));
                 if Instant::now() >= next_prune {
                     next_prune = Instant::now() + PRUNE_INTERVAL;
@@ -392,6 +401,24 @@ fn enqueue_for_people(
             .map_err(|error| error.to_string())?;
     }
     Ok(())
+}
+
+/// Records `record` for `person` with the deliveries the router plans; a
+/// record no channel of this Vulcan takes is not kept.
+fn enqueue_for_person(
+    outbox: &mut Outbox,
+    person: &NotificationPersonConfig,
+    record: &Notification,
+    now: i64,
+) -> Result<(), String> {
+    let deliveries = plan_deliveries(record, person, now);
+    if deliveries.is_empty() {
+        return Ok(());
+    }
+    outbox
+        .enqueue(record, &deliveries, now)
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }
 
 /// The web app's home of `vault`, when a named remote serves it over https.
@@ -824,6 +851,7 @@ fn log_failure(sink: &str, reason: &str) {
 }
 
 pub(crate) mod home_assistant;
+pub(crate) mod reminders;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

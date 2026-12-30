@@ -556,6 +556,13 @@ fn daemon_worker_registrations(
     // ledger in this service, on a device with a channel
     // (`docs/design/notifications.md`).
     let notify_enabled = crate::notify_worker::notify_worker_needed(config);
+    // Presses on reminder buttons write to the vault under the per-vault
+    // mutation permit, as the chat bot's do.
+    let notify_gate = Arc::new(HostedWorkerGate::new(
+        Arc::clone(scheduler),
+        runtime.clone(),
+        "worker.alert-delivery",
+    ));
     registrations.push(ServiceRegistration::new(
         alert_definition,
         move |service| {
@@ -589,16 +596,22 @@ fn daemon_worker_registrations(
                 .lock()
                 .map_err(|_| "alert delivery sender lock is poisoned".to_string())? = Some(sender);
             let notify = if notify_enabled {
-                let (registry, state_root, stop) = (
+                let (registry, state_root, stop, gate) = (
                     alert_registry.clone(),
                     alert_state_root.clone(),
                     Arc::clone(service.stop()),
+                    Arc::clone(&notify_gate),
                 );
                 Some(
                     std::thread::Builder::new()
                         .name("vulcan-notify".to_string())
                         .spawn(move || {
-                            crate::notify_worker::run_notify_worker(&registry, &state_root, &stop)
+                            crate::notify_worker::run_notify_worker(
+                                &registry,
+                                &state_root,
+                                Some(&gate),
+                                &stop,
+                            )
                         })
                         .map_err(|error| format!("notification worker: {error}"))?,
                 )
