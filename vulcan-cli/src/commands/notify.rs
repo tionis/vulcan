@@ -1,5 +1,5 @@
-//! `vulcan notify test|status`: the notification pipeline's operations
-//! (`docs/design/notifications.md` §3.6).
+//! `vulcan notify test|status|unmute`: the notification pipeline's
+//! operations (`docs/design/notifications.md` §3.6).
 
 use crate::output::print_json;
 use crate::{Cli, CliError, NotifyChannelArg, NotifyCommand, OutputFormat};
@@ -8,6 +8,7 @@ use vulcan_app::notify::email::{EmailChannel, EmailChannelConfig};
 use vulcan_app::notify::home_assistant::{
     home_assistant_actions, render_home_assistant, HomeAssistantChannel, HomeAssistantChannelConfig,
 };
+use vulcan_app::notify::hub::{Mute, MuteKind};
 use vulcan_app::notify::outbox::{Outbox, OutboxStatus};
 use vulcan_app::notify::render::render_email;
 use vulcan_app::notify::{
@@ -55,7 +56,18 @@ struct NotifyStatusReport {
     is_sender: bool,
     people: Vec<PersonStatus>,
     channels: ChannelsStatus,
+    /// The hub mutes in force in this vault, kept in this device's outbox.
+    mutes: Vec<Mute>,
     outbox: OutboxStatus,
+}
+
+#[derive(Debug, Serialize)]
+struct NotifyUnmuteReport {
+    vault: String,
+    person: String,
+    /// The mutes ended (or, with `--dry-run`, that would end).
+    mutes: Vec<Mute>,
+    dry_run: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -169,7 +181,90 @@ pub(crate) fn handle_notify_command(
             print_status(&report);
             Ok(())
         }
+        NotifyCommand::Unmute {
+            person,
+            thread,
+            sender,
+            all,
+            dry_run,
+        } => {
+            let report = notify_unmute(
+                &context,
+                &vault,
+                person,
+                thread.as_deref(),
+                sender.as_deref(),
+                *all,
+                *dry_run,
+            )?;
+            if cli.output == OutputFormat::Json {
+                return print_json(&report);
+            }
+            if report.mutes.is_empty() {
+                println!("No such mute of {} in {}.", report.person, report.vault);
+            }
+            for mute in &report.mutes {
+                println!(
+                    "{} the mute of {} {} ({}).",
+                    if report.dry_run { "Would end" } else { "Ended" },
+                    mute.kind.as_str(),
+                    mute.label,
+                    mute.value
+                );
+            }
+            Ok(())
+        }
     }
+}
+
+/// Ends the person's mutes in `vault` that the arguments name: one thread,
+/// one sender, or all of them.
+fn notify_unmute(
+    context: &DaemonProcessContext,
+    vault: &str,
+    person: &str,
+    thread: Option<&str>,
+    sender: Option<&str>,
+    all: bool,
+    dry_run: bool,
+) -> Result<NotifyUnmuteReport, CliError> {
+    if thread.is_none() && sender.is_none() && !all {
+        return Err(CliError::operation(
+            "name the mute to end with --thread, --sender or --all",
+        ));
+    }
+    let chosen = |mute: &Mute| {
+        mute.vault == vault
+            && (all
+                || match mute.kind {
+                    MuteKind::Thread => thread == Some(mute.value.as_str()),
+                    MuteKind::Sender => sender == Some(mute.value.as_str()),
+                })
+    };
+    let now = vulcan_core::current_utc_timestamp_ms();
+    let mutes = match Outbox::open_existing(&context.state_root).map_err(CliError::operation)? {
+        Some(outbox) => {
+            let mutes = outbox
+                .mutes(Some(person), now)
+                .map_err(CliError::operation)?
+                .into_iter()
+                .filter(|mute| chosen(mute))
+                .collect::<Vec<_>>();
+            if !dry_run {
+                outbox
+                    .remove_mutes(Some(person), now, chosen)
+                    .map_err(CliError::operation)?;
+            }
+            mutes
+        }
+        None => Vec::new(),
+    };
+    Ok(NotifyUnmuteReport {
+        vault: vault.to_string(),
+        person: person.to_string(),
+        mutes,
+        dry_run,
+    })
 }
 
 /// This device's notification problems for `vulcan doctor`; none when the
@@ -553,6 +648,15 @@ fn notify_status(
             listener: state(LISTENER_STATE).and_then(|value| serde_json::from_str(&value).ok()),
             last_press: state(LAST_PRESS_STATE).and_then(|value| serde_json::from_str(&value).ok()),
         });
+    let mutes = existing
+        .as_ref()
+        .map(|outbox| outbox.mutes(None, vulcan_core::current_utc_timestamp_ms()))
+        .transpose()
+        .map_err(CliError::operation)?
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|mute| mute.vault == vault)
+        .collect();
     let outbox = existing
         .map(|outbox| outbox.status(10))
         .transpose()
@@ -567,6 +671,7 @@ fn notify_status(
             email,
             home_assistant,
         },
+        mutes,
         outbox,
     })
 }
@@ -667,6 +772,17 @@ fn print_status(report: &NotifyStatusReport) {
         if let Some(error) = &channel.last_error {
             println!("  Last {} error: {error}", channel.channel);
         }
+    }
+    for mute in &report.mutes {
+        let until = jiff::Timestamp::from_millisecond(mute.until_ms)
+            .map_or_else(|_| mute.until_ms.to_string(), |time| time.to_string());
+        println!(
+            "Muted for {}: {} {} ({}) until {until}; `vulcan notify unmute` ends it.",
+            mute.person,
+            mute.kind.as_str(),
+            mute.label,
+            mute.value
+        );
     }
     println!(
         "Outbox: {} pending, {} failed.",

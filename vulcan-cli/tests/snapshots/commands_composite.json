@@ -4675,7 +4675,7 @@
       },
       {
         "about": "Test and inspect notifications sent over email",
-        "after_help": "Notes:\n  Notifications go to the people of `[notifications.people]` in the vault config, by kind, on\n  the channels their `routes` name; quiet hours and per-channel detail apply. Each sending\n  device reaches its channels with `[notifications.email]` (SMTP submission, implicit TLS on\n  465 or STARTTLS on 587, the password from `password_env` only) and\n  `[notifications.home_assistant]` (companion-app push with buttons, an admin token from\n  `token_env` only) in its daemon.toml. The daemon sends sync notices and route results from\n  each device, digests, validation problems and task reminders from the vault's\n  `[notifications] sender`, and calendar reminders from the route's owner. `test` sends one\n  sample directly, whose buttons answer only themselves; `status` shows this device's role,\n  the channels, the Home Assistant websocket and the outbox (`--probe` also logs in to the SMTP\n  server and checks the Home Assistant token and services). See `vulcan help notifications`.\n\nExamples:\n  vulcan notify status\n  vulcan notify status --probe\n  vulcan notify test --person eric --dry-run\n  vulcan notify test --person eric --channel home_assistant --kind ask\n  vulcan notify test --person eric --kind validation",
+        "after_help": "Notes:\n  Notifications go to the people of `[notifications.people]` in the vault config, by kind, on\n  the channels their `routes` name; quiet hours and per-channel detail apply. Each sending\n  device reaches its channels with `[notifications.email]` (SMTP submission, implicit TLS on\n  465 or STARTTLS on 587, the password from `password_env` only) and\n  `[notifications.home_assistant]` (companion-app push with buttons, an admin token from\n  `token_env` only) in its daemon.toml. The daemon sends sync notices and route results from\n  each device, digests, validation problems, task reminders and the hub's asks, messages and\n  watched posts from the vault's `[notifications] sender` (which must hold the hub store), and\n  calendar reminders from the route's owner. A Home Assistant press answers an ask as the\n  person (via `home_assistant`, through the hub's own checks; Allow on a permission ask only with\n  `allow_permission`), and an ask answered anywhere is cleared everywhere. `test` sends one\n  sample directly, whose buttons answer only themselves; `status` shows this device's role,\n  the channels, the Home Assistant websocket, hub mutes and the outbox (`--probe` also logs in\n  to the SMTP server and checks the Home Assistant token and services); `unmute` ends mutes set\n  with Mute thread or Mute sender. See `vulcan help notifications`.\n\nExamples:\n  vulcan notify status\n  vulcan notify status --probe\n  vulcan notify unmute --person eric --all --dry-run\n  vulcan notify test --person eric --dry-run\n  vulcan notify test --person eric --channel home_assistant --kind ask\n  vulcan notify test --person eric --kind validation",
         "name": "notify",
         "options": [],
         "subcommands": [
@@ -4737,7 +4737,7 @@
             "subcommands": []
           },
           {
-            "about": "Show this device's role, its channels and the notification outbox",
+            "about": "Show this device's role, its channels, mutes and the notification outbox",
             "name": "status",
             "options": [
               {
@@ -4752,6 +4752,74 @@
                 "short": null,
                 "value_names": [
                   "PROBE"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
+            "about": "End hub mutes set from notification buttons (Mute thread, Mute sender) in this vault",
+            "name": "unmute",
+            "options": [
+              {
+                "help": "The person, a name in `[notifications.people]`",
+                "id": "person",
+                "long": "person",
+                "possible_values": [],
+                "required": true,
+                "short": null,
+                "value_names": [
+                  "PERSON"
+                ]
+              },
+              {
+                "help": "End the mute of this thread ID",
+                "id": "thread",
+                "long": "thread",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "THREAD"
+                ]
+              },
+              {
+                "help": "End the mute of this sender (`human:<name>` or an agent's grant name)",
+                "id": "sender",
+                "long": "sender",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "SENDER"
+                ]
+              },
+              {
+                "help": "End every mute of the person in this vault",
+                "id": "all",
+                "long": "all",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "ALL"
+                ]
+              },
+              {
+                "help": "Report the mutes that would end without ending them",
+                "id": "dry_run",
+                "long": "dry-run",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "DRY_RUN"
                 ]
               }
             ],

@@ -1,4 +1,4 @@
-//! `vulcan notify test|status` against a local SMTP stand-in: no real mail.
+//! `vulcan notify test|status|unmute` against local SMTP and Home Assistant stand-ins: no real mail.
 
 use std::fs;
 use std::path::Path;
@@ -298,5 +298,71 @@ fn notify_test_pushes_to_home_assistant_and_status_shows_it() {
     assert!(
         text.contains("Presses: the daemon has not connected yet."),
         "{text}"
+    );
+}
+
+#[test]
+fn status_lists_hub_mutes_and_unmute_ends_them() {
+    use vulcan_app::notify::hub::{Mute, MuteKind};
+    use vulcan_app::notify::outbox::Outbox;
+    let server = SmtpStandIn::start("vulcan", "s3cret");
+    let setup = Setup::new(server.port);
+    let outbox = Outbox::open(&setup.root().join("state/vulcan")).expect("outbox");
+    let until_ms = vulcan_core::current_utc_timestamp_ms() + 60 * 60 * 1_000;
+    for (vault, kind, value, label) in [
+        ("vault", MuteKind::Thread, "01THREAD", "Lunch"),
+        ("vault", MuteKind::Sender, "agent@box", "agent@box"),
+        ("other", MuteKind::Thread, "01ELSE", "Elsewhere"),
+    ] {
+        outbox
+            .put_mute(&Mute {
+                person: "eric".to_string(),
+                vault: vault.to_string(),
+                kind,
+                value: value.to_string(),
+                label: label.to_string(),
+                until_ms,
+            })
+            .expect("mute");
+    }
+    drop(outbox);
+    let status = setup.json(&["--output", "json", "notify", "status"]);
+    let mutes = status["mutes"].as_array().expect("mutes");
+    assert_eq!(mutes.len(), 2, "{status}");
+    assert_eq!(mutes[0]["kind"], "thread");
+    assert_eq!(mutes[0]["label"], "Lunch");
+
+    setup
+        .run(&["notify", "unmute", "--person", "eric"])
+        .failure();
+    let planned = setup.json(&[
+        "--output",
+        "json",
+        "notify",
+        "unmute",
+        "--person",
+        "eric",
+        "--thread",
+        "01THREAD",
+        "--dry-run",
+    ]);
+    assert_eq!(planned["mutes"][0]["value"], "01THREAD");
+    assert_eq!(planned["dry_run"], true);
+    let status = setup.json(&["--output", "json", "notify", "status"]);
+    assert_eq!(status["mutes"].as_array().expect("mutes").len(), 2);
+    let ended = setup.json(&[
+        "--output", "json", "notify", "unmute", "--person", "eric", "--all",
+    ]);
+    assert_eq!(ended["mutes"].as_array().expect("mutes").len(), 2);
+    let status = setup.json(&["--output", "json", "notify", "status"]);
+    assert!(status["mutes"].as_array().expect("mutes").is_empty());
+    // Another vault's mute is untouched.
+    let outbox = Outbox::open(&setup.root().join("state/vulcan")).expect("outbox");
+    assert_eq!(
+        outbox
+            .mutes(Some("eric"), vulcan_core::current_utc_timestamp_ms())
+            .expect("mutes")
+            .len(),
+        1
     );
 }

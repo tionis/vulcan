@@ -1121,15 +1121,20 @@ Notes:
   465 or STARTTLS on 587, the password from `password_env` only) and
   `[notifications.home_assistant]` (companion-app push with buttons, an admin token from
   `token_env` only) in its daemon.toml. The daemon sends sync notices and route results from
-  each device, digests, validation problems and task reminders from the vault's
-  `[notifications] sender`, and calendar reminders from the route's owner. `test` sends one
+  each device, digests, validation problems, task reminders and the hub's asks, messages and
+  watched posts from the vault's `[notifications] sender` (which must hold the hub store), and
+  calendar reminders from the route's owner. A Home Assistant press answers an ask as the
+  person (via `home_assistant`, through the hub's own checks; Allow on a permission ask only with
+  `allow_permission`), and an ask answered anywhere is cleared everywhere. `test` sends one
   sample directly, whose buttons answer only themselves; `status` shows this device's role,
-  the channels, the Home Assistant websocket and the outbox (`--probe` also logs in to the SMTP
-  server and checks the Home Assistant token and services). See `vulcan help notifications`.
+  the channels, the Home Assistant websocket, hub mutes and the outbox (`--probe` also logs in
+  to the SMTP server and checks the Home Assistant token and services); `unmute` ends mutes set
+  with Mute thread or Mute sender. See `vulcan help notifications`.
 
 Examples:
   vulcan notify status
   vulcan notify status --probe
+  vulcan notify unmute --person eric --all --dry-run
   vulcan notify test --person eric --dry-run
   vulcan notify test --person eric --channel home_assistant --kind ask
   vulcan notify test --person eric --kind validation";
@@ -8852,13 +8857,32 @@ pub enum NotifyCommand {
         )]
         dry_run: bool,
     },
-    #[command(about = "Show this device's role, its channels and the notification outbox")]
+    #[command(about = "Show this device's role, its channels, mutes and the notification outbox")]
     Status {
         #[arg(
             long,
             help = "Also log in to the SMTP server and check the Home Assistant token and notify services, without sending"
         )]
         probe: bool,
+    },
+    #[command(
+        about = "End hub mutes set from notification buttons (Mute thread, Mute sender) in this vault"
+    )]
+    Unmute {
+        #[arg(long, help = "The person, a name in `[notifications.people]`")]
+        person: String,
+        #[arg(long, help = "End the mute of this thread ID", conflicts_with_all = ["sender", "all"])]
+        thread: Option<String>,
+        #[arg(
+            long,
+            help = "End the mute of this sender (`human:<name>` or an agent's grant name)",
+            conflicts_with = "all"
+        )]
+        sender: Option<String>,
+        #[arg(long, help = "End every mute of the person in this vault")]
+        all: bool,
+        #[arg(long, help = "Report the mutes that would end without ending them")]
+        dry_run: bool,
     },
 }
 
