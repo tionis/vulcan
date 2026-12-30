@@ -17,9 +17,11 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+use vulcan_app::hub::AnswerInput;
 use vulcan_app::notify::home_assistant::{listen, ActionPress, HomeAssistantChannel, ListenEvent};
+use vulcan_app::notify::hub::MuteKind;
 use vulcan_app::notify::outbox::{Outbox, ResolvedAction};
-use vulcan_app::notify::{action_token, ActionTarget, NotificationAction};
+use vulcan_app::notify::{action_token, ActionTarget, NotificationAction, PermissionAnswer};
 
 /// Where the listener's state is kept in the outbox, for `notify status`.
 pub const LISTENER_STATE: &str = "home_assistant:listener";
@@ -207,6 +209,7 @@ pub fn handle_press(
         outbox,
         config,
         gate,
+        channel.config().allow_permission,
         &resolved,
         press.reply_text.as_deref(),
         now,
@@ -258,11 +261,16 @@ struct Done {
 }
 
 /// Runs the action a resolved token stands for. A settled record is too
-/// late: first answer wins.
+/// late: first answer wins. Hub asks are answered as the person through
+/// `via = home_assistant`, which the hub checks as it checks any answer;
+/// Allow on a permission ask counts only while this device opts in
+/// (`allow_permission`), whenever its button was sent.
+#[allow(clippy::too_many_lines)]
 fn act(
     outbox: &Outbox,
     config: &DaemonConfig,
     gate: Option<&HostedWorkerGate>,
+    allow_permission: bool,
     resolved: &ResolvedAction,
     reply_text: Option<&str>,
     now: i64,
@@ -305,6 +313,73 @@ fn act(
                 .map_err(|error| error.to_string())?;
             Ok(Done { message, tell })
         }
+        (Some(ActionTarget::Ask { ask, .. }), action) => {
+            let input = match action {
+                NotificationAction::Answer {
+                    permission: Some(PermissionAnswer::Allow),
+                    ..
+                } if !allow_permission => {
+                    return Err("Allow from Home Assistant is not enabled on this device \
+                         (allow_permission); answer in the web app."
+                        .to_string())
+                }
+                NotificationAction::Answer { choice, .. } => AnswerInput {
+                    choice: Some(choice.clone()),
+                    text: None,
+                },
+                NotificationAction::Reply => AnswerInput {
+                    choice: None,
+                    text: Some(typed(reply_text)?),
+                },
+                other => {
+                    return Err(format!("{} does not answer an ask.", other.label()));
+                }
+            };
+            let press = hub_press(config, record, &resolved.person)?;
+            press.answer(outbox, ask, &input, now).map(|message| Done {
+                message,
+                tell: false,
+            })
+        }
+        (
+            Some(ActionTarget::Post {
+                thread,
+                post,
+                thread_title,
+                sender,
+                sender_label,
+            }),
+            action,
+        ) => {
+            let message =
+                match action {
+                    NotificationAction::Reply => hub_press(config, record, &resolved.person)?
+                        .reply(thread, post, &typed(reply_text)?, now)?,
+                    NotificationAction::MuteThread => super::hub::mute(
+                        outbox,
+                        &resolved.person,
+                        &record.vault,
+                        MuteKind::Thread,
+                        thread,
+                        thread_title,
+                        now,
+                    )?,
+                    NotificationAction::MuteSender => super::hub::mute(
+                        outbox,
+                        &resolved.person,
+                        &record.vault,
+                        MuteKind::Sender,
+                        sender,
+                        sender_label,
+                        now,
+                    )?,
+                    other => return Err(format!("{} does not act on a post.", other.label())),
+                };
+            settle(outbox, &record.id, now)?;
+            // A mute leaves nothing to see: say it took.
+            let tell = !matches!(action, NotificationAction::Reply);
+            Ok(Done { message, tell })
+        }
         (Some(ActionTarget::Test), action) => Ok(Done {
             message: format!("Test press received: {}.", action.label()),
             tell: true,
@@ -314,6 +389,32 @@ fn act(
             action.label()
         )),
     }
+}
+
+/// The person's hub in the record's vault.
+fn hub_press<'a>(
+    config: &'a DaemonConfig,
+    record: &vulcan_app::notify::Notification,
+    person: &'a str,
+) -> Result<super::hub::HubPress<'a>, String> {
+    let registration = config
+        .vaults
+        .iter()
+        .find(|registration| registration.id.as_str() == record.vault)
+        .ok_or_else(|| format!("Vault {} is not registered here.", record.vault))?;
+    Ok(super::hub::HubPress {
+        registration,
+        person,
+    })
+}
+
+/// The text typed with a press, which a reply needs.
+fn typed(reply_text: Option<&str>) -> Result<String, String> {
+    reply_text
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| "Nothing was typed, so nothing was posted.".to_string())
 }
 
 fn settle(outbox: &Outbox, id: &str, now: i64) -> Result<(), String> {

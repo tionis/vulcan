@@ -1,13 +1,15 @@
 //! The daemon side of the notification pipeline
-//! (`docs/design/notifications.md`, slice 1): the producers `sync`, `route`,
-//! `validation` and `digest` write records to this device's outbox, and the
-//! worker sends what is due through the email channel.
+//! (`docs/design/notifications.md`): the producers `sync`, `route`,
+//! `validation`, `digest`, `reminder` and the hub's `ask`, `message` and
+//! `watch` ([`hub`]) write records to this device's outbox, and the worker
+//! sends what is due through the email and Home Assistant channels.
 //!
 //! Sync notices and route results reach the outbox through the alert
 //! ledger, as its `notify` sink, so they keep the ledger's durability and
 //! deduplication; they go there beside the ledger's other sinks until
 //! migration ends (§3.2, §8). Validation problems and digests are produced
-//! here, on the vault's `[notifications] sender` only.
+//! here, on the vault's `[notifications] sender` only, as are reminders and
+//! the hub's records.
 //!
 //! Only a device with `[notifications.email]` or
 //! `[notifications.home_assistant]` runs any of it, in the
@@ -36,8 +38,9 @@ use vulcan_core::{
     VaultPaths,
 };
 
-/// How often the worker wakes to send what is due and check digests.
-const TICK: Duration = Duration::from_secs(30);
+/// How often the worker wakes to read hub feeds, send what is due and check
+/// digests (the Telegram bot reads hub feeds as often).
+const TICK: Duration = Duration::from_secs(5);
 /// How often validation runs (the chat bot's interval).
 const VALIDATION_INTERVAL: Duration = Duration::from_mins(15);
 /// How often reminder plans are checked (the chat bot's interval).
@@ -86,6 +89,7 @@ pub fn run_notify_worker(
                     produce_validation(&mut outbox, &config, now, &is_local_owner);
                 }
                 produce_digests(&mut outbox, &config, now, &is_local_owner);
+                hub::produce_hub(&mut outbox, &config, now, &is_local_owner);
                 if Instant::now() >= next_reminders {
                     next_reminders = Instant::now() + REMINDER_INTERVAL;
                     reminders::produce_reminders(&mut outbox, &config, now, &is_local_owner);
@@ -781,8 +785,10 @@ pub fn produce_digests(outbox: &mut Outbox, config: &DaemonConfig, now: i64, loc
 /// for the vault (its `sender`, or the owner of a route with reminders)
 /// without a channel its routes name (`notify-no-channel`), a channel
 /// whose last attempt failed (`notify-channel-failing`), deliveries given
-/// up on (`notify-failed-deliveries`), and Home Assistant presses not heard
-/// because its websocket is down (`notify-presses-unheard`). A device that
+/// up on (`notify-failed-deliveries`), Home Assistant presses not heard
+/// because its websocket is down (`notify-presses-unheard`), and a sender
+/// that does not hold the hub store its people's hub routes need
+/// (`notify-sender-without-hub`). A device that
 /// neither sends for the vault nor has a channel has nothing to report.
 #[must_use]
 pub fn device_doctor_issues(
@@ -833,6 +839,9 @@ pub fn device_doctor_issues(
                 ),
             ));
         }
+    }
+    if let Some(message) = hub_sender_issue(vault, local) {
+        issues.push(issue("notify-sender-without-hub", message));
     }
     if !config.notifications.has_channel() {
         return issues;
@@ -888,13 +897,42 @@ pub fn device_doctor_issues(
     issues
 }
 
+/// Why this device, the vault's sender, cannot produce the hub records its
+/// people route: the vault has no hub, or its hub is on another device.
+fn hub_sender_issue(
+    vault: &vulcan_core::config::VaultConfig,
+    local: &LocalOwner,
+) -> Option<String> {
+    let notifications = &vault.notifications;
+    let routes_hub = vulcan_app::notify::hub::HUB_KINDS
+        .into_iter()
+        .any(|kind| notifications.routes_kind(kind));
+    if !routes_hub || !is_sender(notifications, local) {
+        return None;
+    }
+    let missing = if !vault.hub.enabled {
+        "the vault has no hub (`[hub] enabled`)"
+    } else if vault.hub.remote.is_some() {
+        "its hub is on another device (`[hub.remote]`)"
+    } else {
+        return None;
+    };
+    Some(format!(
+        "this device is the vault's `[notifications] sender` and people route ask, message or \
+         watch, but {missing}, so no hub notifications are sent; make the hub host the sender"
+    ))
+}
+
 fn log_failure(sink: &str, reason: &str) {
     eprintln!("level=warning event=notification_delivery_failed sink=notify:{sink}; {reason}");
 }
 
 pub mod home_assistant;
+pub(crate) mod hub;
 pub(crate) mod reminders;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_home_assistant;
+#[cfg(test)]
+mod tests_hub;
