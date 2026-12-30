@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Highlights
+
+- **Notifications by email and Home Assistant.** A vault's `[notifications]` section names the
+  device that sends, the people to notify, and each person's routes per kind, quiet hours,
+  `digest_time` and level of detail. A device with `[notifications.email]` in daemon.toml sends
+  mail over SMTP (implicit TLS on 465 by default, STARTTLS on 587, the password only from
+  `password_env`), and one with `[notifications.home_assistant]` (`url`, `token_env`) pushes to
+  each person's companion apps with action buttons, accepting presses only from that person's
+  `home_assistant_users`. A local outbox retries with backoff; while Home Assistant's websocket is
+  down pushes carry only an Open button, and a push not delivered within two minutes, or refused
+  by the configuration, goes by email instead. Sync problems, route results, validation problems,
+  a daily digest, reminders (with Done, Snooze and Later buttons) and agent hub messages, watches
+  and asks can be routed. Home Assistant buttons answer hub asks as the person, through the hub's
+  own permission checks (Allow on a permission ask only on a device with `allow_permission`),
+  Reply posts text, and Mute thread or Mute sender holds posts back for seven days; an ask
+  answered, expired, withdrawn or forwarded anywhere clears from every channel.
+  `vulcan notify test|status [--probe]`, `vulcan notify unmute` and `vulcan doctor` manage the
+  setup, and `vulcan help notifications` is the guide. Telegram, ntfy, desktop, webhook and
+  command delivery are unchanged, except that the Telegram bot no longer sends the kinds a vault
+  or person routes to the new pipeline.
+
 ### Changed
 
 - `vulcan help --search` matches every word of a query anywhere in a topic, including commands'
