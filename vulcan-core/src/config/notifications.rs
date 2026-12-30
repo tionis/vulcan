@@ -240,107 +240,114 @@ impl NotificationsConfig {
             });
         }
         for (name, person) in &self.people {
-            let prefix = format!("notifications.people.{name}");
-            let mut issue = |field: &str, message: String| {
-                issues.push(NotificationConfigIssue {
-                    key: format!("{prefix}.{field}"),
-                    message,
-                });
-            };
-            if let Some(email) = &person.email {
-                if !plausible_address(email) {
-                    issue("email", format!("`{email}` is not an email address"));
-                }
-            }
-            for service in &person.home_assistant {
-                if !is_service_name(service) {
-                    issue(
-                        "home_assistant",
-                        format!("`{service}` is not a notify service name like `mobile_app_pixel`"),
-                    );
-                }
-            }
-            if let Some(zone) = &person.time_zone {
-                if jiff::tz::TimeZone::get(zone).is_err() {
-                    issue("time_zone", format!("`{zone}` is not a known time zone"));
-                }
-            }
-            if let Some(range) = &person.quiet_hours {
-                if QuietHours::parse(range).is_none() {
-                    issue(
-                        "quiet_hours",
-                        format!("`{range}` is not a range like `23:00-07:00`"),
-                    );
-                }
-            }
-            if let Some(time) = &person.digest_time {
-                if parse_clock(time).is_none() {
-                    issue(
-                        "digest_time",
-                        format!("`{time}` is not a time like `07:00`"),
-                    );
-                }
-            }
-            for channel in person.detail.keys() {
-                if !NOTIFICATION_CHANNELS.contains(&channel.as_str()) {
-                    issue(
-                        &format!("detail.{channel}"),
-                        format!("`{channel}` is not a channel (email, home_assistant)"),
-                    );
-                }
-            }
-            for (kind, channels) in &person.routes {
-                if NotificationKind::parse(kind).is_none() {
-                    issue(
-                        &format!("routes.{kind}"),
-                        format!(
-                            "`{kind}` is not a notification kind ({})",
-                            NotificationKind::ALL
-                                .map(NotificationKind::as_str)
-                                .join(", ")
-                        ),
-                    );
-                }
-                for channel in channels {
-                    if !NOTIFICATION_CHANNELS.contains(&channel.as_str()) {
-                        issue(
-                            &format!("routes.{kind}"),
-                            format!("`{channel}` is not a channel (email, home_assistant)"),
-                        );
-                    } else if channel == "email" && person.email.is_none() {
-                        issue(
-                            &format!("routes.{kind}"),
-                            "routes to email, but the person has no `email`".to_string(),
-                        );
-                    } else if channel == "home_assistant" && person.home_assistant.is_empty() {
-                        issue(
-                            &format!("routes.{kind}"),
-                            "routes to home_assistant, but the person has no `home_assistant` \
-                             notify services"
-                                .to_string(),
-                        );
-                    }
-                }
-            }
-            let routes_home_assistant = person
-                .routes
-                .values()
-                .flatten()
-                .any(|channel| channel == "home_assistant");
-            if routes_home_assistant && person.home_assistant_users.is_empty() {
-                issue(
-                    "home_assistant_users",
-                    "is empty, so no press on a Home Assistant notification counts; list the \
-                     person's Home Assistant user IDs"
-                        .to_string(),
-                );
-            }
+            person.push_issues(name, &mut issues);
         }
         issues
     }
 }
 
 impl NotificationPersonConfig {
+    /// The problems of person `name`, as [`NotificationsConfig::issues`]
+    /// lists them.
+    fn push_issues(&self, name: &str, issues: &mut Vec<NotificationConfigIssue>) {
+        let person = self;
+        let prefix = format!("notifications.people.{name}");
+        let mut issue = |field: &str, message: String| {
+            issues.push(NotificationConfigIssue {
+                key: format!("{prefix}.{field}"),
+                message,
+            });
+        };
+        if let Some(email) = &person.email {
+            if !plausible_address(email) {
+                issue("email", format!("`{email}` is not an email address"));
+            }
+        }
+        for service in &person.home_assistant {
+            if !is_service_name(service) {
+                issue(
+                    "home_assistant",
+                    format!("`{service}` is not a notify service name like `mobile_app_pixel`"),
+                );
+            }
+        }
+        if let Some(zone) = &person.time_zone {
+            if jiff::tz::TimeZone::get(zone).is_err() {
+                issue("time_zone", format!("`{zone}` is not a known time zone"));
+            }
+        }
+        if let Some(range) = &person.quiet_hours {
+            if QuietHours::parse(range).is_none() {
+                issue(
+                    "quiet_hours",
+                    format!("`{range}` is not a range like `23:00-07:00`"),
+                );
+            }
+        }
+        if let Some(time) = &person.digest_time {
+            if parse_clock(time).is_none() {
+                issue(
+                    "digest_time",
+                    format!("`{time}` is not a time like `07:00`"),
+                );
+            }
+        }
+        for channel in person.detail.keys() {
+            if !NOTIFICATION_CHANNELS.contains(&channel.as_str()) {
+                issue(
+                    &format!("detail.{channel}"),
+                    format!("`{channel}` is not a channel (email, home_assistant)"),
+                );
+            }
+        }
+        for (kind, channels) in &person.routes {
+            if NotificationKind::parse(kind).is_none() {
+                issue(
+                    &format!("routes.{kind}"),
+                    format!(
+                        "`{kind}` is not a notification kind ({})",
+                        NotificationKind::ALL
+                            .map(NotificationKind::as_str)
+                            .join(", ")
+                    ),
+                );
+            }
+            for channel in channels {
+                if !NOTIFICATION_CHANNELS.contains(&channel.as_str()) {
+                    issue(
+                        &format!("routes.{kind}"),
+                        format!("`{channel}` is not a channel (email, home_assistant)"),
+                    );
+                } else if channel == "email" && person.email.is_none() {
+                    issue(
+                        &format!("routes.{kind}"),
+                        "routes to email, but the person has no `email`".to_string(),
+                    );
+                } else if channel == "home_assistant" && person.home_assistant.is_empty() {
+                    issue(
+                        &format!("routes.{kind}"),
+                        "routes to home_assistant, but the person has no `home_assistant` \
+                         notify services"
+                            .to_string(),
+                    );
+                }
+            }
+        }
+        let routes_home_assistant = person
+            .routes
+            .values()
+            .flatten()
+            .any(|channel| channel == "home_assistant");
+        if routes_home_assistant && person.home_assistant_users.is_empty() {
+            issue(
+                "home_assistant_users",
+                "is empty, so no press on a Home Assistant notification counts; list the \
+                 person's Home Assistant user IDs"
+                    .to_string(),
+            );
+        }
+    }
+
     /// The channels `kind` is routed to, in order, without duplicates.
     pub fn channels_for(&self, kind: NotificationKind) -> impl Iterator<Item = &str> {
         let channels = self
