@@ -205,10 +205,11 @@ The first dedicated rolling-channel identity was created on 2026-09-01. Its publ
 
 The operational private key is stored as the `VULCAN_MAIN_UPDATE_SIGNING_KEY_PEM` secret in the
 dedicated GitHub Actions environment `rolling-release-signing`. A protected operator copy remains
-at `~/.config/vulcan/release-signing/main-2026-09.pem`, and the Git-canonical recovery copy is the
-SOPS-encrypted Grimoire admin secret
-`secrets/groups/admin/vulcan-update-main.sops.yaml`. Private material must never enter this
-repository, ordinary repository-level secrets, build logs, or workflow artifacts.
+at `~/.config/vulcan/release-signing/main-2026-09.pem`. The recovery copies are Grimoire's
+`secrets/vulcan/update-main-2026-09.pem.gpg`, gpg-encrypted to the operator's key and listed in
+Grimoire's `wiki/Infrastructure/Secrets.md`, and a second copy in the operator's Bitwarden.
+Private material must never enter this repository, ordinary repository-level secrets, build logs,
+or workflow artifacts.
 
 Release builds now embed the public identity in a channel-scoped trusted-key ring. A key is eligible
 only for its compiled channel, so `main-2026-09` cannot authorize `stable` even when a cryptographic
@@ -267,6 +268,25 @@ The current stable-channel identity was added on 2026-10-04:
 - recovery: the operator keeps an offline copy of the key, so a lost or broken card is replaced
   by loading that copy onto a new card rather than by a trust reset
 - authority: `stable` only; it must never authorize `main` metadata
+
+A standby stable identity was added on 2026-12-30 and is trusted by every release from `v0.7.1`
+on, so stable signing can move to it (to CI, another forge, or a new card) without an overlap
+release, and it is the recovery path if `stable-2026-10` is lost:
+
+- key ID: `stable-2026-12`
+- algorithm: `sshsig-ed25519`
+- raw Ed25519 public key (base64): `mvt0ADRpBCDMEs3vZzTFu1/4a4Tj3lFXiOWETH86DL0=`
+- OpenSSH public key:
+  `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJr7dAA0aQQgzBLN72c0xbtf+GuE495RV4jlhEx/Ogy9`
+- OpenSSH fingerprint: `SHA256:BvuNE+ctjGlnzG6QPf6UMD59DCBJVIyGNo7NtdgmU60`
+- SHA-256 fingerprint of the raw 32-byte public key:
+  `fc7cd7498f38b3222b2138f0f6ebd061df9203240213e44199381b6ef38775ff`
+- custody: offline only. No working copy exists; the recovery copies are Grimoire's
+  `secrets/vulcan/update-stable-2026-12.key.gpg` (gpg-encrypted to the operator's key, listed in
+  Grimoire's `wiki/Infrastructure/Secrets.md`) and a second copy in the operator's Bitwarden. The
+  OpenSSH key itself has no passphrase.
+- authority: `stable` only; it signs nothing until the operator moves stable signing to it, at
+  which point `sign_stable_release.py` gains it as a signer
 
 Stable signing is approval-gated rather than scheduled: there is no service, timer, Actions secret,
 or unattended stable signer.

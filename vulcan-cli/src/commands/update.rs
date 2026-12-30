@@ -51,6 +51,13 @@ const TRUSTED_UPDATE_KEYS: &[(&str, &str, &str)] = &[
         "stable",
         "dk91fcu3uqtH5h0q/FWJ/qjlBb65wGojrngIuiusEU4=",
     ),
+    // Offline standby (passphrase-free OpenSSH key; encrypted recovery copies only).
+    // Trusted ahead of use so stable signing can move to it without an overlap release.
+    (
+        "stable-2026-12",
+        "stable",
+        "mvt0ADRpBCDMEs3vZzTFu1/4a4Tj3lFXiOWETH86DL0=",
+    ),
     (
         "main-2026-09",
         "main",
@@ -1000,11 +1007,13 @@ mod tests {
     #[test]
     fn embedded_update_keys_are_scoped_to_independent_channels() {
         let keys = trusted_update_keys().expect("decode trusted update keys");
-        assert_eq!(keys.len(), 2);
+        assert_eq!(keys.len(), 3);
         assert_eq!(keys[0].key_id, "stable-2026-10");
         assert_eq!(keys[0].channel, "stable");
-        assert_eq!(keys[1].key_id, "main-2026-09");
-        assert_eq!(keys[1].channel, "main");
+        assert_eq!(keys[1].key_id, "stable-2026-12");
+        assert_eq!(keys[1].channel, "stable");
+        assert_eq!(keys[2].key_id, "main-2026-09");
+        assert_eq!(keys[2].channel, "main");
         assert!(keys.iter().all(|key| key.public_key.len() == 32));
         let distinct: std::collections::BTreeSet<_> =
             keys.iter().map(|key| key.public_key).collect();
