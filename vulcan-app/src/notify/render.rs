@@ -41,21 +41,7 @@ pub fn render_email(rendered: &Rendered<'_>, domain: &str) -> EmailContent {
             format!("{prefix}{kind}: {} · {vault}", header_text(&record.subject))
         }
     };
-    let headers = vec![
-        (
-            "X-Vulcan-Kind".to_string(),
-            record.kind.as_str().to_string(),
-        ),
-        (
-            "X-Vulcan-Level".to_string(),
-            record.level.as_str().to_string(),
-        ),
-        ("X-Vulcan-Vault".to_string(), vault.clone()),
-        (
-            "List-Id".to_string(),
-            format!("<{}.{}.vulcan>", record.kind.as_str(), list_label(&vault)),
-        ),
-    ];
+    let headers = mail_headers(record, &vault);
     let own = format!("<{}@{domain}>", record.id.to_ascii_lowercase());
     let (message_id, in_reply_to) = match record.thread_key() {
         Some(thread) => {
@@ -81,6 +67,10 @@ pub fn render_email(rendered: &Rendered<'_>, domain: &str) -> EmailContent {
         vault
     );
     let mut text = String::new();
+    let fallback = "Sent by email because Home Assistant was unreachable.";
+    if rendered.fallback {
+        let _ = write!(text, "{fallback}\n\n");
+    }
     if let Some(link) = link {
         let _ = write!(text, "Open: {link}\n\n");
     }
@@ -93,6 +83,9 @@ pub fn render_email(rendered: &Rendered<'_>, domain: &str) -> EmailContent {
     text.push('\n');
     let mut html =
         String::from("<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"></head><body>\n");
+    if rendered.fallback {
+        let _ = writeln!(html, "<p><em>{fallback}</em></p>");
+    }
     if let Some(link) = link {
         let host = url::Url::parse(link)
             .ok()
@@ -121,6 +114,25 @@ pub fn render_email(rendered: &Rendered<'_>, domain: &str) -> EmailContent {
         text,
         html,
     }
+}
+
+/// The filter headers of a mail: `X-Vulcan-*` and `List-Id`.
+fn mail_headers(record: &super::Notification, vault: &str) -> Vec<(String, String)> {
+    vec![
+        (
+            "X-Vulcan-Kind".to_string(),
+            record.kind.as_str().to_string(),
+        ),
+        (
+            "X-Vulcan-Level".to_string(),
+            record.level.as_str().to_string(),
+        ),
+        ("X-Vulcan-Vault".to_string(), vault.to_string()),
+        (
+            "List-Id".to_string(),
+            format!("<{}.{}.vulcan>", record.kind.as_str(), list_label(vault)),
+        ),
+    ]
 }
 
 /// `value` without line breaks, control or bidirectional characters, so it
@@ -265,9 +277,35 @@ mod tests {
                 quiet: false,
                 recipient: "eric@example.org",
                 follows_thread: follows,
+                actions: &[],
+                fallback: false,
             },
             "notify.example.org",
         )
+    }
+
+    #[test]
+    fn a_fallback_mail_says_why_it_came_by_email() {
+        let record = record(NotificationLevel::Notify);
+        let mail = render_email(
+            &Rendered {
+                notification: &record,
+                detail: NotificationDetail::Title,
+                quiet: false,
+                recipient: "eric@example.org",
+                follows_thread: false,
+                actions: &[],
+                fallback: true,
+            },
+            "notify.example.org",
+        );
+        assert!(mail
+            .text
+            .starts_with("Sent by email because Home Assistant was unreachable."));
+        assert!(mail.html.contains("<em>Sent by email because"));
+        assert!(!render(&record, NotificationDetail::Title, false)
+            .text
+            .contains("unreachable"));
     }
 
     #[test]

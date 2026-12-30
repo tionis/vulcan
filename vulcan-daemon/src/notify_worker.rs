@@ -105,6 +105,8 @@ pub fn deliver_due(outbox: &Outbox, config: &DaemonConfig, now: i64) -> usize {
                         quiet: delivery.quiet,
                         recipient: &recipient,
                         follows_thread: delivery.follows_thread,
+                        actions: &[],
+                        fallback: delivery.fallback,
                     })
                 }),
             (other, _) => Err(DeliveryError::Configuration(format!(

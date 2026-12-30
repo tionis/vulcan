@@ -357,6 +357,8 @@ mod tests {
             quiet: false,
             recipient,
             follows_thread: false,
+            actions: &[],
+            fallback: false,
         }
     }
 

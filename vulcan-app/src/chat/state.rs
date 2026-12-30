@@ -1025,7 +1025,8 @@ impl ReminderState {
         }
     }
 
-    fn parse(value: &str) -> Self {
+    #[must_use]
+    pub fn parse(value: &str) -> Self {
         match value {
             "sending" => Self::Sending,
             "open" => Self::Open,

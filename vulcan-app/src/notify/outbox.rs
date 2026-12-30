@@ -5,19 +5,23 @@
 //! It lives in the device state directory (`daemon/notify.sqlite`), never in
 //! the vault or the cache. Bodies are dropped 7 days after delivery; rows
 //! live 30 days. Producers also keep their small state here (which
-//! validation problems were told, the last digest day, route cursors).
+//! validation problems were told, the last digest day, the reminder
+//! ledger), and the action tokens of sent buttons live here (design §5.1).
 
 use super::{
-    DeliveryError, Notification, NotificationDetail, NotificationKind, NotificationLevel,
-    PlannedDelivery,
+    ActionTarget, ChannelAction, DeliveryError, Notification, NotificationAction,
+    NotificationDetail, NotificationKind, NotificationLevel, PlannedDelivery, CLEARABLE_CHANNELS,
 };
+use crate::chat::state::{ReminderLedgerEntry, ReminderState};
 use crate::AppError;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
 const OUTBOX_FILE: &str = "daemon/notify.sqlite";
-const OUTBOX_VERSION: i64 = 1;
+const OUTBOX_VERSION: i64 = 2;
+/// Clearing a sent notification is tried this often at most.
+const CLEAR_ATTEMPTS: u32 = 5;
 const RETRY_BASE_MS: i64 = 30_000;
 const RETRY_MAX_MS: i64 = 3_600_000;
 /// Bodies of delivered records are dropped after this.
@@ -41,7 +45,9 @@ const SCHEMA: &str = "PRAGMA journal_mode = WAL;
         link TEXT,
         thread TEXT,
         created_ms INTEGER NOT NULL,
-        settled_ms INTEGER
+        settled_ms INTEGER,
+        target TEXT,
+        actions TEXT
     );
     CREATE INDEX IF NOT EXISTS notifications_by_dedupe ON notifications (person, dedupe);
     CREATE INDEX IF NOT EXISTS notifications_by_settles ON notifications (settles);
@@ -57,6 +63,8 @@ const SCHEMA: &str = "PRAGMA journal_mode = WAL;
         last_error TEXT,
         reference TEXT,
         delivered_ms INTEGER,
+        fallback INTEGER NOT NULL DEFAULT 0,
+        withheld INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (notification, channel)
     );
     CREATE INDEX IF NOT EXISTS deliveries_due ON deliveries (state, next_attempt_ms);
@@ -69,7 +77,37 @@ const SCHEMA: &str = "PRAGMA journal_mode = WAL;
     CREATE TABLE IF NOT EXISTS producer_state (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS action_tokens (
+        token TEXT PRIMARY KEY,
+        notification TEXT NOT NULL REFERENCES notifications (id) ON DELETE CASCADE,
+        person TEXT NOT NULL,
+        channel TEXT NOT NULL,
+        action TEXT NOT NULL,
+        created_ms INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS action_tokens_by_notification ON action_tokens (notification);
+    CREATE TABLE IF NOT EXISTS reminders (
+        person TEXT NOT NULL,
+        vault TEXT NOT NULL,
+        occurrence_id TEXT NOT NULL,
+        task_key TEXT NOT NULL,
+        task TEXT NOT NULL,
+        path TEXT NOT NULL,
+        text TEXT NOT NULL,
+        notify_ms INTEGER NOT NULL,
+        state TEXT NOT NULL,
+        notification TEXT,
+        updated_ms INTEGER NOT NULL,
+        PRIMARY KEY (person, vault, occurrence_id)
     );";
+
+/// Version 1 lacked actions, fallbacks, withheld buttons, tokens and the
+/// reminder ledger; the tables are added by [`SCHEMA`].
+const MIGRATE_FROM_1: &str = "ALTER TABLE notifications ADD COLUMN target TEXT;
+    ALTER TABLE notifications ADD COLUMN actions TEXT;
+    ALTER TABLE deliveries ADD COLUMN fallback INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE deliveries ADD COLUMN withheld INTEGER NOT NULL DEFAULT 0;";
 
 /// A delivery's state.
 pub const PENDING: &str = "pending";
@@ -78,6 +116,10 @@ pub const DELIVERED: &str = "delivered";
 pub const FAILED: &str = "failed";
 /// Its record settled before it went out; never sent.
 pub const SETTLED: &str = "settled";
+/// Delivered, then its record settled: to be taken back on the channel.
+pub const CLEARING: &str = "clearing";
+/// Taken back (or given up on taking back).
+pub const CLEARED: &str = "cleared";
 
 /// A delivery whose time has come.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,6 +132,30 @@ pub struct DueDelivery {
     /// Whether a record of the same person, vault and thread already went
     /// out on this channel.
     pub follows_thread: bool,
+    /// Sent in place of another channel that failed.
+    pub fallback: bool,
+}
+
+/// A delivered notification to take back on its channel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DueClear {
+    pub notification: String,
+    pub person: String,
+    pub vault: String,
+    pub channel: String,
+    /// What the channel returned when it sent the notification.
+    pub reference: String,
+}
+
+/// What a pressed button's token stands for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedAction {
+    pub notification: Notification,
+    /// The record settled already: the press is too late.
+    pub settled: bool,
+    pub person: String,
+    pub channel: String,
+    pub action: NotificationAction,
 }
 
 /// What `vulcan notify status` shows of the outbox.
@@ -166,6 +232,11 @@ impl Outbox {
                 "the notification outbox is version {version}; this Vulcan reads version {OUTBOX_VERSION}"
             )));
         }
+        if version == 1 {
+            connection
+                .execute_batch(MIGRATE_FROM_1)
+                .map_err(AppError::operation)?;
+        }
         connection
             .execute_batch(SCHEMA)
             .map_err(AppError::operation)?;
@@ -211,8 +282,8 @@ impl Outbox {
         transaction
             .execute(
                 "INSERT INTO notifications (id, dedupe, settles, person, vault, kind, level,
-                     subject, summary, body, link, thread, created_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                     subject, summary, body, link, thread, created_ms, target, actions)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                 params![
                     notification.id,
                     notification.dedupe,
@@ -227,6 +298,13 @@ impl Outbox {
                     notification.link,
                     notification.thread,
                     notification.created_ms,
+                    notification
+                        .target
+                        .as_ref()
+                        .and_then(|target| serde_json::to_string(target).ok()),
+                    (!notification.actions.is_empty())
+                        .then(|| serde_json::to_string(&notification.actions).ok())
+                        .flatten(),
                 ],
             )
             .map_err(AppError::operation)?;
@@ -258,7 +336,8 @@ impl Outbox {
             .prepare(
                 "SELECT n.id, n.dedupe, n.settles, n.person, n.vault, n.kind, n.level,
                         n.subject, n.summary, n.body, n.link, n.thread, n.created_ms,
-                        d.channel, d.detail, d.quiet, d.attempts,
+                        n.target, n.actions,
+                        d.channel, d.detail, d.quiet, d.attempts, d.fallback,
                         EXISTS (
                             SELECT 1 FROM deliveries d2
                             JOIN notifications n2 ON n2.id = d2.notification
@@ -278,33 +357,20 @@ impl Outbox {
                 params![now_ms, i64::try_from(limit).unwrap_or(i64::MAX)],
                 |row| {
                     Ok((
-                        RawNotification {
-                            id: row.get(0)?,
-                            dedupe: row.get(1)?,
-                            settles: row.get(2)?,
-                            person: row.get(3)?,
-                            vault: row.get(4)?,
-                            kind: row.get(5)?,
-                            level: row.get(6)?,
-                            subject: row.get(7)?,
-                            summary: row.get(8)?,
-                            body: row.get(9)?,
-                            link: row.get(10)?,
-                            thread: row.get(11)?,
-                            created_ms: row.get(12)?,
-                        },
-                        row.get::<_, String>(13)?,
-                        row.get::<_, String>(14)?,
-                        row.get::<_, bool>(15)?,
-                        row.get::<_, u32>(16)?,
+                        RawNotification::from_row(row)?,
+                        row.get::<_, String>(15)?,
+                        row.get::<_, String>(16)?,
                         row.get::<_, bool>(17)?,
+                        row.get::<_, u32>(18)?,
+                        row.get::<_, bool>(19)?,
+                        row.get::<_, bool>(20)?,
                     ))
                 },
             )
             .map_err(AppError::operation)?;
         let mut due = Vec::new();
         for row in rows {
-            let (raw, channel, detail, quiet, attempts, follows_thread) =
+            let (raw, channel, detail, quiet, attempts, fallback, follows_thread) =
                 row.map_err(AppError::operation)?;
             let Some(notification) = raw.into_notification() else {
                 continue;
@@ -323,6 +389,7 @@ impl Outbox {
                 // SQL compares a missing thread with nothing, so an
                 // unthreaded record never follows one.
                 follows_thread,
+                fallback,
             });
         }
         Ok(due)
@@ -417,22 +484,382 @@ impl Outbox {
     }
 
     /// Settles every record carrying `key`: its pending deliveries are never
-    /// sent. Returns how many records it settled.
+    /// sent, its tokens expire, and where it was delivered on a channel that
+    /// can take it back, it is queued to be cleared there. Returns how many
+    /// records it settled.
     pub fn settle(&self, key: &str, now_ms: i64) -> Result<usize, AppError> {
+        self.settle_where("settles = ?1", key, now_ms)
+    }
+
+    /// Settles the record `id` alone, as [`Self::settle`] does.
+    pub fn settle_record(&self, id: &str, now_ms: i64) -> Result<usize, AppError> {
+        self.settle_where("id = ?1", id, now_ms)
+    }
+
+    fn settle_where(&self, filter: &str, value: &str, now_ms: i64) -> Result<usize, AppError> {
+        let records = format!("SELECT id FROM notifications WHERE {filter} AND settled_ms IS NULL");
         self.connection
             .execute(
-                "UPDATE deliveries SET state = 'settled'
-                 WHERE state = 'pending' AND notification IN (
-                     SELECT id FROM notifications WHERE settles = ?1 AND settled_ms IS NULL
-                 )",
-                params![key],
+                &format!(
+                    "UPDATE deliveries SET state = 'settled'
+                     WHERE state = 'pending' AND notification IN ({records})"
+                ),
+                params![value],
+            )
+            .map_err(AppError::operation)?;
+        let clearable = CLEARABLE_CHANNELS
+            .iter()
+            .map(|channel| format!("'{channel}'"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.connection
+            .execute(
+                &format!(
+                    "UPDATE deliveries SET state = 'clearing', attempts = 0, next_attempt_ms = ?2,
+                         last_error = NULL
+                     WHERE state = 'delivered' AND reference IS NOT NULL
+                       AND channel IN ({clearable}) AND notification IN ({records})"
+                ),
+                params![value, now_ms],
             )
             .map_err(AppError::operation)?;
         self.connection
             .execute(
-                "UPDATE notifications SET settled_ms = ?2 WHERE settles = ?1 AND settled_ms IS NULL",
-                params![key, now_ms],
+                &format!("DELETE FROM action_tokens WHERE notification IN ({records})"),
+                params![value],
             )
+            .map_err(AppError::operation)?;
+        self.connection
+            .execute(
+                &format!(
+                    "UPDATE notifications SET settled_ms = ?2
+                     WHERE {filter} AND settled_ms IS NULL"
+                ),
+                params![value, now_ms],
+            )
+            .map_err(AppError::operation)
+    }
+
+    /// Sent notifications whose records settled, to take back now.
+    pub fn due_clears(&self, now_ms: i64, limit: usize) -> Result<Vec<DueClear>, AppError> {
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT d.notification, n.person, n.vault, d.channel, d.reference
+                 FROM deliveries d JOIN notifications n ON n.id = d.notification
+                 WHERE d.state = 'clearing' AND d.next_attempt_ms <= ?1
+                 ORDER BY d.next_attempt_ms LIMIT ?2",
+            )
+            .map_err(AppError::operation)?;
+        let rows = statement
+            .query_map(
+                params![now_ms, i64::try_from(limit).unwrap_or(i64::MAX)],
+                |row| {
+                    Ok(DueClear {
+                        notification: row.get(0)?,
+                        person: row.get(1)?,
+                        vault: row.get(2)?,
+                        channel: row.get(3)?,
+                        reference: row.get(4)?,
+                    })
+                },
+            )
+            .map_err(AppError::operation)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(AppError::operation);
+        rows
+    }
+
+    /// Records the outcome of taking back a notification: done, or failed
+    /// and tried again later, up to a few times (clearing is best effort).
+    pub fn mark_cleared(
+        &self,
+        notification: &str,
+        channel: &str,
+        error: Option<&DeliveryError>,
+        now_ms: i64,
+    ) -> Result<(), AppError> {
+        let attempts: u32 = self
+            .connection
+            .query_row(
+                "SELECT attempts FROM deliveries WHERE notification = ?1 AND channel = ?2",
+                params![notification, channel],
+                |row| row.get(0),
+            )
+            .map_err(AppError::operation)?;
+        let attempts = attempts + 1;
+        let retry = error.is_some_and(|error| error.is_retryable() && attempts < CLEAR_ATTEMPTS);
+        self.connection
+            .execute(
+                "UPDATE deliveries SET state = ?3, attempts = ?4, next_attempt_ms = ?5,
+                     last_error = ?6
+                 WHERE notification = ?1 AND channel = ?2",
+                params![
+                    notification,
+                    channel,
+                    if retry { CLEARING } else { CLEARED },
+                    attempts,
+                    now_ms + retry_delay_ms(attempts),
+                    error.map(DeliveryError::message),
+                ],
+            )
+            .map(|_| ())
+            .map_err(AppError::operation)
+    }
+
+    /// Adds a delivery of `notification` on `channel` in place of one that
+    /// failed (design §7.2), unless the record already has one there.
+    /// Returns whether it added one.
+    pub fn fall_back(
+        &self,
+        notification: &str,
+        channel: &str,
+        detail: NotificationDetail,
+        quiet: bool,
+        now_ms: i64,
+    ) -> Result<bool, AppError> {
+        self.connection
+            .execute(
+                "INSERT OR IGNORE INTO deliveries
+                     (notification, channel, detail, quiet, state, next_attempt_ms, fallback)
+                 VALUES (?1, ?2, ?3, ?4, 'pending', ?5, 1)",
+                params![notification, channel, detail.as_str(), quiet, now_ms],
+            )
+            .map(|changed| changed > 0)
+            .map_err(AppError::operation)
+    }
+
+    /// Records not yet delivered on `channel` that were made before
+    /// `created_before_ms` (pending, or failed for good) and have no
+    /// delivery on `other`: the candidates for a fallback.
+    pub fn undelivered_without(
+        &self,
+        channel: &str,
+        other: &str,
+        created_before_ms: i64,
+    ) -> Result<Vec<Notification>, AppError> {
+        let mut statement = self
+            .connection
+            .prepare(&format!(
+                "SELECT {NOTIFICATION_COLUMNS}
+                 FROM deliveries d JOIN notifications n ON n.id = d.notification
+                 WHERE d.channel = ?1 AND d.state IN ('pending', 'failed')
+                   AND n.created_ms < ?3 AND n.settled_ms IS NULL
+                   AND NOT EXISTS (
+                       SELECT 1 FROM deliveries o WHERE o.notification = n.id AND o.channel = ?2
+                   )
+                 ORDER BY n.created_ms LIMIT 100"
+            ))
+            .map_err(AppError::operation)?;
+        let rows = statement
+            .query_map(
+                params![channel, other, created_before_ms],
+                RawNotification::from_row,
+            )
+            .map_err(AppError::operation)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(AppError::operation)?;
+        Ok(rows
+            .into_iter()
+            .filter_map(RawNotification::into_notification)
+            .collect())
+    }
+
+    /// Marks a delivered notification as sent without its buttons (the
+    /// channel could not take presses), so [`Self::requeue_withheld`] sends
+    /// it again with them.
+    pub fn mark_withheld(&self, notification: &str, channel: &str) -> Result<(), AppError> {
+        self.connection
+            .execute(
+                "UPDATE deliveries SET withheld = 1 WHERE notification = ?1 AND channel = ?2",
+                params![notification, channel],
+            )
+            .map(|_| ())
+            .map_err(AppError::operation)
+    }
+
+    /// Sends again, now, the notifications delivered on `channel` without
+    /// their buttons whose records are still open. Returns how many.
+    pub fn requeue_withheld(&self, channel: &str, now_ms: i64) -> Result<usize, AppError> {
+        self.connection
+            .execute(
+                "UPDATE deliveries SET state = 'pending', withheld = 0, next_attempt_ms = ?2
+                 WHERE channel = ?1 AND withheld = 1 AND state = 'delivered'
+                   AND notification IN (SELECT id FROM notifications WHERE settled_ms IS NULL)",
+                params![channel, now_ms],
+            )
+            .map_err(AppError::operation)
+    }
+
+    /// Issues a token for each of `actions` that acts (Open needs none),
+    /// bound to the person, channel and record (design §5.1).
+    pub fn issue_tokens(
+        &self,
+        notification: &Notification,
+        channel: &str,
+        actions: &[NotificationAction],
+        now_ms: i64,
+    ) -> Result<Vec<ChannelAction>, AppError> {
+        actions
+            .iter()
+            .map(|action| {
+                let token = (*action != NotificationAction::Open).then(super::new_action_token);
+                if let Some(token) = &token {
+                    self.connection
+                        .execute(
+                            "INSERT INTO action_tokens
+                                 (token, notification, person, channel, action, created_ms)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                            params![
+                                token,
+                                notification.id,
+                                notification.person,
+                                channel,
+                                action.to_json(),
+                                now_ms
+                            ],
+                        )
+                        .map_err(AppError::operation)?;
+                }
+                Ok(ChannelAction {
+                    label: action.label(),
+                    token,
+                    text_input: action.text_input(),
+                    authentication_required: false,
+                })
+            })
+            .collect()
+    }
+
+    /// What `token` stands for, while it lives: until its record settles
+    /// (when it is deleted) or for 30 days.
+    pub fn resolve_token(
+        &self,
+        token: &str,
+        now_ms: i64,
+    ) -> Result<Option<ResolvedAction>, AppError> {
+        let row = self
+            .connection
+            .query_row(
+                &format!(
+                    "SELECT {NOTIFICATION_COLUMNS}, n.settled_ms, t.person, t.channel, t.action
+                     FROM action_tokens t JOIN notifications n ON n.id = t.notification
+                     WHERE t.token = ?1 AND t.created_ms >= ?2"
+                ),
+                params![token, now_ms - ROW_RETENTION_MS],
+                |row| {
+                    Ok((
+                        RawNotification::from_row(row)?,
+                        row.get::<_, Option<i64>>(15)?,
+                        row.get::<_, String>(16)?,
+                        row.get::<_, String>(17)?,
+                        row.get::<_, String>(18)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(AppError::operation)?;
+        Ok(row.and_then(|(raw, settled, person, channel, action)| {
+            Some(ResolvedAction {
+                notification: raw.into_notification()?,
+                settled: settled.is_some(),
+                person,
+                channel,
+                action: serde_json::from_str(&action).ok()?,
+            })
+        }))
+    }
+
+    /// The reminder ledger of `person` in `vault`, in the shape the chat
+    /// adapters' planner compares with (`chat::reminders::reminder_steps`).
+    pub fn reminder_entries(
+        &self,
+        person: &str,
+        vault: &str,
+    ) -> Result<Vec<ReminderLedgerEntry>, AppError> {
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT occurrence_id, task_key, task, path, text, notify_ms, state, updated_ms
+                 FROM reminders WHERE person = ?1 AND vault = ?2 ORDER BY notify_ms",
+            )
+            .map_err(AppError::operation)?;
+        let rows = statement
+            .query_map(params![person, vault], |row| {
+                Ok(ReminderLedgerEntry {
+                    chat_id: 0,
+                    vault: vault.to_string(),
+                    occurrence_id: row.get(0)?,
+                    task_key: row.get(1)?,
+                    task: row.get(2)?,
+                    path: row.get(3)?,
+                    text: row.get(4)?,
+                    notify_ms: row.get(5)?,
+                    state: ReminderState::parse(&row.get::<_, String>(6)?),
+                    message_id: None,
+                    updated_ms: row.get(7)?,
+                    actions: Vec::new(),
+                })
+            })
+            .map_err(AppError::operation)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(AppError::operation);
+        rows
+    }
+
+    /// Records a reminder occurrence for `person`, with the record that
+    /// carries it when one was made.
+    pub fn put_reminder(
+        &self,
+        person: &str,
+        entry: &ReminderLedgerEntry,
+        notification: Option<&str>,
+    ) -> Result<(), AppError> {
+        self.connection
+            .execute(
+                "INSERT INTO reminders (person, vault, occurrence_id, task_key, task, path, text,
+                     notify_ms, state, notification, updated_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                 ON CONFLICT (person, vault, occurrence_id) DO UPDATE SET
+                     task_key = excluded.task_key, task = excluded.task, path = excluded.path,
+                     text = excluded.text, notify_ms = excluded.notify_ms,
+                     state = excluded.state,
+                     notification = COALESCE(excluded.notification, reminders.notification),
+                     updated_ms = excluded.updated_ms",
+                params![
+                    person,
+                    entry.vault,
+                    entry.occurrence_id,
+                    entry.task_key,
+                    entry.task,
+                    entry.path,
+                    entry.text,
+                    entry.notify_ms,
+                    entry.state.as_str(),
+                    notification,
+                    entry.updated_ms,
+                ],
+            )
+            .map(|_| ())
+            .map_err(AppError::operation)
+    }
+
+    /// Marks the ledger entry of a reminder occurrence resolved, after a
+    /// press acted on it.
+    pub fn resolve_reminder(
+        &self,
+        person: &str,
+        vault: &str,
+        occurrence_id: &str,
+        now_ms: i64,
+    ) -> Result<(), AppError> {
+        self.connection
+            .execute(
+                "UPDATE reminders SET state = 'resolved', updated_ms = ?4
+                 WHERE person = ?1 AND vault = ?2 AND occurrence_id = ?3",
+                params![person, vault, occurrence_id, now_ms],
+            )
+            .map(|_| ())
             .map_err(AppError::operation)
     }
 
@@ -448,6 +875,12 @@ impl Outbox {
                        WHERE d.notification = notifications.id AND d.state = 'pending'
                    )",
                 params![now_ms - BODY_RETENTION_MS],
+            )
+            .map_err(AppError::operation)?;
+        self.connection
+            .execute(
+                "DELETE FROM reminders WHERE state IN ('expired', 'resolved') AND updated_ms < ?1",
+                params![now_ms - ROW_RETENTION_MS],
             )
             .map_err(AppError::operation)?;
         self.connection
@@ -568,6 +1001,10 @@ impl Outbox {
     }
 }
 
+/// The columns [`RawNotification::from_row`] reads, in order.
+const NOTIFICATION_COLUMNS: &str = "n.id, n.dedupe, n.settles, n.person, n.vault, n.kind, \
+    n.level, n.subject, n.summary, n.body, n.link, n.thread, n.created_ms, n.target, n.actions";
+
 struct RawNotification {
     id: String,
     dedupe: String,
@@ -582,9 +1019,32 @@ struct RawNotification {
     link: Option<String>,
     thread: Option<String>,
     created_ms: i64,
+    target: Option<String>,
+    actions: Option<String>,
 }
 
 impl RawNotification {
+    /// Reads [`NOTIFICATION_COLUMNS`], the row's first 15 columns.
+    fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get(0)?,
+            dedupe: row.get(1)?,
+            settles: row.get(2)?,
+            person: row.get(3)?,
+            vault: row.get(4)?,
+            kind: row.get(5)?,
+            level: row.get(6)?,
+            subject: row.get(7)?,
+            summary: row.get(8)?,
+            body: row.get(9)?,
+            link: row.get(10)?,
+            thread: row.get(11)?,
+            created_ms: row.get(12)?,
+            target: row.get(13)?,
+            actions: row.get(14)?,
+        })
+    }
+
     fn into_notification(self) -> Option<Notification> {
         Some(Notification {
             id: self.id,
@@ -599,6 +1059,13 @@ impl RawNotification {
             body: self.body.unwrap_or_default(),
             link: self.link,
             thread: self.thread,
+            target: self
+                .target
+                .and_then(|target| serde_json::from_str::<ActionTarget>(&target).ok()),
+            actions: self
+                .actions
+                .and_then(|actions| serde_json::from_str(&actions).ok())
+                .unwrap_or_default(),
             created_ms: self.created_ms,
         })
     }
@@ -754,5 +1221,224 @@ mod tests {
             outbox.state("digest:eric:v").expect("state").as_deref(),
             Some("2026-12-29")
         );
+    }
+
+    fn home_assistant() -> Vec<PlannedDelivery> {
+        vec![PlannedDelivery {
+            channel: "home_assistant".to_string(),
+            detail: NotificationDetail::Title,
+            quiet: false,
+        }]
+    }
+
+    #[test]
+    fn tokens_resolve_until_their_record_settles_and_clears_are_queued() {
+        let temp = tempfile::tempdir().expect("temp");
+        let mut outbox = Outbox::open(temp.path()).expect("outbox");
+        let reminder = record("r", Some("reminder:v:1")).acting(
+            ActionTarget::Reminder {
+                occurrence: "1".to_string(),
+            },
+            vec![NotificationAction::Done, NotificationAction::Open],
+        );
+        outbox
+            .enqueue(&reminder, &home_assistant(), 1_000)
+            .expect("enqueue");
+        let due = outbox.due(1_000, 10).expect("due");
+        assert_eq!(due[0].notification.actions.len(), 2);
+        assert_eq!(due[0].notification.target, reminder.target);
+        let actions = outbox
+            .issue_tokens(&reminder, "home_assistant", &reminder.actions, 1_000)
+            .expect("tokens");
+        assert_eq!(actions[0].label, "Done");
+        assert_eq!(actions[1].token, None);
+        let token = actions[0].token.clone().expect("token");
+        let resolved = outbox
+            .resolve_token(&token, 2_000)
+            .expect("resolve")
+            .expect("known");
+        assert_eq!(resolved.action, NotificationAction::Done);
+        assert_eq!(
+            (resolved.person.as_str(), resolved.channel.as_str()),
+            ("eric", "home_assistant")
+        );
+        assert!(!resolved.settled);
+        assert!(outbox
+            .resolve_token(&token, 1_000 + ROW_RETENTION_MS + 1)
+            .expect("resolve")
+            .is_none());
+        outbox
+            .mark_delivered(
+                &reminder.id,
+                "home_assistant",
+                Some("mobile_app_a/x"),
+                1_500,
+            )
+            .expect("delivered");
+        assert_eq!(outbox.settle("reminder:v:1", 3_000).expect("settle"), 1);
+        assert!(outbox
+            .resolve_token(&token, 3_000)
+            .expect("resolve")
+            .is_none());
+        let clears = outbox.due_clears(3_000, 10).expect("clears");
+        assert_eq!(clears.len(), 1);
+        assert_eq!(clears[0].reference, "mobile_app_a/x");
+        outbox
+            .mark_cleared(
+                &reminder.id,
+                "home_assistant",
+                Some(&DeliveryError::Retryable("down".into())),
+                3_000,
+            )
+            .expect("cleared");
+        assert!(outbox.due_clears(3_000, 10).expect("clears").is_empty());
+        assert_eq!(outbox.due_clears(33_000, 10).expect("clears").len(), 1);
+        outbox
+            .mark_cleared(&reminder.id, "home_assistant", None, 33_000)
+            .expect("cleared");
+        assert!(outbox
+            .due_clears(i64::MAX / 2, 10)
+            .expect("clears")
+            .is_empty());
+        // An email delivery is never cleared.
+        let mail = record("m", Some("k"));
+        outbox.enqueue(&mail, &email(), 4_000).expect("enqueue");
+        outbox
+            .mark_delivered(&mail.id, "email", Some("<m@x>"), 4_000)
+            .expect("delivered");
+        outbox.settle_record(&mail.id, 5_000).expect("settle");
+        assert!(outbox
+            .due_clears(i64::MAX / 2, 10)
+            .expect("clears")
+            .is_empty());
+    }
+
+    #[test]
+    fn fallbacks_and_withheld_buttons() {
+        let temp = tempfile::tempdir().expect("temp");
+        let mut outbox = Outbox::open(temp.path()).expect("outbox");
+        let ask = record("a", Some("ask:1"));
+        outbox
+            .enqueue(&ask, &home_assistant(), 1_000)
+            .expect("enqueue");
+        assert!(outbox
+            .undelivered_without("home_assistant", "email", 1_000)
+            .expect("overdue")
+            .is_empty());
+        let overdue = outbox
+            .undelivered_without("home_assistant", "email", 1_001)
+            .expect("overdue");
+        assert_eq!(overdue.len(), 1);
+        assert!(outbox
+            .fall_back(&ask.id, "email", NotificationDetail::Full, false, 2_000)
+            .expect("fall back"));
+        assert!(!outbox
+            .fall_back(&ask.id, "email", NotificationDetail::Full, false, 2_000)
+            .expect("fall back"));
+        assert!(outbox
+            .undelivered_without("home_assistant", "email", 10_000)
+            .expect("overdue")
+            .is_empty());
+        let due = outbox.due(2_000, 10).expect("due");
+        assert!(due
+            .iter()
+            .any(|delivery| delivery.channel == "email" && delivery.fallback));
+        assert!(due
+            .iter()
+            .any(|delivery| delivery.channel == "home_assistant" && !delivery.fallback));
+
+        outbox
+            .mark_delivered(&ask.id, "home_assistant", Some("s/a"), 2_000)
+            .expect("delivered");
+        outbox
+            .mark_withheld(&ask.id, "home_assistant")
+            .expect("withheld");
+        assert_eq!(
+            outbox
+                .requeue_withheld("home_assistant", 3_000)
+                .expect("requeue"),
+            1
+        );
+        assert!(outbox
+            .due(3_000, 10)
+            .expect("due")
+            .iter()
+            .any(|delivery| delivery.channel == "home_assistant"));
+        assert_eq!(
+            outbox
+                .requeue_withheld("home_assistant", 3_000)
+                .expect("requeue"),
+            0
+        );
+    }
+
+    #[test]
+    fn the_reminder_ledger_is_kept_per_person_and_vault() {
+        let temp = tempfile::tempdir().expect("temp");
+        let outbox = Outbox::open(temp.path()).expect("outbox");
+        let entry = ReminderLedgerEntry {
+            chat_id: 0,
+            vault: "v".to_string(),
+            occurrence_id: "occ".to_string(),
+            task_key: "task".to_string(),
+            task: "A.md:3".to_string(),
+            path: "A.md".to_string(),
+            text: "Buy milk".to_string(),
+            notify_ms: 1_000,
+            state: ReminderState::Open,
+            message_id: None,
+            updated_ms: 1_000,
+            actions: Vec::new(),
+        };
+        outbox
+            .put_reminder("eric", &entry, Some("01N"))
+            .expect("put");
+        assert_eq!(
+            outbox.reminder_entries("eric", "v").expect("entries"),
+            std::slice::from_ref(&entry)
+        );
+        assert!(outbox
+            .reminder_entries("ada", "v")
+            .expect("entries")
+            .is_empty());
+        outbox
+            .resolve_reminder("eric", "v", "occ", 2_000)
+            .expect("resolve");
+        let entries = outbox.reminder_entries("eric", "v").expect("entries");
+        assert_eq!(entries[0].state, ReminderState::Resolved);
+        outbox.prune(2_000 + ROW_RETENTION_MS + 1).expect("prune");
+        assert!(outbox
+            .reminder_entries("eric", "v")
+            .expect("entries")
+            .is_empty());
+    }
+
+    #[test]
+    fn a_version_1_outbox_is_migrated() {
+        let temp = tempfile::tempdir().expect("temp");
+        let path = Outbox::path(temp.path());
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        let connection = Connection::open(&path).expect("open");
+        let version_1 = SCHEMA
+            .replace(",\n        target TEXT,\n        actions TEXT", "")
+            .replace(
+                ",\n        fallback INTEGER NOT NULL DEFAULT 0,\n        withheld INTEGER NOT NULL DEFAULT 0",
+                "",
+            );
+        let version_1 = &version_1[..version_1
+            .find("CREATE TABLE IF NOT EXISTS action_tokens")
+            .expect("tokens")];
+        connection.execute_batch(version_1).expect("schema");
+        connection
+            .execute_batch("PRAGMA user_version = 1;")
+            .expect("version");
+        drop(connection);
+        let mut outbox = Outbox::open(temp.path()).expect("migrated");
+        let record =
+            record("a", None).acting(ActionTarget::Test, vec![NotificationAction::Acknowledge]);
+        outbox
+            .enqueue(&record, &home_assistant(), 1_000)
+            .expect("enqueue");
+        assert_eq!(outbox.due(1_000, 1).expect("due")[0].notification, record);
     }
 }

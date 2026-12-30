@@ -206,6 +206,8 @@ fn notify_test(
         quiet: false,
         recipient: &recipient,
         follows_thread: false,
+        actions: &[],
+        fallback: false,
     };
     let mail = render_email(&rendered, &email.from_domain());
     let mut report = NotifyTestReport {

@@ -19,9 +19,11 @@ pub const SUBJECT_MAX: usize = 120;
 /// The longest summary a record keeps, in characters.
 pub const SUMMARY_MAX: usize = 280;
 
-/// The channels this Vulcan delivers. Routes may already name
-/// `home_assistant`, which arrives with NTF.2; until then it is skipped.
+/// The channels this Vulcan delivers.
 pub const IMPLEMENTED_CHANNELS: &[&str] = &["email"];
+/// The channels that can take back a sent notification once its record
+/// settles.
+pub const CLEARABLE_CHANNELS: &[&str] = &["home_assistant"];
 
 /// How insistently a notification reaches its person
 /// (`docs/specs/hub-attention.md` §5.1).
@@ -87,6 +89,13 @@ pub struct Notification {
     /// thread per key); defaults to `settles`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<String>,
+    /// What the record's actions act on (the design's `reply_to`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<ActionTarget>,
+    /// The buttons the record offers, in order; each channel shows what its
+    /// capabilities allow (design §5.1, §5.4).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<NotificationAction>,
     pub created_ms: i64,
 }
 
@@ -116,6 +125,8 @@ impl Notification {
             body,
             link: None,
             thread: None,
+            target: None,
+            actions: Vec::new(),
             created_ms: vulcan_core::current_utc_timestamp_ms(),
         }
     }
@@ -142,11 +153,132 @@ impl Notification {
         self
     }
 
+    /// Offers `actions` on `target`.
+    #[must_use]
+    pub fn acting(mut self, target: ActionTarget, actions: Vec<NotificationAction>) -> Self {
+        self.target = Some(target);
+        self.actions = actions;
+        self
+    }
+
     /// The thread key: `thread`, else `settles`.
     #[must_use]
     pub fn thread_key(&self) -> Option<&str> {
         self.thread.as_deref().or(self.settles.as_deref())
     }
+}
+
+/// What a record's actions act on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "target", rename_all = "snake_case")]
+pub enum ActionTarget {
+    /// A task, calendar or birthday reminder occurrence.
+    Reminder { occurrence: String },
+    /// A sample from `vulcan notify test`: its actions answer only
+    /// themselves.
+    Test,
+}
+
+/// One button of a record (design §5.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum NotificationAction {
+    /// Opens the record's link; needs no token.
+    Open,
+    Done,
+    /// A duration such as `1h`, or `tomorrow`.
+    Snooze {
+        option: String,
+    },
+    /// Asks when to remind again: the typed reply is the time.
+    Later,
+    Acknowledge,
+    /// Answers an ask with one of its choices.
+    Answer {
+        choice: String,
+        label: String,
+        /// Set on the choices of a permission ask, which channels restrict
+        /// (design §5.4).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        permission: Option<PermissionAnswer>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionAnswer {
+    Allow,
+    Deny,
+}
+
+impl NotificationAction {
+    /// The button's label.
+    #[must_use]
+    pub fn label(&self) -> String {
+        match self {
+            Self::Open => "Open".to_string(),
+            Self::Done => "Done".to_string(),
+            Self::Snooze { option } if option == "tomorrow" => "Tomorrow".to_string(),
+            Self::Snooze { option } => format!("Snooze {option}"),
+            Self::Later => "Later…".to_string(),
+            Self::Acknowledge => "Acknowledge".to_string(),
+            Self::Answer { label, .. } => cut(&strip_controls(label), 40),
+        }
+    }
+
+    /// Whether pressing it asks for text first.
+    #[must_use]
+    pub const fn text_input(&self) -> bool {
+        matches!(self, Self::Later)
+    }
+
+    /// The action as stored with a token.
+    #[must_use]
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+}
+
+/// `value` with control and bidirectional characters removed.
+fn strip_controls(value: &str) -> String {
+    crate::hub::markdown::strip_invisible(value)
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .collect()
+}
+
+/// The alphabet of action tokens: Crockford's base 32 in lowercase, so a
+/// token survives a channel that changes its case.
+const TOKEN_ALPHABET: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
+/// The length of an action token: 128 random bits in base 32.
+pub const TOKEN_LENGTH: usize = 26;
+
+/// A fresh action token (design §5.1): 128 random bits.
+#[must_use]
+pub fn new_action_token() -> String {
+    let mut bytes = [0_u8; 16];
+    // The operating system's generator; a failure leaves a token that
+    // still differs per call through the ULID below.
+    if getrandom::fill(&mut bytes).is_err() {
+        bytes = ulid::Ulid::new().0.to_be_bytes();
+    }
+    let value = u128::from_be_bytes(bytes);
+    (0..TOKEN_LENGTH)
+        .rev()
+        .map(|index| {
+            let digit = (value >> (index * 5)) & 0x1f;
+            char::from(TOKEN_ALPHABET[usize::try_from(digit).unwrap_or_default()])
+        })
+        .collect()
+}
+
+/// `value` as an action token, lowercased, when it looks like one; any
+/// other string (an action of someone else's notification) is `None`.
+#[must_use]
+pub fn action_token(value: &str) -> Option<String> {
+    let token = value.trim().to_ascii_lowercase();
+    (token.len() == TOKEN_LENGTH && token.bytes().all(|byte| TOKEN_ALPHABET.contains(&byte)))
+        .then_some(token)
 }
 
 /// The first paragraph of `body`, cut at [`SUMMARY_MAX`] characters.
@@ -263,6 +395,18 @@ impl std::fmt::Display for DeliveryError {
     }
 }
 
+/// One button as a channel sends it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelAction {
+    pub label: String,
+    /// What a press returns; `None` opens the record's link.
+    pub token: Option<String>,
+    /// The press asks for text first.
+    pub text_input: bool,
+    /// The device must be unlocked to press it.
+    pub authentication_required: bool,
+}
+
 /// A record as one channel sends it.
 #[derive(Debug, Clone, Copy)]
 pub struct Rendered<'a> {
@@ -274,6 +418,10 @@ pub struct Rendered<'a> {
     /// Whether an earlier record of the same thread already went out on this
     /// channel, so this one follows it.
     pub follows_thread: bool,
+    /// The buttons, with their tokens issued.
+    pub actions: &'a [ChannelAction],
+    /// Sent in place of another channel that failed (design §7.2).
+    pub fallback: bool,
 }
 
 /// A way of reaching a person (design §3.4).
@@ -328,6 +476,36 @@ mod tests {
             Some("https://hub.example/app/grimoire/")
         );
         assert_eq!(record.thread_key(), Some("problem-1"));
+    }
+
+    #[test]
+    fn action_tokens_are_random_base32_and_case_insensitive() {
+        let token = new_action_token();
+        assert_eq!(token.len(), TOKEN_LENGTH);
+        assert_ne!(token, new_action_token());
+        assert_eq!(
+            action_token(&token.to_ascii_uppercase()).as_deref(),
+            Some(token.as_str())
+        );
+        assert_eq!(action_token("ALARM"), None);
+        assert_eq!(action_token(&"u".repeat(TOKEN_LENGTH)), None);
+        let action = NotificationAction::Answer {
+            choice: "allow".to_string(),
+            label: "Allow\u{202e}\n".to_string(),
+            permission: Some(PermissionAnswer::Allow),
+        };
+        assert_eq!(action.label(), "Allow");
+        assert_eq!(
+            serde_json::from_str::<NotificationAction>(&action.to_json()).expect("parses"),
+            action
+        );
+        assert_eq!(
+            NotificationAction::Snooze {
+                option: "tomorrow".to_string()
+            }
+            .label(),
+            "Tomorrow"
+        );
     }
 
     #[test]
