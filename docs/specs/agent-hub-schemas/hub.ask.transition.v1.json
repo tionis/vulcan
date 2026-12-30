@@ -20,7 +20,7 @@
     },
     "choice": { "type": "string", "description": "answered: the button chosen." },
     "text": { "type": "string", "maxLength": 4010, "description": "answered: the text answer (a decision's is `other: <text>`)." },
-    "via": { "enum": ["web", "telegram", "cli", "mcp", "webhook"], "description": "answered: the surface." },
+    "via": { "enum": ["web", "telegram", "cli", "mcp", "webhook", "email", "home_assistant"], "description": "answered: the surface." },
     "post": { "type": "string", "description": "answered: the answer's post, written right after." },
     "to": { "type": "string", "description": "forwarded: the new addressee (`human:`, `role:` or `grant:<key>`)." },
     "outcome": { "enum": ["applied", "not_applied", "failed", "lapsed"], "description": "outcome: what the asker did with the answer." },

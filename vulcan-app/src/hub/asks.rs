@@ -63,8 +63,10 @@ const MAX_COST_CHARS: usize = 80;
 pub const MAX_ANSWER_TEXT: usize = 4_000;
 /// Surfaces whose people may answer a permission ask. A shell on a device
 /// that serves the hub can post as a person through `cli@`, the asking
-/// agent included, so the CLI never answers one.
-const PERMISSION_VIAS: &[&str] = &["web", "telegram"];
+/// agent included, so the CLI never answers one; mail carries only an Open
+/// link (`docs/design/notifications.md` §5.4), so email never does either.
+/// Home Assistant presses count only from the person's own HA users.
+const PERMISSION_VIAS: &[&str] = &["web", "telegram", "home_assistant"];
 
 /// What kind of answer an ask wants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -1000,7 +1002,7 @@ fn transition_applies(
 }
 
 /// Whether `by` may act for an ask's addressee: the person it names (for a
-/// permission ask only through the web app or Telegram), the grant it names
+/// permission ask only through the web app, Telegram or Home Assistant), the grant it names
 /// or one bound to the same principal, or for a role anyone but the asker
 /// (who holds a role is configuration, not stream state).
 fn acts_for_addressee(
@@ -1940,7 +1942,7 @@ impl Hub {
 
     /// Why the caller may not answer `row`, or `None` when they may (§4.1
     /// rule 5): its addressee, never the asker, and for a permission ask
-    /// only its person through the web app or Telegram.
+    /// only its person through the web app, Telegram or Home Assistant.
     fn answer_refusal(
         &self,
         connection: &Connection,
@@ -1968,7 +1970,7 @@ impl Hub {
             }
             if !PERMISSION_VIAS.contains(&via) {
                 return Ok(Some(
-                    "permission asks are answered in the web app or Telegram, never through the CLI"
+                    "permission asks are answered in the web app, Telegram or Home Assistant, never through the CLI or email"
                         .to_string(),
                 ));
             }
@@ -2308,7 +2310,7 @@ impl Hub {
         }
         if row.spec.kind == AskType::Permission && !approving_surface(&caller.sender()) {
             return Err(HubError::PermissionDenied(
-                "a permission ask's answer is taken back in the web app or Telegram, never through the CLI"
+                "a permission ask's answer is taken back in the web app, Telegram or Home Assistant, never through the CLI or email"
                     .to_string(),
             ));
         }
@@ -2447,10 +2449,10 @@ impl Hub {
             )));
         }
         // Whoever forwards a permission ask picks who approves it: like
-        // answering, only its person through the web app or Telegram.
+        // answering, only its person through an approving surface.
         if row.spec.kind == AskType::Permission && !approving_surface(&caller.sender()) {
             return Err(HubError::PermissionDenied(
-                "permission asks are forwarded in the web app or Telegram, never through the CLI"
+                "permission asks are forwarded in the web app, Telegram or Home Assistant, never through the CLI or email"
                     .to_string(),
             ));
         }
@@ -3054,7 +3056,9 @@ impl Hub {
 /// The surface an answer comes through.
 fn via_of(caller: &HubCaller) -> String {
     match caller.grant_name.split_once('@') {
-        Some((via @ ("web" | "telegram" | "cli" | "webhook"), _)) => via.to_string(),
+        Some((via @ ("web" | "telegram" | "cli" | "webhook" | "email" | "home_assistant"), _)) => {
+            via.to_string()
+        }
         _ => "mcp".to_string(),
     }
 }

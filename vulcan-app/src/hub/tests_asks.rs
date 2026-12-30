@@ -1559,6 +1559,47 @@ fn the_cli_neither_forwards_nor_takes_back_a_permission_ask() {
     assert!(!view.redacted);
 }
 
+/// Notification channels answer as their surface (`docs/design/notifications.md`
+/// §5.1): a Home Assistant press may answer a permission ask, a mail never
+/// (it carries only Open), and other asks take either.
+#[test]
+fn home_assistant_answers_permission_asks_and_email_never_does() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let agent = asker("01AGENT");
+    let email = HubCaller::human_via("eric", "email");
+    let phone = HubCaller::human_via("eric", "home_assistant");
+    let asked = hub.ask(&agent, &permission("human:eric"), now()).unwrap();
+    let refused = hub
+        .answer_ask(&email, &asked.ask.id, &choose("Deny"), seconds(1))
+        .unwrap_err();
+    assert!(
+        matches!(&refused, HubError::PermissionDenied(message) if message.contains("Home Assistant")),
+        "{refused:?}"
+    );
+    let answered = hub
+        .answer_ask(&phone, &asked.ask.id, &choose("Deny"), seconds(1))
+        .unwrap();
+    assert_eq!(
+        answered.ask.answer.as_ref().unwrap().via.as_deref(),
+        Some("home_assistant")
+    );
+    let question = hub
+        .ask(
+            &agent,
+            &ask_request("human:eric", AskType::Question, "Which?"),
+            now(),
+        )
+        .unwrap();
+    let answered = hub
+        .answer_ask(&email, &question.ask.id, &say("The first"), seconds(2))
+        .unwrap();
+    assert_eq!(
+        answered.ask.answer.as_ref().unwrap().via.as_deref(),
+        Some("email")
+    );
+}
+
 /// A redacted view drops reasons, which may name what was asked.
 #[test]
 fn a_redacted_permission_ask_keeps_its_reasons() {

@@ -479,8 +479,8 @@ Decisions taken where the text left room, safest reading first:
   revoked (or `--revoke-old` revokes it); `unbind` reverses it. Revoking a connection writes
   `grant.revoked` to the vault's hub, and the daemon copies revocations made elsewhere, so the
   asker-revoked withdrawal (§4.1 rule 8) applies.
-- **Who answers:** a permission ask only by its person through the web app or Telegram, never the
-  CLI; asks to `grant:` only for `question` and `review`; people may ask without the capability or
+- **Who answers:** a permission ask only by its person through the web app, Telegram or a Home
+  Assistant press (`docs/design/notifications.md` §5.4), never the CLI or email; asks to `grant:` only for `question` and `review`; people may ask without the capability or
   the cap; scheduled (`not_before`) asks are refused; forwarding to the asker is refused.
 - **Compatibility:** an `expects_reply` post to a person or role becomes an ask whoever writes it;
   the legacy `answer` call maps onto the ask and gives the first answer back when the same person
