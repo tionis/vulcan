@@ -1728,6 +1728,66 @@ fn hub_posts_reach_the_mapped_person_and_replies_become_posts() {
     assert_eq!(fake.calls("sendMessage").len(), 2);
 }
 
+/// Hub kinds the person routes to the notification pipeline skip the bot
+/// (`docs/design/notifications.md` §8); the others still come here.
+#[test]
+fn hub_kinds_routed_to_the_pipeline_skip_telegram() {
+    let fake = Fake::default();
+    let fixture = fixture(&serve(&fake), None, "unrestricted");
+    std::fs::write(
+        fixture.vault.join(".vulcan/config.toml"),
+        "[notifications.people.eric]\nemail = \"eric@example.org\"\n\n\
+         [notifications.people.eric.routes]\nmessage = [\"email\"]\n\n\
+         [hub]\nenabled = true\n\n[hub.humans.eric]\ndelivery = [\"telegram\"]\n\n[hub.humans.bob]\n",
+    )
+    .unwrap();
+    let mut user = fixture.config.users[0].clone();
+    user.hub_human = Some("eric".to_string());
+    fixture.registry.set_bot_user(user, false).unwrap();
+    let paths = VaultPaths::new(&fixture.vault);
+    let hub = || vulcan_app::hub::Hub::open(&paths, &load_vault_config(&paths).config.hub).unwrap();
+    let bob = vulcan_app::hub::HubCaller::human("bob");
+    let (stop, handle) = start(&fixture);
+    fake.wait_for("getUpdates", 2);
+    hub()
+        .post(
+            &bob,
+            &vulcan_app::hub::PostRequest {
+                to: Some("human:eric".parse().unwrap()),
+                title: Some("Lunch".to_string()),
+                body: "Pizza today?".to_string(),
+                ..vulcan_app::hub::PostRequest::default()
+            },
+            jiff::Timestamp::now(),
+        )
+        .unwrap();
+    hub()
+        .ask(
+            &bob,
+            &vulcan_app::hub::AskRequest {
+                to: Some("human:eric".parse().unwrap()),
+                kind: Some(vulcan_app::hub::AskType::Question),
+                title: "Which room?".to_string(),
+                ..vulcan_app::hub::AskRequest::default()
+            },
+            jiff::Timestamp::now(),
+        )
+        .unwrap();
+    let sent = fake.wait_for("sendMessage", 1);
+    let text = sent[0]["text"].as_str().unwrap();
+    assert!(text.contains("Which room?"), "{text}");
+    assert!(!text.contains("Pizza"), "{text}");
+    stop.cancel();
+    handle.join().unwrap().unwrap();
+    assert!(fake
+        .calls("sendMessage")
+        .iter()
+        .all(|message| !message["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Pizza")));
+}
+
 #[test]
 #[allow(clippy::too_many_lines)] // one card's degradations in turn
 fn cards_open_the_web_app_and_are_resent_without_a_refused_button() {

@@ -367,7 +367,9 @@ impl Bot<'_> {
 
     fn deliver_hub_vault(&mut self, user: &DaemonBotUser, human: &str, wiki: &WikiRegistration) {
         let paths = VaultPaths::new(&wiki.path);
-        let config = load_vault_config(&paths).config.hub;
+        let vault_config = load_vault_config(&paths).config;
+        let routed = routed_hub_kinds(&vault_config.notifications, human);
+        let config = vault_config.hub;
         let delivers = config.enabled
             && config.humans.get(human).is_some_and(|person| {
                 person
@@ -425,8 +427,10 @@ impl Bot<'_> {
         let quiet = user.in_quiet_hours(jiff::Zoned::now().time());
         let links = self.app_links(wiki.id.as_str());
         for event in &page.events {
-            let Some(silent) = delivery(event, wiki.id.as_str(), &mutes, quiet) else {
-                // Muted: still in the inbox and the web app.
+            let silent = delivery_here(event, wiki.id.as_str(), &mutes, quiet, &routed);
+            let Some(silent) = silent else {
+                // Muted or routed elsewhere: still in the inbox and the web
+                // app.
                 let _ = self
                     .state
                     .set_offset(&key, i64::try_from(event.position).unwrap_or(i64::MAX));
@@ -741,17 +745,44 @@ pub(super) fn hub_caller(
     Ok(caller)
 }
 
+/// The hub kinds `human` routes to the notification pipeline, which reach
+/// them there instead (`docs/design/notifications.md` §8).
+fn routed_hub_kinds(
+    notifications: &vulcan_core::config::NotificationsConfig,
+    human: &str,
+) -> Vec<vulcan_core::config::NotificationKind> {
+    notifications
+        .people
+        .get(human)
+        .map_or_else(Vec::new, |person| {
+            vulcan_app::notify::hub::HUB_KINDS
+                .into_iter()
+                .filter(|kind| person.channels_for(*kind).next().is_some())
+                .collect()
+        })
+}
+
 /// Who a Mute of this post's sender mutes: the person, or the agent's grant.
 fn mute_sender(data: &serde_json::Value) -> String {
-    data["sender"]["human"].as_str().map_or_else(
-        || {
-            data["sender"]["grant"]
-                .as_str()
-                .unwrap_or_default()
-                .to_string()
-        },
-        |human| format!("human:{human}"),
-    )
+    vulcan_app::notify::hub::sender_key(data)
+}
+
+/// [`delivery`] for an event of a kind not routed to the notification
+/// pipeline (`routed`); `None` for one that is, like a muted one.
+fn delivery_here(
+    event: &FeedEvent,
+    vault: &str,
+    mutes: &[HubMute],
+    quiet: bool,
+    routed: &[vulcan_core::config::NotificationKind],
+) -> Option<bool> {
+    let elsewhere =
+        vulcan_app::notify::hub::feed_kind(event).is_some_and(|kind| routed.contains(&kind));
+    if elsewhere {
+        None
+    } else {
+        delivery(event, vault, mutes, quiet)
+    }
 }
 
 /// Whether and how a feed event is delivered (`docs/specs/chat-interface.md`
@@ -874,12 +905,12 @@ impl AppLinks {
     }
 
     /// The app address of post `id`.
-    pub(super) fn post(&self, vault: &str, id: &str) -> Option<String> {
+    pub(crate) fn post(&self, vault: &str, id: &str) -> Option<String> {
         self.route(vault, &format!("hub/post/{}", encode_path(id)))
     }
 
     /// The app address of ask `id`.
-    pub(super) fn ask(&self, vault: &str, id: &str) -> Option<String> {
+    pub(crate) fn ask(&self, vault: &str, id: &str) -> Option<String> {
         self.route(vault, &format!("hub/ask/{}", encode_path(id)))
     }
 
