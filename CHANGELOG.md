@@ -22,6 +22,15 @@
   setup, and `vulcan help notifications` is the guide. Telegram, ntfy, desktop, webhook and
   command delivery are unchanged, except that the Telegram bot no longer sends the kinds a vault
   or person routes to the new pipeline.
+- **Notifications from other systems.** `POST <endpoint>/notify/<vault>` on the MCP listener takes
+  Vulcan's own JSON or an Alertmanager webhook (at most 256 KiB and 100 alerts a request) and
+  sends it through the notification pipeline as an external notification with Open and
+  Acknowledge buttons; a repeated `dedupe` key or alert updates one notification, and a
+  resolution settles it. Sources authenticate with a new `notify` token scope,
+  `vulcan vault token create <vault> --notify --person <name> --label <source>` with
+  `--may-alert` and `--per-hour N` (30 by default); REST routes refuse these tokens. The daemon's
+  `/health` reports the notification outbox, and a new `GET /metrics` on the loopback listener
+  (bearer token required) serves it and vault health as Prometheus gauges.
 
 ### Changed
 
