@@ -1117,17 +1117,21 @@ const NOTIFY_COMMAND_AFTER_HELP: &str = "\
 Notes:
   Notifications go to the people of `[notifications.people]` in the vault config, by kind, on
   the channels their `routes` name; quiet hours and per-channel detail apply. Each sending
-  device reaches its channels with `[notifications.email]` in its daemon.toml (SMTP submission,
-  implicit TLS on 465 or STARTTLS on 587, the password from `password_env` only). The daemon
-  sends sync notices and route results from each device, and digests and validation problems
-  from the vault's `[notifications] sender`. `test` sends one sample directly; `status` shows
-  this device's role, the channel and the outbox (`--probe` also logs in to the SMTP server).
-  See `vulcan help notifications`.
+  device reaches its channels with `[notifications.email]` (SMTP submission, implicit TLS on
+  465 or STARTTLS on 587, the password from `password_env` only) and
+  `[notifications.home_assistant]` (companion-app push with buttons, an admin token from
+  `token_env` only) in its daemon.toml. The daemon sends sync notices and route results from
+  each device, digests, validation problems and task reminders from the vault's
+  `[notifications] sender`, and calendar reminders from the route's owner. `test` sends one
+  sample directly, whose buttons answer only themselves; `status` shows this device's role,
+  the channels, the Home Assistant websocket and the outbox (`--probe` also logs in to the SMTP
+  server and checks the Home Assistant token and services). See `vulcan help notifications`.
 
 Examples:
   vulcan notify status
   vulcan notify status --probe
   vulcan notify test --person eric --dry-run
+  vulcan notify test --person eric --channel home_assistant --kind ask
   vulcan notify test --person eric --kind validation";
 
 const KANBAN_COMMAND_AFTER_HELP: &str = "\
@@ -8818,6 +8822,9 @@ pub enum NotifyChannelArg {
     /// SMTP mail through `[notifications.email]`.
     #[default]
     Email,
+    /// Companion-app push through `[notifications.home_assistant]`.
+    #[value(name = "home_assistant", alias = "home-assistant")]
+    HomeAssistant,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
@@ -8839,12 +8846,18 @@ pub enum NotifyCommand {
             help = "The kind the sample is labelled with (ask, message, watch, reminder, digest, validation, sync, route, external)"
         )]
         kind: String,
-        #[arg(long, help = "Show the mail that would be sent without sending it")]
+        #[arg(
+            long,
+            help = "Show the mail or Home Assistant call that would be sent without sending it"
+        )]
         dry_run: bool,
     },
     #[command(about = "Show this device's role, its channels and the notification outbox")]
     Status {
-        #[arg(long, help = "Also log in to the SMTP server, without sending")]
+        #[arg(
+            long,
+            help = "Also log in to the SMTP server and check the Home Assistant token and notify services, without sending"
+        )]
         probe: bool,
     },
 }

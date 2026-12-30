@@ -535,3 +535,70 @@ reminder = ["home_assistant"]
         "{note}"
     );
 }
+
+#[test]
+fn doctor_reports_missing_home_assistant_and_unheard_presses() {
+    let setup = setup(
+        r#"[notifications.people.eric]
+home_assistant = ["mobile_app_pixel"]
+home_assistant_users = ["user-eric"]
+
+[notifications.people.eric.routes]
+reminder = ["home_assistant"]
+
+[integrations.profiles.family]
+connector = "webcal"
+url = "https://calendar.example/family.ics"
+
+[integrations.routes.family]
+connector = "webcal"
+profile = "family"
+direction = "pull"
+authority = "remote"
+owner_device = "citadel"
+
+[integrations.routes.family.reminders]
+mode = "alarms"
+"#,
+    );
+    let vault = load_vault_config(&VaultPaths::new(&setup.vault)).config;
+    let config = setup.registry.load().expect("config");
+    let codes = |config: &DaemonConfig, local: &LocalOwner| {
+        device_doctor_issues(config, &setup.state_root, &vault, local)
+            .into_iter()
+            .map(|issue| (issue.code.unwrap_or_default(), issue.message))
+            .collect::<Vec<_>>()
+    };
+    // Not the sender, but the owner of a route that produces reminders.
+    let issues = codes(&config, &|owner| owner == "citadel");
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert_eq!(issues[0].0, "notify-no-channel");
+    assert!(
+        issues[0].1.contains("[notifications.home_assistant]"),
+        "{}",
+        issues[0].1
+    );
+    assert!(codes(&config, &|_| false).is_empty());
+
+    let config = with_home_assistant(config, "http://127.0.0.1:9", "VULCAN_TEST_NOTIFY_HA_DOCTOR");
+    let outbox = Outbox::open(&setup.state_root).expect("outbox");
+    outbox
+        .set_state(
+            home_assistant::LISTENER_STATE,
+            &serde_json::to_string(&home_assistant::ListenerState {
+                connected: false,
+                since_ms: 1,
+                last_error: Some("connection refused".to_string()),
+            })
+            .expect("json"),
+        )
+        .expect("state");
+    let issues = codes(&config, &|owner| owner == "citadel");
+    assert_eq!(
+        issues
+            .iter()
+            .map(|(code, _)| code.as_str())
+            .collect::<Vec<_>>(),
+        ["notify-presses-unheard"]
+    );
+}

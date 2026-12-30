@@ -216,3 +216,87 @@ fn doctor_reports_notification_configuration_and_a_sender_without_a_channel() {
         .unwrap()
         .contains("notifications.people.eric.quiet_hours"));
 }
+
+#[test]
+fn notify_test_pushes_to_home_assistant_and_status_shows_it() {
+    use vulcan_test_support::home_assistant::HomeAssistantStandIn;
+    let token = ulid::Ulid::new().to_string();
+    let ha = HomeAssistantStandIn::start(&token, &["mobile_app_pixel"]);
+    let server = SmtpStandIn::start("vulcan", "s3cret");
+    let setup = Setup::new(server.port);
+    let root = setup.root();
+    fs::write(
+        root.join("vault/.vulcan/config.toml"),
+        format!(
+            "{VAULT_CONFIG}\n[notifications.people.bob]\nhome_assistant = [\"mobile_app_pixel\", \"mobile_app_gone\"]\n\
+             home_assistant_users = [\"user-bob\"]\n[notifications.people.bob.routes]\nask = [\"home_assistant\"]\n"
+        ),
+    )
+    .expect("vault config");
+    let daemon = format!(
+        "{}\n[notifications.home_assistant]\nurl = \"{}\"\ntoken_env = \"VULCAN_TEST_NOTIFY_CLI_HA\"\n",
+        fs::read_to_string(root.join("config/vulcan/daemon.toml")).expect("toml"),
+        ha.url()
+    );
+    fs::write(root.join("config/vulcan/daemon.toml"), daemon).expect("toml");
+    let env = format!(
+        "{}VULCAN_TEST_NOTIFY_CLI_HA={token}\n",
+        fs::read_to_string(root.join("config/vulcan/daemon.env")).expect("env")
+    );
+    fs::write(root.join("config/vulcan/daemon.env"), env).expect("env");
+
+    let dry = setup.json(&[
+        "--output",
+        "json",
+        "notify",
+        "test",
+        "--person",
+        "bob",
+        "--channel",
+        "home_assistant",
+        "--kind",
+        "ask",
+        "--dry-run",
+    ]);
+    assert_eq!(dry["sent"], false);
+    // Allow is not opted in, and without a web app link there is no Open.
+    assert_eq!(dry["buttons"], serde_json::json!(["Deny"]), "{dry}");
+    assert!(dry["text"].as_str().unwrap().contains("\"tag\""));
+    assert!(ha.calls().is_empty());
+
+    // One of the two services is unknown to HA: the sample fails.
+    setup
+        .run(&[
+            "notify",
+            "test",
+            "--person",
+            "bob",
+            "--channel",
+            "home_assistant",
+        ])
+        .failure();
+    assert_eq!(ha.calls().len(), 1);
+    assert_eq!(ha.calls()[0].service, "mobile_app_pixel");
+    // Without a heard websocket, only Open would go out, and there is no
+    // link to open.
+    assert!(ha.calls()[0].body["data"].get("actions").is_none());
+
+    let status = setup.json(&["--output", "json", "notify", "status", "--probe"]);
+    let home_assistant = &status["channels"]["home_assistant"];
+    assert_eq!(home_assistant["check"], "ok", "{status}");
+    assert_eq!(
+        home_assistant["probe"],
+        "Home Assistant has no notify service mobile_app_gone"
+    );
+    assert_eq!(
+        status["people"][1]["home_assistant"],
+        serde_json::json!(["mobile_app_pixel", "mobile_app_gone"])
+    );
+    let text = setup.run(&["notify", "status"]).success();
+    let text = String::from_utf8(text.get_output().stdout.clone()).expect("utf-8");
+    assert!(text.contains("Home Assistant: http://127.0.0.1:"), "{text}");
+    assert!(
+        text.contains("Presses: the daemon has not connected yet."),
+        "{text}"
+    );
+}

@@ -389,11 +389,9 @@ fn a_person_without_an_address_fails_as_configuration() {
 fn doctor_reports_a_sender_without_a_channel_and_a_failing_channel() {
     let setup = setup(ROUTES);
     let config = setup.registry.load().expect("config");
-    let notifications = load_vault_config(&VaultPaths::new(&setup.vault))
-        .config
-        .notifications;
+    let vault = load_vault_config(&VaultPaths::new(&setup.vault)).config;
     let codes = |config: &DaemonConfig, local: &LocalOwner| {
-        device_doctor_issues(config, &setup.state_root, &notifications, local)
+        device_doctor_issues(config, &setup.state_root, &vault, local)
             .into_iter()
             .filter_map(|issue| issue.code)
             .collect::<Vec<_>>()

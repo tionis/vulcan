@@ -5,13 +5,20 @@ use crate::output::print_json;
 use crate::{Cli, CliError, NotifyChannelArg, NotifyCommand, OutputFormat};
 use serde::Serialize;
 use vulcan_app::notify::email::{EmailChannel, EmailChannelConfig};
+use vulcan_app::notify::home_assistant::{
+    home_assistant_actions, render_home_assistant, HomeAssistantChannel, HomeAssistantChannelConfig,
+};
 use vulcan_app::notify::outbox::{Outbox, OutboxStatus};
 use vulcan_app::notify::render::render_email;
 use vulcan_app::notify::{
-    Notification, NotificationKind, NotificationLevel, NotifyChannel, Rendered,
+    ActionTarget, ChannelAction, Notification, NotificationAction, NotificationKind,
+    NotificationLevel, NotificationPersonConfig, NotifyChannel, PermissionAnswer, Rendered,
 };
 use vulcan_core::{load_vault_config, VaultPaths};
 use vulcan_daemon::environment::load_daemon_environment;
+use vulcan_daemon::notify_worker::home_assistant::{
+    LastPress, ListenerState, LAST_PRESS_STATE, LISTENER_STATE,
+};
 use vulcan_daemon::process::DaemonProcessContext;
 use vulcan_daemon::registry::DaemonConfig;
 
@@ -23,7 +30,15 @@ struct NotifyTestReport {
     vault: String,
     recipient: String,
     subject: String,
-    message_id: String,
+    /// The mail's `Message-ID`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message_id: Option<String>,
+    /// The Home Assistant tag (the record ID).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tag: Option<String>,
+    /// The buttons sent, by label.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    buttons: Vec<String>,
     dry_run: bool,
     sent: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -47,6 +62,9 @@ struct NotifyStatusReport {
 struct PersonStatus {
     name: String,
     email: bool,
+    /// Home Assistant notify services.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    home_assistant: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     quiet_hours: Option<String>,
     /// Kind → channels.
@@ -57,6 +75,27 @@ struct PersonStatus {
 struct ChannelsStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     email: Option<EmailStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    home_assistant: Option<HomeAssistantStatus>,
+}
+
+#[derive(Debug, Serialize)]
+struct HomeAssistantStatus {
+    url: String,
+    token_env: String,
+    allow_permission: bool,
+    /// The settings and token as this process sees them: `ok`, or the
+    /// problem.
+    check: String,
+    /// With `--probe`: `ok`, the notify services HA does not know, or the
+    /// error.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    probe: Option<String>,
+    /// The daemon's websocket, as it last reported it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    listener: Option<ListenerState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_press: Option<LastPress>,
 }
 
 #[derive(Debug, Serialize)]
@@ -145,7 +184,7 @@ pub(crate) fn doctor_issues(paths: &VaultPaths) -> Vec<vulcan_core::DoctorDiagno
     vulcan_daemon::notify_worker::device_doctor_issues(
         &config,
         &context.state_root,
-        &load_vault_config(paths).config.notifications,
+        &load_vault_config(paths).config,
         &vulcan_app::integrations::is_local_owner,
     )
 }
@@ -175,13 +214,6 @@ fn notify_test(
             "`{person}` is not in `[notifications.people]` of this vault"
         ))
     })?;
-    let NotifyChannelArg::Email = channel;
-    let recipient = entry.email.clone().ok_or_else(|| {
-        CliError::operation(format!(
-            "`{person}` has no `email` in `[notifications.people]`"
-        ))
-    })?;
-    let email = email_config(config)?;
     let device = vulcan_app::device_identity::DeviceIdentityStore::user_default()
         .ok()
         .and_then(|store| store.inspect().device_id)
@@ -200,49 +232,239 @@ fn notify_test(
         ),
     )
     .linking(vulcan_daemon::notify_worker::vault_link(config, vault));
-    let rendered = Rendered {
-        notification: &record,
-        detail: entry.detail_for("email"),
-        quiet: false,
-        recipient: &recipient,
-        follows_thread: false,
-        actions: &[],
-        fallback: false,
-    };
-    let mail = render_email(&rendered, &email.from_domain());
-    let mut report = NotifyTestReport {
-        person: person.to_string(),
-        channel: "email".to_string(),
-        kind: kind.as_str().to_string(),
-        vault: vault.to_string(),
-        recipient: recipient.clone(),
-        subject: mail.subject.clone(),
-        message_id: mail.message_id.clone(),
+    let test = Test {
+        context,
+        person,
+        entry,
+        kind,
         dry_run,
-        sent: false,
-        text: None,
     };
-    if dry_run {
-        report.text = Some(mail.text);
-        return Ok(report);
+    match channel {
+        NotifyChannelArg::Email => test.email(config, vault, &record),
+        NotifyChannelArg::HomeAssistant => test.home_assistant(config, vault, record),
     }
-    let outbox = Outbox::open(&context.state_root).map_err(CliError::operation)?;
-    let now = vulcan_core::current_utc_timestamp_ms();
-    match EmailChannel::new(email.clone()).send(&rendered) {
-        Ok(_) => {
-            outbox
-                .record_channel_success("email", now)
-                .map_err(CliError::operation)?;
-            report.sent = true;
-            Ok(report)
-        }
-        Err(error) => {
-            outbox
-                .record_channel_failure("email", &error, now)
-                .map_err(CliError::operation)?;
-            Err(CliError::operation(format!("sending failed: {error}")))
+}
+
+/// One `notify test`.
+struct Test<'a> {
+    context: &'a DaemonProcessContext,
+    person: &'a str,
+    entry: &'a NotificationPersonConfig,
+    kind: NotificationKind,
+    dry_run: bool,
+}
+
+impl Test<'_> {
+    fn report(
+        &self,
+        channel: &str,
+        vault: &str,
+        recipient: String,
+        subject: String,
+    ) -> NotifyTestReport {
+        NotifyTestReport {
+            person: self.person.to_string(),
+            channel: channel.to_string(),
+            kind: self.kind.as_str().to_string(),
+            vault: vault.to_string(),
+            recipient,
+            subject,
+            message_id: None,
+            tag: None,
+            buttons: Vec::new(),
+            dry_run: self.dry_run,
+            sent: false,
+            text: None,
         }
     }
+
+    fn email(
+        &self,
+        config: &DaemonConfig,
+        vault: &str,
+        record: &Notification,
+    ) -> Result<NotifyTestReport, CliError> {
+        let recipient = self.entry.email.clone().ok_or_else(|| {
+            CliError::operation(format!(
+                "`{}` has no `email` in `[notifications.people]`",
+                self.person
+            ))
+        })?;
+        let email = email_config(config)?;
+        let rendered = Rendered {
+            notification: record,
+            detail: self.entry.detail_for("email"),
+            quiet: false,
+            recipient: &recipient,
+            follows_thread: false,
+            actions: &[],
+            fallback: false,
+        };
+        let mail = render_email(&rendered, &email.from_domain());
+        let mut report = self.report("email", vault, recipient.clone(), mail.subject.clone());
+        report.message_id = Some(mail.message_id.clone());
+        if self.dry_run {
+            report.text = Some(mail.text);
+            return Ok(report);
+        }
+        let outbox = Outbox::open(&self.context.state_root).map_err(CliError::operation)?;
+        let now = vulcan_core::current_utc_timestamp_ms();
+        let result = EmailChannel::new(email.clone()).send(&rendered).map(|_| ());
+        record_health(&outbox, "email", result.as_ref().err(), now)?;
+        result.map_err(|error| CliError::operation(format!("sending failed: {error}")))?;
+        report.sent = true;
+        Ok(report)
+    }
+
+    /// Sends the sample to every notify service of the person, with sample
+    /// buttons for its kind that answer only themselves (the daemon hears
+    /// the presses, so they need it running): Allow and Deny for an ask
+    /// (Allow only with `allow_permission`), Done and snoozes for a
+    /// reminder, Acknowledge otherwise.
+    fn home_assistant(
+        &self,
+        config: &DaemonConfig,
+        vault: &str,
+        record: Notification,
+    ) -> Result<NotifyTestReport, CliError> {
+        let services = self.entry.home_assistant.clone();
+        if services.is_empty() {
+            return Err(CliError::operation(format!(
+                "`{}` has no `home_assistant` notify services in `[notifications.people]`",
+                self.person
+            )));
+        }
+        let channel_config = home_assistant_config(config)?;
+        let record = record.acting(ActionTarget::Test, sample_actions(self.kind));
+        let mut outbox = if self.dry_run {
+            None
+        } else {
+            Some(Outbox::open(&self.context.state_root).map_err(CliError::operation)?)
+        };
+        let heard = outbox
+            .as_ref()
+            .and_then(|outbox| outbox.state(LISTENER_STATE).ok().flatten())
+            .and_then(|value| serde_json::from_str::<ListenerState>(&value).ok())
+            .is_some_and(|listener| listener.connected);
+        let actions = home_assistant_actions(
+            &record,
+            channel_config.allow_permission,
+            heard || self.dry_run,
+        );
+        let now = vulcan_core::current_utc_timestamp_ms();
+        let buttons = match &mut outbox {
+            Some(outbox) => {
+                // The record holds the tokens the daemon resolves; it has
+                // no deliveries of its own.
+                outbox
+                    .enqueue(&record, &[], now)
+                    .and_then(|_| outbox.issue_tokens(&record, "home_assistant", &actions, now))
+                    .map_err(CliError::operation)?
+            }
+            None => actions
+                .iter()
+                .map(|action| ChannelAction {
+                    label: action.label(),
+                    token: (*action != NotificationAction::Open).then(|| "<token>".to_string()),
+                    text_input: action.text_input(),
+                    authentication_required: matches!(
+                        action,
+                        NotificationAction::Answer {
+                            permission: Some(PermissionAnswer::Allow),
+                            ..
+                        }
+                    ),
+                })
+                .collect(),
+        };
+        let first = Rendered {
+            notification: &record,
+            detail: self.entry.detail_for("home_assistant"),
+            quiet: false,
+            recipient: &services[0],
+            follows_thread: false,
+            actions: &buttons,
+            fallback: false,
+        };
+        let body = render_home_assistant(&first);
+        let mut report = self.report(
+            "home_assistant",
+            vault,
+            services.join(", "),
+            body["title"].as_str().unwrap_or_default().to_string(),
+        );
+        report.tag = Some(record.id.clone());
+        report.buttons = buttons.iter().map(|button| button.label.clone()).collect();
+        let Some(outbox) = outbox else {
+            report.text = Some(serde_json::to_string_pretty(&body).unwrap_or_default());
+            return Ok(report);
+        };
+        let channel = HomeAssistantChannel::new(channel_config.clone());
+        let mut failure = None;
+        for service in &services {
+            if let Err(error) = channel.send(&Rendered {
+                recipient: service,
+                ..first
+            }) {
+                failure.get_or_insert(error);
+            }
+        }
+        record_health(&outbox, "home_assistant", failure.as_ref(), now)?;
+        if let Some(error) = failure {
+            return Err(CliError::operation(format!("sending failed: {error}")));
+        }
+        report.sent = true;
+        Ok(report)
+    }
+}
+
+/// The sample buttons of a test notification of `kind`.
+fn sample_actions(kind: NotificationKind) -> Vec<NotificationAction> {
+    match kind {
+        NotificationKind::Ask => vec![
+            NotificationAction::Answer {
+                choice: "allow".to_string(),
+                label: "Allow".to_string(),
+                permission: Some(PermissionAnswer::Allow),
+            },
+            NotificationAction::Answer {
+                choice: "deny".to_string(),
+                label: "Deny".to_string(),
+                permission: Some(PermissionAnswer::Deny),
+            },
+        ],
+        NotificationKind::Reminder => vec![
+            NotificationAction::Done,
+            NotificationAction::Snooze {
+                option: "1h".to_string(),
+            },
+            NotificationAction::Snooze {
+                option: "tomorrow".to_string(),
+            },
+        ],
+        _ => vec![NotificationAction::Acknowledge],
+    }
+}
+
+fn record_health(
+    outbox: &Outbox,
+    channel: &str,
+    error: Option<&vulcan_app::notify::DeliveryError>,
+    now: i64,
+) -> Result<(), CliError> {
+    match error {
+        None => outbox.record_channel_success(channel, now),
+        Some(error) => outbox.record_channel_failure(channel, error, now),
+    }
+    .map_err(CliError::operation)
+}
+
+fn home_assistant_config(config: &DaemonConfig) -> Result<&HomeAssistantChannelConfig, CliError> {
+    config.notifications.home_assistant.as_ref().ok_or_else(|| {
+        CliError::operation(
+            "this device has no `[notifications.home_assistant]` in daemon.toml; see `vulcan help notify`",
+        )
+    })
 }
 
 fn email_config(config: &DaemonConfig) -> Result<&EmailChannelConfig, CliError> {
@@ -271,6 +493,7 @@ fn notify_status(
         .map(|(name, person)| PersonStatus {
             name: name.clone(),
             email: person.email.is_some(),
+            home_assistant: person.home_assistant.clone(),
             quiet_hours: person.quiet_hours.clone(),
             routes: person.routes.clone(),
         })
@@ -293,8 +516,44 @@ fn notify_status(
                     .map_or_else(|error| error.to_string(), |()| "ok".to_string())
             }),
         });
-    let outbox = Outbox::open_existing(&context.state_root)
-        .map_err(CliError::operation)?
+    let existing = Outbox::open_existing(&context.state_root).map_err(CliError::operation)?;
+    let state = |key: &str| {
+        existing
+            .as_ref()
+            .and_then(|outbox| outbox.state(key).ok().flatten())
+    };
+    let services = notifications
+        .people
+        .values()
+        .flat_map(|person| person.home_assistant.iter().cloned())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    let home_assistant = config
+        .notifications
+        .home_assistant
+        .as_ref()
+        .map(|home_assistant| HomeAssistantStatus {
+            url: home_assistant.url.clone(),
+            token_env: home_assistant.token_env.clone(),
+            allow_permission: home_assistant.allow_permission,
+            check: home_assistant
+                .check()
+                .map_or_else(|error| error.message().to_string(), |()| "ok".to_string()),
+            probe: probe.then(|| {
+                match HomeAssistantChannel::new(home_assistant.clone()).probe(&services) {
+                    Ok(missing) if missing.is_empty() => "ok".to_string(),
+                    Ok(missing) => format!(
+                        "Home Assistant has no notify service {}",
+                        missing.join(", ")
+                    ),
+                    Err(error) => error.to_string(),
+                }
+            }),
+            listener: state(LISTENER_STATE).and_then(|value| serde_json::from_str(&value).ok()),
+            last_press: state(LAST_PRESS_STATE).and_then(|value| serde_json::from_str(&value).ok()),
+        });
+    let outbox = existing
         .map(|outbox| outbox.status(10))
         .transpose()
         .map_err(CliError::operation)?
@@ -304,9 +563,49 @@ fn notify_status(
         sender: notifications.sender,
         is_sender,
         people,
-        channels: ChannelsStatus { email },
+        channels: ChannelsStatus {
+            email,
+            home_assistant,
+        },
         outbox,
     })
+}
+
+fn print_home_assistant(status: Option<&HomeAssistantStatus>) {
+    match status {
+        Some(home_assistant) => {
+            println!(
+                "Home Assistant: {} (token from {}{}); settings {}.",
+                home_assistant.url,
+                home_assistant.token_env,
+                if home_assistant.allow_permission {
+                    ", Allow on permission asks"
+                } else {
+                    ""
+                },
+                home_assistant.check
+            );
+            if let Some(probe) = &home_assistant.probe {
+                println!("  Probe: {probe}");
+            }
+            match &home_assistant.listener {
+                Some(listener) if listener.connected => {
+                    println!("  Presses: heard (websocket up).");
+                }
+                Some(listener) => println!(
+                    "  Presses: not heard; the websocket is down ({}).",
+                    listener.last_error.as_deref().unwrap_or("not connected")
+                ),
+                None => println!("  Presses: the daemon has not connected yet."),
+            }
+            if let Some(press) = &home_assistant.last_press {
+                println!("  Last press: {}", press.outcome);
+            }
+        }
+        None => println!(
+            "Home Assistant: not configured on this device (`[notifications.home_assistant]` in daemon.toml)."
+        ),
+    }
 }
 
 fn print_status(report: &NotifyStatusReport) {
@@ -335,7 +634,13 @@ fn print_status(report: &NotifyStatusReport) {
         println!(
             "  {}{}: {}",
             person.name,
-            if person.email { "" } else { " (no email)" },
+            match (person.email, person.home_assistant.is_empty()) {
+                (true, true) => String::new(),
+                (true, false) => format!(" (phones: {})", person.home_assistant.join(", ")),
+                (false, true) => " (no email)".to_string(),
+                (false, false) =>
+                    format!(" (no email; phones: {})", person.home_assistant.join(", ")),
+            },
             if routes.is_empty() {
                 "nothing routed".to_string()
             } else {
@@ -357,6 +662,7 @@ fn print_status(report: &NotifyStatusReport) {
             "Email: not configured on this device (`[notifications.email]` in daemon.toml)."
         ),
     }
+    print_home_assistant(report.channels.home_assistant.as_ref());
     for channel in &report.outbox.channels {
         if let Some(error) = &channel.last_error {
             println!("  Last {} error: {error}", channel.channel);

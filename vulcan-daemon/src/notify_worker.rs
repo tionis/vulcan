@@ -777,18 +777,21 @@ pub fn produce_digests(outbox: &mut Outbox, config: &DaemonConfig, now: i64, loc
 }
 
 /// What `vulcan doctor` reports about this device's part in a vault's
-/// notifications (design §3.6), as `config` issues: the vault's sender
-/// without a channel (`notify-no-channel`), a channel whose last attempt
-/// failed (`notify-channel-failing`), and deliveries given up on
-/// (`notify-failed-deliveries`). A device that neither sends for the vault
-/// nor has a channel has nothing to report.
+/// notifications (design §3.6), as `config` issues: a device that sends
+/// for the vault (its `sender`, or the owner of a route with reminders)
+/// without a channel its routes name (`notify-no-channel`), a channel
+/// whose last attempt failed (`notify-channel-failing`), deliveries given
+/// up on (`notify-failed-deliveries`), and Home Assistant presses not heard
+/// because its websocket is down (`notify-presses-unheard`). A device that
+/// neither sends for the vault nor has a channel has nothing to report.
 #[must_use]
 pub fn device_doctor_issues(
     config: &DaemonConfig,
     state_root: &Path,
-    notifications: &NotificationsConfig,
+    vault: &vulcan_core::config::VaultConfig,
     local: &LocalOwner,
 ) -> Vec<vulcan_core::DoctorDiagnosticIssue> {
+    let notifications = &vault.notifications;
     let issue = |code: &str, message: String| vulcan_core::DoctorDiagnosticIssue {
         document_path: Some(".vulcan/config.toml".to_string()),
         message,
@@ -796,20 +799,42 @@ pub fn device_doctor_issues(
         ..Default::default()
     };
     let mut issues = Vec::new();
-    let routes_email = notifications.people.values().any(|person| {
-        NotificationKind::ALL
-            .into_iter()
-            .any(|kind| person.channels_for(kind).any(|channel| channel == "email"))
-    });
-    if routes_email && config.notifications.email.is_none() && is_sender(notifications, local) {
-        issues.push(issue(
-            "notify-no-channel",
-            "this device is the vault's `[notifications] sender` and routes ask for email, but its \
-             daemon.toml has no `[notifications.email]`, so nothing is sent; see `vulcan help notifications`"
-                .to_string(),
-        ));
+    let reminder_owner = notifications.routes_kind(NotificationKind::Reminder)
+        && vault.integrations.routes.values().any(|route| {
+            route.reminders.as_ref().is_some_and(|reminders| {
+                reminders.mode != vulcan_core::config::SourceReminderMode::None
+            }) && route.owner_device.as_deref().is_some_and(local)
+        });
+    let sends = is_sender(notifications, local) || reminder_owner;
+    for (channel, configured) in [
+        ("email", config.notifications.email.is_some()),
+        (
+            "home_assistant",
+            config.notifications.home_assistant.is_some(),
+        ),
+    ] {
+        let routed = notifications.people.values().any(|person| {
+            NotificationKind::ALL
+                .into_iter()
+                .any(|kind| person.channels_for(kind).any(|routed| routed == channel))
+        });
+        if routed && !configured && sends {
+            let role = if is_sender(notifications, local) {
+                "the vault's `[notifications] sender`"
+            } else {
+                "the owner of a route with reminders"
+            };
+            issues.push(issue(
+                "notify-no-channel",
+                format!(
+                    "this device is {role} and routes ask for {channel}, but its daemon.toml has \
+                     no `[notifications.{channel}]`, so nothing is sent there; see `vulcan help \
+                     notifications`"
+                ),
+            ));
+        }
     }
-    if config.notifications.email.is_none() {
+    if !config.notifications.has_channel() {
         return issues;
     }
     let Ok(Some(outbox)) = Outbox::open_existing(state_root) else {
@@ -843,6 +868,23 @@ pub fn device_doctor_issues(
             ),
         ));
     }
+    let listener = outbox
+        .state(home_assistant::LISTENER_STATE)
+        .ok()
+        .flatten()
+        .and_then(|value| serde_json::from_str::<home_assistant::ListenerState>(&value).ok());
+    if let Some(listener) = listener
+        .filter(|listener| !listener.connected && config.notifications.home_assistant.is_some())
+    {
+        issues.push(issue(
+            "notify-presses-unheard",
+            format!(
+                "the daemon's websocket to Home Assistant is down ({}), so notifications carry \
+                 Open only and presses are not heard; check it with `vulcan notify status --probe`",
+                listener.last_error.as_deref().unwrap_or("not connected")
+            ),
+        ));
+    }
     issues
 }
 
@@ -850,7 +892,7 @@ fn log_failure(sink: &str, reason: &str) {
     eprintln!("level=warning event=notification_delivery_failed sink=notify:{sink}; {reason}");
 }
 
-pub(crate) mod home_assistant;
+pub mod home_assistant;
 pub(crate) mod reminders;
 #[cfg(test)]
 mod tests;
