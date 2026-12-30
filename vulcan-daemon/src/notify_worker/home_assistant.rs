@@ -181,11 +181,12 @@ pub fn handle_press(
                 .is_some_and(|user| person.home_assistant_users.contains(user))
         });
     if !allowed {
+        // The pressing user is kept in the outbox for `notify status`, not
+        // logged.
         eprintln!(
-            "level=warning event=home_assistant_press_ignored notification={} user={}; the press \
-             is not from one of the person's home_assistant_users",
-            record.id,
-            press.user_id.as_deref().unwrap_or("none")
+            "level=warning event=home_assistant_press_ignored notification={}; the press is not \
+             from one of the person's home_assistant_users",
+            record.id
         );
         save(
             outbox,

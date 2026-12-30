@@ -146,8 +146,9 @@ fn home_assistant_failures_fall_back_to_email() {
     let secret = token();
     let ha = HomeAssistantStandIn::start(&secret, &["mobile_app_pixel", "mobile_app_tablet"]);
     std::env::set_var("VULCAN_TEST_NOTIFY_HA_FALLBACK", &secret);
-    let server = SmtpStandIn::start("vulcan", "s3cret");
-    std::env::set_var("VULCAN_TEST_NOTIFY_HA_FALLBACK_MAIL", "s3cret");
+    let password = token();
+    let server = SmtpStandIn::start("vulcan", &password);
+    std::env::set_var("VULCAN_TEST_NOTIFY_HA_FALLBACK_MAIL", &password);
     let config = with_email(
         with_home_assistant(
             setup.registry.load().expect("config"),
@@ -183,7 +184,7 @@ fn home_assistant_failures_fall_back_to_email() {
 
     // A configuration error falls back at once.
     ha.set_status(None);
-    std::env::set_var("VULCAN_TEST_NOTIFY_HA_FALLBACK", "wrong");
+    std::env::set_var("VULCAN_TEST_NOTIFY_HA_FALLBACK", token());
     produce_sync(
         &setup.state_root,
         &setup.registry,
