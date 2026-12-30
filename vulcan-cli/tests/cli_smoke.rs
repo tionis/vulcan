@@ -42901,6 +42901,53 @@ fn vault_tokens_are_created_once_listed_without_secrets_and_revoked() {
         .assert()
         .failure();
     json(&["revoke", &read_id]);
+    // A notify token needs a label and a person the vault declares.
+    for args in [
+        &["create", "notes", "--notify", "--person", "eric"][..],
+        &["create", "notes", "--notify", "--label", "alertmanager"],
+        &[
+            "create",
+            "notes",
+            "--notify",
+            "--person",
+            "eric",
+            "--label",
+            "alertmanager",
+        ],
+        &["create", "notes", "--person", "eric", "--label", "x"],
+    ] {
+        cargo_vulcan_with_xdg_config(&config_home)
+            .args(["vault", "token"])
+            .args(args)
+            .assert()
+            .failure();
+    }
+    fs::create_dir_all(vault.join(".vulcan")).expect("config dir");
+    fs::write(
+        vault.join(".vulcan/config.toml"),
+        "[notifications.people.eric]\nemail = \"eric@example.org\"\n",
+    )
+    .expect("vault config");
+    let notify = json(&[
+        "create",
+        "notes",
+        "--notify",
+        "--person",
+        "eric",
+        "--label",
+        "alertmanager",
+        "--may-alert",
+        "--per-hour",
+        "60",
+    ]);
+    assert_eq!(notify["scope"], "notify");
+    assert_eq!(
+        notify["notify"],
+        serde_json::json!({"person": "eric", "may_alert": true, "per_hour": 60})
+    );
+    let notify_id = notify["id"].as_str().expect("notify token id").to_string();
+    assert_eq!(json(&["list", "notes"])[1]["scope"], "notify");
+    json(&["revoke", &notify_id]);
     let listed = json(&["list"]);
     let listing_text = listed.to_string();
     // `vat_<ulid>_<secret>`: the secret is URL-safe base64 and may itself

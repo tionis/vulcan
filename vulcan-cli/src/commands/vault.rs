@@ -384,57 +384,34 @@ fn handle_token_command(
             label,
             feed,
             read_only,
+            notify,
+            person,
+            may_alert,
+            per_hour,
             dry_run,
         } => {
-            let scope = if *feed {
-                ApiTokenScope::Feed
-            } else if *read_only {
-                ApiTokenScope::Read
-            } else {
-                ApiTokenScope::Vault
-            };
             let wiki = registry.show(&parse_id(id)?).map_err(CliError::operation)?;
-            let created = store
-                .create(
-                    wiki.registration.registration_id,
-                    wiki.registration.id.as_str(),
-                    label.as_deref(),
-                    scope,
-                    *dry_run,
-                )
-                .map_err(CliError::operation)?;
+            let kind = match (*notify, person.as_deref()) {
+                (true, Some(person)) => TokenKind::Notify {
+                    person,
+                    may_alert: *may_alert,
+                    per_hour: *per_hour,
+                },
+                _ if *feed => TokenKind::Plain(ApiTokenScope::Feed),
+                _ if *read_only => TokenKind::Plain(ApiTokenScope::Read),
+                _ => TokenKind::Plain(ApiTokenScope::Vault),
+            };
+            let (scope, created) = issue_token(
+                &store,
+                &wiki.registration,
+                label.as_deref(),
+                &kind,
+                *dry_run,
+            )?;
             if cli.output == OutputFormat::Json {
                 return print_json(&created);
             }
-            match &created.token {
-                Some(token) => {
-                    println!(
-                        "Created {} token {} for `{}`.",
-                        scope_noun(scope),
-                        created.summary.id,
-                        wiki.registration.id
-                    );
-                    println!("{token}");
-                    println!(
-                        "This is the only time the token is shown; store it in the client now."
-                    );
-                    if scope == ApiTokenScope::Feed {
-                        println!(
-                            "Subscribe to /{}/tasks.ics?token=<token> on the daemon, or give the token as the password.",
-                            wiki.registration.id
-                        );
-                    }
-                }
-                None => println!(
-                    "Would create {} token for `{}`.",
-                    match scope {
-                        ApiTokenScope::Feed => "a feed",
-                        ApiTokenScope::Read => "a read-only",
-                        ApiTokenScope::Vault => "an API",
-                    },
-                    wiki.registration.id
-                ),
-            }
+            print_created_token(scope, &created, wiki.registration.id.as_str());
             Ok(())
         }
         VaultTokenCommand::List { id } => list_tokens(cli, registry, &store, id.as_deref()),
@@ -462,6 +439,109 @@ fn handle_token_command(
             }
             Ok(())
         }
+    }
+}
+
+/// Tells a person the token `vault token create` made, or would make.
+fn print_created_token(
+    scope: vulcan_daemon::api_tokens::ApiTokenScope,
+    created: &vulcan_daemon::api_tokens::CreatedApiToken,
+    wiki_id: &str,
+) {
+    use vulcan_daemon::api_tokens::ApiTokenScope;
+    match &created.token {
+        Some(token) => {
+            println!(
+                "Created {} token {} for `{}`.",
+                scope_noun(scope),
+                created.summary.id,
+                wiki_id
+            );
+            println!("{token}");
+            println!("This is the only time the token is shown; store it in the client now.");
+            if scope == ApiTokenScope::Feed {
+                println!(
+                    "Subscribe to /{wiki_id}/tasks.ics?token=<token> on the daemon, or give the token as the password."
+                );
+            }
+            if scope == ApiTokenScope::Notify {
+                println!(
+                    "Send notifications to POST <endpoint>/notify/{wiki_id} on the MCP listener with `Authorization: Bearer <token>`."
+                );
+            }
+        }
+        None => println!(
+            "Would create {} token for `{}`.",
+            match scope {
+                ApiTokenScope::Feed => "a feed",
+                ApiTokenScope::Notify => "a notify",
+                ApiTokenScope::Read => "a read-only",
+                ApiTokenScope::Vault => "an API",
+            },
+            wiki_id
+        ),
+    }
+}
+
+/// The kind of token `vault token create` makes.
+enum TokenKind<'a> {
+    /// A `vault`, `read` or `feed` token.
+    Plain(vulcan_daemon::api_tokens::ApiTokenScope),
+    Notify {
+        person: &'a str,
+        may_alert: bool,
+        per_hour: Option<u32>,
+    },
+}
+
+fn issue_token(
+    store: &vulcan_daemon::api_tokens::ApiTokenStore,
+    registration: &vulcan_daemon::registry::WikiRegistration,
+    label: Option<&str>,
+    kind: &TokenKind<'_>,
+    dry_run: bool,
+) -> Result<
+    (
+        vulcan_daemon::api_tokens::ApiTokenScope,
+        vulcan_daemon::api_tokens::CreatedApiToken,
+    ),
+    CliError,
+> {
+    use vulcan_daemon::api_tokens::{ApiTokenScope, NotifyTokenSettings, DEFAULT_NOTIFY_PER_HOUR};
+    match kind {
+        TokenKind::Notify {
+            person,
+            may_alert,
+            per_hour,
+        } => {
+            let label =
+                label.ok_or_else(|| CliError::operation("a notify token needs `--label`"))?;
+            check_notify_person(&registration.path, person)?;
+            store
+                .create_notify(
+                    registration.registration_id,
+                    registration.id.as_str(),
+                    label,
+                    NotifyTokenSettings {
+                        person: (*person).to_string(),
+                        may_alert: *may_alert,
+                        per_hour: per_hour.unwrap_or(DEFAULT_NOTIFY_PER_HOUR),
+                    },
+                    dry_run,
+                )
+                .map(|created| (ApiTokenScope::Notify, created))
+                .map_err(CliError::operation)
+        }
+        TokenKind::Plain(scope) => store
+            .create(
+                registration.registration_id,
+                registration.id.as_str(),
+                label,
+                *scope,
+                dry_run,
+            )
+            .map(|created| (*scope, created))
+            .map_err(CliError::operation),
     }
 }
 
@@ -535,6 +615,7 @@ fn list_tokens(
                     vulcan_daemon::api_tokens::ApiTokenScope::Vault => "api",
                     vulcan_daemon::api_tokens::ApiTokenScope::Read => "read",
                     vulcan_daemon::api_tokens::ApiTokenScope::Feed => "feed",
+                    vulcan_daemon::api_tokens::ApiTokenScope::Notify => "notify",
                 }),
                 Cell::plain(crate::commands::daemon::format_age(
                     listing.token.created_unix_ms,
@@ -571,7 +652,23 @@ fn scope_noun(scope: vulcan_daemon::api_tokens::ApiTokenScope) -> &'static str {
         vulcan_daemon::api_tokens::ApiTokenScope::Vault => "API",
         vulcan_daemon::api_tokens::ApiTokenScope::Read => "read-only API",
         vulcan_daemon::api_tokens::ApiTokenScope::Feed => "feed",
+        vulcan_daemon::api_tokens::ApiTokenScope::Notify => "notify",
     }
+}
+
+/// A notify token's person must be declared in the vault's
+/// `[notifications.people]`, or nothing it sends would reach anyone.
+fn check_notify_person(vault: &std::path::Path, person: &str) -> Result<(), CliError> {
+    let people = vulcan_core::load_vault_config(&vulcan_core::VaultPaths::new(vault))
+        .config
+        .notifications
+        .people;
+    if people.contains_key(person.trim()) {
+        return Ok(());
+    }
+    Err(CliError::operation(format!(
+        "`{person}` is not a person in the vault's `[notifications.people]`"
+    )))
 }
 
 fn print_recovery(output: OutputFormat, report: &RecoverWikiGitReport) -> Result<(), CliError> {

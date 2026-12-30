@@ -7539,6 +7539,32 @@ pub enum VaultTokenCommand {
             help = "Create a read-only token, which reaches only the vault's REST reads (`GET`), such as the companion's remote calendar views"
         )]
         read_only: bool,
+        #[arg(
+            long,
+            conflicts_with_all = ["feed", "read_only"],
+            requires_all = ["person", "label"],
+            help = "Create a notify token, which can only send notifications to `POST <endpoint>/notify/<id>` on the MCP listener, as `--person`; the label is the source they are shown with"
+        )]
+        notify: bool,
+        #[arg(
+            long,
+            requires = "notify",
+            help = "The `[notifications.people]` name a notify token's notifications go to"
+        )]
+        person: Option<String>,
+        #[arg(
+            long,
+            requires = "notify",
+            help = "Let a notify token send `alert` notifications; without it they are capped at `notify`"
+        )]
+        may_alert: bool,
+        #[arg(
+            long,
+            requires = "notify",
+            value_name = "COUNT",
+            help = "Notifications a notify token may send per hour (default 30)"
+        )]
+        per_hour: Option<u32>,
         #[arg(long, help = "Validate without creating or revealing a token")]
         dry_run: bool,
     },

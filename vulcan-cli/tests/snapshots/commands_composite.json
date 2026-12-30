@@ -17876,6 +17876,56 @@
                     ]
                   },
                   {
+                    "help": "Create a notify token, which can only send notifications to `POST <endpoint>/notify/<id>` on the MCP listener, as `--person`; the label is the source they are shown with",
+                    "id": "notify",
+                    "long": "notify",
+                    "possible_values": [
+                      "true",
+                      "false"
+                    ],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "NOTIFY"
+                    ]
+                  },
+                  {
+                    "help": "The `[notifications.people]` name a notify token's notifications go to",
+                    "id": "person",
+                    "long": "person",
+                    "possible_values": [],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "PERSON"
+                    ]
+                  },
+                  {
+                    "help": "Let a notify token send `alert` notifications; without it they are capped at `notify`",
+                    "id": "may_alert",
+                    "long": "may-alert",
+                    "possible_values": [
+                      "true",
+                      "false"
+                    ],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "MAY_ALERT"
+                    ]
+                  },
+                  {
+                    "help": "Notifications a notify token may send per hour (default 30)",
+                    "id": "per_hour",
+                    "long": "per-hour",
+                    "possible_values": [],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "COUNT"
+                    ]
+                  },
+                  {
                     "help": "Validate without creating or revealing a token",
                     "id": "dry_run",
                     "long": "dry-run",

@@ -12,7 +12,10 @@
 //! device, such as the companion's remote calendar views behind a
 //! path-limited proxy, cannot write, and a `feed` token only reads its task
 //! calendar feed, so it can sit in a calendar subscription URL without
-//! exposing anything else.
+//! exposing anything else. A `notify` token only sends notifications to the
+//! vault's notification ingress (`POST <endpoint>/notify/<vault>` on the MCP
+//! listener, `docs/design/notifications.md` §3.5) as one person, and is
+//! refused by every REST route.
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -29,10 +32,10 @@ use ulid::Ulid;
 /// The store version written while every token has the `vault` scope, which
 /// older daemons understand.
 pub const API_TOKEN_STORE_VERSION: u32 = 1;
-/// The store version written once a `feed` or `read` token exists, so a
-/// daemon that predates scopes refuses the store instead of treating either
-/// as a full vault token. (A daemon that knows only the `feed` scope refuses
-/// a `read` token's unknown scope the same way.)
+/// The store version written once a `feed`, `read` or `notify` token exists,
+/// so a daemon that predates scopes refuses the store instead of treating
+/// any as a full vault token. (A daemon that knows only some scopes refuses
+/// a token of an unknown scope the same way.)
 pub const SCOPED_API_TOKEN_STORE_VERSION: u32 = 2;
 pub const API_TOKEN_PREFIX: &str = "vat_";
 const STORE_FILE: &str = "api-tokens.json";
@@ -41,6 +44,11 @@ const MAX_STORE_BYTES: u64 = 1024 * 1024;
 const MAX_TOKENS: usize = 1024;
 const MAX_LABEL_CHARS: usize = 128;
 const SECRET_BYTES: usize = 32;
+/// The ingress rate limit of a `notify` token unless it names one.
+pub const DEFAULT_NOTIFY_PER_HOUR: u32 = 30;
+/// The highest ingress rate limit a `notify` token may name.
+pub const MAX_NOTIFY_PER_HOUR: u32 = 3_600;
+const MAX_PERSON_CHARS: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct StoreFile {
@@ -61,6 +69,9 @@ pub enum ApiTokenScope {
     /// Only the vault's calendar feeds: `GET /{id}/tasks.ics` and
     /// `GET /{id}/agenda.ics`.
     Feed,
+    /// Only the vault's notification ingress on the MCP listener, as the
+    /// person its [`NotifyTokenSettings`] name; refused by the REST API.
+    Notify,
 }
 
 impl ApiTokenScope {
@@ -70,7 +81,41 @@ impl ApiTokenScope {
             Self::Vault => "vault",
             Self::Read => "read",
             Self::Feed => "feed",
+            Self::Notify => "notify",
         }
+    }
+}
+
+/// What a `notify` token's notifications are (design §3.5): for whom, how
+/// loud they may be, and how many an hour are taken.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotifyTokenSettings {
+    /// A `[notifications.people]` name of the vault.
+    pub person: String,
+    /// Records may be `alert`; otherwise they are capped at `notify`.
+    #[serde(default)]
+    pub may_alert: bool,
+    /// Notifications taken per rolling hour.
+    pub per_hour: u32,
+}
+
+impl NotifyTokenSettings {
+    fn validate(self) -> Result<Self, ApiTokenError> {
+        let person = self.person.trim().to_string();
+        if person.is_empty()
+            || person.chars().count() > MAX_PERSON_CHARS
+            || person.chars().any(char::is_control)
+        {
+            return Err(ApiTokenError::Invalid(format!(
+                "a notify token's person is 1 to {MAX_PERSON_CHARS} characters without control characters"
+            )));
+        }
+        if self.per_hour == 0 || self.per_hour > MAX_NOTIFY_PER_HOUR {
+            return Err(ApiTokenError::Invalid(format!(
+                "a notify token takes 1 to {MAX_NOTIFY_PER_HOUR} notifications an hour"
+            )));
+        }
+        Ok(Self { person, ..self })
     }
 }
 
@@ -86,6 +131,9 @@ pub struct ApiTokenRecord {
     pub label: Option<String>,
     #[serde(default, skip_serializing_if = "is_vault_scope")]
     pub scope: ApiTokenScope,
+    /// Set exactly on `notify` tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify: Option<NotifyTokenSettings>,
     pub created_unix_ms: u64,
     secret_blake3: String,
 }
@@ -104,6 +152,7 @@ impl std::fmt::Debug for ApiTokenRecord {
             .field("wiki_id", &self.wiki_id)
             .field("label", &self.label)
             .field("scope", &self.scope)
+            .field("notify", &self.notify)
             .finish_non_exhaustive()
     }
 }
@@ -116,6 +165,8 @@ pub struct ApiTokenSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     pub scope: ApiTokenScope,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notify: Option<NotifyTokenSettings>,
     pub created_unix_ms: u64,
 }
 
@@ -127,6 +178,7 @@ impl From<&ApiTokenRecord> for ApiTokenSummary {
             registration_id: record.registration_id,
             label: record.label.clone(),
             scope: record.scope,
+            notify: record.notify.clone(),
             created_unix_ms: record.created_unix_ms,
         }
     }
@@ -181,12 +233,51 @@ impl ApiTokenStore {
     }
 
     /// Creates a token for one registration and returns its secret once.
+    /// A `notify` token needs [`Self::create_notify`].
     pub fn create(
         &self,
         registration_id: Ulid,
         wiki_id: &str,
         label: Option<&str>,
         scope: ApiTokenScope,
+        dry_run: bool,
+    ) -> Result<CreatedApiToken, ApiTokenError> {
+        if scope == ApiTokenScope::Notify {
+            return Err(ApiTokenError::Invalid(
+                "a notify token needs its person and limits".to_string(),
+            ));
+        }
+        self.create_record(registration_id, wiki_id, label, scope, None, dry_run)
+    }
+
+    /// Creates a `notify` token, which needs a label: the label is the
+    /// source its notifications are shown with.
+    pub fn create_notify(
+        &self,
+        registration_id: Ulid,
+        wiki_id: &str,
+        label: &str,
+        settings: NotifyTokenSettings,
+        dry_run: bool,
+    ) -> Result<CreatedApiToken, ApiTokenError> {
+        let settings = settings.validate()?;
+        self.create_record(
+            registration_id,
+            wiki_id,
+            Some(label),
+            ApiTokenScope::Notify,
+            Some(settings),
+            dry_run,
+        )
+    }
+
+    fn create_record(
+        &self,
+        registration_id: Ulid,
+        wiki_id: &str,
+        label: Option<&str>,
+        scope: ApiTokenScope,
+        notify: Option<NotifyTokenSettings>,
         dry_run: bool,
     ) -> Result<CreatedApiToken, ApiTokenError> {
         let label = label.map(validate_label).transpose()?;
@@ -199,6 +290,7 @@ impl ApiTokenStore {
             wiki_id: wiki_id.to_string(),
             label,
             scope,
+            notify,
             created_unix_ms: unix_time_ms(),
             secret_blake3: blake3::hash(secret.as_bytes()).to_hex().to_string(),
         };
@@ -296,10 +388,10 @@ impl ApiTokenStore {
             )));
         }
         if store.tokens.len() > MAX_TOKENS
-            || store
-                .tokens
-                .iter()
-                .any(|token| token.secret_blake3.len() != 64)
+            || store.tokens.iter().any(|token| {
+                token.secret_blake3.len() != 64
+                    || (token.scope == ApiTokenScope::Notify) != token.notify.is_some()
+            })
         {
             return Err(ApiTokenError::Invalid(
                 "API token store holds an invalid token record".to_string(),
@@ -537,6 +629,75 @@ mod tests {
         assert_eq!(stored["tokens"][0]["scope"], "read");
         let record = store.authenticate(&read.token.unwrap()).unwrap().unwrap();
         assert_eq!(record.scope, ApiTokenScope::Read);
+    }
+
+    #[test]
+    fn notify_tokens_carry_their_person_and_limits() {
+        let temporary = tempfile::tempdir().unwrap();
+        let store = ApiTokenStore::at(temporary.path());
+        let settings = NotifyTokenSettings {
+            person: " eric ".to_string(),
+            may_alert: true,
+            per_hour: DEFAULT_NOTIFY_PER_HOUR,
+        };
+        assert!(matches!(
+            store.create(Ulid::new(), "notes", None, ApiTokenScope::Notify, false),
+            Err(ApiTokenError::Invalid(_))
+        ));
+        for invalid in [
+            NotifyTokenSettings {
+                person: " ".to_string(),
+                ..settings.clone()
+            },
+            NotifyTokenSettings {
+                per_hour: 0,
+                ..settings.clone()
+            },
+            NotifyTokenSettings {
+                per_hour: MAX_NOTIFY_PER_HOUR + 1,
+                ..settings.clone()
+            },
+        ] {
+            assert!(store
+                .create_notify(Ulid::new(), "notes", "alertmanager", invalid, false)
+                .is_err());
+        }
+        let created = store
+            .create_notify(Ulid::new(), "notes", "alertmanager", settings, false)
+            .unwrap();
+        assert_eq!(created.summary.scope, ApiTokenScope::Notify);
+        let stored: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(store.path()).unwrap()).unwrap();
+        assert_eq!(stored["version"], SCOPED_API_TOKEN_STORE_VERSION);
+        assert_eq!(stored["tokens"][0]["scope"], "notify");
+        assert_eq!(stored["tokens"][0]["notify"]["person"], "eric");
+        let record = store
+            .authenticate(&created.token.unwrap())
+            .unwrap()
+            .unwrap();
+        let notify = record.notify.unwrap();
+        assert_eq!(notify.person, "eric");
+        assert!(notify.may_alert);
+        assert_eq!(notify.per_hour, 30);
+    }
+
+    #[test]
+    fn a_notify_scope_without_its_settings_is_refused() {
+        let temporary = tempfile::tempdir().unwrap();
+        let store = ApiTokenStore::at(temporary.path());
+        store
+            .create(Ulid::new(), "notes", None, ApiTokenScope::Read, false)
+            .unwrap();
+        let text = fs::read_to_string(store.path())
+            .unwrap()
+            .replace("\"read\"", "\"notify\"");
+        vulcan_core::durable::replace(
+            store.path(),
+            text.as_bytes(),
+            vulcan_core::durable::Durability::Full,
+        )
+        .unwrap();
+        assert!(matches!(store.list(), Err(ApiTokenError::Invalid(_))));
     }
 
     #[test]
