@@ -1,6 +1,6 @@
 //! The Home Assistant channel (design §7): companion-app push through
 //! `notify.<service>` over HA's REST API, with actionable buttons whose
-//! presses come back over HA's websocket API.
+//! presses come back over HA's websocket API ([`listen`]).
 //!
 //! The token is an admin long-lived token (only admins may subscribe to
 //! `mobile_app_notification_action`), read from the environment variable
@@ -14,6 +14,9 @@ use crate::notify::render::header_text;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::time::Duration;
+
+mod listen;
+pub use listen::{listen, ActionPress, ListenEvent, ACTION_EVENT};
 
 const DEFAULT_TOKEN_ENV: &str = "VULCAN_HA_TOKEN";
 const DEFAULT_TIMEOUT_SECONDS: u64 = 30;
