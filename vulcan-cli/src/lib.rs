@@ -5674,7 +5674,8 @@ fn dispatch(cli: &Cli) -> Result<(), CliError> {
                     .with_collab_issues(
                         vulcan_app::collab::doctor::collab_doctor_issues(&paths)
                             .map_err(CliError::operation)?,
-                    );
+                    )
+                    .with_config_issues(commands::notify::doctor_issues(&paths));
                 let report = apply_doctor_filter_args(report, filter)?;
                 print_doctor_report(cli.output, &paths, &report)?;
                 if fail_on_issues && doctor_summary_has_issues(&report.summary) {

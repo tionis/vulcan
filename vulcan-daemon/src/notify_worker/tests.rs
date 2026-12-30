@@ -373,3 +373,40 @@ fn a_person_without_an_address_fails_as_configuration() {
     assert_eq!(deliveries(&outbox)[0].2, FAILED);
     assert!(server.mails().is_empty());
 }
+
+#[test]
+fn doctor_reports_a_sender_without_a_channel_and_a_failing_channel() {
+    let setup = setup(ROUTES);
+    let config = setup.registry.load().expect("config");
+    let notifications = load_vault_config(&VaultPaths::new(&setup.vault))
+        .config
+        .notifications;
+    let codes = |config: &DaemonConfig, local: &LocalOwner| {
+        device_doctor_issues(config, &setup.state_root, &notifications, local)
+            .into_iter()
+            .filter_map(|issue| issue.code)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        codes(&config, &|owner| owner == "citadel"),
+        ["notify-no-channel"]
+    );
+    assert!(codes(&config, &|_| false).is_empty(), "not the sender");
+
+    let server = SmtpStandIn::start("vulcan", "s3cret");
+    std::env::set_var("VULCAN_TEST_NOTIFY_DOCTOR_PASSWORD", "wrong");
+    let config = with_email(config, server.port, "VULCAN_TEST_NOTIFY_DOCTOR_PASSWORD");
+    assert!(codes(&config, &|_| true).is_empty(), "no outbox yet");
+    produce_sync(
+        &setup.state_root,
+        &setup.registry,
+        &alert("sync_failed", "p3:opened", None),
+    )
+    .expect("opening");
+    let outbox = Outbox::open(&setup.state_root).expect("outbox");
+    deliver_due(&outbox, &config, vulcan_core::current_utc_timestamp_ms());
+    assert_eq!(
+        codes(&config, &|_| true),
+        ["notify-channel-failing", "notify-failed-deliveries"]
+    );
+}

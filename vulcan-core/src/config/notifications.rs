@@ -219,6 +219,18 @@ impl NotificationsConfig {
                 message: "is empty; name a device ID or `VULCAN_RUNNER` name".to_string(),
             });
         }
+        if self.sender.is_none()
+            && [NotificationKind::Validation, NotificationKind::Digest]
+                .into_iter()
+                .any(|kind| self.routes_kind(kind))
+        {
+            issues.push(NotificationConfigIssue {
+                key: "notifications.sender".to_string(),
+                message: "is not set, so no device sends the validation problems and digests \
+                          that routes ask for; name the sending device"
+                    .to_string(),
+            });
+        }
         for (name, person) in &self.people {
             let prefix = format!("notifications.people.{name}");
             let mut issue = |field: &str, message: String| {
@@ -431,6 +443,21 @@ mod tests {
         )
         .expect("config parses");
         assert!(config.issues().is_empty(), "{:?}", config.issues());
+        let mut unsent = config.clone();
+        unsent
+            .people
+            .get_mut("eric")
+            .expect("eric")
+            .routes
+            .insert("digest".to_string(), vec!["email".to_string()]);
+        assert_eq!(
+            unsent
+                .issues()
+                .into_iter()
+                .map(|issue| issue.key)
+                .collect::<Vec<_>>(),
+            ["notifications.sender"]
+        );
         let eric = &config.people["eric"];
         assert_eq!(
             eric.channels_for(NotificationKind::Sync)

@@ -133,6 +133,23 @@ pub(crate) fn handle_notify_command(
     }
 }
 
+/// This device's notification problems for `vulcan doctor`; none when the
+/// device configuration cannot be read (doctor reports that elsewhere).
+pub(crate) fn doctor_issues(paths: &VaultPaths) -> Vec<vulcan_core::DoctorDiagnosticIssue> {
+    let Ok(context) = DaemonProcessContext::user_default() else {
+        return Vec::new();
+    };
+    let Ok(config) = context.registry.load() else {
+        return Vec::new();
+    };
+    vulcan_daemon::notify_worker::device_doctor_issues(
+        &config,
+        &context.state_root,
+        &load_vault_config(paths).config.notifications,
+        &vulcan_app::integrations::is_local_owner,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn notify_test(
     context: &DaemonProcessContext,

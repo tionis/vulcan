@@ -383,6 +383,7 @@ pub fn doctor_vault(paths: &VaultPaths) -> Result<DoctorReport, DoctorError> {
             .with_sync_conflict_copies(&copies)
             .with_plugin_settings(paths)
             .with_config_diagnostics(paths)
+            .with_notification_config_issues(paths)
             .with_mkdocs_issues(paths, None);
     };
 
@@ -423,6 +424,7 @@ pub fn doctor_vault(paths: &VaultPaths) -> Result<DoctorReport, DoctorError> {
     .with_sync_conflict_copies(&on_disk_paths)
     .with_plugin_settings(paths)
     .with_config_diagnostics(paths)
+    .with_notification_config_issues(paths)
     .with_site_diagnostics(paths)
     .with_broken_canvas_refs(&connection)?
     .with_link_title_placeholders(&connection)?
@@ -1047,6 +1049,34 @@ impl DoctorReport {
                 ..Default::default()
             })
             .collect();
+        self.summary.config = self.config.len();
+        self
+    }
+
+    /// Problems in `[notifications]` (unknown kinds and channels, email
+    /// routes without an address, times that do not parse), reported with
+    /// the configuration under code `notification-config`.
+    fn with_notification_config_issues(self, paths: &VaultPaths) -> Self {
+        let issues = crate::config::load_vault_config(paths)
+            .config
+            .notifications
+            .issues()
+            .into_iter()
+            .map(|issue| DoctorDiagnosticIssue {
+                document_path: Some(".vulcan/config.toml".to_string()),
+                message: format!("`{}` {}", issue.key, issue.message),
+                code: Some("notification-config".to_string()),
+                ..Default::default()
+            })
+            .collect();
+        self.with_config_issues(issues)
+    }
+
+    /// Adds configuration problems found elsewhere, such as this device's
+    /// notification channels, which the application layer checks.
+    #[must_use]
+    pub fn with_config_issues(mut self, issues: Vec<DoctorDiagnosticIssue>) -> Self {
+        self.config.extend(issues);
         self.summary.config = self.config.len();
         self
     }

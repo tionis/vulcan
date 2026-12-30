@@ -526,6 +526,76 @@ pub fn produce_digests(outbox: &mut Outbox, config: &DaemonConfig, now: i64, loc
     }
 }
 
+/// What `vulcan doctor` reports about this device's part in a vault's
+/// notifications (design §3.6), as `config` issues: the vault's sender
+/// without a channel (`notify-no-channel`), a channel whose last attempt
+/// failed (`notify-channel-failing`), and deliveries given up on
+/// (`notify-failed-deliveries`). A device that neither sends for the vault
+/// nor has a channel has nothing to report.
+#[must_use]
+pub fn device_doctor_issues(
+    config: &DaemonConfig,
+    state_root: &Path,
+    notifications: &NotificationsConfig,
+    local: &LocalOwner,
+) -> Vec<vulcan_core::DoctorDiagnosticIssue> {
+    let issue = |code: &str, message: String| vulcan_core::DoctorDiagnosticIssue {
+        document_path: Some(".vulcan/config.toml".to_string()),
+        message,
+        code: Some(code.to_string()),
+        ..Default::default()
+    };
+    let mut issues = Vec::new();
+    let routes_email = notifications.people.values().any(|person| {
+        NotificationKind::ALL
+            .into_iter()
+            .any(|kind| person.channels_for(kind).any(|channel| channel == "email"))
+    });
+    if routes_email && config.notifications.email.is_none() && is_sender(notifications, local) {
+        issues.push(issue(
+            "notify-no-channel",
+            "this device is the vault's `[notifications] sender` and routes ask for email, but its \
+             daemon.toml has no `[notifications.email]`, so nothing is sent; see `vulcan help notifications`"
+                .to_string(),
+        ));
+    }
+    if config.notifications.email.is_none() {
+        return issues;
+    }
+    let Ok(Some(outbox)) = Outbox::open_existing(state_root) else {
+        return issues;
+    };
+    let Ok(status) = outbox.status(0) else {
+        return issues;
+    };
+    for channel in &status.channels {
+        if let (Some(error), Some(failed)) = (&channel.last_error, channel.last_error_ms) {
+            if channel
+                .last_success_ms
+                .is_none_or(|success| success < failed)
+            {
+                issues.push(issue(
+                    "notify-channel-failing",
+                    format!(
+                        "the `{}` channel's last attempt on this device failed: {error}; check it with `vulcan notify status --probe`",
+                        channel.channel
+                    ),
+                ));
+            }
+        }
+    }
+    if status.failed > 0 {
+        issues.push(issue(
+            "notify-failed-deliveries",
+            format!(
+                "{} notification deliveries on this device failed for good (a configuration error); `vulcan notify status` lists them",
+                status.failed
+            ),
+        ));
+    }
+    issues
+}
+
 fn log_failure(sink: &str, reason: &str) {
     eprintln!("level=warning event=notification_delivery_failed sink=notify:{sink}; {reason}");
 }

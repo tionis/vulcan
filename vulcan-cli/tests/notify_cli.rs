@@ -175,3 +175,44 @@ fn a_failed_login_is_reported_and_recorded() {
         .unwrap()
         .contains("535"));
 }
+
+#[test]
+fn doctor_reports_notification_configuration_and_a_sender_without_a_channel() {
+    let temp = TempDir::new().expect("temp dir");
+    let vault = temp.path().join("vault");
+    fs::create_dir_all(vault.join(".vulcan")).expect("vault");
+    fs::write(
+        vault.join(".vulcan/config.toml"),
+        "[notifications]\nsender = \"citadel\"\n\n[notifications.people.eric]\n\
+         email = \"eric@example.org\"\nquiet_hours = \"late\"\n\n\
+         [notifications.people.eric.routes]\nsync = [\"email\"]\n",
+    )
+    .expect("vault config");
+    let output = vulcan_command()
+        .current_dir(&vault)
+        .env("XDG_CONFIG_HOME", temp.path().join("config"))
+        .env("XDG_STATE_HOME", temp.path().join("state"))
+        .env("VULCAN_RUNNER", "citadel")
+        .args(["--output", "json", "doctor"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let report: serde_json::Value = serde_json::from_slice(&output).expect("json");
+    let codes = report["config"]
+        .as_array()
+        .expect("config issues")
+        .iter()
+        .map(|issue| issue["code"].as_str().unwrap_or_default().to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        codes,
+        ["notification-config", "notify-no-channel"],
+        "{report}"
+    );
+    assert!(report["config"][0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("notifications.people.eric.quiet_hours"));
+}
