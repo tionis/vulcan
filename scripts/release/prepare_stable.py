@@ -62,6 +62,9 @@ INSTALL_URL_RE = re.compile(
     r"(raw\.githubusercontent\.com/tionis/vulcan/v)([0-9]+\.[0-9]+\.[0-9]+)(/scripts/install\.sh)"
 )
 INSTALL_VERSION_RE = re.compile(r"(sh -s -- --version )([0-9]+\.[0-9]+\.[0-9]+)( --dry-run)")
+# The Windows example names the version twice (`-DryRun`, then `-AddToPath`).
+INSTALL_PS_RE = re.compile(r"(\.\\install\.ps1 -Version )([0-9]+\.[0-9]+\.[0-9]+)( -)")
+INSTALL_PS_COUNT = 2
 RELEASED_HEADING_RE = re.compile(r"^## (\S+) — (\d{4}-\d{2}-\d{2})$")
 WORKSPACE_VERSION_RE = re.compile(r'^(version\s*=\s*")([^"]*)(".*)$')
 
@@ -214,10 +217,13 @@ def rewrite_manifest_deps(text: str, new: str) -> tuple[str, int]:
     return "".join(lines), edited
 
 
-def replace_exactly_once(text: str, pattern: re.Pattern, new: str, what: str) -> str:
+def replace_exactly_once(
+    text: str, pattern: re.Pattern, new: str, what: str, count: int = 1
+) -> str:
     matches = list(pattern.finditer(text))
-    if len(matches) != 1:
-        raise ReleaseError(f"expected exactly one {what}, found {len(matches)}")
+    if len(matches) != count:
+        expected = "exactly one" if count == 1 else f"exactly {count}"
+        raise ReleaseError(f"expected {expected} {what}, found {len(matches)}")
     return pattern.sub(lambda match: f"{match.group(1)}{new}{match.group(3)}", text)
 
 
@@ -351,6 +357,13 @@ def bump(
     installation = replace_exactly_once(
         installation, INSTALL_VERSION_RE, new, f"`--version` install example in {INSTALLATION}"
     )
+    installation = replace_exactly_once(
+        installation,
+        INSTALL_PS_RE,
+        new,
+        f"`install.ps1 -Version` examples in {INSTALLATION}",
+        INSTALL_PS_COUNT,
+    )
     root_manifest = rewrite_workspace_version(
         (root / "Cargo.toml").read_text(encoding="utf-8"), new
     )
@@ -446,17 +459,21 @@ def consistency_problems(root: pathlib.Path) -> list[str]:
     elif snapshot[0][1] != version:
         problems.append(f"{SNAPSHOT} names {snapshot[0][1]}, the workspace is {version}")
     installation = (root / INSTALLATION).read_text(encoding="utf-8")
-    for pattern, what in (
-        (INSTALL_URL_RE, "install.sh URL"),
-        (INSTALL_VERSION_RE, "`--version` install example"),
+    for pattern, what, count in (
+        (INSTALL_URL_RE, "install.sh URL", 1),
+        (INSTALL_VERSION_RE, "`--version` install example", 1),
+        (INSTALL_PS_RE, "`install.ps1 -Version` example", INSTALL_PS_COUNT),
     ):
         found = pattern.findall(installation)
-        if len(found) != 1:
-            problems.append(f"expected one {what} in {INSTALLATION}, found {len(found)}")
-        elif found[0][1] != version:
-            problems.append(
-                f"the {what} in {INSTALLATION} names {found[0][1]}, the workspace is {version}"
-            )
+        if len(found) != count:
+            problems.append(f"expected {count} {what} in {INSTALLATION}, found {len(found)}")
+            continue
+        for match in found:
+            if match[1] != version:
+                problems.append(
+                    f"the {what} in {INSTALLATION} names {match[1]}, the workspace is {version}"
+                )
+                break
     try:
         heading, _ = changelog_top_section((root / CHANGELOG).read_text(encoding="utf-8"))
     except ReleaseError as error:

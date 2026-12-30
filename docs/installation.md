@@ -408,8 +408,8 @@ the invoking user has the required permission.
 On Windows, download `scripts/install.ps1` from the matching tag and review:
 
 ```powershell
-.\install.ps1 -Version 0.2.1 -DryRun
-.\install.ps1 -Version 0.2.1 -AddToPath
+.\install.ps1 -Version 0.7.0 -DryRun
+.\install.ps1 -Version 0.7.0 -AddToPath
 ```
 
 The default Windows prefix is `%LOCALAPPDATA%\Programs\Vulcan`. `-AddToPath` is explicit because it

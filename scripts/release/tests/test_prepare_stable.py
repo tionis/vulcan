@@ -139,6 +139,11 @@ curl -fsSL https://raw.githubusercontent.com/tionis/vulcan/v<version>/scripts/in
 curl -fsSL https://raw.githubusercontent.com/tionis/vulcan/v1.4.2/scripts/install.sh | \\
   sh -s -- --version 1.4.2 --dry-run
 ```
+
+```powershell
+.\\install.ps1 -Version 1.4.2 -DryRun
+.\\install.ps1 -Version 1.4.2 -AddToPath
+```
 """
 
 CHANGELOG_UNRELEASED = """\
@@ -309,6 +314,8 @@ class BumpTest(FixtureTest):
         installation = self.fixture.read("docs/installation.md")
         self.assertIn("tionis/vulcan/v1.4.3/scripts/install.sh", installation)
         self.assertIn("--version 1.4.3 --dry-run", installation)
+        self.assertIn("install.ps1 -Version 1.4.3 -DryRun", installation)
+        self.assertIn("install.ps1 -Version 1.4.3 -AddToPath", installation)
         self.assertIn("tionis/vulcan/v<version>/scripts/install.sh", installation)
 
         changelog = self.fixture.read("CHANGELOG.md")
@@ -418,9 +425,11 @@ class ConsistencyTest(FixtureTest):
             "Cargo.lock": ('name = "vulcan-beta"\nversion = "1.4.2"', 'name = "vulcan-beta"\nversion = "1.4.1"'),
             "vulcan-cli/tests/snapshots/commands_composite.json": ('"version": "1.4.2"', '"version": "1.4.1"'),
             "docs/installation.md": ("--version 1.4.2", "--version 1.4.1"),
+            "docs/installation.md (install.ps1)": ("-Version 1.4.2 -AddToPath", "-Version 1.4.1 -AddToPath"),
         }
-        for relative, (old, new) in drifts.items():
-            with self.subTest(file=relative):
+        for label, (old, new) in drifts.items():
+            relative = label.split(" ")[0]
+            with self.subTest(file=label):
                 original = self.fixture.read(relative)
                 self.assertIn(old, original)
                 self.fixture.write(relative, original.replace(old, new, 1))
@@ -467,6 +476,7 @@ class ReleaseCheckTest(FixtureTest):
             "vulcan-cli/tests/snapshots/commands_composite.json": ('"version": "1.4.3"', '"version": "1.4.2"'),
             "docs/installation.md (URL)": ("vulcan/v1.4.3/", "vulcan/v1.4.2/"),
             "docs/installation.md (--version)": ("--version 1.4.3", "--version 1.4.2"),
+            "docs/installation.md (install.ps1)": ("-Version 1.4.3 -DryRun", "-Version 1.4.2 -DryRun"),
             "CHANGELOG.md": ("## 1.4.3 — 2027-01-05", "## Unreleased"),
         }
         for label, (old, new) in misses.items():
