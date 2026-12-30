@@ -426,6 +426,7 @@ where
         route_triggers: Arc::default(),
         source_triggers: Arc::default(),
         live_sessions: Arc::default(),
+        notify_state_root: Some(context.state_root.clone()),
     };
     let mut registrations = daemon_worker_registrations(
         context,

@@ -69,6 +69,9 @@ pub struct CompanionHttpState {
     pub source_triggers: Arc<crate::source_watcher::SourceTriggers>,
     /// Live HedgeDoc sessions this daemon holds.
     pub live_sessions: Arc<crate::rest_hedgedoc::LiveSessions>,
+    /// The device state directory whose notification outbox `/health` and
+    /// `/metrics` report; `None` reports none.
+    pub notify_state_root: Option<std::path::PathBuf>,
 }
 
 impl CompanionHttpState {
@@ -243,9 +246,12 @@ async fn authorize_request_inner(
     // Calendar clients cannot send the protocol header or a bearer token.
     let feed_wiki =
         crate::rest::task_feed_wiki(request.method(), request.uri().path()).map(str::to_string);
+    // A metrics scraper sends a bearer token but not the protocol header.
+    let is_metrics = request.method() == Method::GET && request.uri().path() == "/metrics";
     if !is_capabilities
         && !is_events
         && !is_webhook
+        && !is_metrics
         && feed_wiki.is_none()
         && !has_protocol_version(request.headers())
     {
@@ -1082,6 +1088,7 @@ mod tests {
             route_triggers: Arc::default(),
             source_triggers: Arc::default(),
             live_sessions: Arc::default(),
+            notify_state_root: None,
         };
         (temporary, state)
     }

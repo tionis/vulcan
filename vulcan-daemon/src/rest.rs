@@ -81,8 +81,13 @@ impl Principal {
 }
 
 /// Daemon-wide routes an API token may call.
-const VAULT_PRINCIPAL_DAEMON_ROUTES: &[&str] =
-    &["/capabilities", "/health", "/vaults", "/openapi.json"];
+const VAULT_PRINCIPAL_DAEMON_ROUTES: &[&str] = &[
+    "/capabilities",
+    "/health",
+    "/metrics",
+    "/vaults",
+    "/openapi.json",
+];
 
 /// The first path segment after `/{id}/` of every per-vault REST route.
 pub const REST_VAULT_SEGMENTS: &[&str] = &[
@@ -142,9 +147,15 @@ pub fn task_feed_wiki<'a>(method: &Method, path: &'a str) -> Option<&'a str> {
 #[must_use]
 pub(crate) fn capabilities() -> crate::companion::RestCapabilities {
     crate::companion::RestCapabilities {
-        daemon_routes: ["/capabilities", "/health", "/vaults", "/openapi.json"]
-            .map(str::to_string)
-            .to_vec(),
+        daemon_routes: [
+            "/capabilities",
+            "/health",
+            "/metrics",
+            "/vaults",
+            "/openapi.json",
+        ]
+        .map(str::to_string)
+        .to_vec(),
         vault_route_groups: REST_VAULT_SEGMENTS
             .iter()
             .map(|segment| (*segment).to_string())
@@ -192,6 +203,7 @@ fn integration_routes() -> Router<CompanionHttpState> {
 pub(crate) fn routes() -> Router<CompanionHttpState> {
     Router::new()
         .route("/health", get(health))
+        .route("/metrics", get(metrics))
         .route("/openapi.json", get(openapi))
         .route("/{id}/health", get(vault_health))
         .route("/{id}/doctor", get(doctor))
@@ -1421,16 +1433,51 @@ async fn file_diff(
     .await
 }
 
-/// `GET /health`: whether the daemon serves each vault the principal sees.
+/// `GET /health`: whether the daemon serves each vault the principal sees,
+/// and this device's notification outbox (`notify`): only the device's own
+/// credential sees channel failure messages.
 async fn health(
     State(state): State<CompanionHttpState>,
     Extension(principal): Extension<Principal>,
 ) -> Result<Json<Value>, RestError> {
+    let report = daemon_health(&state, &principal).await?;
+    let healthy = report
+        .vaults
+        .iter()
+        .all(|vault| vault["healthy"].as_bool().unwrap_or(false));
+    let notify = report.notify.map(|notify| {
+        if principal == Principal::Device {
+            notify
+        } else {
+            notify.without_messages()
+        }
+    });
+    Ok(Json(json!({
+        "ok": true,
+        "healthy": healthy,
+        "protocol_version": crate::companion::COMPANION_PROTOCOL_VERSION,
+        "vaults": report.vaults,
+        "notify": notify,
+    })))
+}
+
+/// What `/health` and `/metrics` report.
+struct DaemonHealth {
+    vaults: Vec<Value>,
+    notify: Option<vulcan_app::notify::health::OutboxHealth>,
+}
+
+async fn daemon_health(
+    state: &CompanionHttpState,
+    principal: &Principal,
+) -> Result<DaemonHealth, RestError> {
     let registry = Arc::clone(&state.registry);
     let routed = state.routed_reads.clone();
     let watcher_health = state.watcher_health.clone();
-    let vaults = tokio::task::spawn_blocking(move || {
-        registry.poll().map(|config| {
+    let notify_root = state.notify_state_root.clone();
+    let principal = principal.clone();
+    tokio::task::spawn_blocking(move || {
+        let vaults = registry.poll().map(|config| {
             config
                 .vaults
                 .into_iter()
@@ -1439,20 +1486,72 @@ async fn health(
                     vault_health_report(wiki.id.as_str(), routed.as_ref(), watcher_health.as_ref())
                 })
                 .collect::<Vec<_>>()
-        })
+        });
+        let notify = notify_root
+            .map(|root| {
+                vulcan_app::notify::health::outbox_health(
+                    &root,
+                    vulcan_core::current_utc_timestamp_ms(),
+                )
+            })
+            .transpose();
+        vaults
+            .map_err(|error| error.to_string())
+            .and_then(|vaults| {
+                notify
+                    .map(|notify| DaemonHealth { vaults, notify })
+                    .map_err(|error| error.to_string())
+            })
     })
     .await
     .map_err(|error| RestError::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
-    .map_err(|error| RestError::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
-    let healthy = vaults
-        .iter()
-        .all(|vault| vault["healthy"].as_bool().unwrap_or(false));
-    Ok(Json(json!({
-        "ok": true,
-        "healthy": healthy,
-        "protocol_version": crate::companion::COMPANION_PROTOCOL_VERSION,
-        "vaults": vaults,
-    })))
+    .map_err(|error| RestError::new(StatusCode::INTERNAL_SERVER_ERROR, error))
+}
+
+/// `GET /metrics`: `/health` as Prometheus text-format gauges, for a
+/// scraper on this device (the REST listener is loopback only).
+async fn metrics(
+    State(state): State<CompanionHttpState>,
+    Extension(principal): Extension<Principal>,
+) -> Result<axum::response::Response, RestError> {
+    use vulcan_app::notify::health::{gauge, label_value};
+    let report = daemon_health(&state, &principal).await?;
+    let mut text = String::new();
+    gauge(
+        &mut text,
+        "vulcan_daemon_up",
+        "The daemon answers; absent or unscrapable when it is down.",
+        &[(String::new(), "1".to_string())],
+    );
+    gauge(
+        &mut text,
+        "vulcan_daemon_vault_healthy",
+        "Whether the daemon serves the vault with a healthy cache and watcher.",
+        &report
+            .vaults
+            .iter()
+            .map(|vault| {
+                (
+                    format!(
+                        "{{vault=\"{}\"}}",
+                        label_value(vault["id"].as_str().unwrap_or_default())
+                    ),
+                    u8::from(vault["healthy"].as_bool().unwrap_or(false)).to_string(),
+                )
+            })
+            .collect::<Vec<_>>(),
+    );
+    if let Some(notify) = &report.notify {
+        notify.write_metrics(&mut text);
+    }
+    Ok((
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )],
+        text,
+    )
+        .into_response())
 }
 
 /// One vault's health: whether the daemon serves it, its cache state and
@@ -1859,7 +1958,10 @@ pub fn openapi_document() -> Value {
         }}),
     );
     for (route, summary) in [
-        ("/health", "Daemon health and the vaults it serves"),
+        (
+            "/health",
+            "Daemon health, the vaults it serves, and the notification outbox",
+        ),
         ("/vaults", "Registered vaults visible to the caller"),
         ("/capabilities", "Protocol version and features"),
     ] {
@@ -1871,6 +1973,16 @@ pub fn openapi_document() -> Value {
             }}),
         );
     }
+    paths.insert(
+        "/metrics".to_string(),
+        json!({ "get": {
+            "summary": "Daemon and notification outbox health as Prometheus gauges; needs no protocol header",
+            "responses": { "200": {
+                "description": "Prometheus text format",
+                "content": { "text/plain": { "schema": { "type": "string" } } }
+            } }
+        }}),
+    );
     json!({
         "openapi": "3.1.0",
         "info": {
@@ -2143,6 +2255,7 @@ mod tests {
             route_triggers: Arc::default(),
             source_triggers: Arc::default(),
             live_sessions: Arc::default(),
+            notify_state_root: Some(temporary.path().join("notify-state")),
         };
         Served {
             temporary,
@@ -3605,6 +3718,111 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn health_and_metrics_report_the_notification_outbox() {
+        use vulcan_app::notify::outbox::Outbox;
+        use vulcan_app::notify::{
+            DeliveryError, Notification, NotificationDetail, NotificationKind, NotificationLevel,
+            PlannedDelivery,
+        };
+        let served = served();
+        let (status, health) = get(&served, &served.token, "/health").await;
+        assert_eq!(status, StatusCode::OK, "{health}");
+        assert_eq!(health["notify"]["present"], false, "{health}");
+        assert_eq!(health["notify"]["pending"], 0);
+
+        let root = served.temporary.path().join("notify-state");
+        let mut outbox = Outbox::open(&root).unwrap();
+        let mut record = Notification::new(
+            NotificationKind::External,
+            NotificationLevel::Notify,
+            "eric",
+            "projects",
+            "ingress:1",
+            "Disk full",
+            "Body",
+        );
+        record.created_ms -= 120_000;
+        outbox
+            .enqueue(
+                &record,
+                &[PlannedDelivery {
+                    channel: "email".to_string(),
+                    detail: NotificationDetail::Full,
+                    quiet: false,
+                }],
+                record.created_ms,
+            )
+            .unwrap();
+        outbox
+            .record_channel_failure(
+                "email",
+                &DeliveryError::Retryable("smtp.example.org refused".to_string()),
+                record.created_ms,
+            )
+            .unwrap();
+
+        let (_, health) = get(&served, &served.token, "/health").await;
+        let notify = &health["notify"];
+        assert_eq!(notify["present"], true, "{health}");
+        assert_eq!(notify["pending"], 1);
+        assert_eq!(notify["failed"], 0);
+        assert!(notify["oldest_pending_age_seconds"].as_u64().unwrap() >= 120);
+        assert_eq!(notify["channels"][0]["channel"], "email");
+        assert_eq!(notify["channels"][0]["failing"], true);
+        // Only the device's own credential sees failure messages.
+        assert!(notify["channels"][0].get("last_error").is_none());
+        let (_, health) = get(&served, &device(&served), "/health").await;
+        assert!(health["notify"]["channels"][0]["last_error"]
+            .as_str()
+            .unwrap()
+            .contains("refused"));
+
+        // A scraper sends its bearer token without the protocol header.
+        let scrape = |bearer: Option<String>| {
+            let mut request = HttpRequest::builder().uri("/metrics");
+            if let Some(bearer) = bearer {
+                request = request.header(AUTHORIZATION, format!("Bearer {bearer}"));
+            }
+            crate::http::companion_router(served.state.clone())
+                .oneshot(request.body(Body::empty()).unwrap())
+        };
+        let response = scrape(Some(served.token.clone())).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(response.headers()[axum::http::header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("text/plain; version=0.0.4"));
+        let text = String::from_utf8(
+            axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        for line in [
+            "vulcan_daemon_up 1",
+            "vulcan_notify_outbox_present 1",
+            "vulcan_notify_outbox_pending 1",
+            "vulcan_notify_outbox_failed 0",
+            "vulcan_notify_channel_failing{channel=\"email\"} 1",
+        ] {
+            assert!(
+                text.lines().any(|candidate| candidate == line),
+                "{line}\n{text}"
+            );
+        }
+        assert!(text.contains("vulcan_daemon_vault_healthy{vault=\"projects\"}"));
+        assert!(
+            !text.contains("vault=\"notes\""),
+            "a token sees its vault only"
+        );
+        assert!(text.contains("vulcan_notify_outbox_oldest_pending_age_seconds "));
+        assert!(!text.contains("refused"));
+        let response = scrape(None).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
     async fn health_and_openapi_describe_the_rest_surface() {
         let served = served();
         let (status, health) = get(&served, &served.token, "/health").await;
