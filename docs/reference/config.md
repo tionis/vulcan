@@ -2032,12 +2032,20 @@ Who receives which kinds of notification on which channels, and when they stay q
   The address the email channel sends to.
   Preferred command: `vulcan config set`
   Example: `vulcan config set notifications.people.<name>.email <value>`
+- `notifications.people.<name>.home_assistant` — type: `array`; target: `shared|local|device`
+  The Home Assistant notify services that reach the person's phones, such as `["mobile_app_pixel"]` (without `notify.`); each notification goes to all of them.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set notifications.people.<name>.home_assistant <value>`
+- `notifications.people.<name>.home_assistant_users` — type: `array`; target: `shared|local|device`
+  The Home Assistant user IDs whose presses on a notification's buttons count as this person's; a press by any other user, automation or client is ignored.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set notifications.people.<name>.home_assistant_users <value>`
 - `notifications.people.<name>.quiet_hours` — type: `string`; target: `shared|local|device`
   A local range such as `23:00-07:00` (it may wrap midnight) in which everything but `alert` goes without sound. Email is unaffected.
   Preferred command: `vulcan config set`
   Example: `vulcan config set notifications.people.<name>.quiet_hours <value>`
 - `notifications.people.<name>.routes` — type: `object`; target: `shared|local|device`
-  Kind → channels, such as `sync = ["email"]`. Kinds: `ask`, `message`, `watch`, `reminder`, `digest`, `validation`, `sync`, `route`, `external`; channels: `email` (and `home_assistant`, accepted ahead of its channel). An unrouted kind reaches only the web app.
+  Kind → channels, such as `sync = ["email"]`. Kinds: `ask`, `message`, `watch`, `reminder`, `digest`, `validation`, `sync`, `route`, `external`; channels: `email`, `home_assistant`. An unrouted kind reaches only the web app.
   Preferred command: `vulcan config set`
   Example: `vulcan config set notifications.people.<name>.routes <value>`
 - `notifications.people.<name>.time_zone` — type: `string`; target: `shared|local|device`

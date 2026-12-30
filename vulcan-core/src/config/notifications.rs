@@ -28,6 +28,15 @@ pub struct NotificationPersonConfig {
     /// The address the email channel sends to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
+    /// The Home Assistant notify services the person's phones are reached
+    /// through, such as `mobile_app_pixel`; each record goes to all of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub home_assistant: Vec<String>,
+    /// The Home Assistant user IDs whose presses on a notification's
+    /// buttons count as this person's (design §5.2). A press by anyone else
+    /// is ignored.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub home_assistant_users: Vec<String>,
     /// The IANA time zone of `quiet_hours` and `digest_time`; UTC when
     /// unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -137,8 +146,7 @@ impl NotificationKind {
     }
 }
 
-/// The channels a route may name. `home_assistant` is accepted in the
-/// configuration ahead of its channel (NTF.2) and skipped until then.
+/// The channels a route may name.
 pub const NOTIFICATION_CHANNELS: &[&str] = &["email", "home_assistant"];
 
 /// A quiet-hours range in local minutes of the day; `start == end` is
@@ -244,6 +252,14 @@ impl NotificationsConfig {
                     issue("email", format!("`{email}` is not an email address"));
                 }
             }
+            for service in &person.home_assistant {
+                if !is_service_name(service) {
+                    issue(
+                        "home_assistant",
+                        format!("`{service}` is not a notify service name like `mobile_app_pixel`"),
+                    );
+                }
+            }
             if let Some(zone) = &person.time_zone {
                 if jiff::tz::TimeZone::get(zone).is_err() {
                     issue("time_zone", format!("`{zone}` is not a known time zone"));
@@ -296,8 +312,28 @@ impl NotificationsConfig {
                             &format!("routes.{kind}"),
                             "routes to email, but the person has no `email`".to_string(),
                         );
+                    } else if channel == "home_assistant" && person.home_assistant.is_empty() {
+                        issue(
+                            &format!("routes.{kind}"),
+                            "routes to home_assistant, but the person has no `home_assistant` \
+                             notify services"
+                                .to_string(),
+                        );
                     }
                 }
+            }
+            let routes_home_assistant = person
+                .routes
+                .values()
+                .flatten()
+                .any(|channel| channel == "home_assistant");
+            if routes_home_assistant && person.home_assistant_users.is_empty() {
+                issue(
+                    "home_assistant_users",
+                    "is empty, so no press on a Home Assistant notification counts; list the \
+                     person's Home Assistant user IDs"
+                        .to_string(),
+                );
             }
         }
         issues
@@ -357,6 +393,15 @@ impl NotificationPersonConfig {
     }
 }
 
+/// A notify service as Home Assistant names it: lowercase ASCII letters,
+/// digits and `_`, without the `notify.` domain.
+fn is_service_name(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
+}
+
 /// `local@domain` with no spaces, angle brackets or control characters:
 /// enough to catch a typo, not a full RFC 5321 check.
 fn plausible_address(value: &str) -> bool {
@@ -407,6 +452,12 @@ mod tests {
             gossip = ["email"]
             [people.ada.routes]
             digest = ["email"]
+            [people.bob]
+            home_assistant = ["notify.mobile_app_phone"]
+            [people.bob.routes]
+            reminder = ["home_assistant"]
+            [people.cy.routes]
+            ask = ["home_assistant"]
             "#,
         )
         .expect("config parses");
@@ -419,6 +470,10 @@ mod tests {
             keys,
             [
                 "notifications.people.ada.routes.digest",
+                "notifications.people.bob.home_assistant",
+                "notifications.people.bob.home_assistant_users",
+                "notifications.people.cy.routes.ask",
+                "notifications.people.cy.home_assistant_users",
                 "notifications.people.eric.time_zone",
                 "notifications.people.eric.quiet_hours",
                 "notifications.people.eric.digest_time",
@@ -435,6 +490,8 @@ mod tests {
             r#"
             [people.eric]
             email = "eric@example.org"
+            home_assistant = ["mobile_app_pixel"]
+            home_assistant_users = ["8f2c"]
             time_zone = "Europe/Berlin"
             quiet_hours = "23:00-07:00"
             [people.eric.routes]

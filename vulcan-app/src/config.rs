@@ -1936,6 +1936,19 @@ fn dynamic_config_descriptors() -> Vec<ConfigDescriptor> {
         );
     }
     for key in [
+        "notifications.people.<name>.home_assistant",
+        "notifications.people.<name>.home_assistant_users",
+    ] {
+        push(
+            key,
+            ConfigValueKind::Array,
+            ConfigTargetSupport::SharedAndLocal,
+            Some("vulcan config set"),
+            None,
+            &[],
+        );
+    }
+    for key in [
         "notifications.people.<name>.detail",
         "notifications.people.<name>.routes",
     ] {
@@ -2792,11 +2805,13 @@ fn config_path_description(path: &str) -> String {
         "notifications.sender" => "The device that sends this vault's digests and validation alerts: a device ID from `vulcan device show` or a `VULCAN_RUNNER` name, checked as a route's `owner_device` is. Unset, no device sends them. Sync notices go from each device for its own clone, route results from the device that ran the route.".to_string(),
         "notifications.people.<name>" => "A person notifications are for, named like their `[hub.humans]` entry when the vault has a hub.".to_string(),
         "notifications.people.<name>.email" => "The address the email channel sends to.".to_string(),
+        "notifications.people.<name>.home_assistant" => "The Home Assistant notify services that reach the person's phones, such as `[\"mobile_app_pixel\"]` (without `notify.`); each notification goes to all of them.".to_string(),
+        "notifications.people.<name>.home_assistant_users" => "The Home Assistant user IDs whose presses on a notification's buttons count as this person's; a press by any other user, automation or client is ignored.".to_string(),
         "notifications.people.<name>.time_zone" => "The IANA time zone of `quiet_hours` and `digest_time`, such as `Europe/Berlin`; UTC when unset.".to_string(),
         "notifications.people.<name>.quiet_hours" => "A local range such as `23:00-07:00` (it may wrap midnight) in which everything but `alert` goes without sound. Email is unaffected.".to_string(),
         "notifications.people.<name>.digest_time" => "When the daily digest goes out, local time (`HH:MM`); 07:00 when unset.".to_string(),
         "notifications.people.<name>.detail" => "How much each channel carries, by channel: `full` (subject and body), `title` (the subject only) or `minimal` (kind and vault). Defaults to `full` for `email` and `title` for `home_assistant`.".to_string(),
-        "notifications.people.<name>.routes" => "Kind → channels, such as `sync = [\"email\"]`. Kinds: `ask`, `message`, `watch`, `reminder`, `digest`, `validation`, `sync`, `route`, `external`; channels: `email` (and `home_assistant`, accepted ahead of its channel). An unrouted kind reaches only the web app.".to_string(),
+        "notifications.people.<name>.routes" => "Kind → channels, such as `sync = [\"email\"]`. Kinds: `ask`, `message`, `watch`, `reminder`, `digest`, `validation`, `sync`, `route`, `external`; channels: `email`, `home_assistant`. An unrouted kind reaches only the web app.".to_string(),
         "relationships.types" => "The relationship registry, in order: each entry's `key` is both the `@key` annotation in wikilink aliases and the frontmatter property listing the related notes, with an optional `label` and `description`. Keys hold ASCII letters, digits, `_`, and `-`.".to_string(),
         "relationships.frontmatter" => "Whether frontmatter properties declare relationships on their own (`independent`) or mirror the alias annotations, as the Wikilink Types plugin keeps them (`mirror`, where doctor reports drift between the two).".to_string(),
         "navigation.on_change" => "When moves leave generated regions stale: `report` them, or `reconcile` them in the same operation (the daemon reconciles after file changes only with `reconcile`).".to_string(),
