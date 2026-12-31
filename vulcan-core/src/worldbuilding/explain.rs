@@ -360,7 +360,9 @@ impl PositionContext<'_> {
                         .map(|item| SlotItem::new(item, field))
                         .collect();
                     let refs: Vec<&SlotItem> = slot.iter().collect();
-                    let closed = time.close_track(&refs, "location", span.to.as_ref());
+                    // The line's end closes its items (spec 5.6, A.7 step 5).
+                    let line_to = time.span_on_line(&span, query.branch.as_deref(), false).1;
+                    let closed = time.close_track(&refs, "location", line_to);
                     walk.trace_slot(&closed, extra, false, None)
                 };
                 let claims: Vec<Value> = walk
@@ -750,6 +752,8 @@ impl Explainer<'_, '_> {
             }
         }
         let ancestry = self.time().ancestry(code);
+        // The line's end closes its items (spec 5.6, A.7 step 5).
+        let line_to = self.time().span_on_line(&self.entity.span, code, false).1;
         let subject_items = objects(subject.get(list));
         let removed = removed_items(subject, applied, list);
         let mut trace_tracks = Map::new();
@@ -870,11 +874,7 @@ impl Explainer<'_, '_> {
                         warnings: Vec::new(),
                     };
                     for (piece, time, q) in readings {
-                        let closed = time.close_track(
-                            &refs,
-                            &self.entity.type_name,
-                            self.entity.span.to.as_ref(),
-                        );
+                        let closed = time.close_track(&refs, &self.entity.type_name, line_to);
                         let part = self.trace_slot_on(&closed, Vec::new(), true, &time, &q, ask);
                         joined.lines.extend(part.lines.into_iter().map(|mut line| {
                             if several {
@@ -892,11 +892,9 @@ impl Explainer<'_, '_> {
                 let slot: Vec<SlotItem> =
                     on_line.iter().map(|item| SlotItem::new(item, "")).collect();
                 let refs: Vec<&SlotItem> = slot.iter().collect();
-                let closed = self.time().close_track(
-                    &refs,
-                    &self.entity.type_name,
-                    self.entity.span.to.as_ref(),
-                );
+                let closed = self
+                    .time()
+                    .close_track(&refs, &self.entity.type_name, line_to);
                 self.trace_slot(&closed, extra, true, ask)
             };
             trace_tracks.insert(track.clone(), Value::Array(traced.lines));

@@ -153,6 +153,69 @@
         }
       ]
     },
+    "Ödwächter": {
+      "$note": "Ödwächter",
+      "type": "npc",
+      "canon": "table",
+      "tags": [
+        "audience/players"
+      ],
+      "universe": "w",
+      "status": "alive",
+      "span": {
+        "from": {
+          "kind": "exact",
+          "t": 900
+        },
+        "by_branch": [
+          {
+            "branch": "offen",
+            "to": {
+              "kind": "exact",
+              "t": 1010
+            },
+            "key": "wb1"
+          }
+        ]
+      },
+      "states": [
+        {
+          "status": "missing",
+          "branch": "offen",
+          "from": {
+            "kind": "exact",
+            "t": 995
+          },
+          "key": "ws1"
+        }
+      ],
+      "placements": [
+        {
+          "within": "[[Hafenstadt]]",
+          "from": {
+            "kind": "exact",
+            "t": 995
+          },
+          "branch": "offen",
+          "key": "wp1"
+        }
+      ]
+    },
+    "Ödwächter (SL)": {
+      "$note": "Ödwächter (SL)",
+      "type": "npc-sl",
+      "canon": "personal",
+      "tags": [
+        "audience/gm"
+      ],
+      "about": "[[Ödwächter]]",
+      "span": {
+        "to": {
+          "kind": "exact",
+          "t": 998
+        }
+      }
+    },
     "Lager": {
       "$note": "Lager",
       "type": "location",
@@ -2894,6 +2957,151 @@
         "status": "value",
         "value": "alive",
         "approximate": false
+      }
+    },
+    {
+      "name": "Ödwächter: valueAt status at {kind:exact,t:1005} in offen for gm",
+      "op": "valueAt",
+      "subject": "Ödwächter",
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1005
+      },
+      "field": "status",
+      "branch": "offen",
+      "expect": {
+        "status": "value",
+        "value": "missing",
+        "approximate": false
+      }
+    },
+    {
+      "name": "Ödwächter: valueAt status at {kind:exact,t:1005} for gm",
+      "op": "valueAt",
+      "subject": "Ödwächter",
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1005
+      },
+      "field": "status",
+      "expect": {
+        "status": "by_branch",
+        "answers": {
+          "geheim": {
+            "status": "not_existing"
+          },
+          "offen": {
+            "status": "value",
+            "value": "missing",
+            "approximate": false
+          }
+        }
+      }
+    },
+    {
+      "name": "Ödwächter: position at {kind:exact,t:1005} in offen for gm",
+      "op": "position",
+      "subject": "Ödwächter",
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1005
+      },
+      "branch": "offen",
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "x": 120,
+            "y": 210,
+            "within": [
+              "Hafenstadt"
+            ]
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "Ödwächter: explain value status at {kind:exact,t:1005} for gm",
+      "op": "explain",
+      "subject": "Ödwächter",
+      "view": {
+        "audience": "gm"
+      },
+      "query": {
+        "op": "value",
+        "field": "status",
+        "at": {
+          "kind": "exact",
+          "t": 1005
+        },
+        "branch": "offen"
+      },
+      "expect": {
+        "answer": {
+          "status": "value",
+          "value": "missing",
+          "approximate": false
+        },
+        "sources": [
+          {
+            "note": "Ödwächter",
+            "key": "ws1",
+            "canon": "table",
+            "layer": "subject",
+            "stance": "truth"
+          }
+        ],
+        "claims": [],
+        "suggestions": [],
+        "warnings": [],
+        "trace": {
+          "items": [
+            {
+              "key": "ws1",
+              "source": {
+                "note": "Ödwächter",
+                "key": "ws1",
+                "canon": "table",
+                "layer": "subject",
+                "stance": "truth"
+              },
+              "timeline": {
+                "timeline": "Weltzeit",
+                "step": 5
+              },
+              "holds": "yes",
+              "closed": "existence_end",
+              "outcome": "chosen"
+            },
+            {
+              "key": null,
+              "source": {
+                "note": "Ödwächter",
+                "canon": "table",
+                "layer": "subject",
+                "stance": "truth"
+              },
+              "timeline": {
+                "timeline": "Weltzeit",
+                "step": 5
+              },
+              "holds": "yes",
+              "closed": "undated",
+              "outcome": "dated_over_undated"
+            }
+          ]
+        }
       }
     },
     {

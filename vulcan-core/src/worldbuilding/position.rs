@@ -598,6 +598,8 @@ impl PositionContext<'_> {
             return Err(ShapeGap::NotExisting);
         }
         let ancestry = self.time.ancestry(code);
+        // The line's end closes its items (spec 5.6, A.7 step 5).
+        let line_to = self.time.span_on_line(&entity.span, code, false).1;
         let items: Vec<&Placement> = entity
             .geometry
             .iter()
@@ -653,8 +655,7 @@ impl PositionContext<'_> {
                             continue;
                         }
                     };
-                    let closed =
-                        time.close_track(&in_track, &entity.type_name, entity.span.to.as_ref());
+                    let closed = time.close_track(&in_track, &entity.type_name, line_to);
                     selected.push(
                         time.select(&closed, &q)
                             .into_iter()
@@ -760,6 +761,8 @@ impl Walk<'_, '_> {
         }
         let span = self.entity.span.for_existence(&self.entity.type_name);
         let (from, to) = self.time().span_on_line(&span, code, false);
+        // The line's end closes its items (spec 5.6, A.7 step 5).
+        let line_to = self.time().span_on_line(&self.entity.span, code, false).1;
         // Existence is read on the span's timeline (C51).
         let span_timeline = self.context.span_timeline(self.name, self.entity);
         let (_, readings) = self.context.on_timeline(span_timeline.as_deref(), &self.q);
@@ -818,11 +821,8 @@ impl Walk<'_, '_> {
                         .into_iter()
                         .map(|(_, reading)| match reading {
                             Ok((time, q)) => {
-                                let closed = time.close_track(
-                                    &in_track,
-                                    &self.entity.type_name,
-                                    self.entity.span.to.as_ref(),
-                                );
+                                let closed =
+                                    time.close_track(&in_track, &self.entity.type_name, line_to);
                                 self.track_answer(&closed, code, &time, &q)
                                     .unwrap_or(PlaceAnswer::Unplaced)
                             }
