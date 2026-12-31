@@ -45,7 +45,8 @@ folder, gives one file.
 The extension comes from the bytes: a file is accepted only when it starts like PNG, JPEG, GIF,
 WebP, BMP, ICO, TIFF, AVIF, HEIC, or SVG. A URL ending in `.png` that serves a JPEG is saved as
 `.jpg` with an `extension_mismatch` diagnostic, and a `Content-Type` that disagrees with the bytes
-gives `content_type_mismatch`. Bytes are stored as downloaded; nothing is converted or recompressed.
+gives `content_type_mismatch`. Bytes are stored as downloaded; nothing is converted or recompressed
+(see [converting images](#converting-images) for doing that on request).
 
 A path is never reused for different bytes. When a file exists at the planned path, or one that
 differs only in letter case or Unicode normalization (which collide on macOS and Windows), the
@@ -106,6 +107,41 @@ and embed of the other copies to it the way a move rewrites links, and only then
 copies to `.trash/`, the vault-local trash Obsidian also uses. `orphans --trash` moves
 unreferenced attachments there too. Files in `.trash/` are not indexed; restore one by moving it
 back. A commit (unless `--no-commit`) records the removals, not the trash copies.
+
+## Converting images
+
+Conversion is a separate command you run on purpose; localization never changes bytes.
+
+```bash
+vulcan assets convert --to webp --dry-run                 # every PNG, JPEG, GIF, and BMP attachment
+vulcan assets convert --to webp --from png,bmp            # only these source formats
+vulcan assets convert Attachments/Photos --to jpeg --quality 80
+vulcan assets convert --to png --trash-originals
+```
+
+`--to` is `png`, `jpeg`, or `webp`; sources can be PNG, JPEG, GIF, WebP, or BMP (detected from the
+bytes), limited by `--from` and by the files or folders named. The codecs are pure Rust (the
+`image` crate). PNG and WebP output is lossless; `--quality` (1 to 100, default 85) applies to JPEG
+only. The ICC profile and EXIF data are carried over.
+
+Each converted file is written next to its original with the new extension (`photo.png` becomes
+`photo.webp`, or `photo-1.webp` when a different file has that name; a file with the same bytes is
+reused), through a synced staging file read back against its hash. Then every link and embed of the
+original is pointed at the copy, as a move would rewrite them, in a journaled batch that refuses
+notes edited since they were read. Originals stay unless `--trash-originals` moves each one to
+`.trash/` after no link to it is left; an original an HTML `<img>` uses always stays, since link
+rewrites do not cover HTML.
+
+The report lists, per image and in a dry run too, what the conversion loses:
+
+| Diagnostic | Meaning |
+|---|---|
+| `alpha_dropped` | JPEG has no transparency; transparent areas are flattened onto white |
+| `lossy_reencode` | JPEG output loses detail at the chosen quality |
+| `animation_lost` | an animated GIF, APNG, or WebP keeps only its first frame |
+| `metadata_stripped` | XMP, PNG text chunks, or JPEG comments are not carried over |
+| `bit_depth_reduced` | 16-bit or floating-point samples become 8-bit (JPEG, WebP) |
+| `larger_output` | the converted file is bigger than the original |
 
 ## Authenticated downloads
 
@@ -200,5 +236,5 @@ Plus plugin. Its attachment folder and file-name template map to `folder` and `n
 the hash is BLAKE3, so new names differ from the plugin's while existing files keep theirs), and
 its frontmatter switch, retry count, excluded folders, and URL exclusions map too. The rest is
 listed as skipped with a reason: Vulcan never localizes on its own while notes are edited, never
-converts images, never adds caption or source lines, and never trashes attachment folders or
+converts images while localizing (`vulcan assets convert` does on request), never adds caption or source lines, and never trashes attachment folders or
 orphans as a side effect.

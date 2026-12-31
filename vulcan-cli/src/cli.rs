@@ -1090,6 +1090,9 @@ Notes:
   profile with a `browser` source reads a browser's cookie store (Firefox, Chrome, Chromium,
   Brave, Edge), which needs the permission profile's `browser_cookies`.
   Configure with `[assets.localize]`; `vulcan config import local-images-plus` seeds it.
+  `convert --to png|jpeg|webp` re-encodes image attachments on request (never during `localize`),
+  points their links at the copies, keeps the originals unless `--trash-originals`, and reports
+  every loss (alpha, lossy re-encoding, animation, metadata, bit depth) in dry runs too.
   `duplicates` groups attachments by content hash; `dedupe` rewrites references to point at one
   copy before moving the others to `.trash/`. `orphans` lists attachments nothing references and
   moves them to `.trash/` only with `--trash`. Nothing is ever deleted by `localize`.
@@ -1100,6 +1103,8 @@ Examples:
   vulcan assets localize --credentials wiki
   vulcan --output json assets localize
   vulcan assets dedupe --dry-run
+  vulcan assets convert --to webp --from png,bmp --dry-run
+  vulcan assets convert Attachments/Photos --to jpeg --quality 80 --trash-originals
   vulcan assets orphans --trash --dry-run";
 
 const NAVIGATION_COMMAND_AFTER_HELP: &str = "\
@@ -9030,6 +9035,52 @@ copies the settings that map onto `[assets.localize]`."
         #[arg(
             long,
             help = "Report the rewrites and removals without changing anything"
+        )]
+        dry_run: bool,
+        #[arg(long, help = "Suppress auto-commit for this invocation")]
+        no_commit: bool,
+    },
+    #[command(
+        about = "Re-encode image attachments as PNG, JPEG, or WebP and point their links at the copies (opt-in)",
+        long_about = "Opt-in image conversion, separate from localization, which stores bytes as \
+downloaded. Each selected image attachment (PNG, JPEG, GIF, WebP, BMP) is re-encoded with pure-Rust \
+codecs, written next to the original with the new extension through a verified staging file, and its \
+links and embeds are pointed at the copy. Originals stay unless --trash-originals moves them to .trash/ \
+once nothing links them. Losses are reported per image: alpha_dropped, lossy_reencode, animation_lost, \
+metadata_stripped, bit_depth_reduced, and larger_output. PNG and WebP output is lossless; --quality \
+sets JPEG quality (default 85). The ICC profile and EXIF data are carried over."
+    )]
+    Convert {
+        #[arg(help = "Image attachments or folders to convert; every image attachment by default")]
+        paths: Vec<String>,
+        #[arg(
+            long,
+            value_name = "FORMAT",
+            value_parser = ["png", "jpeg", "jpg", "webp"],
+            help = "The format to write"
+        )]
+        to: String,
+        #[arg(
+            long,
+            value_name = "FORMATS",
+            value_delimiter = ',',
+            help = "Only convert sources in these formats (bmp, gif, jpeg, png, webp), comma-separated"
+        )]
+        from: Vec<String>,
+        #[arg(
+            long,
+            value_parser = clap::value_parser!(u8).range(1..=100),
+            help = "JPEG quality, 1 to 100 (default 85); PNG and WebP output is lossless"
+        )]
+        quality: Option<u8>,
+        #[arg(
+            long,
+            help = "Move each original to .trash/ once its links point at the converted copy"
+        )]
+        trash_originals: bool,
+        #[arg(
+            long,
+            help = "Report the conversions, their losses, and the notes they would change without writing"
         )]
         dry_run: bool,
         #[arg(long, help = "Suppress auto-commit for this invocation")]

@@ -7,6 +7,9 @@ use crate::{
     OutputFormat,
 };
 use std::collections::BTreeSet;
+use vulcan_app::assets::convert::{
+    convert_assets, AssetConvertReport, AssetConvertRequest, ConvertFormat, ConvertStatus,
+};
 use vulcan_app::assets::maintenance::{
     dedupe_assets, find_duplicate_assets, orphan_assets, AssetMaintenanceRequest,
     DuplicateAssetGroup, TrashedAsset,
@@ -129,6 +132,49 @@ pub(crate) fn handle_assets_command(
                 }
             }
         }
+        AssetsCommand::Convert {
+            paths: selected,
+            to,
+            from,
+            quality,
+            trash_originals,
+            dry_run,
+            no_commit,
+        } => {
+            let auto_commit = AutoCommitPolicy::for_mutation(paths, *no_commit);
+            warn_auto_commit_if_needed(&auto_commit, cli.verbosity());
+            let navigation_before = navigation_before_changes(paths, *dry_run);
+            let to = ConvertFormat::parse(to)
+                .ok_or_else(|| CliError::operation(format!("unknown format `{to}`")))?;
+            let report = convert_assets(
+                paths,
+                &AssetConvertRequest {
+                    paths: selected.clone(),
+                    to,
+                    from: from.clone(),
+                    quality: *quality,
+                    trash_originals: *trash_originals,
+                    dry_run: *dry_run,
+                    permission_profile: cli.permissions.clone(),
+                },
+                filter.as_ref(),
+            )
+            .map_err(CliError::operation)?;
+            if !dry_run {
+                let mut changed = report.written.clone();
+                changed.extend(report.updated.iter().cloned());
+                commit_changes(
+                    cli,
+                    paths,
+                    &auto_commit,
+                    "assets-convert",
+                    &changed,
+                    &report.trashed,
+                    navigation_before,
+                )?;
+            }
+            print_convert_report(cli.output, &report)
+        }
         AssetsCommand::Orphans {
             trash,
             dry_run,
@@ -200,6 +246,54 @@ fn commit_changes(
     let mut changed = updated.to_vec();
     changed.extend(trashed.iter().map(|asset| asset.path.clone()));
     finish_mutation(cli, paths, auto_commit, action, &changed, navigation_before)
+}
+
+fn print_convert_report(output: OutputFormat, report: &AssetConvertReport) -> Result<(), CliError> {
+    match output {
+        OutputFormat::Json => print_json(report),
+        OutputFormat::Human | OutputFormat::Markdown => {
+            if report.assets.is_empty() {
+                println!("No image attachments to convert.");
+                return Ok(());
+            }
+            for asset in &report.assets {
+                let label = match (asset.status, report.dry_run) {
+                    (ConvertStatus::Planned, _) => "would convert",
+                    (ConvertStatus::Converted, _) => "converted",
+                    (ConvertStatus::Reused, _) => "reused",
+                    (ConvertStatus::Failed, _) => "failed",
+                };
+                match (&asset.target, asset.target_bytes) {
+                    (Some(target), Some(bytes)) => println!(
+                        "{label} {} ({} bytes) -> {target} ({bytes} bytes)",
+                        asset.source, asset.source_bytes
+                    ),
+                    _ => println!("{label} {}", asset.source),
+                }
+                for diagnostic in &asset.diagnostics {
+                    println!("  warning: {}: {}", diagnostic.code, diagnostic.message);
+                }
+                if let Some(error) = &asset.error {
+                    println!("  {}: {}", error.code, error.message);
+                }
+                if let Some(reason) = &asset.kept {
+                    println!("  kept the original: {reason}");
+                }
+            }
+            let (update, trash) = if report.dry_run {
+                ("Would update", "Would move")
+            } else {
+                ("Updated", "Moved")
+            };
+            for path in &report.updated {
+                println!("{update} {path}");
+            }
+            for trashed in &report.trashed {
+                println!("{trash} {} -> {}", trashed.path, trashed.trash_path);
+            }
+            Ok(())
+        }
+    }
 }
 
 fn print_groups(groups: &[DuplicateAssetGroup]) {

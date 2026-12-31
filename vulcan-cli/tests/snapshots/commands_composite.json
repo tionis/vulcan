@@ -4195,7 +4195,7 @@
       },
       {
         "about": "Localize remote and data images into vault attachments, and merge duplicate or trash orphaned attachments",
-        "after_help": "Notes:\n  `localize` finds remote images (`![](https://...)`, `![[https://...]]`, `<img src>` and\n  `srcset`, and the frontmatter fields in `assets.localize.frontmatter_fields`) and `data:`\n  images, stores each as an attachment, and rewrites only the references whose file was written\n  and verified. Failed downloads keep their remote references. Files are named by content hash\n  unless `assets.localize.name` says otherwise, and never overwrite a different file.\n  Downloads check the permission profile's network grant on every redirect, refuse private\n  addresses and plain HTTP by default, and are capped by `assets.localize.max_bytes`.\n  `--dry-run` sends no request and reads no secret. Scans, doctor, and exports never download.\n  Configure with `[assets.localize]`; `vulcan config import local-images-plus` seeds it.\n  `duplicates` groups attachments by content hash; `dedupe` rewrites references to point at one\n  copy before moving the others to `.trash/`. `orphans` lists attachments nothing references and\n  moves them to `.trash/` only with `--trash`. Nothing is ever deleted by `localize`.\n\nExamples:\n  vulcan assets localize --dry-run\n  vulcan assets localize 'from notes where file.path starts_with \"Clippings/\"'\n  vulcan assets localize --credentials wiki\n  vulcan --output json assets localize\n  vulcan assets dedupe --dry-run\n  vulcan assets orphans --trash --dry-run",
+        "after_help": "Notes:\n  `localize` finds remote images (`![](https://...)`, `![[https://...]]`, `<img src>` and\n  `srcset`, and the frontmatter fields in `assets.localize.frontmatter_fields`) and `data:`\n  images, stores each as an attachment, and rewrites only the references whose file was written\n  and verified. Failed downloads keep their remote references. Files are named by content hash\n  unless `assets.localize.name` says otherwise, and never overwrite a different file.\n  Downloads check the permission profile's network grant on every redirect, refuse private\n  addresses and plain HTTP by default, and are capped by `assets.localize.max_bytes`.\n  `--dry-run` sends no request and reads no secret. Scans, doctor, and exports never download.\n  `--credentials` sends a `config.local.toml` profile's headers or cookies to its domains; a\n  profile with a `browser` source reads a browser's cookie store (Firefox, Chrome, Chromium,\n  Brave, Edge), which needs the permission profile's `browser_cookies`.\n  Configure with `[assets.localize]`; `vulcan config import local-images-plus` seeds it.\n  `convert --to png|jpeg|webp` re-encodes image attachments on request (never during `localize`),\n  points their links at the copies, keeps the originals unless `--trash-originals`, and reports\n  every loss (alpha, lossy re-encoding, animation, metadata, bit depth) in dry runs too.\n  `duplicates` groups attachments by content hash; `dedupe` rewrites references to point at one\n  copy before moving the others to `.trash/`. `orphans` lists attachments nothing references and\n  moves them to `.trash/` only with `--trash`. Nothing is ever deleted by `localize`.\n\nExamples:\n  vulcan assets localize --dry-run\n  vulcan assets localize 'from notes where file.path starts_with \"Clippings/\"'\n  vulcan assets localize --credentials wiki\n  vulcan --output json assets localize\n  vulcan assets dedupe --dry-run\n  vulcan assets convert --to webp --from png,bmp --dry-run\n  vulcan assets convert Attachments/Photos --to jpeg --quality 80 --trash-originals\n  vulcan assets orphans --trash --dry-run",
         "name": "assets",
         "options": [],
         "subcommands": [
@@ -4226,7 +4226,7 @@
                 ]
               },
               {
-                "help": "Send the headers or cookie of this [assets.localize.credentials] profile (config.local.toml) to its domains",
+                "help": "Send the headers or cookies (from the environment or a browser) of this [assets.localize.credentials] profile (config.local.toml) to its domains",
                 "id": "credentials",
                 "long": "credentials",
                 "possible_values": [],
@@ -4279,6 +4279,104 @@
             "options": [
               {
                 "help": "Report the rewrites and removals without changing anything",
+                "id": "dry_run",
+                "long": "dry-run",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "DRY_RUN"
+                ]
+              },
+              {
+                "help": "Suppress auto-commit for this invocation",
+                "id": "no_commit",
+                "long": "no-commit",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NO_COMMIT"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
+            "about": "Re-encode image attachments as PNG, JPEG, or WebP and point their links at the copies (opt-in)",
+            "name": "convert",
+            "options": [
+              {
+                "help": "Image attachments or folders to convert; every image attachment by default",
+                "id": "paths",
+                "long": null,
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "PATHS"
+                ]
+              },
+              {
+                "help": "The format to write",
+                "id": "to",
+                "long": "to",
+                "possible_values": [
+                  "png",
+                  "jpeg",
+                  "jpg",
+                  "webp"
+                ],
+                "required": true,
+                "short": null,
+                "value_names": [
+                  "FORMAT"
+                ]
+              },
+              {
+                "help": "Only convert sources in these formats (bmp, gif, jpeg, png, webp), comma-separated",
+                "id": "from",
+                "long": "from",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "FORMATS"
+                ]
+              },
+              {
+                "help": "JPEG quality, 1 to 100 (default 85); PNG and WebP output is lossless",
+                "id": "quality",
+                "long": "quality",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "QUALITY"
+                ]
+              },
+              {
+                "help": "Move each original to .trash/ once its links point at the converted copy",
+                "id": "trash_originals",
+                "long": "trash-originals",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "TRASH_ORIGINALS"
+                ]
+              },
+              {
+                "help": "Report the conversions, their losses, and the notes they would change without writing",
                 "id": "dry_run",
                 "long": "dry-run",
                 "possible_values": [

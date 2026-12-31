@@ -76,12 +76,12 @@ pub struct AssetMaintenanceRequest {
     pub permission_profile: Option<String>,
 }
 
-struct IndexedAsset {
-    path: String,
+pub(super) struct IndexedAsset {
+    pub(super) path: String,
     references: usize,
 }
 
-fn indexed_assets(
+pub(super) fn indexed_assets(
     paths: &VaultPaths,
     filter: Option<&PermissionFilter>,
 ) -> Result<Vec<IndexedAsset>, AppError> {
@@ -116,7 +116,7 @@ fn indexed_assets(
 /// The vault files notes reference from HTML `<img>`/`<source>` elements,
 /// which the link index does not track: resolved against the note's folder,
 /// or the vault root for a leading `/`, percent-decoded.
-fn html_referenced_files(paths: &VaultPaths) -> Result<BTreeSet<String>, AppError> {
+pub(super) fn html_referenced_files(paths: &VaultPaths) -> Result<BTreeSet<String>, AppError> {
     let connection = vulcan_core::open_cache_connection(paths).map_err(AppError::operation)?;
     let mut statement = connection
         .prepare("SELECT path FROM documents ORDER BY path")
@@ -425,7 +425,7 @@ fn trash_path(paths: &VaultPaths, path: &str, claimed: &BTreeSet<String>) -> Str
 
 /// Copy `path` into `.trash/` through a synced staging file, check the
 /// copy, then remove the original: a crash leaves both, never neither.
-fn move_to_trash(
+pub(super) fn move_to_trash(
     paths: &VaultPaths,
     path: &str,
     dry_run: bool,
