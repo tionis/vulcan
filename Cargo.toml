@@ -38,6 +38,11 @@ globset = "0.4.18"
 hyper = { version = "1.8.1", features = ["http1", "server"] }
 hyper-util = { version = "0.1.20", features = ["http1", "server", "service", "tokio"] }
 ignore = "0.4.25"
+aes = "0.9.0"
+aes-gcm = { version = "0.11.0", default-features = false, features = ["aes", "alloc"] }
+cbc = { version = "0.2.1", features = ["alloc"] }
+pbkdf2 = { version = "0.13.0", default-features = false, features = ["hmac"] }
+sha1 = { version = "0.11.0", default-features = false }
 jsonschema = { version = "0.47.0", default-features = false }
 libc = "0.2.183"
 lettre = { version = "0.11.27", default-features = false, features = ["builder", "smtp-transport", "rustls", "ring", "webpki-roots"] }

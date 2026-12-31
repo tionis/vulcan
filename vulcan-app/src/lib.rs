@@ -54,6 +54,8 @@ pub mod binding_graph;
 pub mod bindings;
 pub mod branch_replay;
 pub mod browse;
+#[cfg(feature = "browser-cookies")]
+pub mod browser_cookies;
 pub mod bundled_skills;
 pub mod canvas;
 pub mod changesets;

@@ -86,7 +86,10 @@ impl Default for AssetLocalizeConfig {
     }
 }
 
-/// Headers or a cookie sent to the profile's domains. Values never appear
+/// The browsers a credential profile's `browser` source may name.
+pub const SUPPORTED_BROWSERS: [&str; 5] = ["brave", "chrome", "chromium", "edge", "firefox"];
+
+/// Headers or cookies sent to the profile's domains. Values never appear
 /// in configuration: each names where the secret is read from at run time.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AssetCredentialProfile {
@@ -98,6 +101,27 @@ pub struct AssetCredentialProfile {
     /// A `Cookie` header value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cookie: Option<AssetSecretSource>,
+    /// Cookies read from a browser's cookie store when a run starts; needs
+    /// the permission profile's `browser_cookies`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser: Option<AssetBrowserSource>,
+}
+
+/// A browser profile whose cookie store supplies a credential profile's
+/// cookies.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssetBrowserSource {
+    /// One of [`SUPPORTED_BROWSERS`].
+    pub name: String,
+    /// The profile's name or directory name; the browser's default when
+    /// unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// The profile directory itself, for installations outside the usual
+    /// folders (a portable or sandboxed browser).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<std::path::PathBuf>,
 }
 
 /// Where a credential value is read from when a run needs it.
@@ -148,10 +172,34 @@ impl AssetLocalizeConfig {
                     "assets.localize.credentials.{name} must list the domains it may be sent to"
                 ));
             }
-            if profile.headers.is_empty() && profile.cookie.is_none() {
+            if profile.headers.is_empty() && profile.cookie.is_none() && profile.browser.is_none() {
                 return Err(format!(
-                    "assets.localize.credentials.{name} names no header or cookie"
+                    "assets.localize.credentials.{name} names no header, cookie, or browser"
                 ));
+            }
+            if let Some(browser) = &profile.browser {
+                if !SUPPORTED_BROWSERS.contains(&browser.name.to_ascii_lowercase().as_str()) {
+                    return Err(format!(
+                        "assets.localize.credentials.{name}.browser.name `{}` is not one of {}",
+                        browser.name,
+                        SUPPORTED_BROWSERS.join(", ")
+                    ));
+                }
+                if profile.cookie.is_some()
+                    || profile
+                        .headers
+                        .keys()
+                        .any(|header| header.eq_ignore_ascii_case("cookie"))
+                {
+                    return Err(format!(
+                        "assets.localize.credentials.{name} takes cookies from either a browser or the environment, not both"
+                    ));
+                }
+                if browser.profile.is_some() && browser.path.is_some() {
+                    return Err(format!(
+                        "assets.localize.credentials.{name}.browser names a profile or a path, not both"
+                    ));
+                }
             }
             for header in profile.headers.keys() {
                 if header.is_empty()
@@ -259,6 +307,49 @@ mod tests {
             },
         );
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn browser_sources_validate_their_browser_and_exclusivity() {
+        let profile = |browser: AssetBrowserSource, cookie: bool| {
+            let mut config = AssetLocalizeConfig::default();
+            config.credentials.insert(
+                "portal".into(),
+                AssetCredentialProfile {
+                    domains: vec!["portal.example".into()],
+                    cookie: cookie.then(|| AssetSecretSource { env: "C".into() }),
+                    browser: Some(browser),
+                    ..AssetCredentialProfile::default()
+                },
+            );
+            config.validate()
+        };
+        let firefox = AssetBrowserSource {
+            name: "Firefox".into(),
+            profile: Some("work".into()),
+            path: None,
+        };
+        profile(firefox.clone(), false).expect("valid");
+        assert!(profile(firefox.clone(), true)
+            .expect_err("both cookie sources")
+            .contains("not both"));
+        assert!(profile(
+            AssetBrowserSource {
+                name: "safari".into(),
+                ..firefox.clone()
+            },
+            false
+        )
+        .expect_err("unsupported")
+        .contains("brave, chrome, chromium, edge, firefox"));
+        assert!(profile(
+            AssetBrowserSource {
+                path: Some("/tmp/p".into()),
+                ..firefox
+            },
+            false
+        )
+        .is_err());
     }
 
     #[test]

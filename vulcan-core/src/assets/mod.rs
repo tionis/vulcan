@@ -8,8 +8,8 @@ pub mod naming;
 pub mod references;
 
 pub use config::{
-    host_matches_domain, AssetCredentialProfile, AssetLocalizeConfig, AssetSecretSource,
-    AssetsConfig,
+    host_matches_domain, AssetBrowserSource, AssetCredentialProfile, AssetLocalizeConfig,
+    AssetSecretSource, AssetsConfig, SUPPORTED_BROWSERS,
 };
 pub use naming::{
     attachment_folder_for, expand_template, extension_for_image_type, extension_matches_type,

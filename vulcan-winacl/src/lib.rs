@@ -12,6 +12,9 @@
 //!
 //! New identity directories are created with a protected DACL (no inheritance from the parent)
 //! that grants full control to the current user and `SYSTEM` and is inherited by children.
+//!
+//! [`unprotect_user_data`] also wraps DPAPI, which Chromium-family browsers use for their cookie
+//! key.
 
 #![cfg(windows)]
 #![deny(unsafe_op_in_unsafe_fn)]
@@ -31,6 +34,9 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
     SetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
+};
+use windows_sys::Win32::Security::Cryptography::{
+    CryptProtectData, CryptUnprotectData, CRYPT_INTEGER_BLOB,
 };
 use windows_sys::Win32::Security::{
     AclSizeInformation, CreateWellKnownSid, EqualSid, GetAce, GetAclInformation, GetLengthSid,
@@ -402,6 +408,76 @@ fn verify_private_handle(file: &File) -> Result<(), &'static str> {
         }
     }
     Ok(())
+}
+
+/// The bytes of a DPAPI output blob, freed after copying.
+fn take_blob(output: &CRYPT_INTEGER_BLOB) -> Vec<u8> {
+    // SAFETY: DPAPI returned `cbData` bytes at `pbData`, allocated with LocalAlloc; they are
+    // copied out and freed once.
+    unsafe {
+        let bytes = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
+        LocalFree(output.pbData.cast::<c_void>());
+        bytes
+    }
+}
+
+fn input_blob(data: &[u8]) -> io::Result<CRYPT_INTEGER_BLOB> {
+    Ok(CRYPT_INTEGER_BLOB {
+        cbData: u32::try_from(data.len())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "data too large for DPAPI"))?,
+        pbData: data.as_ptr().cast_mut(),
+    })
+}
+
+/// Decrypt DPAPI data protected for the current user (`CryptUnprotectData`).
+pub fn unprotect_user_data(data: &[u8]) -> io::Result<Vec<u8>> {
+    let input = input_blob(data)?;
+    let mut output = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: null_mut(),
+    };
+    // SAFETY: `input` borrows `data` for the call, which only reads it; `output` receives a
+    // LocalAlloc buffer that `take_blob` frees.
+    let ok = unsafe {
+        CryptUnprotectData(
+            &raw const input,
+            null_mut(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            &raw mut output,
+        )
+    };
+    if ok == FALSE {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(take_blob(&output))
+}
+
+/// Encrypt data with DPAPI for the current user (`CryptProtectData`).
+pub fn protect_user_data(data: &[u8]) -> io::Result<Vec<u8>> {
+    let input = input_blob(data)?;
+    let mut output = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: null_mut(),
+    };
+    // SAFETY: as in `unprotect_user_data`.
+    let ok = unsafe {
+        CryptProtectData(
+            &raw const input,
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            &raw mut output,
+        )
+    };
+    if ok == FALSE {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(take_blob(&output))
 }
 
 #[cfg(test)]
