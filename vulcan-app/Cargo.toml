@@ -30,6 +30,7 @@ flate2.workspace = true
 fs2.workspace = true
 globset.workspace = true
 hedgesync-core.workspace = true
+image.workspace = true
 libc.workspace = true
 lettre.workspace = true
 pulldown-cmark.workspace = true

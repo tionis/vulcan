@@ -397,6 +397,32 @@ pub fn plan_link_retarget(
     from: &str,
     to: &str,
 ) -> Result<Vec<crate::ordinary_write::OrdinaryWriteChange>, MoveError> {
+    plan_retarget(paths, from, to, false)
+}
+
+/// Like [`plan_link_retarget`], for a `from` that stays where it is: a link
+/// keeps its text only if that text would reach `to` with `from` still in
+/// the vault, so a link naming `from` is always rewritten even where the
+/// file-name fallback would find `to` once `from` is gone (`[[a.png]]` and
+/// `a.webp`). Used to point links at a converted copy.
+///
+/// # Errors
+///
+/// As [`plan_link_retarget`].
+pub fn plan_link_retarget_keeping_source(
+    paths: &VaultPaths,
+    from: &str,
+    to: &str,
+) -> Result<Vec<crate::ordinary_write::OrdinaryWriteChange>, MoveError> {
+    plan_retarget(paths, from, to, true)
+}
+
+fn plan_retarget(
+    paths: &VaultPaths,
+    from: &str,
+    to: &str,
+    source_stays: bool,
+) -> Result<Vec<crate::ordinary_write::OrdinaryWriteChange>, MoveError> {
     let connection = open_existing_cache(paths)?;
     let source = resolve_move_source(paths, &connection, from)?;
     let target = resolve_move_source(paths, &connection, to)?;
@@ -410,7 +436,7 @@ pub fn plan_link_retarget(
         .collect::<Vec<_>>();
     let document_paths_after = load_document_paths(&connection)?
         .into_iter()
-        .filter(|path| *path != source.path)
+        .filter(|path| source_stays || *path != source.path)
         .collect::<Vec<_>>();
     let space_after = space_links_after_move(
         &connection,
@@ -419,7 +445,13 @@ pub fn plan_link_retarget(
         &target.path,
         &document_paths_after,
     )?;
-    let resolver_after = resolver_after_move(&connection, &source.path, None)?;
+    // No indexed path is empty, so "" leaves every document in place.
+    let removed = if source_stays {
+        ""
+    } else {
+        source.path.as_str()
+    };
+    let resolver_after = resolver_after_move(&connection, removed, None)?;
     let plans = plan_rewrites(
         paths,
         &source.path,

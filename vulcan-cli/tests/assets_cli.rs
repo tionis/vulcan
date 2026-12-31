@@ -349,3 +349,74 @@ fn localized_assets_follow_moves_and_reach_exports() {
         "{names:?}"
     );
 }
+
+/// A 2x2 PNG with a transparent pixel, made with the image crate.
+fn translucent_png() -> Vec<u8> {
+    let image = image::RgbaImage::from_fn(2, 2, |x, y| {
+        image::Rgba([10, 20, 30, if x == 0 && y == 0 { 0 } else { 255 }])
+    });
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(image)
+        .write_to(&mut out, image::ImageFormat::Png)
+        .expect("encode");
+    out.into_inner()
+}
+
+#[test]
+fn convert_is_opt_in_reports_losses_and_retargets_links() {
+    let temp = TempDir::new().expect("temp");
+    let vault = temp.path();
+    write(vault, "Note.md", "![[shot.png]]\n");
+    fs::write(vault.join("shot.png"), translucent_png()).expect("png");
+    scan(vault);
+
+    let preview = vulcan(vault)
+        .args([
+            "--output",
+            "json",
+            "assets",
+            "convert",
+            "--to",
+            "jpeg",
+            "--dry-run",
+        ])
+        .assert()
+        .success();
+    let preview = json(&preview);
+    assert_eq!(preview["dry_run"], true);
+    assert_eq!(preview["quality"], 85);
+    assert_eq!(preview["assets"][0]["target"], "shot.jpg");
+    let codes = preview["assets"][0]["diagnostics"]
+        .as_array()
+        .expect("diagnostics")
+        .iter()
+        .map(|diagnostic| diagnostic["code"].as_str().expect("code").to_string())
+        .collect::<Vec<_>>();
+    assert!(codes.contains(&"alpha_dropped".to_string()), "{codes:?}");
+    assert!(codes.contains(&"lossy_reencode".to_string()), "{codes:?}");
+    assert_eq!(preview["updated"][0], "Note.md");
+    assert!(!vault.join("shot.jpg").exists());
+
+    vulcan(vault)
+        .args(["assets", "convert", "--to", "webp", "--quality", "50"])
+        .assert()
+        .failure();
+
+    vulcan(vault)
+        .args([
+            "assets",
+            "convert",
+            "--to",
+            "jpeg",
+            "--quality",
+            "90",
+            "--trash-originals",
+            "--no-commit",
+        ])
+        .assert()
+        .success();
+    assert_eq!(read(vault, "Note.md"), "![[shot.jpg]]\n");
+    assert!(vault.join(".trash/shot.png").exists());
+    let jpeg = fs::read(vault.join("shot.jpg")).expect("jpg");
+    assert_eq!(&jpeg[..3], b"\xff\xd8\xff");
+}

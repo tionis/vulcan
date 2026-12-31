@@ -5786,6 +5786,7 @@ dependencies = [
  "globset",
  "hedgesync-core",
  "hedgesync-testserver",
+ "image",
  "jiff",
  "jsonschema",
  "lettre",

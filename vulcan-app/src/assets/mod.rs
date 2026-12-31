@@ -8,6 +8,7 @@
 //! read. An interruption leaves either the remote reference or a verified
 //! local file, never a reference to a partial file.
 
+pub mod convert;
 #[cfg(feature = "web")]
 pub mod fetch;
 pub mod maintenance;
