@@ -42,12 +42,19 @@ impl FetchPolicy {
     }
 }
 
+/// The `Cookie` header for a request URL, from a browser's cookie store;
+/// `None` when no cookie matches.
+pub type CookieSource = std::sync::Arc<dyn Fn(&Url) -> Option<String> + Send + Sync>;
+
 /// Resolved credentials of a named profile: sent only to its domains.
 pub struct FetchCredentials {
     pub profile: String,
     pub domains: Vec<String>,
     /// Header name and value; values never leave this struct.
     pub headers: Vec<(String, String)>,
+    /// Browser cookies, matched per request against host, path, `Secure`,
+    /// and expiry.
+    pub cookies: Option<CookieSource>,
 }
 
 impl std::fmt::Debug for FetchCredentials {
@@ -64,6 +71,7 @@ impl std::fmt::Debug for FetchCredentials {
                     .map(|(name, _)| name)
                     .collect::<Vec<_>>(),
             )
+            .field("browser_cookies", &self.cookies.is_some())
             .finish()
     }
 }
@@ -415,6 +423,13 @@ fn send(
         for (name, value) in &credentials.headers {
             request = request.header(name.as_str(), value.as_str());
         }
+        if let Some(cookie) = credentials
+            .cookies
+            .as_ref()
+            .and_then(|cookies| cookies(url))
+        {
+            request = request.header(reqwest::header::COOKIE, cookie);
+        }
     }
     request.send().map_err(|error| {
         let shown = redacted_url(url.as_str());
@@ -666,6 +681,7 @@ pub(crate) mod tests {
             profile: "wiki".into(),
             domains: vec!["127.0.0.1".into()],
             headers: vec![("Authorization".into(), "Bearer s3cret".into())],
+            cookies: None,
         };
         let fetched = fetch_asset(
             &format!("{}/a.png", first.base),

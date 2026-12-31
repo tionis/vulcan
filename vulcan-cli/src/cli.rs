@@ -1086,6 +1086,9 @@ Notes:
   Downloads check the permission profile's network grant on every redirect, refuse private
   addresses and plain HTTP by default, and are capped by `assets.localize.max_bytes`.
   `--dry-run` sends no request and reads no secret. Scans, doctor, and exports never download.
+  `--credentials` sends a `config.local.toml` profile's headers or cookies to its domains; a
+  profile with a `browser` source reads a browser's cookie store (Firefox, Chrome, Chromium,
+  Brave, Edge), which needs the permission profile's `browser_cookies`.
   Configure with `[assets.localize]`; `vulcan config import local-images-plus` seeds it.
   `duplicates` groups attachments by content hash; `dedupe` rewrites references to point at one
   copy before moving the others to `.trash/`. `orphans` lists attachments nothing references and
@@ -9007,7 +9010,7 @@ copies the settings that map onto `[assets.localize]`."
         #[arg(
             long,
             value_name = "PROFILE",
-            help = "Send the headers or cookie of this [assets.localize.credentials] profile (config.local.toml) to its domains"
+            help = "Send the headers or cookies (from the environment or a browser) of this [assets.localize.credentials] profile (config.local.toml) to its domains"
         )]
         credentials: Option<String>,
         #[arg(

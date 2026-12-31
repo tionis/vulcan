@@ -226,6 +226,32 @@ pub fn localize_assets(
         None => None,
     };
 
+    let mut diagnostics = Vec::new();
+    // A browser source needs its own permission and a store that exists,
+    // checked in a dry run too; its cookies are read only when downloads
+    // start.
+    let browser_store = match (credential_profile, &request.credentials) {
+        (Some(profile), Some(name)) => match &profile.browser {
+            Some(source) => {
+                guard.check_browser_cookies().map_err(AppError::operation)?;
+                let store = locate_browser_store(name, source)?;
+                if request.dry_run {
+                    diagnostics.push(AssetDiagnostic {
+                        code: "browser_cookies_planned".into(),
+                        message: format!(
+                            "credential profile `{name}` would read the cookies for {} from {}; a dry run reads none",
+                            profile.domains.join(", "),
+                            describe_browser_store(&store)
+                        ),
+                    });
+                }
+                Some(store)
+            }
+            None => None,
+        },
+        _ => None,
+    };
+
     let notes = select_notes(paths, request, filter, &config, &folder_setting)?;
     // Every note a run may rewrite is checked before anything is downloaded
     // or written, so a denied note cannot leave assets behind.
@@ -234,7 +260,6 @@ pub fn localize_assets(
             .check_write_path(&note.path)
             .map_err(AppError::operation)?;
     }
-    let mut diagnostics = Vec::new();
 
     // Group references by destination folder and source.
     let mut groups = BTreeMap::<(String, String), BTreeSet<String>>::new();
@@ -263,7 +288,12 @@ pub fn localize_assets(
     }
     if !request.dry_run && !remote.is_empty() {
         let credentials = match (credential_profile, &request.credentials) {
-            (Some(profile), Some(name)) => Some(resolve_credentials(name, profile)?),
+            (Some(profile), Some(name)) => Some(resolve_credentials(
+                name,
+                profile,
+                browser_store.as_ref(),
+                &mut diagnostics,
+            )?),
             _ => None,
         };
         for (source, result) in download_all(
@@ -783,11 +813,79 @@ type ResolvedCredentials = fetch::FetchCredentials;
 #[cfg(not(feature = "web"))]
 type ResolvedCredentials = ();
 
-/// Read a profile's secrets from the environment, at execution only.
+#[cfg(feature = "browser-cookies")]
+type BrowserStore = crate::browser_cookies::StoreLocation;
+/// No store can be located without browser-cookie support.
+#[cfg(not(feature = "browser-cookies"))]
+enum BrowserStore {}
+
+/// Find the cookie store a profile's browser source names, reading no
+/// cookies.
+#[cfg(feature = "browser-cookies")]
+fn locate_browser_store(
+    name: &str,
+    source: &vulcan_core::assets::AssetBrowserSource,
+) -> Result<BrowserStore, AppError> {
+    use crate::browser_cookies::{locate_store, Browser, BrowserDirs, Platform};
+    let browser = Browser::parse(&source.name).ok_or_else(|| {
+        AppError::operation_with_code(
+            "invalid_config",
+            format!(
+                "credential profile `{name}` names an unsupported browser `{}`",
+                source.name
+            ),
+        )
+    })?;
+    locate_store(
+        browser,
+        source.profile.as_deref(),
+        source.path.as_deref(),
+        &BrowserDirs::from_env(),
+        Platform::current(),
+    )
+    .map_err(|error| {
+        AppError::operation_with_code(
+            error.code,
+            format!("credential profile `{name}`: {}", error.message),
+        )
+    })
+}
+
+#[cfg(not(feature = "browser-cookies"))]
+fn locate_browser_store(
+    name: &str,
+    _source: &vulcan_core::assets::AssetBrowserSource,
+) -> Result<BrowserStore, AppError> {
+    Err(AppError::operation_with_code(
+        "browser_cookies_unavailable",
+        format!(
+            "credential profile `{name}` reads browser cookies, which this build does not support"
+        ),
+    ))
+}
+
+#[cfg(feature = "browser-cookies")]
+fn describe_browser_store(store: &BrowserStore) -> String {
+    format!(
+        "the {} profile {}",
+        store.browser.name(),
+        store.profile_dir.display()
+    )
+}
+
+#[cfg(not(feature = "browser-cookies"))]
+fn describe_browser_store(store: &BrowserStore) -> String {
+    match *store {}
+}
+
+/// Read a profile's secrets from the environment, and its browser cookies
+/// from their store, at execution only.
 #[cfg(feature = "web")]
 fn resolve_credentials(
     name: &str,
     profile: &vulcan_core::assets::AssetCredentialProfile,
+    browser_store: Option<&BrowserStore>,
+    diagnostics: &mut Vec<AssetDiagnostic>,
 ) -> Result<ResolvedCredentials, AppError> {
     let read = |env: &str| {
         std::env::var(env).ok().filter(|value| !value.is_empty()).ok_or_else(|| {
@@ -804,11 +902,92 @@ fn resolve_credentials(
     if let Some(cookie) = &profile.cookie {
         headers.push(("Cookie".to_string(), read(&cookie.env)?));
     }
+    let cookies = match browser_store {
+        Some(store) => Some(read_browser_cookies(
+            name,
+            profile,
+            store,
+            headers.is_empty(),
+            diagnostics,
+        )?),
+        None => None,
+    };
     Ok(fetch::FetchCredentials {
         profile: name.to_string(),
         domains: profile.domains.clone(),
         headers,
+        cookies,
     })
+}
+
+/// Read and decrypt the store's cookies for the profile's domains; the
+/// report gets counts only.
+#[cfg(feature = "browser-cookies")]
+fn read_browser_cookies(
+    name: &str,
+    profile: &vulcan_core::assets::AssetCredentialProfile,
+    store: &BrowserStore,
+    required: bool,
+    diagnostics: &mut Vec<AssetDiagnostic>,
+) -> Result<fetch::CookieSource, AppError> {
+    let jar = crate::browser_cookies::read_cookies(
+        store,
+        &profile.domains,
+        &crate::browser_cookies::SystemKeys::default(),
+        unix_now(),
+    )
+    .map_err(|error| {
+        AppError::operation_with_code(
+            error.code,
+            format!("credential profile `{name}`: {}", error.message),
+        )
+    })?;
+    let summary = &jar.summary;
+    diagnostics.push(AssetDiagnostic {
+        code: "browser_cookies".into(),
+        message: format!(
+            "credential profile `{name}` uses {} cookies from {} ({} in scope, {} expired, {} undecryptable, {} with unsupported encryption)",
+            jar.len(),
+            describe_browser_store(store),
+            summary.in_scope,
+            summary.expired,
+            summary.undecryptable,
+            summary.unsupported
+        ),
+    });
+    if jar.is_empty() && required {
+        return Err(AppError::operation_with_code(
+            "credentials_unavailable",
+            format!(
+                "credential profile `{name}` found no usable cookies for {} in {}; sign in with the browser first",
+                profile.domains.join(", "),
+                describe_browser_store(store)
+            ),
+        ));
+    }
+    Ok(std::sync::Arc::new(move |url: &url::Url| {
+        jar.header_for(url, unix_now())
+    }))
+}
+
+#[cfg(all(feature = "web", not(feature = "browser-cookies")))]
+fn read_browser_cookies(
+    _name: &str,
+    _profile: &vulcan_core::assets::AssetCredentialProfile,
+    store: &BrowserStore,
+    _required: bool,
+    _diagnostics: &mut Vec<AssetDiagnostic>,
+) -> Result<fetch::CookieSource, AppError> {
+    match *store {}
+}
+
+#[cfg(feature = "browser-cookies")]
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+        })
 }
 
 #[cfg(not(feature = "web"))]
@@ -816,6 +995,8 @@ fn resolve_credentials(
 fn resolve_credentials(
     _name: &str,
     _profile: &vulcan_core::assets::AssetCredentialProfile,
+    _browser_store: Option<&BrowserStore>,
+    _diagnostics: &mut Vec<AssetDiagnostic>,
 ) -> Result<ResolvedCredentials, AppError> {
     Ok(())
 }

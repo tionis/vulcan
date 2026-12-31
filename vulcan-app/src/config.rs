@@ -2779,7 +2779,7 @@ fn config_path_description(path: &str) -> String {
         "assets.localize.retries" => "Further attempts after a connection failure, HTTP 429, or 5xx.".to_string(),
         "assets.localize.concurrency" => "Downloads in flight at once (1 to 32).".to_string(),
         "assets.localize.allow_private_addresses" => "Allow hosts that resolve to loopback, private, or link-local addresses. Device-local: an untrusted shared config cannot set it.".to_string(),
-        "assets.localize.credentials.<name>" => "A credential profile for `vulcan assets localize --credentials <name>`: `domains` it may be sent to, and `headers` or a `cookie`, each `{ env = \"VAR\" }`. Device-local; values are read at run time and never stored.".to_string(),
+        "assets.localize.credentials.<name>" => "A credential profile for `vulcan assets localize --credentials <name>`: `domains` it may be sent to, and `headers` or a `cookie`, each `{ env = \"VAR\" }`, or a `browser` source (`{ name = \"firefox\" }`, with an optional `profile` or `path`) whose cookies are read when the run starts and need the permission profile's `browser_cookies`. Device-local; values are read at run time and never stored.".to_string(),
         "contacts.folder" => "Folder that holds contact notes; empty means the whole vault. Imports write new contacts here.".to_string(),
         "contacts.format" => "Frontmatter layout for new and imported contact notes: Vulcan's plain keys (`native`) or the VCF Contacts plugin's bracketed vCard keys (`vcf-contacts`). Reading accepts both.".to_string(),
         "contacts.filename" => "Note stem for new contacts; `{{name}}`, `{{given_name}}`, `{{family_name}}`, `{{organization}}`, and `{{uid}}` expand, and the result is made file-name safe.".to_string(),

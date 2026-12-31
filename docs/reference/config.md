@@ -1319,7 +1319,7 @@ Where `vulcan assets localize` stores downloaded and decoded images, how it name
   Downloads in flight at once (1 to 32).
   Example: `vulcan config set assets.localize.concurrency <value>`
 - `assets.localize.credentials.<name>` — type: `object`; target: `local|device`
-  A credential profile for `vulcan assets localize --credentials <name>`: `domains` it may be sent to, and `headers` or a `cookie`, each `{ env = "VAR" }`. Device-local; values are read at run time and never stored.
+  A credential profile for `vulcan assets localize --credentials <name>`: `domains` it may be sent to, and `headers` or a `cookie`, each `{ env = "VAR" }`, or a `browser` source (`{ name = "firefox" }`, with an optional `profile` or `path`) whose cookies are read when the run starts and need the permission profile's `browser_cookies`. Device-local; values are read at run time and never stored.
   Example: `vulcan config set assets.localize.credentials.<name> <value>`
 - `assets.localize.data_images` — type: `boolean`; target: `shared|local|device`; default: `true`
   Decode `data:` images into files as well as downloading remote ones.

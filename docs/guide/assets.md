@@ -127,6 +127,71 @@ starts (a dry run never reads them), and sent only to HTTPS hosts on the profile
 redirect elsewhere continues without them. A shared `config.toml` cannot define profiles. Values
 never appear in configuration, notes, the cache, reports, or errors.
 
+### Browser cookies
+
+A profile can take its cookies from a web browser you are signed in with instead of the
+environment:
+
+```toml
+# .vulcan/config.local.toml
+[assets.localize.credentials.portal]
+domains = ["portal.example.com"]
+browser = { name = "firefox" }                    # the default profile
+# browser = { name = "chrome", profile = "Work" } # a profile's name or directory ("Profile 1")
+# browser = { name = "brave", path = "/path/to/profile/dir" }
+```
+
+```bash
+vulcan assets localize --credentials portal --dry-run   # checks the profile, reads no cookie
+vulcan assets localize --credentials portal
+```
+
+`name` is `firefox`, `chrome`, `chromium`, `brave`, or `edge`. Without `profile` or `path`, Firefox
+uses the profile its installation starts with (from `profiles.ini`) and Chromium-family browsers the
+last used one, else `Default`. `path` names a profile directory outside the usual folders, such as a
+portable, Flatpak, or Snap browser.
+
+Reading a browser's cookies needs the permission profile's `browser_cookies` capability, which is
+separate from `network` and allowed only by `unrestricted` among the built-in profiles (see
+[permissions](sandbox.md)). The rules on top of those for environment profiles:
+
+- A dry run checks the permission and that the store exists, and reports what it would read; it
+  never opens the store, asks a keyring, or sends a request.
+- A run copies the cookie database (and its write-ahead log) into a private temporary folder, so a
+  running browser's lock does not matter and the browser's files are never changed, then keeps
+  only the cookies a host on the profile's `domains` could receive. Containers (Firefox) and
+  partitioned cookies (Chromium) are skipped.
+- Each request gets the cookies a browser would send to that URL: host-only cookies to their exact
+  host, domain cookies to the domain and its subdomains, matching paths, `Secure` cookies over
+  HTTPS only, nothing expired. Every redirect hop is checked again, so a redirect off the profile's
+  domains continues without cookies.
+- When the store holds no usable cookie for the domains, the run fails instead of downloading
+  without them; sign in with the browser first. Nothing is ever retried without credentials.
+- The report lists how many cookies were used, expired, or could not be decrypted, never their
+  names or values. Cookies the server sets are ignored.
+
+How each platform's cookies are decrypted:
+
+| Browser | Linux | macOS | Windows |
+|---|---|---|---|
+| Firefox | plain store | plain store | plain store |
+| Chrome, Chromium, Brave, Edge | `v10`: built-in key; `v11`: password from the Secret Service (`secret-tool`) or KWallet (`kwallet-query`) | password from the login Keychain (`security`) | key in `Local State`, unprotected with DPAPI |
+
+Chrome 127 and later on Windows encrypt cookies with app-bound encryption (`v20`), which only the
+browser's own elevated service can undo; Vulcan does not support it, counts such cookies as
+unsupported, and fails when none are left. Firefox and other Chromium-family browsers on Windows
+are unaffected. Chromium on Windows keeps its cookie database open exclusively while it runs; close
+the browser if the run reports `browser_store_locked`. On Linux and macOS the keyring commands must
+be installed and the keyring unlocked; macOS may ask once to allow access to the Keychain item.
+
+Test coverage: CI runs on Linux, macOS, and Windows against synthetic stores built by the tests
+for every browser family and decryption scheme above, with stand-in `secret-tool`,
+`kwallet-query`, and `security` commands, and a real DPAPI round trip on Windows. The keyrings
+themselves (a live Secret Service, KWallet, or Keychain) are not exercised in CI.
+
+The feature is compiled in by default (cargo feature `browser-cookies`); a build without it
+refuses browser sources with `browser_cookies_unavailable`.
+
 ## Settings from Local Images Plus
 
 `vulcan config import local-images-plus` seeds `[assets.localize]` from the Obsidian Local Images
