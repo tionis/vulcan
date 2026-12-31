@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Changed
+
+- `vulcan assets localize --credentials` can fetch images behind a login with cookies from Firefox
+  or a Chromium-family browser (Chrome, Chromium, Brave, Edge) on Linux, macOS and Windows: a
+  credential profile `browser = { name, profile | path }` with a per-profile domain allowlist,
+  behind the new `browser_cookies` permission, which only `unrestricted` has. A dry run never
+  opens the cookie store; Chrome's app-bound cookies on Windows are reported as unsupported.
+- `vulcan assets convert --to png|jpeg|webp` re-encodes local images on request, reports what
+  each conversion loses, keeps the originals unless told otherwise, and rewrites links.
+  Localizing still stores images byte for byte.
+
 ### Fixes
 
 - Worldbuilding: on a branch line, a state, placement or geometry item with no `to` and nothing
