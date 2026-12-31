@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- Worldbuilding: on a branch line, a state, placement or geometry item with no `to` and nothing
+  after it now ends at that line's own end (its `by_branch` `to`), not the trunk's. This corrects
+  `position`, `shapeAt` and `explain` on that branch (C80); `valueAt` was already right.
+
 ## 0.7.0 — 2026-12-30
 
 Vulcan 0.7.0 adds notifications: the daemon delivers sync problems, route results, validation
