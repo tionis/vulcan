@@ -250,7 +250,9 @@ mod tests {
             vulcan_winacl::protect_user_data(b"0123456789abcdef0123456789abcdef").expect("protect");
         assert_ne!(protected, b"0123456789abcdef0123456789abcdef");
         assert_eq!(
-            SystemKeys.unprotect(&protected).expect("unprotect"),
+            SystemKeys::default()
+                .unprotect(&protected)
+                .expect("unprotect"),
             b"0123456789abcdef0123456789abcdef"
         );
     }
