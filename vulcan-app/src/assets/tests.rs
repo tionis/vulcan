@@ -1,5 +1,7 @@
 use super::*;
 use std::fs;
+#[cfg(feature = "browser-cookies")]
+use std::path::Path;
 use tempfile::TempDir;
 use vulcan_core::{scan_vault, ScanMode};
 
@@ -324,6 +326,186 @@ mod remote {
         assert!(!json.contains("t0p-s3cret"));
         assert!(!json.contains("sig=abc"), "queries are redacted: {json}");
         assert_eq!(report.credentials.as_deref(), Some("wiki"));
+    }
+
+    #[cfg(feature = "browser-cookies")]
+    mod browser {
+        use super::*;
+        use crate::browser_cookies::tests::firefox_store;
+
+        const FAR: i64 = 4_000_000_000;
+
+        /// A vault whose `portal` profile reads a synthetic Firefox
+        /// profile directory; `permissions` adds permission profiles.
+        fn browser_vault(
+            note: &str,
+            store: impl FnOnce(&Path),
+            permissions: &str,
+        ) -> (TempDir, VaultPaths, TempDir) {
+            let profile = TempDir::new().expect("profile");
+            store(profile.path());
+            let (temp, paths) = vault(
+                &[("N.md", note)],
+                &format!(
+                    "{LOCAL}\n[assets.localize.credentials.portal]\ndomains = [\"127.0.0.1\"]\nbrowser = {{ name = \"firefox\", path = '{}' }}\n{permissions}",
+                    profile.path().display()
+                ),
+            );
+            (temp, paths, profile)
+        }
+
+        fn portal(dry_run: bool, permission_profile: Option<&str>) -> AssetLocalizeRequest {
+            AssetLocalizeRequest {
+                dry_run,
+                credentials: Some("portal".into()),
+                permission_profile: permission_profile.map(ToString::to_string),
+                ..AssetLocalizeRequest::default()
+            }
+        }
+
+        #[test]
+        fn browser_cookies_reach_their_host_and_not_a_redirect_elsewhere() {
+            let target = serve(vec![ok("image/png", PNG)]);
+            let port = target.base.rsplit(':').next().unwrap().to_string();
+            let first = serve(vec![
+                ok("image/png", PNG),
+                status(302, &format!("Location: http://localhost:{port}/b.png\r\n")),
+            ]);
+            let note = format!("![a]({0}/a.png)\n![b]({0}/private/b.png)\n", first.base);
+            let (_temp, paths, _profile) = browser_vault(
+                &note,
+                |dir| {
+                    firefox_store(
+                        &dir.join("cookies.sqlite"),
+                        &[
+                            ("127.0.0.1", "/", "sid", "br0wser-s3cret", false, FAR, ""),
+                            ("127.0.0.1", "/", "tls", "only-https", true, FAR, ""),
+                            ("127.0.0.1", "/", "stale", "gone", false, 1_000, ""),
+                            ("localhost", "/", "other", "never-sent", false, FAR, ""),
+                        ],
+                    );
+                },
+                "",
+            );
+            let report = localize_assets(&paths, &portal(false, None), None).expect("localize");
+            let requests = first.requests.lock().expect("lock").clone();
+            assert_eq!(requests.len(), 2);
+            for request in &requests {
+                let lower = request.to_ascii_lowercase();
+                assert!(
+                    lower.contains("cookie: sid=br0wser-s3cret\r\n"),
+                    "{request}"
+                );
+                assert!(!lower.contains("only-https") && !lower.contains("gone"));
+            }
+            // The redirect left the profile's domains: no cookie there,
+            // not even the store's cookie for that host.
+            let redirected = target.requests.lock().expect("lock").clone();
+            assert_eq!(redirected.len(), 1);
+            assert!(!redirected[0].to_ascii_lowercase().contains("cookie"));
+            assert_eq!(report.summary.failed, 0, "{report:#?}");
+
+            let json = serde_json::to_string(&report).expect("json");
+            for secret in ["br0wser-s3cret", "only-https", "never-sent", "sid="] {
+                assert!(!json.contains(secret), "{secret} leaked: {json}");
+            }
+            let diagnostic = report
+                .diagnostics
+                .iter()
+                .find(|diagnostic| diagnostic.code == "browser_cookies")
+                .expect("counts");
+            assert!(
+                diagnostic.message.contains("uses 2 cookies"),
+                "{diagnostic:?}"
+            );
+            assert!(diagnostic.message.contains("1 expired"), "{diagnostic:?}");
+        }
+
+        #[test]
+        fn a_dry_run_checks_the_profile_but_never_opens_the_store_or_the_network() {
+            let server = serve(vec![ok("image/png", PNG)]);
+            let note = format!("![a]({}/a.png)\n", server.base);
+            // Not a database: opening it would fail the run.
+            let (_temp, paths, _profile) = browser_vault(
+                &note,
+                |dir| fs::write(dir.join("cookies.sqlite"), b"garbage, not sqlite").expect("store"),
+                "",
+            );
+            let report = localize_assets(&paths, &portal(true, None), None).expect("dry run");
+            assert!(server.requests.lock().expect("lock").is_empty());
+            assert!(report
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == "browser_cookies_planned"));
+            let error = localize_assets(&paths, &portal(false, None), None)
+                .expect_err("a real run opens it");
+            assert!(
+                error
+                    .to_string()
+                    .contains("not a readable firefox cookie store"),
+                "{error}"
+            );
+            assert!(server.requests.lock().expect("lock").is_empty());
+        }
+
+        #[test]
+        fn a_missing_store_fails_dry_runs_too() {
+            let note = "![a](http://127.0.0.1:9/a.png)\n";
+            let (_temp, paths, _profile) = browser_vault(note, |_| {}, "");
+            let error = localize_assets(&paths, &portal(true, None), None).expect_err("no store");
+            assert!(error.to_string().contains("no cookie store"), "{error}");
+        }
+
+        #[test]
+        fn browser_cookies_need_their_own_permission_beyond_network() {
+            let server = serve(vec![ok("image/png", PNG)]);
+            let note = format!("![a]({}/a.png)\n", server.base);
+            let (_temp, paths, _profile) = browser_vault(
+                &note,
+                |dir| {
+                    firefox_store(
+                        &dir.join("cookies.sqlite"),
+                        &[("127.0.0.1", "/", "sid", "x", false, FAR, "")],
+                    );
+                },
+                "\n[permissions.profiles.fetcher]\nread = \"all\"\nwrite = \"all\"\nnetwork = \"allow\"\n\n[permissions.profiles.cookies]\nread = \"all\"\nwrite = \"all\"\nnetwork = \"allow\"\nbrowser_cookies = \"allow\"\n",
+            );
+            for dry_run in [true, false] {
+                let error = localize_assets(&paths, &portal(dry_run, Some("fetcher")), None)
+                    .expect_err("denied");
+                assert!(
+                    error.to_string().contains("browser cookie access"),
+                    "{error}"
+                );
+            }
+            assert!(server.requests.lock().expect("lock").is_empty());
+            let report =
+                localize_assets(&paths, &portal(false, Some("cookies")), None).expect("allowed");
+            assert_eq!(report.summary.written, 1);
+        }
+
+        #[test]
+        fn a_store_without_cookies_for_the_domains_fails_instead_of_going_unauthenticated() {
+            let server = serve(vec![ok("image/png", PNG)]);
+            let note = format!("![a]({}/a.png)\n", server.base);
+            let (_temp, paths, _profile) = browser_vault(
+                &note,
+                |dir| {
+                    firefox_store(
+                        &dir.join("cookies.sqlite"),
+                        &[(".example.com", "/", "sid", "x", false, FAR, "")],
+                    );
+                },
+                "",
+            );
+            let error =
+                localize_assets(&paths, &portal(false, None), None).expect_err("no cookies");
+            assert!(
+                error.to_string().contains("found no usable cookies"),
+                "{error}"
+            );
+            assert!(server.requests.lock().expect("lock").is_empty());
+        }
     }
 }
 
