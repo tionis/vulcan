@@ -16,7 +16,8 @@ name = "vulcan"
 path = "src/main.rs"
 
 [features]
-default = ["oauth", "vectors", "web"]
+default = ["browser-cookies", "oauth", "vectors", "web"]
+browser-cookies = ["web", "vulcan-app/browser-cookies"]
 oauth = ["vulcan-app/oauth", "vulcan-core/oauth", "vulcan-daemon/oauth"]
 vectors = ["vulcan-app/vectors", "vulcan-core/vectors", "vulcan-daemon/vectors"]
 web = ["vulcan-app/web", "vulcan-core/web", "vulcan-daemon/web"]
