@@ -5769,7 +5769,7 @@ dependencies = [
 
 [[package]]
 name = "vulcan-app"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -5830,7 +5830,7 @@ dependencies = [
 
 [[package]]
 name = "vulcan-cli"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "assert_cmd",
  "base64 0.22.1",
@@ -5875,7 +5875,7 @@ dependencies = [
 
 [[package]]
 name = "vulcan-core"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "aho-corasick",
  "ammonia",
@@ -5923,7 +5923,7 @@ dependencies = [
 
 [[package]]
 name = "vulcan-daemon"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -5963,7 +5963,7 @@ dependencies = [
 
 [[package]]
 name = "vulcan-embed"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "base64 0.22.1",
  "reqwest",
@@ -5976,7 +5976,7 @@ dependencies = [
 
 [[package]]
 name = "vulcan-lsp"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "crossbeam-channel",
  "hedgesync-testserver",
@@ -5994,7 +5994,7 @@ dependencies = [
 
 [[package]]
 name = "vulcan-secrets"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "fs2",
  "libc",
@@ -6008,7 +6008,7 @@ dependencies = [
 
 [[package]]
 name = "vulcan-sync"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "aho-corasick",
  "blake3",
@@ -6027,7 +6027,7 @@ dependencies = [
 
 [[package]]
 name = "vulcan-test-support"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "assert_cmd",
  "serde_json",
@@ -6036,7 +6036,7 @@ dependencies = [
 
 [[package]]
 name = "vulcan-winacl"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "tempfile",
  "windows-sys 0.61.2",

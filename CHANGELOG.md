@@ -1,23 +1,51 @@
 # Changelog
 
-## Unreleased
+## 0.7.1 — 2027-01-01
+
+Vulcan 0.7.1 links imported VCF contacts to existing person notes and treats every `type: person`
+note as a contact, fetches images behind a login for `assets localize` with a browser's cookies,
+adds `assets convert` to re-encode local images, and fixes where worldbuilding items on a branch
+line end. It also trusts two more stable signing keys, an offline standby and the key stable releases
+will be signed with in CI from 0.7.2 on: update to 0.7.1 with `vulcan self-update` before then, or
+an older binary will need one manual, checksummed installation.
+Vulcan is still pre-alpha: keep independent backups and review mutations with `--dry-run`.
 
 ### Changed
 
+- `vulcan contact import-vcf` links each card to an existing person note by UID, then email, then
+  name, and reports `matched_by`. Ambiguous matches are skipped and listed, and a note with a
+  different UID of its own is never taken over.
+- Any `type: person` note is a contact note: `contact export-vcf` and `contact validate` cover it,
+  and the starter `person` type (version 2) accepts the native contact keys, reading `emails` as
+  further addresses. Person matching (`contact show`, the person panel, meeting notes) also
+  recognizes VCF-style keys such as `EMAIL[HOME]`, `FN` and `N.GN`.
 - `vulcan assets localize --credentials` can fetch images behind a login with cookies from Firefox
   or a Chromium-family browser (Chrome, Chromium, Brave, Edge) on Linux, macOS and Windows: a
   credential profile `browser = { name, profile | path }` with a per-profile domain allowlist,
   behind the new `browser_cookies` permission, which only `unrestricted` has. A dry run never
   opens the cookie store; Chrome's app-bound cookies on Windows are reported as unsupported.
+  MCP connections approved before the permission existed keep working: an approval that allows
+  `execute` covers it, and one without `execute` needs `vulcan mcp connections reapprove` once
+  its profile allows `browser_cookies`.
 - `vulcan assets convert --to png|jpeg|webp` re-encodes local images on request, reports what
   each conversion loses, keeps the originals unless told otherwise, and rewrites links.
   Localizing still stores images byte for byte.
+
+### Upgrade notes
+
+- When `contact import-vcf` matches a note by email or name, the card leads: contact keys the card
+  lacks are removed from the note, and `emails` is moved under `email` on update. Run it with
+  `--dry-run` first on notes you edited by hand.
+- Update to 0.7.1 before 0.7.2: from 0.7.2 on, stable releases are signed with a key that only
+  0.7.1 and later trust, so older binaries then need one manual, checksummed installation.
 
 ### Fixes
 
 - Worldbuilding: on a branch line, a state, placement or geometry item with no `to` and nothing
   after it now ends at that line's own end (its `by_branch` `to`), not the trunk's. This corrects
   `position`, `shapeAt` and `explain` on that branch (C80); `valueAt` was already right.
+- Security: the HTML sanitizer (ammonia 4.2.9, RUSTSEC-2026-0756) no longer panics on deeply
+  nested CSS.
 
 ## 0.7.0 — 2026-12-30
 
