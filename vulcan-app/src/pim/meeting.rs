@@ -8,6 +8,7 @@ use std::fmt::Write as _;
 use serde::Serialize;
 use serde_json::Value;
 use vulcan_core::bindings::{load_vault_bindings, ExternalBinding};
+use vulcan_core::contacts::{person_keys, PersonKeys};
 use vulcan_core::pim::ical::DateValue;
 use vulcan_core::properties::NoteRecord;
 use vulcan_core::{PermissionGuard, VaultConfig, VaultPaths};
@@ -27,9 +28,10 @@ pub struct PersonMatch {
 }
 
 /// The notes for a person with `emails` and `name`: by email address first
-/// (an `email`, `emails` or `mail` property), then by name (file name,
-/// `title`, or an alias). More than one match is ambiguous, and callers
-/// report it instead of choosing.
+/// (an `email`, `emails` or `mail` property, or a VCF Contacts `EMAIL[…]`
+/// key), then by name (file name, `title`, an alias, or a contact note's
+/// formatted or structured name). More than one match is ambiguous, and
+/// callers report it instead of choosing.
 #[must_use]
 pub fn person_notes<S: std::hash::BuildHasher>(
     index: &HashMap<String, NoteRecord, S>,
@@ -37,15 +39,16 @@ pub fn person_notes<S: std::hash::BuildHasher>(
     name: Option<&str>,
 ) -> Vec<PersonMatch> {
     let wanted: Vec<String> = emails.iter().map(|email| normalize_email(email)).collect();
-    let mut matches: Vec<PersonMatch> = index
+    let keys: Vec<(&NoteRecord, PersonKeys)> = index
         .values()
-        .filter(|note| {
-            !wanted.is_empty()
-                && note_emails(&note.properties)
-                    .iter()
-                    .any(|email| wanted.contains(email))
+        .map(|note| (note, note_person_keys(&note.properties)))
+        .collect();
+    let mut matches: Vec<PersonMatch> = keys
+        .iter()
+        .filter(|(_, keys)| {
+            !wanted.is_empty() && keys.emails.iter().any(|email| wanted.contains(email))
         })
-        .map(|note| PersonMatch {
+        .map(|(note, _)| PersonMatch {
             path: note.document_path.clone(),
             matched_by: "email",
         })
@@ -53,21 +56,10 @@ pub fn person_notes<S: std::hash::BuildHasher>(
     if matches.is_empty() {
         if let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) {
             let name = name.to_lowercase();
-            matches = index
-                .values()
-                .filter(|note| {
-                    note.file_name.to_lowercase() == name
-                        || note
-                            .properties
-                            .get("title")
-                            .and_then(Value::as_str)
-                            .is_some_and(|title| title.to_lowercase() == name)
-                        || note
-                            .aliases
-                            .iter()
-                            .any(|alias| alias.to_lowercase() == name)
-                })
-                .map(|note| PersonMatch {
+            matches = keys
+                .iter()
+                .filter(|(note, keys)| note_names(note, keys).contains(&name))
+                .map(|(note, _)| PersonMatch {
                     path: note.document_path.clone(),
                     matched_by: "name",
                 })
@@ -87,21 +79,27 @@ fn normalize_email(email: &str) -> String {
     email.to_lowercase()
 }
 
-fn note_emails(properties: &Value) -> Vec<String> {
-    ["email", "emails", "mail"]
-        .iter()
-        .filter_map(|key| properties.get(*key))
-        .flat_map(|value| match value {
-            Value::String(text) => vec![text.clone()],
-            Value::Array(items) => items
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect(),
-            _ => Vec::new(),
-        })
-        .map(|email| normalize_email(&email))
-        .collect()
+/// The addresses and contact names of a note's properties.
+pub(crate) fn note_person_keys(properties: &Value) -> PersonKeys {
+    let frontmatter: Vec<(String, Value)> = properties.as_object().map_or_default(|object| {
+        object
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect()
+    });
+    person_keys(&frontmatter)
+}
+
+/// The lower-cased names a note answers to: its file name, `title`,
+/// aliases, and contact names.
+pub(crate) fn note_names(note: &NoteRecord, keys: &PersonKeys) -> Vec<String> {
+    let mut names = vec![note.file_name.to_lowercase()];
+    if let Some(title) = note.properties.get("title").and_then(Value::as_str) {
+        names.push(title.to_lowercase());
+    }
+    names.extend(note.aliases.iter().map(|alias| alias.to_lowercase()));
+    names.extend(keys.names.iter().map(|name| name.to_lowercase()));
+    names
 }
 
 /// One attendee (or the organizer) of a planned meeting note.
@@ -535,5 +533,57 @@ mod tests {
         let by_name = person_notes(&index, &["nobody@example.invalid".into()], Some("alex"));
         assert_eq!(by_name.len(), 2);
         assert!(by_name.iter().all(|found| found.matched_by == "name"));
+    }
+
+    #[test]
+    fn contact_notes_of_either_key_format_are_person_notes() {
+        let (dir, paths, config) = vault();
+        let root = dir.path();
+        fs::create_dir_all(root.join("Contacts")).unwrap();
+        // VCF Contacts keys: the address is in `EMAIL[WORK]`, the name in `FN`.
+        fs::write(
+            root.join("Contacts/Alex Stone.md"),
+            "---\nN.GN: Alex\nN.FN: Stone\nFN: Alex Stone\nEMAIL[WORK]: ALEX@example.invalid\nUID: urn:uuid:alex\nVERSION: \"4.0\"\n---\n#### Notes\n\n#Contact\n",
+        )
+        .unwrap();
+        // Native keys with a typed address object and a structured name.
+        fs::write(
+            root.join("Contacts/rh.md"),
+            "---\ngiven_name: Robin\nfamily_name: Hart\nemail:\n  - value: robin@example.invalid\n    type: work\ntags: [contact]\n---\n",
+        )
+        .unwrap();
+        scan_vault(&paths, ScanMode::Incremental).unwrap();
+        let index = vulcan_core::properties::load_note_index_with_filter(&paths, None).unwrap();
+        let alex = person_notes(&index, &["alex@example.invalid".into()], Some("Alex"));
+        assert_eq!(
+            alex,
+            [PersonMatch {
+                path: "Contacts/Alex Stone.md".into(),
+                matched_by: "email"
+            }]
+        );
+        let by_name = person_notes(&index, &[], Some("alex stone"));
+        assert_eq!(by_name[0].path, "Contacts/Alex Stone.md");
+        let robin = person_notes(&index, &["robin@example.invalid".into()], None);
+        assert_eq!(robin[0].path, "Contacts/rh.md");
+        assert_eq!(
+            person_notes(&index, &[], Some("Robin Hart"))[0].path,
+            "Contacts/rh.md"
+        );
+
+        // A meeting note now links Alex to the VCF Contacts note: the email
+        // match wins over the two name-only `Alex` notes.
+        let plan =
+            plan_meeting_note(&paths, &config, &guard(&paths), "review", None, None, None).unwrap();
+        let texts: Vec<&str> = plan.attendees.iter().map(|a| a.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "[[People/Kim Lee]]",
+                "[[People/Sam]]",
+                "[[Contacts/Alex Stone]]"
+            ]
+        );
+        assert!(plan.ambiguous.is_empty());
     }
 }

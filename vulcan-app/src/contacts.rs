@@ -525,6 +525,10 @@ pub struct ContactImportItem {
     pub action: ContactImportAction,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// `email` or `name` when the card found its note without a UID, the
+    /// way person notes are matched.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matched_by: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub avatar: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -626,6 +630,7 @@ fn new_note_text(
     keys: &[(String, Value)],
     body: &str,
     level: usize,
+    person: bool,
 ) -> Result<String, AppError> {
     let mut frontmatter = YamlMapping::new();
     let mut body = body.to_string();
@@ -659,6 +664,11 @@ fn new_note_text(
                 record.note.as_deref().unwrap_or(""),
             )
         };
+    }
+    // A person in native keys is a note of the person schema.
+    let type_key = yaml_serde::Value::String("type".to_string());
+    if person && !frontmatter.contains_key(&type_key) {
+        frontmatter.insert(type_key, yaml_serde::Value::String("person".to_string()));
     }
     for (key, value) in yaml_mapping(keys) {
         frontmatter.insert(key, value);
@@ -723,6 +733,13 @@ pub fn import_contacts(
     let format = request.format.unwrap_or(config.format);
     let avatars = request.avatars.unwrap_or(config.avatars);
     let existing = load_contact_notes(paths, config, Some(&filter), None)?;
+    let index = vulcan_core::properties::load_note_index_with_filter(paths, Some(&filter))
+        .map_err(AppError::operation)?;
+    let by_path: BTreeMap<&str, usize> = existing
+        .iter()
+        .enumerate()
+        .map(|(index, contact)| (contact.path.as_str(), index))
+        .collect();
     let mut by_uid: BTreeMap<String, usize> = BTreeMap::new();
     for (index, contact) in existing.iter().enumerate() {
         if let Some(uid) = contact.record.uid.as_deref() {
@@ -759,6 +776,10 @@ pub fn import_contacts(
             );
         for card in parsed.cards {
             let mut record = card.record;
+            let card_uid = record
+                .uid
+                .as_deref()
+                .is_some_and(|uid| !uid.trim().is_empty());
             if record
                 .uid
                 .as_deref()
@@ -774,6 +795,7 @@ pub fn import_contacts(
                 uid: record.uid.clone(),
                 action: ContactImportAction::Skip,
                 path: None,
+                matched_by: None,
                 avatar: None,
                 reason: None,
                 losses: card.losses,
@@ -788,14 +810,89 @@ pub fn import_contacts(
                     continue;
                 }
             }
-            let target = record
+            let mut target = record
                 .uid
                 .as_deref()
                 .and_then(|uid| by_uid.get(uid.trim()))
                 .map(|index| &existing[*index]);
+            if target.is_none() {
+                // No note has the UID: match person and contact notes the way
+                // person notes are matched, by email, then by name. A note
+                // with a UID of its own is another contact when the card
+                // brings one too; a UID-less card keeps the note's UID.
+                let emails: Vec<String> = record
+                    .emails
+                    .iter()
+                    .map(|email| email.value.clone())
+                    .collect();
+                let name = record.display_name();
+                let candidates: Vec<(&ContactNoteEntry, &'static str)> =
+                    crate::pim::meeting::person_notes(&index, &emails, name.as_deref())
+                        .into_iter()
+                        .filter_map(|found| {
+                            by_path
+                                .get(found.path.as_str())
+                                .map(|index| (&existing[*index], found.matched_by))
+                        })
+                        .filter(|(contact, _)| {
+                            !card_uid
+                                || contact
+                                    .record
+                                    .uid
+                                    .as_deref()
+                                    .is_none_or(|uid| uid.trim().is_empty())
+                        })
+                        .collect();
+                match candidates.as_slice() {
+                    [] => {}
+                    [(contact, matched_by)] => {
+                        if !card_uid {
+                            if let Some(uid) = contact
+                                .record
+                                .uid
+                                .as_ref()
+                                .filter(|uid| !uid.trim().is_empty())
+                            {
+                                record.uid = Some(uid.clone());
+                                item.uid = Some(uid.clone());
+                            }
+                        }
+                        item.matched_by = Some(matched_by);
+                        target = Some(contact);
+                    }
+                    several => {
+                        let paths: Vec<&str> = several
+                            .iter()
+                            .map(|(contact, _)| contact.path.as_str())
+                            .collect();
+                        item.reason = Some(format!(
+                            "matches several notes by {}: {}; give one of them the card's UID or an email address to choose",
+                            several[0].1,
+                            paths.join(", ")
+                        ));
+                        report.summary.skipped += 1;
+                        report.cards.push(item);
+                        continue;
+                    }
+                }
+            }
+            if let Some(contact) = target.filter(|contact| planned.contains(&contact.path)) {
+                item.path = Some(contact.path.clone());
+                item.reason = Some(format!(
+                    "an earlier card in this import already goes to `{}`",
+                    contact.path
+                ));
+                report.summary.skipped += 1;
+                report.cards.push(item);
+                continue;
+            }
             if target.is_some() && request.no_update {
                 item.path = target.map(|contact| contact.path.clone());
-                item.reason = Some("a note with this UID exists and updates are off".to_string());
+                item.reason = Some(if item.matched_by.is_some() {
+                    "a matching note exists and updates are off".to_string()
+                } else {
+                    "a note with this UID exists and updates are off".to_string()
+                });
                 report.summary.skipped += 1;
                 report.cards.push(item);
                 continue;
@@ -919,7 +1016,15 @@ pub fn import_contacts(
                 ),
                 None => (
                     None,
-                    new_note_text(paths, config, &record, &keys, &body, level)?,
+                    new_note_text(
+                        paths,
+                        config,
+                        &record,
+                        &keys,
+                        &body,
+                        level,
+                        note_format == ContactNoteFormat::Native && record.is_individual(),
+                    )?,
                 ),
             };
             item.action = match &before {
@@ -1354,5 +1459,241 @@ mod tests {
                 .contains("PHOTO:data:image/png;base64,iVBORw==\r\n"),
             "{export:?}"
         );
+    }
+
+    fn summary(report: &ContactImportReport) -> Vec<(ContactImportAction, Option<&str>)> {
+        report
+            .cards
+            .iter()
+            .map(|item| (item.action, item.path.as_deref()))
+            .collect()
+    }
+
+    #[test]
+    fn cards_without_a_matching_uid_find_person_notes_by_email_then_name() {
+        let (temp, paths) = vault();
+        let config = ContactsConfig::default();
+        fs::create_dir_all(temp.path().join("People")).unwrap();
+        // A person note outside the contacts folder, matched by address.
+        fs::write(
+            temp.path().join("People/Kim.md"),
+            "---\ntype: person\nemail: KIM@example.com\nstatus: friend\n---\nMet at the conference.\n",
+        )
+        .unwrap();
+        // A VCF Contacts note, matched by its `FN`.
+        fs::create_dir_all(temp.path().join("Contacts")).unwrap();
+        fs::write(
+            temp.path().join("Contacts/Sam Roe.md"),
+            "---\nFN: Sam Roe\nTEL[CELL]: \"+1 555 0100\"\nVERSION: \"4.0\"\n---\n#### Notes\n\n#Contact\n",
+        )
+        .unwrap();
+        scan_vault(&paths, ScanMode::Full).unwrap();
+        let cards = "BEGIN:VCARD\nVERSION:4.0\nUID:urn:uuid:kim\nFN:Kim Lee\nEMAIL:kim@example.com\nEND:VCARD\nBEGIN:VCARD\nVERSION:4.0\nFN:Sam Roe\nEMAIL:sam@example.com\nTEL;TYPE=cell:+1 555 0100\nEND:VCARD\n";
+        let report = import(&paths, &config, cards, false);
+        assert_eq!(
+            summary(&report),
+            [
+                (ContactImportAction::Update, Some("People/Kim.md")),
+                (ContactImportAction::Update, Some("Contacts/Sam Roe.md")),
+            ]
+        );
+        assert_eq!(report.cards[0].matched_by, Some("email"));
+        assert_eq!(report.cards[1].matched_by, Some("name"));
+        let kim = fs::read_to_string(temp.path().join("People/Kim.md")).unwrap();
+        assert!(kim.starts_with("---\ntype: person\n"), "{kim}");
+        assert!(kim.contains("status: friend"), "{kim}");
+        assert!(kim.contains("uid: urn:uuid:kim"), "{kim}");
+        assert!(kim.contains("name: Kim Lee"), "{kim}");
+        assert!(kim.contains("Met at the conference."), "{kim}");
+        // The VCF Contacts note keeps its format and gains the address.
+        let sam = fs::read_to_string(temp.path().join("Contacts/Sam Roe.md")).unwrap();
+        assert!(sam.contains("EMAIL: sam@example.com"), "{sam}");
+        assert!(sam.contains("TEL[CELL]"), "{sam}");
+        // The UID-less card got a derived UID, now in the note, so the same
+        // file imports again as unchanged, matched by UID.
+        let again = import(&paths, &config, cards, false);
+        assert_eq!(again.summary.unchanged, 2, "{:?}", again.cards);
+        assert!(again.cards.iter().all(|item| item.matched_by.is_none()));
+        // The card edited on the phone derives another UID, yet still goes to
+        // the same note by address, which keeps its UID.
+        let edited = "BEGIN:VCARD\nVERSION:4.0\nFN:Sam Roe\nEMAIL:sam@example.com\nTEL;TYPE=cell:+1 555 0100\nTITLE:Engineer\nEND:VCARD\n";
+        let report = import(&paths, &config, edited, false);
+        assert_eq!(
+            summary(&report),
+            [(ContactImportAction::Update, Some("Contacts/Sam Roe.md"))]
+        );
+        let sam_uid = again.cards[1].uid.clone();
+        assert_eq!(report.cards[0].uid, sam_uid);
+        assert!(!temp.path().join("Contacts/Sam Roe 2.md").exists());
+    }
+
+    #[test]
+    fn ambiguous_and_foreign_matches_are_not_chosen() {
+        let (temp, paths) = vault();
+        let config = ContactsConfig::default();
+        fs::create_dir_all(temp.path().join("Contacts")).unwrap();
+        for name in ["Alex A", "Alex B"] {
+            fs::write(
+                temp.path().join(format!("Contacts/{name}.md")),
+                "---\nname: Alex\nemail: alex@example.com\ntags: [contact]\n---\n",
+            )
+            .unwrap();
+        }
+        // Another contact with a UID of its own is never taken over by a
+        // card that brings a different UID, even by address.
+        fs::write(
+            temp.path().join("Contacts/Robin.md"),
+            "---\nname: Robin\nemail: robin@example.com\nuid: urn:uuid:robin-1\n---\n",
+        )
+        .unwrap();
+        // A plain note named like the card is not a person note.
+        fs::write(temp.path().join("Jo.md"), "Jo's trip notes.\n").unwrap();
+        scan_vault(&paths, ScanMode::Full).unwrap();
+        let cards = "BEGIN:VCARD\nVERSION:4.0\nUID:urn:uuid:alex\nFN:Alex\nEMAIL:alex@example.com\nEND:VCARD\nBEGIN:VCARD\nVERSION:4.0\nUID:urn:uuid:robin-2\nFN:Robin\nEMAIL:robin@example.com\nEND:VCARD\nBEGIN:VCARD\nVERSION:4.0\nUID:urn:uuid:jo\nFN:Jo\nEND:VCARD\n";
+        let report = import(&paths, &config, cards, true);
+        assert_eq!(report.cards[0].action, ContactImportAction::Skip);
+        let reason = report.cards[0].reason.as_deref().unwrap();
+        assert!(
+            reason.contains("several notes by email: Contacts/Alex A.md, Contacts/Alex B.md"),
+            "{reason}"
+        );
+        assert_eq!(
+            summary(&report)[1..],
+            [
+                (ContactImportAction::Create, Some("Contacts/Robin 2.md")),
+                (ContactImportAction::Create, Some("Contacts/Jo.md")),
+            ]
+        );
+    }
+
+    #[test]
+    fn renamed_notes_keep_their_card_and_vanished_cards_leave_notes_alone() {
+        let (temp, paths) = vault();
+        let config = ContactsConfig::default();
+        let cards = "BEGIN:VCARD\nVERSION:4.0\nUID:urn:uuid:ada\nFN:Ada Lovelace\nEMAIL:ada@example.com\nEND:VCARD\nBEGIN:VCARD\nVERSION:4.0\nUID:urn:uuid:grace\nFN:Grace Hopper\nEND:VCARD\n";
+        scan_vault(&paths, ScanMode::Full).unwrap();
+        import(&paths, &config, cards, false);
+        let ada = fs::read_to_string(temp.path().join("Contacts/Ada Lovelace.md")).unwrap();
+        assert!(ada.starts_with("---\ntype: person\n"), "{ada}");
+        // Renamed inside the folder, and moved out of it: the UID finds both,
+        // the person schema's `type` keeps the moved one a contact.
+        fs::create_dir_all(temp.path().join("People")).unwrap();
+        fs::rename(
+            temp.path().join("Contacts/Ada Lovelace.md"),
+            temp.path().join("People/Countess.md"),
+        )
+        .unwrap();
+        fs::rename(
+            temp.path().join("Contacts/Grace Hopper.md"),
+            temp.path().join("Contacts/Amazing Grace.md"),
+        )
+        .unwrap();
+        scan_vault(&paths, ScanMode::Incremental).unwrap();
+        let moved = "BEGIN:VCARD\nVERSION:4.0\nUID:urn:uuid:ada\nFN:Ada Lovelace\nEMAIL:ada@example.com\nTEL:+44 20 7946 0000\nEND:VCARD\nBEGIN:VCARD\nVERSION:4.0\nUID:urn:uuid:grace\nFN:Grace Hopper\nEND:VCARD\n";
+        let report = import(&paths, &config, moved, false);
+        assert_eq!(
+            summary(&report),
+            [
+                (ContactImportAction::Update, Some("People/Countess.md")),
+                (
+                    ContactImportAction::Unchanged,
+                    Some("Contacts/Amazing Grace.md")
+                ),
+            ]
+        );
+        // A later file without Grace leaves her note as it is: a vCard file
+        // is an export, not a collection whose membership Vulcan mirrors.
+        let before = fs::read_to_string(temp.path().join("Contacts/Amazing Grace.md")).unwrap();
+        let report = import(
+            &paths,
+            &config,
+            &moved[..moved
+                .find("BEGIN:VCARD\nVERSION:4.0\nUID:urn:uuid:grace")
+                .unwrap()],
+            false,
+        );
+        assert_eq!(report.summary.cards, 1);
+        assert_eq!(
+            fs::read_to_string(temp.path().join("Contacts/Amazing Grace.md")).unwrap(),
+            before
+        );
+    }
+
+    #[test]
+    fn imported_people_validate_against_the_person_type_and_round_trip() {
+        let (temp, paths) = vault();
+        let config = ContactsConfig::default();
+        fs::write(temp.path().join("mdbase.yaml"), "spec_version: '0.3.0'\n").unwrap();
+        crate::pim::types::install_starter_types(&paths, None, false).unwrap();
+        fs::create_dir_all(temp.path().join("People")).unwrap();
+        fs::write(
+            temp.path().join("People/Kim.md"),
+            "---\ntype: person\nemail: kim@example.com\nemails: [kim@old.example]\nbirthday: --03-14\n---\n",
+        )
+        .unwrap();
+        scan_vault(&paths, ScanMode::Full).unwrap();
+        let cards = "BEGIN:VCARD\nVERSION:3.0\nN:Lovelace;Ada;;Countess;\nFN:Ada Lovelace\nEMAIL;TYPE=home:ada@example.com\nEMAIL;TYPE=work,pref:countess@example.org\nTEL;TYPE=cell:+44 20 7946 0000\nADR;TYPE=home:;;12 St James's Square;London;;;UK\nBDAY:1815-12-10\nORG:Analytical Engines;Research\nTITLE:Countess\nURL:https://example.org\nX-CUSTOM:kept\nEND:VCARD\nBEGIN:VCARD\nVERSION:4.0\nKIND:org\nFN:Analytical Engines\nUID:urn:uuid:org-1\nEND:VCARD\n";
+        import(&paths, &config, cards, false);
+        let org = fs::read_to_string(temp.path().join("Contacts/Analytical Engines.md")).unwrap();
+        assert!(!org.contains("type: person"), "{org}");
+        let validation = crate::mdbase::build_mdbase_validate_report(&paths, None, None).unwrap();
+        let people: Vec<&str> = validation
+            .records
+            .iter()
+            .filter(|record| record.types.iter().any(|name| name == "person"))
+            .map(|record| record.path.as_str())
+            .collect();
+        assert_eq!(
+            people,
+            ["Contacts/Countess Ada Lovelace.md", "People/Kim.md"]
+        );
+        assert!(validation.valid, "{validation:#?}");
+
+        // Person notes export as cards and the export imports back unchanged.
+        let export = export_contacts(
+            &paths,
+            &config,
+            &ContactExportRequest {
+                selection: ContactSelection::default(),
+                avatars: ContactExportAvatars::default(),
+            },
+        )
+        .unwrap();
+        assert!(
+            export.vcf.contains("EMAIL:kim@old.example"),
+            "{}",
+            export.vcf
+        );
+        assert_eq!(export.contacts.len(), 3);
+        // Kim had no UID: the first import of the export finds the note by
+        // address, gives it the card's UID and puts both addresses under
+        // `email`; from then on the round trip is unchanged.
+        let first = import(&paths, &config, &export.vcf, false);
+        let kim = first
+            .cards
+            .iter()
+            .find(|item| item.path.as_deref() == Some("People/Kim.md"))
+            .unwrap();
+        assert_eq!(
+            (kim.action, kim.matched_by),
+            (ContactImportAction::Update, Some("email"))
+        );
+        assert_eq!(first.summary.unchanged, 2, "{:?}", first.cards);
+        let text = fs::read_to_string(temp.path().join("People/Kim.md")).unwrap();
+        assert!(!text.contains("emails:"), "{text}");
+        assert!(text.contains("kim@old.example"), "{text}");
+        let export = export_contacts(
+            &paths,
+            &config,
+            &ContactExportRequest {
+                selection: ContactSelection::default(),
+                avatars: ContactExportAvatars::default(),
+            },
+        )
+        .unwrap();
+        let again = import(&paths, &config, &export.vcf, false);
+        assert_eq!(again.summary.unchanged, 3, "{:?}", again.cards);
+        let validation = crate::mdbase::build_mdbase_validate_report(&paths, None, None).unwrap();
+        assert!(validation.valid, "{validation:#?}");
     }
 }

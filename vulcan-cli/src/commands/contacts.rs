@@ -250,6 +250,9 @@ fn print_import_report(output: OutputFormat, report: &ContactImportReport) -> Re
         if let Some(reason) = &card.reason {
             println!("  {reason}");
         }
+        if let Some(matched_by) = card.matched_by {
+            println!("  matched by {matched_by}");
+        }
         if let Some(avatar) = &card.avatar {
             println!("  avatar {avatar}");
         }

@@ -1410,7 +1410,7 @@ Where contact notes live, their frontmatter format, and how vCard imports write 
   Note stem for new contacts; `{{name}}`, `{{given_name}}`, `{{family_name}}`, `{{organization}}`, and `{{uid}}` expand, and the result is made file-name safe.
   Example: `vulcan config set contacts.filename <value>`
 - `contacts.folder` — type: `string`; target: `shared|local|device`; default: `Contacts`
-  Folder that holds contact notes; empty means the whole vault. Imports write new contacts here.
+  Folder that holds contact notes; empty means the whole vault. Imports write new contacts here. Person notes (`type: person`) are contacts wherever they are.
   Example: `vulcan config set contacts.folder <value>`
 - `contacts.format` — type: `enum`; target: `shared|local|device`; default: `native`; values: `native`, `vcf-contacts`
   Frontmatter layout for new and imported contact notes: Vulcan's plain keys (`native`) or the VCF Contacts plugin's bracketed vCard keys (`vcf-contacts`). Reading accepts both.

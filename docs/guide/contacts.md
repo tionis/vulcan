@@ -113,6 +113,11 @@ vulcan contact query
 note updates that note: only its contact keys and its notes section change, everything else
 (other properties, other sections, key order) stays, and the note keeps its format. A note that
 already says what the card says is left untouched, even when its keys are spelled differently.
+A card whose `UID` no note has looks for its person note the way calendar attendees and CardDAV
+contacts do (see [Person notes](#person-notes)): by email address, then by name. One match is
+updated like a `UID` match and reported with `matched_by` (`email` or `name`); several matches skip
+the card with the paths in its `reason`, and nothing is chosen for you. A note with a `UID` of its
+own is never matched by a card that brings a different one: they are two contacts.
 Other cards become new notes in `[contacts] folder`; when the file name is taken by another note,
 `--on-conflict suffix` (the default) uses the next free name (`Ada Lovelace 2.md`), `skip` leaves
 the card out, and `fail` refuses the import. A repeated `UID` within one import is skipped.
@@ -137,6 +142,44 @@ frontmatter link, moves, exports, and publication treat it like any other attach
 (both key formats in one note), `number-value`, `unknown-kind`, `members-without-group`,
 `invalid-extension`, and the warning `missing-uid`.
 
+## Person notes
+
+A person note is a contact note. The starter `person` mdbase type (`vulcan calendar types install`)
+uses the native keys above, with `type: person` as its marker, so the same note is what calendar
+attendees, CardDAV contacts, and vCard imports link to:
+
+- Any note with `type: person` is a contact note, wherever it is, so `export-vcf` exports it,
+  `validate` checks it, and `import-vcf` updates it. New individuals imported in native keys get
+  `type: person` unless the contact template sets a `type`; organizations and groups do not.
+- The person schema's `emails` (further addresses) are read after `email`. An import that updates
+  the note writes every address under `email` and drops `emails`.
+- `title` is the job title (vCard `TITLE`) and `name` the formatted name (`FN`).
+
+Person matching (`contact show`, the person panel, meeting notes, and imports) compares email
+addresses first, from `email`, `emails`, `mail`, and VCF Contacts' `EMAIL[…]` keys, in any case and
+without `mailto:`. Only when no address matches does it compare names: the file name, `title`,
+aliases, and a contact's formatted name (`name`, `FN`) and structured name (with and without prefix
+and suffix). More than one match is reported as ambiguous, never resolved by guessing. VCF Contacts
+notes take part exactly like native ones.
+
+vCard files are not CardDAV address books, and the two differ where identity comes from:
+
+- **Identity.** A CardDAV contact is identified by its source and `UID`, and a note links to it with
+  a `reference` binding. A contact imported from a `.vcf` file becomes vault content, so notes link
+  to its note with ordinary wikilinks, and the note's `uid` ties it to its card.
+- **Cards without a `UID`.** Many exports have none. The derived `UID` (`assign_uids`) changes when
+  the card's content does, so a re-exported, edited card finds its note again by email or name, and
+  the note keeps the `UID` it already has.
+- **Moves and renames.** Notes are found by `UID`, email, and name, never by path, so a renamed or
+  moved contact note is still updated. Outside `[contacts] folder`, a note stays a contact through
+  `type: person`, VCF Contacts keys, or the contact tag. The `.vcf` file's own name and location
+  carry no identity; a report names it only as the card's `source`.
+- **Vanished contacts.** A vCard file is an export, not a collection whose membership Vulcan
+  mirrors: a card missing from a later file leaves its note as it is, and nothing is deleted.
+  Links to a contact note that is deleted become broken links that `vulcan doctor` reports. A
+  `reference` binding to a CardDAV contact that vanished is what `integration binding validate`
+  warns about.
+
 ## Configuration
 
 ```toml
@@ -157,8 +200,8 @@ The file name follows VCF Contacts: the structured name of a person (prefix, giv
 family, suffix), else `FN`, with characters that are not file-name safe turned into spaces.
 
 A note counts as a contact when it is in `folder` and carries contact keys of either format or the
-tag, or, anywhere in the vault, when it carries VCF Contacts keys, or native contact keys together
-with the tag.
+tag, or, anywhere in the vault, when it says `type: person`, carries VCF Contacts keys, or carries
+native contact keys together with the tag.
 
 `vulcan config import vcf-contacts` seeds this section from the plugin's
 `.obsidian/plugins/vcf-contacts/data.json`: `contactsFolder`, the first `defaultHashtag`,
