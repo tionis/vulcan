@@ -1,9 +1,9 @@
 # Knap conformance skip list: every case of render.json that the harness does not
 # expect to pass, keyed by case ID, with the reason. The harness fails on a case that
 # is neither skipped nor passing, on a skipped ID that is not in the corpus, and on a
-# skipped case that passes. The renderer (KNP.2) passes every case that needs no
-# filter; the rest wait for the filters of KNP.3 or the HTML cleanup filters of KNP.5.
-# Remove entries as those land; never add one without a reason.
+# skipped case that passes. Since KNP.3 only the HTML cleanup filters remain: they fail
+# with UNSUPPORTED_FILTER until KNP.5 implements them on an HTML parser. Remove entries
+# as those land; never add one without a reason.
 
 [skip]
 "filters/remove-attr/one-attribute" = "HTML cleanup filter `remove_attr` (KNP.5)"

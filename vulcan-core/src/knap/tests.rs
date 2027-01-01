@@ -375,3 +375,26 @@ fn date_filters_read_the_engine_clock() {
     assert_eq!(result.warnings.len(), 1);
     assert_eq!(result.warnings[0].code, WarningCode::InvalidFilterInput);
 }
+
+/// The HTML cleanup filters fail until KNP.5 instead of rendering with the
+/// markup they should remove; the rest of the output still renders.
+#[test]
+fn html_cleanup_filters_fail_as_unsupported() {
+    let vars = variables(r#"{"html": "<p class=\"x\">Hi <b>there</b></p>"}"#);
+    for filter in [
+        "strip_tags",
+        "remove_tags:\"b\"",
+        "replace_tags:\"b\":\"i\"",
+        "strip_attr",
+        "remove_attr:\"class\"",
+    ] {
+        let result = render(&format!("before {{{{ html | {filter} }}}} after"), &vars);
+        assert_eq!(result.output, "before  after", "{filter}");
+        let codes: Vec<ErrorCode> = result.errors.iter().map(|error| error.code).collect();
+        assert_eq!(codes, [ErrorCode::UnsupportedFilter], "{filter}");
+        assert_eq!(result.errors[0].code.as_str(), "UNSUPPORTED_FILTER");
+    }
+    // Not in the standard preset upstream either: unknown until KNP.5.
+    let result = render("{{ html | remove_html }}", &vars);
+    assert_eq!(result.errors[0].code, ErrorCode::UnknownFilter);
+}

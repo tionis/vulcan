@@ -39,17 +39,18 @@ checks (`RENDER_JSON_BLAKE3`, `vulcan_core::knap::REVIEWED_COMMIT`).
   on a skip that names no case, and on a skipped case that passes (a stale skip, so the list only
   shrinks honestly).
 
-Since KNP.2 the harness renders every case with `vulcan_core::knap::Engine::default()`. The 13
-cases that need no filter pass; the 175 others stay skipped, each naming the filters KNP.3 adds or,
-for eight cases, the HTML cleanup filters deferred to KNP.5 (§4.12). The standard filter registry
-is empty until KNP.3, so those cases fail with `UNKNOWN_FILTER` and the stale-skip check removes
-each one from the list as its filters land.
+Since KNP.2 the harness renders every case with `vulcan_core::knap::Engine::default()` in UTC
+(§4.14). Since KNP.3 180 cases pass; the eight left in the skip list need the HTML cleanup filters
+deferred to KNP.5, which fail with `UNSUPPORTED_FILTER` until then (§4.12).
 
 `fixtures/vulcan.json` holds Vulcan's own cases in the same format, for semantics the portable
 corpus does not pin: object identity (§4.5), loose and relational comparison, truthiness, `set` and
-loop scoping, comments, whitespace control, parse-error recovery, the depth limit, and the order of
-diagnostics. Their inputs are Vulcan's; their expected results are upstream's, computed by its
-engine at the pin (`fixtures/regenerate-vulcan.mts`), and all of them must pass.
+loop scoping, comments, whitespace control, parse-error recovery, the depth limit, the order of
+diagnostics, and since KNP.3 the edge cases of every filter (argument forms, JSON and typed
+inputs, invalid parameters, regular expressions, Unicode, and dates in named zones). Their inputs
+are Vulcan's; their expected results are upstream's, computed by its engine at the pin
+(`fixtures/regenerate-vulcan.mts`, which sets `TZ` from a case's optional `time_zone`), and all of
+them must pass.
 
 Variable objects must reach the renderer in file order: filters that iterate or serialize objects
 (`yaml`, `table`, `object`, `template`, JSON output) emit keys in insertion order. The workspace's
@@ -211,13 +212,25 @@ Upstream then re-serializes the evaluated arguments into one parameter string (j
 strings quoted unless already quoted, arrow-shaped, or matching `[\w.:+\-*/]+`), and filters parse
 that string. Vulcan's filters take typed arguments, but where the serialized form is observable
 (an argument value containing a comma or quote) they must agree with upstream. Filter semantics
-themselves are KNP.3.
+themselves are KNP.3: each is a port of its upstream source, reading the parameter string with
+upstream's own helpers (`knap/filters/params.rs`), so quoting and splitting agree even where they
+are surprising. Filters that upstream makes return JSON text (`split`, `map` with an arrow,
+`wikilink`, `merge`, …) return the same text, and the next filter or loop reads it back (§3).
+Known divergences: strings split or reversed by UTF-16 code unit in JavaScript work by character
+(a Rust string cannot hold half a surrogate pair), and `sort` treats two missing values, or a
+`NaN` difference, as equal, where JavaScript's comparator is inconsistent and its result depends
+on the sort algorithm.
 
-Regular expressions (`replace:"/…/flags":"…"`, `split:/…/`) are JavaScript regexes. Vulcan's
-`regex` crate lacks look-around and backreferences; KNP.3 must choose an engine or report the
-unsupported pattern as a `FILTER_ERROR` diagnostic, never silently fall back to a literal match.
-Upstream's `allowRegex: false` (literal `split`, no regex `replace`) is the mode for untrusted
-templates.
+Regular expressions (`replace:"/…/flags":"…"`, `split:/…/`) are JavaScript regexes. KNP.3 runs
+them on `fancy-regex` (`knap/filters/regex.rs`), which has the look-around and backreferences
+JavaScript patterns use, after translating where the dialects differ: `\d`, `\w`, and `\b` are
+ASCII, `.` excludes every line terminator, `[]` and `[^]` keep their JavaScript meaning, and `\/`
+and `\0` are JavaScript escapes. An invalid pattern is upstream's `INVALID_FILTER_INPUT` warning;
+a valid one Vulcan cannot run (the sticky flag `y`, `\c` escapes) fails with `FILTER_ERROR`, never
+a literal match. A backtracking limit turns a catastrophic pattern into `FILTER_ERROR` instead of
+a hung render. Replacement patterns (`$1`, `$&`, `$<name>`, `` $` ``, `$'`) expand as JavaScript's
+`GetSubstitution`. Upstream's `allowRegex: false` (literal `split`, no regex `replace`) is the mode
+for untrusted templates.
 
 **Unknown filters** pass the value's text form (§3) through *and* add an `UNKNOWN_FILTER` error:
 the output still renders. Vulcan's "never silent passthrough" rule is met because the error is always
@@ -299,7 +312,11 @@ the same templates (checked in `knap/tests.rs`). Lengths count UTF-16 code units
 are bounded by `max_operations` and the joined loop output by `max_output_length`. The `template`
 filter needs no recursion bound of its own: upstream's substitutes `${path}` in a string and never
 renders a nested template, so KNP.3 bounds it like any filter, through `FilterContext::check_value`
-(`max_value_length`, `max_depth`). Limits are configurable per vault (§6) and never unbounded.
+(`max_value_length`, `max_depth`). Every filter is charged for reading its input and for the
+result it builds, and charges a step per match, entry, and comparison; strings a filter builds
+from parts grow through a builder checked against `max_value_length` as they grow, so a wide
+pretty table, a deep blockquote, or a replacement that multiplies its input fails at the limit
+instead of past it (`knap/hostile.rs`). Limits are configurable per vault (§6) and never unbounded.
 
 Invalid limits (below 1, above JavaScript's safe integers, or `max_depth` above 256) behave as
 upstream's do: upstream's `parse` catches its own `resolveLimits` error, so `render` returns an
