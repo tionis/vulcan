@@ -109,25 +109,26 @@ def format_version(version: tuple[int, int, int]) -> str:
 def check_key_trust(
     key_ids: list[str], version: str, key_ring: dict[str, StableKey] = STABLE_KEY_RING
 ) -> None:
-    """Refuse unless clients of `version` trust at least one of `key_ids`.
+    """Refuse unless clients updating to `version` trust at least one of `key_ids`.
 
-    Clients ignore signatures from keys they do not know, so a younger key may
-    sign beside an older one but never alone.
+    The descriptor of `version` is read by clients of older releases, so a key
+    counts only if releases before `version` already trusted it: its
+    `first_version` must be lower. Clients ignore signatures from keys they do
+    not know, so a younger key may sign beside an older one but never alone.
     """
     release = parse_version(version)
-    if any(key_id in key_ring and key_ring[key_id].first_version <= release for key_id in key_ids):
+    if any(key_id in key_ring and key_ring[key_id].first_version < release for key_id in key_ids):
         return
     younger = ", ".join(
         f"{key_id} (trusted from v{format_version(key_ring[key_id].first_version)})"
         for key_id in key_ids
         if key_id in key_ring
     )
-    trusted = sorted(
-        key_id for key_id, key in key_ring.items() if key.first_version <= release
-    )
+    trusted = sorted(key_id for key_id, key in key_ring.items() if key.first_version < release)
     raise ValueError(
-        f"clients of v{version} trust none of the signing keys {younger or ', '.join(key_ids)}; "
-        f"sign together with a key they trust ({', '.join(trusted) or 'none known'})"
+        f"clients updating to v{version} run older releases, which trust none of the signing keys "
+        f"{younger or ', '.join(key_ids)}; sign together with a key they trust "
+        f"({', '.join(trusted) or 'none known'})"
     )
 
 

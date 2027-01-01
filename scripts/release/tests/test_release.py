@@ -1552,14 +1552,14 @@ class ReleasePackagingTests(unittest.TestCase):
     def test_stable_signer_treats_a_ci_signature_as_already_signed(self) -> None:
         # CI signed first (ed25519 from a PEM file): a local run verifies the
         # signature with the key's own algorithm and never signs again.
-        fixture = self.stable_signing("0.7.1", latest="v0.7.0")
+        fixture = self.stable_signing("0.7.2", latest="v0.7.1")
         self.presign(fixture, "stable-ci-2027-01")
         report = self.sign_stable(fixture)
         self.assertEqual(report["action"], "already_signed")
         self.assertEqual(report["signature_key_ids"], ["stable-ci-2027-01"])
         self.assertEqual(fixture.signatures, [])
         self.assertEqual(fixture.terminal.asked, [])
-        self.assertEqual(fixture.github.latest, "v0.7.1")
+        self.assertEqual(fixture.github.latest, "v0.7.2")
 
     def test_stable_signer_refuses_to_sign_locally_with_the_ci_key(self) -> None:
         fixture = self.stable_signing("0.7.1", latest="v0.7.0")
@@ -1608,14 +1608,19 @@ class ReleasePackagingTests(unittest.TestCase):
                 ],
                 dry_run=True,
             )
+        # The descriptor of a release is read by clients of older releases:
+        # a key trusted from v0.7.1 may sign 0.7.2 alone, never 0.7.1 itself.
         check = stable_signer_script.check_key_trust
-        check(["stable-2026-12"], "0.7.1")
         check(["stable-2026-10"], "0.7.0")
-        with self.assertRaisesRegex(ValueError, r"trusted from v0\.7\.1"):
-            check(["stable-2026-12"], "0.7.0")
-        check(["stable-ci-2027-01"], "0.7.1")
-        with self.assertRaisesRegex(ValueError, r"stable-ci-2027-01 \(trusted from v0\.7\.1\)"):
-            check(["stable-ci-2027-01"], "0.7.0")
+        check(["stable-2026-10"], "0.7.1")
+        check(["stable-2026-12"], "0.7.2")
+        check(["stable-ci-2027-01"], "0.7.2")
+        for version in ("0.7.0", "0.7.1"):
+            with self.assertRaisesRegex(ValueError, r"stable-2026-12 \(trusted from v0\.7\.1\)"):
+                check(["stable-2026-12"], version)
+            with self.assertRaisesRegex(ValueError, r"stable-ci-2027-01 \(trusted from v0\.7\.1\)"):
+                check(["stable-ci-2027-01"], version)
+        check(["stable-2026-10", "stable-ci-2027-01"], "0.7.1")
 
         # 0.7.0 clients do not trust the standby key: alone it is refused,
         # beside stable-2026-10 it signs too.
@@ -1768,7 +1773,7 @@ class ReleasePackagingTests(unittest.TestCase):
         return json.loads(json.dumps(report["approval_summary"]))
 
     def test_ci_validate_only_needs_no_key_file_and_never_signs(self) -> None:
-        fixture = self.stable_signing("0.7.1", latest="v0.7.0")
+        fixture = self.stable_signing("0.7.2", latest="v0.7.1")
         fixture.keys["stable-ci-2027-01"].unlink()
         report = self.validate_ci(fixture)
         self.assertEqual(report["action"], "would_sign")
@@ -1779,7 +1784,7 @@ class ReleasePackagingTests(unittest.TestCase):
         self.assertEqual(report["run_url"], "https://github.com/tionis/vulcan/actions/runs/4242")
         self.assertEqual(fixture.signatures, [])
         self.assertEqual(fixture.github.uploads, [])
-        self.assertEqual(fixture.github.latest, "v0.7.0")
+        self.assertEqual(fixture.github.latest, "v0.7.1")
         self.assertEqual(fixture.github.dispatched, [])
         self.assertEqual(
             report["package_publication"], {"status": "not_started", "reason": "validation only"}
@@ -1789,19 +1794,19 @@ class ReleasePackagingTests(unittest.TestCase):
         # The extended summary (§4): tag, tag object, commit, subject, version,
         # latest, and every manifest artifact's name, size and SHA-256.
         summary = report["approval_summary"]
-        manifest = json.loads((self.output / "vulcan-0.7.1-manifest.json").read_text(encoding="utf-8"))
+        manifest = json.loads((self.output / "vulcan-0.7.2-manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(
             {
                 key: summary[key]
                 for key in ("tag", "tag_object", "source_commit", "subject", "version", "latest_tag")
             },
             {
-                "tag": "v0.7.1",
+                "tag": "v0.7.2",
                 "tag_object": fixture.tag_object,
                 "source_commit": fixture.commit,
-                "subject": "release: Vulcan 0.7.1",
-                "version": "0.7.1",
-                "latest_tag": "v0.7.0",
+                "subject": "release: Vulcan 0.7.2",
+                "version": "0.7.2",
+                "latest_tag": "v0.7.1",
             },
         )
         self.assertEqual(
@@ -1820,7 +1825,7 @@ class ReleasePackagingTests(unittest.TestCase):
             self.validate_ci(fixture, approved_summary=summary)
 
     def test_ci_signs_once_when_the_approved_summary_matches(self) -> None:
-        fixture = self.stable_signing("0.7.1", latest="v0.7.0")
+        fixture = self.stable_signing("0.7.2", latest="v0.7.1")
         approved = self.approved(fixture)
         report = self.sign_ci(fixture, approved_summary=approved)
         self.assertEqual(report["action"], "signed")
@@ -1844,7 +1849,7 @@ class ReleasePackagingTests(unittest.TestCase):
             ],
         )
         self.assertEqual(report["package_publication"]["status"], "dispatched")
-        self.assertEqual(fixture.github.latest, "v0.7.1")
+        self.assertEqual(fixture.github.latest, "v0.7.2")
         descriptor = self.root / "uploaded.json"
         descriptor.write_bytes(fixture.github.files[update_channel_script.CANONICAL_DESCRIPTOR])
         self.assertEqual(
@@ -1863,15 +1868,15 @@ class ReleasePackagingTests(unittest.TestCase):
         self.assertEqual(fixture.signatures, [["stable-ci-2027-01"]])
 
     def test_ci_refuses_any_difference_from_the_approved_summary(self) -> None:
-        fixture = self.stable_signing("0.7.1", latest="v0.7.0")
+        fixture = self.stable_signing("0.7.2", latest="v0.7.1")
         approved = self.approved(fixture)
         changes = {
             "tag_object": lambda summary: summary.update(tag_object="f" * 40),
             "source_commit": lambda summary: summary.update(source_commit="e" * 40),
-            "subject": lambda summary: summary.update(subject="release: Vulcan 0.7.2"),
+            "subject": lambda summary: summary.update(subject="release: Vulcan 0.7.3"),
             "assets": lambda summary: summary["assets"][0].update(sha256="0" * 64),
             "latest_tag": lambda summary: summary.update(latest_tag="v0.6.9"),
-            "version": lambda summary: summary.update(version="0.7.2"),
+            "version": lambda summary: summary.update(version="0.7.3"),
         }
         for field, change in changes.items():
             with self.subTest(field=field):
@@ -1883,20 +1888,20 @@ class ReleasePackagingTests(unittest.TestCase):
                     self.sign_ci(fixture, approved_summary=stale)
                 self.assertEqual(fixture.signatures, [])
                 self.assertEqual(fixture.github.uploads, [])
-                self.assertEqual(fixture.github.latest, "v0.7.0")
+                self.assertEqual(fixture.github.latest, "v0.7.1")
                 self.assertEqual(fixture.github.dispatched, [])
         # An extra or missing field differs too.
         with self.assertRaisesRegex(ValueError, r"\(extra changed\)"):
             self.sign_ci(fixture, approved_summary={**approved, "extra": 1})
 
         # Another release promoted while the approval waited.
-        fixture.github.latest = "v0.7.0-other"
+        fixture.github.latest = "v0.7.1-other"
         with self.assertRaisesRegex(ValueError, r"\(latest_tag changed\)"):
             self.sign_ci(fixture, approved_summary=approved)
         self.assertEqual(fixture.signatures, [])
 
     def test_ci_signing_needs_a_key_file_and_an_approved_summary(self) -> None:
-        fixture = self.stable_signing("0.7.1", latest="v0.7.0")
+        fixture = self.stable_signing("0.7.2", latest="v0.7.1")
         approved = self.approved(fixture)
         with self.assertRaisesRegex(ValueError, "needs --signing-key and --approved-summary"):
             self.sign_ci(fixture)
@@ -1934,14 +1939,14 @@ class ReleasePackagingTests(unittest.TestCase):
         self.assertEqual(fixture.events, [])
 
     def test_ci_treats_an_operator_signature_as_already_signed(self) -> None:
-        fixture = self.stable_signing("0.7.1", latest="v0.7.0")
+        fixture = self.stable_signing("0.7.2", latest="v0.7.1")
         self.presign(fixture, "stable-2026-10")
         report = self.validate_ci(fixture)
         self.assertEqual(report["action"], "already_signed")
         self.assertEqual(report["signature_key_ids"], ["stable-2026-10"])
         self.assertEqual(report["signed_by"], "operator")
         self.assertIsNone(report["approval_summary"])
-        self.assertEqual(fixture.github.latest, "v0.7.0")
+        self.assertEqual(fixture.github.latest, "v0.7.1")
         self.assertIn("already signed by stable-2026-10", fixture.terminal.shown[-1])
 
         # The sign job, approved before the operator signed, completes the
@@ -1950,16 +1955,16 @@ class ReleasePackagingTests(unittest.TestCase):
         self.assertEqual(report["action"], "already_signed")
         self.assertEqual(fixture.signatures, [])
         self.assertEqual(fixture.github.uploads, [])
-        self.assertEqual(fixture.github.latest, "v0.7.1")
+        self.assertEqual(fixture.github.latest, "v0.7.2")
         self.assertEqual(len(fixture.github.dispatched), 2)
 
     def test_local_signer_reports_a_ci_signature_as_signed_by_ci(self) -> None:
-        fixture = self.stable_signing("0.7.1", latest="v0.7.0")
+        fixture = self.stable_signing("0.7.2", latest="v0.7.1")
         self.presign(fixture, "stable-ci-2027-01")
         self.assertEqual(self.sign_stable(fixture)["signed_by"], "ci")
         shutil.rmtree(fixture.repository)
         shutil.rmtree(self.output)
-        fixture = self.stable_signing("0.7.2", latest="v0.7.1")
+        fixture = self.stable_signing("0.7.2", latest="v0.7.2")
         self.assertEqual(self.sign_stable(fixture)["signed_by"], "operator")
 
     def test_ci_checks_the_tag_through_the_github_api(self) -> None:
@@ -2007,7 +2012,7 @@ class ReleasePackagingTests(unittest.TestCase):
 
         cases = [
             (lightweight, "is lightweight"),
-            (wrong_subject, "not 'release: Vulcan 0.7.1'"),
+            (wrong_subject, "not 'release: Vulcan 0.7.2'"),
             (merged_side_branch, "not on the first-parent history of main"),
             (off_main, "not on the first-parent history of main"),
             (no_release_run, "no successful completed stable release run"),
@@ -2016,7 +2021,7 @@ class ReleasePackagingTests(unittest.TestCase):
         ]
         for change, message in cases:
             with self.subTest(message=message, change=change.__name__):
-                fixture = self.stable_signing("0.7.1", latest="v0.7.0")
+                fixture = self.stable_signing("0.7.2", latest="v0.7.1")
                 change(fixture.github)
                 with self.assertRaisesRegex(ValueError, message):
                     self.validate_ci(fixture)
@@ -2024,8 +2029,8 @@ class ReleasePackagingTests(unittest.TestCase):
                 shutil.rmtree(fixture.repository)
                 shutil.rmtree(self.output)
 
-        fixture = self.stable_signing("0.7.1", latest="v0.7.0")
-        for tag in ("v0.7", "0.7.1", "v0.7.1-rc.1", "rolling-main"):
+        fixture = self.stable_signing("0.7.2", latest="v0.7.1")
+        for tag in ("v0.7", "0.7.2", "v0.7.2-rc.1", "rolling-main"):
             with self.subTest(tag=tag):
                 with self.assertRaisesRegex(ValueError, "exactly v<major>.<minor>.<patch>"):
                     self.validate_ci(fixture, tag=tag)
