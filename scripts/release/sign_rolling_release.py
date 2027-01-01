@@ -268,7 +268,12 @@ def validate_signers(
     signers: list[Signer],
     expected_keys: dict[str, tuple[str, str]],
     release_kind: str,
+    *,
+    check_files: bool = True,
 ) -> None:
+    """Check each signer's key ID and algorithm against the pinned keys and, with
+    `check_files`, that its key file holds the pinned key. Without it (a
+    validation-only run that never signs) no key file needs to exist."""
     if not signers:
         raise ValueError(f"{release_kind} release signing requires at least one signing key")
     if len({signer.key_id for signer in signers}) != len(signers):
@@ -283,6 +288,8 @@ def validate_signers(
         algorithm, public_key = expected
         if signer.algorithm != algorithm:
             raise ValueError(f"key ID {signer.key_id} signs with {algorithm}, not {signer.algorithm}")
+        if not check_files:
+            continue
         if algorithm == ED25519_ALGORITHM:
             validate_key(
                 signer.path, expected_public_key=public_key, release_kind=release_kind
@@ -927,6 +934,30 @@ class GitHub:
         fields = [item for key, value in inputs.items() for item in ("-f", f"{key}={value}")]
         run(["gh", "workflow", "run", workflow, "--repo", self.repo, "--ref", ref, *fields])
 
+    def annotated_tag(self, sha: str) -> dict:
+        """The annotated tag object `sha`: its `tag` name and the `object` it names."""
+        tag = gh_json(["api", f"repos/{self.repo}/git/tags/{sha}"])
+        if not isinstance(tag, dict):
+            raise ValueError(f"GitHub returned malformed data for tag object {sha}")
+        return tag
+
+    def git_commit(self, sha: str) -> dict:
+        """The Git commit `sha`: its `message` and `parents`."""
+        commit = gh_json(["api", f"repos/{self.repo}/git/commits/{sha}"])
+        if not isinstance(commit, dict):
+            raise ValueError(f"GitHub returned malformed data for commit {sha}")
+        return commit
+
+    def commits(self, ref: str, page: int) -> list:
+        """One page (from 1) of the commits reachable from `ref`, newest first;
+        each entry carries its `sha` and its `parents`."""
+        commits = gh_json(
+            ["api", f"repos/{self.repo}/commits?sha={ref}&per_page=100&page={page}"]
+        )
+        if not isinstance(commits, list):
+            raise ValueError(f"GitHub returned malformed commit history for {ref}")
+        return commits
+
 
 class Approval(NamedTuple):
     """The operator boundary of an approval-gated (stable) signing run.
@@ -944,6 +975,9 @@ class Approval(NamedTuple):
     check_key_ids: Callable[[list[str], str], None]
     # Starts downstream publication once the tag is `latest`; returns its report.
     on_latest: Callable[[], dict] | None = None
+    # Builds the summary `confirm` receives from the validated release, the tag
+    # and the current `latest` tag; `release_summary` by default.
+    summarize: Callable[[ValidatedRelease, str, str | None], dict] | None = None
 
 
 def required_source_commit(
@@ -1005,12 +1039,16 @@ def sign_published_release(
     github: GitHub | None = None,
     approval: Approval | None = None,
     sign: Callable[[bytes, list[Signer]], bytes] = signed_envelope,
+    check_signer_files: bool = True,
 ) -> dict:
     """Validate, (with an approval) summarize and ask, recheck, sign, upload.
 
     Without an approval this is the unattended rolling flow, unchanged: an
     existing signature is detected by re-signing and comparing bytes.
+    `check_signer_files=False` is only for dry runs that never sign.
     """
+    if not check_signer_files and not dry_run:
+        raise ValueError("signing requires checked signing key files")
     github = github or GitHub(repo)
 
     def report(action: str, validated: ValidatedRelease, **extra: object) -> dict:
@@ -1052,7 +1090,7 @@ def sign_published_release(
         return details
 
     # Validate -------------------------------------------------------------
-    validate_signers(signers, expected_keys, release_kind)
+    validate_signers(signers, expected_keys, release_kind, check_files=check_signer_files)
     key_ids = [signer.key_id for signer in signers]
     release, tag_commit = github.release(tag, prerelease=prerelease, release_kind=release_kind)
     source_commit = required_source_commit(
@@ -1151,7 +1189,8 @@ def sign_published_release(
         # Summary and prompt -----------------------------------------------
         details: dict = {}
         if approval is not None:
-            summary = release_summary(validated, tag, github.latest_tag())
+            summarize = approval.summarize or release_summary
+            summary = summarize(validated, tag, github.latest_tag())
             proceed = approval.confirm(summary, dry_run)
             if not dry_run and not proceed:
                 raise ValueError(f"signing {tag} was declined; nothing was signed or published")

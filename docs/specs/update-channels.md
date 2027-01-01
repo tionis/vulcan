@@ -308,7 +308,7 @@ signing stable releases in GitHub Actions ([design](../design/ci-stable-signing.
   last release published there must stay `latest` so older clients find the new URL.
 
 Stable signing is approval-gated rather than scheduled. Locally the operator approves at the
-signer's prompt; the CI signing workflow (being built, design slices 2–3) runs only after the
+signer's prompt; the CI signing workflow (design slice 3, still to be built) runs only after the
 operator approves its environment deployment. There is no service, timer, or unattended stable
 signer.
 
@@ -366,6 +366,21 @@ must be able to prompt for the PIN on the operator's terminal. Verification, in 
 already-signed check and in the apt repository and container image publishers, accepts a stable
 release signed by any of the three stable keys, each with its own algorithm, so a local run after a
 CI signature reports `already_signed`.
+
+CI mode (`--ci`) runs only where `GITHUB_ACTIONS=true` and signs only with `ed25519` keys held as
+PEM files (`stable-ci-2027-01`); it refuses the agent-held keys, while verification still uses every
+stable key, so a CI run after a card signature reports `already_signed` and never signs again. It
+has no local tag check: it reads the tag through the GitHub API and requires an annotated `vX.Y.Z`
+tag whose commit has the subject `release: Vulcan X.Y.Z` and is on `main`'s first-parent history,
+and the successful `release.yml` push run for the tag. In a `workflow_run` job it takes the tag from
+the event and requires a successful `push` run on a `vX.Y.Z` tag. `--ci --validate-only` needs no key
+file, runs every check, never signs, and puts the approval summary in the report's
+`approval_summary`: the local summary plus the tag object, the commit subject, and the name, size and
+SHA-256 of every manifest artifact. `--ci --signing-key <pem> --approved-summary '<json>'` recomputes
+that summary and refuses before signing unless it equals the approved one, so a moved tag, a
+replaced asset or another release promoted meanwhile fails the approval. Its report carries
+`mode: "ci"` and the run's `run_url`; every report carries `signed_by`, `ci` or `operator` for the
+signature this run made or found.
 
 The `v0.1.0` release predates this descriptor contract, so there is no older stable descriptor to
 retrofit or sign.

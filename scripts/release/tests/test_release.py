@@ -78,7 +78,7 @@ class FakeGitHub:
         latest: str | None = None,
     ) -> None:
         self.release_data = release
-        self.commit = commit
+        self.commit_id = commit
         self.files = {path.name: path.read_bytes() for path in directory.iterdir() if path.is_file()}
         self.events = events
         self.tag_object = tag_object
@@ -86,15 +86,44 @@ class FakeGitHub:
         self.dispatched: list[tuple[str, str, dict]] = []
         self.dispatch_failures: set[str] = set()
         self.uploads: list[str] = []
+        # What CI mode reads instead of a local clone: the ref's object type,
+        # the release commit's message and `main`'s history, newest first, as
+        # (commit, parents).
+        self.tag_type = "tag"
+        self.message = f"release: Vulcan {release['tag_name'][1:]}\n\nThe release."
+        self.main_history: list[tuple[str, list[str]]] = [
+            ("c" * 40, [commit]),
+            (commit, ["d" * 40]),
+            ("d" * 40, []),
+        ]
+        self.run_list: list[dict] | None = None
 
     def release(self, tag: str, *, prerelease: bool, release_kind: str) -> tuple[dict, str]:
         self.events.append("release")
-        return json.loads(json.dumps(self.release_data)), self.commit
+        return json.loads(json.dumps(self.release_data)), self.commit_id
 
     def tag_ref(self, tag: str) -> dict:
-        return {"type": "tag", "sha": self.tag_object}
+        return {"type": self.tag_type, "sha": self.tag_object}
+
+    def annotated_tag(self, sha: str) -> dict:
+        return {
+            "tag": self.release_data["tag_name"],
+            "object": {"type": "commit", "sha": self.commit_id},
+        }
+
+    def git_commit(self, sha: str) -> dict:
+        return {"sha": sha, "message": self.message}
+
+    def commits(self, ref: str, page: int) -> list[dict]:
+        entries = [
+            {"sha": sha, "parents": [{"sha": parent} for parent in parents]}
+            for sha, parents in self.main_history
+        ]
+        return entries[(page - 1) * 100 : page * 100]
 
     def runs(self, workflow: str, commit: str) -> list[dict]:
+        if self.run_list is not None:
+            return self.run_list
         return [
             {
                 "headSha": commit,
@@ -1682,6 +1711,390 @@ class ReleasePackagingTests(unittest.TestCase):
             ["stable-2026-12"], [directory / "elsewhere.pub"], directory
         )
         self.assertEqual(explicit[0].path, (directory / "elsewhere.pub").resolve())
+
+    # Stable signer, CI mode ---------------------------------------------------
+
+    CI_ENVIRONMENT = {
+        "GITHUB_ACTIONS": "true",
+        "GITHUB_SERVER_URL": "https://github.com",
+        "GITHUB_REPOSITORY": "tionis/vulcan",
+        "GITHUB_RUN_ID": "4242",
+    }
+
+    def sign_ci(self, fixture: types.SimpleNamespace, **options: object) -> dict:
+        tag = options.pop("tag", fixture.tag)
+        arguments = {
+            "validate_only": False,
+            "github": fixture.github,
+            "key_ring": fixture.key_ring,
+            "sign": fixture.sign,
+            "await_public": fixture.await_public,
+            "environ": self.CI_ENVIRONMENT,
+            "show": fixture.terminal.show,
+            **options,
+        }
+        if not arguments["validate_only"]:
+            arguments.setdefault("signing_key", fixture.keys["stable-ci-2027-01"])
+        return stable_signer_script.sign_stable_release_ci("tionis/vulcan", tag, **arguments)
+
+    def validate_ci(self, fixture: types.SimpleNamespace, **options: object) -> dict:
+        return self.sign_ci(fixture, validate_only=True, **options)
+
+    def approved(self, fixture: types.SimpleNamespace) -> dict:
+        """The summary the validate job prints, round-tripped as the job output."""
+        report = self.validate_ci(fixture)
+        fixture.events.clear()
+        fixture.terminal.shown.clear()
+        return json.loads(json.dumps(report["approval_summary"]))
+
+    def test_ci_validate_only_needs_no_key_file_and_never_signs(self) -> None:
+        fixture = self.stable_signing("0.7.1", latest="v0.7.0")
+        fixture.keys["stable-ci-2027-01"].unlink()
+        report = self.validate_ci(fixture)
+        self.assertEqual(report["action"], "would_sign")
+        self.assertTrue(report["dry_run"])
+        self.assertTrue(report["validate_only"])
+        self.assertEqual(report["mode"], "ci")
+        self.assertIsNone(report["signed_by"])
+        self.assertEqual(report["run_url"], "https://github.com/tionis/vulcan/actions/runs/4242")
+        self.assertEqual(fixture.signatures, [])
+        self.assertEqual(fixture.github.uploads, [])
+        self.assertEqual(fixture.github.latest, "v0.7.0")
+        self.assertEqual(fixture.github.dispatched, [])
+        self.assertEqual(
+            report["package_publication"], {"status": "not_started", "reason": "validation only"}
+        )
+        self.assertIn("NOT SIGNED", fixture.terminal.shown[-1])
+
+        # The extended summary (§4): tag, tag object, commit, subject, version,
+        # latest, and every manifest artifact's name, size and SHA-256.
+        summary = report["approval_summary"]
+        manifest = json.loads((self.output / "vulcan-0.7.1-manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            {
+                key: summary[key]
+                for key in ("tag", "tag_object", "source_commit", "subject", "version", "latest_tag")
+            },
+            {
+                "tag": "v0.7.1",
+                "tag_object": fixture.tag_object,
+                "source_commit": fixture.commit,
+                "subject": "release: Vulcan 0.7.1",
+                "version": "0.7.1",
+                "latest_tag": "v0.7.0",
+            },
+        )
+        self.assertEqual(
+            summary["assets"],
+            [
+                {"name": record["name"], "size": record["size"], "sha256": record["sha256"]}
+                for record in sorted(manifest["artifacts"], key=lambda record: record["name"])
+            ],
+        )
+        self.assertIn(fixture.tag_object, fixture.terminal.shown[0])
+
+        # A validation-only run takes no key or approval.
+        with self.assertRaisesRegex(ValueError, "takes neither"):
+            self.validate_ci(fixture, signing_key=self.root / "key.pem")
+        with self.assertRaisesRegex(ValueError, "takes neither"):
+            self.validate_ci(fixture, approved_summary=summary)
+
+    def test_ci_signs_once_when_the_approved_summary_matches(self) -> None:
+        fixture = self.stable_signing("0.7.1", latest="v0.7.0")
+        approved = self.approved(fixture)
+        report = self.sign_ci(fixture, approved_summary=approved)
+        self.assertEqual(report["action"], "signed")
+        self.assertEqual(fixture.signatures, [["stable-ci-2027-01"]])
+        self.assertEqual(report["signature_key_ids"], ["stable-ci-2027-01"])
+        self.assertEqual(report["signed_by"], "ci")
+        self.assertEqual(report["approval_summary"], approved)
+        self.assertEqual(report["run_url"], "https://github.com/tionis/vulcan/actions/runs/4242")
+        # Validate, compare, recheck, sign, upload, promote, dispatch, then wait.
+        self.assertEqual(
+            fixture.events,
+            [
+                "release",
+                "release",
+                "sign",
+                "upload",
+                "promote",
+                ("dispatch", "apt-repository.yml"),
+                ("dispatch", "container-image.yml"),
+                ("await", rolling_signer_script.latest_descriptor_url("tionis/vulcan")),
+            ],
+        )
+        self.assertEqual(report["package_publication"]["status"], "dispatched")
+        self.assertEqual(fixture.github.latest, "v0.7.1")
+        descriptor = self.root / "uploaded.json"
+        descriptor.write_bytes(fixture.github.files[update_channel_script.CANONICAL_DESCRIPTOR])
+        self.assertEqual(
+            rolling_signer_script.verified_descriptor_commit(
+                descriptor, stable_signer_script.expected_stable_keys(fixture.key_ring)
+            ),
+            fixture.commit,
+        )
+
+        # A rerun finds it signed and never signs again.
+        fixture.events.clear()
+        report = self.validate_ci(fixture)
+        self.assertEqual(report["action"], "already_signed")
+        self.assertEqual(report["signed_by"], "ci")
+        self.assertIsNone(report["approval_summary"])
+        self.assertEqual(fixture.signatures, [["stable-ci-2027-01"]])
+
+    def test_ci_refuses_any_difference_from_the_approved_summary(self) -> None:
+        fixture = self.stable_signing("0.7.1", latest="v0.7.0")
+        approved = self.approved(fixture)
+        changes = {
+            "tag_object": lambda summary: summary.update(tag_object="f" * 40),
+            "source_commit": lambda summary: summary.update(source_commit="e" * 40),
+            "subject": lambda summary: summary.update(subject="release: Vulcan 0.7.2"),
+            "assets": lambda summary: summary["assets"][0].update(sha256="0" * 64),
+            "latest_tag": lambda summary: summary.update(latest_tag="v0.6.9"),
+            "version": lambda summary: summary.update(version="0.7.2"),
+        }
+        for field, change in changes.items():
+            with self.subTest(field=field):
+                stale = json.loads(json.dumps(approved))
+                change(stale)
+                with self.assertRaisesRegex(
+                    ValueError, rf"no longer matches the approved summary \({field} changed\)"
+                ):
+                    self.sign_ci(fixture, approved_summary=stale)
+                self.assertEqual(fixture.signatures, [])
+                self.assertEqual(fixture.github.uploads, [])
+                self.assertEqual(fixture.github.latest, "v0.7.0")
+                self.assertEqual(fixture.github.dispatched, [])
+        # An extra or missing field differs too.
+        with self.assertRaisesRegex(ValueError, r"\(extra changed\)"):
+            self.sign_ci(fixture, approved_summary={**approved, "extra": 1})
+
+        # Another release promoted while the approval waited.
+        fixture.github.latest = "v0.7.0-other"
+        with self.assertRaisesRegex(ValueError, r"\(latest_tag changed\)"):
+            self.sign_ci(fixture, approved_summary=approved)
+        self.assertEqual(fixture.signatures, [])
+
+    def test_ci_signing_needs_a_key_file_and_an_approved_summary(self) -> None:
+        fixture = self.stable_signing("0.7.1", latest="v0.7.0")
+        approved = self.approved(fixture)
+        with self.assertRaisesRegex(ValueError, "needs --signing-key and --approved-summary"):
+            self.sign_ci(fixture)
+        with self.assertRaisesRegex(ValueError, "needs --signing-key and --approved-summary"):
+            self.sign_ci(fixture, signing_key=None, approved_summary=approved)
+        # The key file must hold the pinned CI key.
+        with self.assertRaisesRegex(ValueError, "does not match the compiled stable-channel"):
+            self.sign_ci(fixture, signing_key=self.pem_key("other"), approved_summary=approved)
+        self.assertEqual(fixture.events, [])
+        self.assertEqual(fixture.signatures, [])
+
+    def test_ci_requires_github_actions(self) -> None:
+        fixture = self.stable_signing("0.7.1", latest="v0.7.0")
+        for environ in ({}, {"GITHUB_ACTIONS": "false"}, {"GITHUB_ACTIONS": "1"}):
+            with self.subTest(environ=environ):
+                with self.assertRaisesRegex(ValueError, "only in GitHub Actions"):
+                    self.validate_ci(fixture, environ=environ)
+        self.assertEqual(fixture.events, [])
+
+    def test_ci_signs_only_with_pem_held_keys_the_release_trusts(self) -> None:
+        fixture = self.stable_signing("0.7.1", latest="v0.7.0")
+        for key_id in ("stable-2026-10", "stable-2026-12"):
+            with self.subTest(key_id=key_id):
+                with self.assertRaisesRegex(ValueError, f"{key_id} signs only locally"):
+                    self.validate_ci(fixture, key_id=key_id)
+        with self.assertRaisesRegex(ValueError, "does not accept key ID stable-2026-09"):
+            self.validate_ci(fixture, key_id="stable-2026-09")
+        self.assertEqual(fixture.events, [])
+        self.assertEqual(stable_signer_script.CI_SIGNING_KEY_IDS, ["stable-ci-2027-01"])
+
+        # 0.7.0 clients do not trust the CI key, and CI signs alone.
+        fixture = self.stable_signing("0.7.0", latest="v0.6.2")
+        with self.assertRaisesRegex(ValueError, r"stable-ci-2027-01 \(trusted from v0\.7\.1\)"):
+            self.validate_ci(fixture)
+        self.assertEqual(fixture.events, [])
+
+    def test_ci_treats_an_operator_signature_as_already_signed(self) -> None:
+        fixture = self.stable_signing("0.7.1", latest="v0.7.0")
+        self.presign(fixture, "stable-2026-10")
+        report = self.validate_ci(fixture)
+        self.assertEqual(report["action"], "already_signed")
+        self.assertEqual(report["signature_key_ids"], ["stable-2026-10"])
+        self.assertEqual(report["signed_by"], "operator")
+        self.assertIsNone(report["approval_summary"])
+        self.assertEqual(fixture.github.latest, "v0.7.0")
+        self.assertIn("already signed by stable-2026-10", fixture.terminal.shown[-1])
+
+        # The sign job, approved before the operator signed, completes the
+        # promotion and publication without signing again.
+        report = self.sign_ci(fixture, approved_summary={"stale": True})
+        self.assertEqual(report["action"], "already_signed")
+        self.assertEqual(fixture.signatures, [])
+        self.assertEqual(fixture.github.uploads, [])
+        self.assertEqual(fixture.github.latest, "v0.7.1")
+        self.assertEqual(len(fixture.github.dispatched), 2)
+
+    def test_local_signer_reports_a_ci_signature_as_signed_by_ci(self) -> None:
+        fixture = self.stable_signing("0.7.1", latest="v0.7.0")
+        self.presign(fixture, "stable-ci-2027-01")
+        self.assertEqual(self.sign_stable(fixture)["signed_by"], "ci")
+        shutil.rmtree(fixture.repository)
+        shutil.rmtree(self.output)
+        fixture = self.stable_signing("0.7.2", latest="v0.7.1")
+        self.assertEqual(self.sign_stable(fixture)["signed_by"], "operator")
+
+    def test_ci_checks_the_tag_through_the_github_api(self) -> None:
+        def lightweight(github: FakeGitHub) -> None:
+            github.tag_type = "commit"
+
+        def wrong_subject(github: FakeGitHub) -> None:
+            github.message = "Changelog: not a release\n"
+
+        def merged_side_branch(github: FakeGitHub) -> None:
+            # Reachable from main, but only through a merge's second parent.
+            github.main_history = [
+                ("c" * 40, ["d" * 40, github.commit_id]),
+                (github.commit_id, ["d" * 40]),
+                ("d" * 40, []),
+            ]
+
+        def off_main(github: FakeGitHub) -> None:
+            github.main_history = [("c" * 40, ["d" * 40]), ("d" * 40, [])]
+
+        def no_release_run(github: FakeGitHub) -> None:
+            github.run_list = []
+
+        def failed_release_run(github: FakeGitHub) -> None:
+            github.run_list = [
+                {
+                    "headSha": github.commit_id,
+                    "headBranch": github.release_data["tag_name"],
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "event": "push",
+                }
+            ]
+
+        def dispatched_release_run(github: FakeGitHub) -> None:
+            github.run_list = [
+                {
+                    "headSha": github.commit_id,
+                    "headBranch": github.release_data["tag_name"],
+                    "status": "completed",
+                    "conclusion": "success",
+                    "event": "workflow_dispatch",
+                }
+            ]
+
+        cases = [
+            (lightweight, "is lightweight"),
+            (wrong_subject, "not 'release: Vulcan 0.7.1'"),
+            (merged_side_branch, "not on the first-parent history of main"),
+            (off_main, "not on the first-parent history of main"),
+            (no_release_run, "no successful completed stable release run"),
+            (failed_release_run, "no successful completed stable release run"),
+            (dispatched_release_run, "no successful completed stable release run"),
+        ]
+        for change, message in cases:
+            with self.subTest(message=message, change=change.__name__):
+                fixture = self.stable_signing("0.7.1", latest="v0.7.0")
+                change(fixture.github)
+                with self.assertRaisesRegex(ValueError, message):
+                    self.validate_ci(fixture)
+                self.assertEqual(fixture.signatures, [])
+                shutil.rmtree(fixture.repository)
+                shutil.rmtree(self.output)
+
+        fixture = self.stable_signing("0.7.1", latest="v0.7.0")
+        for tag in ("v0.7", "0.7.1", "v0.7.1-rc.1", "rolling-main"):
+            with self.subTest(tag=tag):
+                with self.assertRaisesRegex(ValueError, "exactly v<major>.<minor>.<patch>"):
+                    self.validate_ci(fixture, tag=tag)
+        self.assertEqual(fixture.events, [])
+
+        # The walk follows first parents across pages.
+        fixture.github.main_history = [
+            (f"{index:040x}", [f"{index + 1:040x}"]) for index in range(1, 250)
+        ] + [(f"{250:040x}", [fixture.commit]), (fixture.commit, [])]
+        self.assertEqual(self.validate_ci(fixture)["action"], "would_sign")
+        self.assertFalse(
+            stable_signer_script.on_first_parent_history(fixture.github, "9" * 40, max_pages=3)
+        )
+        with self.assertRaisesRegex(ValueError, "newest 200 commits"):
+            stable_signer_script.on_first_parent_history(fixture.github, "9" * 40, max_pages=2)
+
+    def test_ci_accepts_only_successful_release_push_runs_on_a_version_tag(self) -> None:
+        good = {
+            "workflow_run": {
+                "path": ".github/workflows/release.yml",
+                "event": "push",
+                "conclusion": "success",
+                "head_branch": "v0.7.2",
+            }
+        }
+        self.assertEqual(stable_signer_script.workflow_run_tag(good), "v0.7.2")
+        cases = [
+            ({"event": "workflow_dispatch"}, "not a push"),
+            ({"event": "pull_request"}, "not a push"),
+            ({"conclusion": "failure"}, "concluded 'failure'"),
+            ({"conclusion": "cancelled"}, "concluded 'cancelled'"),
+            ({"head_branch": "main"}, "not a v<major>.<minor>.<patch> tag"),
+            ({"head_branch": "v0.7.2-rc.1"}, "not a v<major>.<minor>.<patch> tag"),
+            ({"head_branch": None}, "not a v<major>.<minor>.<patch> tag"),
+            ({"path": ".github/workflows/ci.yml"}, "not .github/workflows/release.yml"),
+        ]
+        for change, message in cases:
+            with self.subTest(change=change):
+                event = {"workflow_run": {**good["workflow_run"], **change}}
+                with self.assertRaisesRegex(ValueError, message):
+                    stable_signer_script.workflow_run_tag(event)
+        with self.assertRaisesRegex(ValueError, "not a workflow_run event"):
+            stable_signer_script.workflow_run_tag({"inputs": {"tag": "v0.7.2"}})
+
+        # From the job's environment: only workflow_run jobs read the event.
+        event_path = self.root / "event.json"
+        event_path.write_text(json.dumps(good), encoding="utf-8")
+        environ = {"GITHUB_EVENT_NAME": "workflow_run", "GITHUB_EVENT_PATH": str(event_path)}
+        self.assertEqual(stable_signer_script.event_tag(environ), "v0.7.2")
+        self.assertIsNone(
+            stable_signer_script.event_tag({**environ, "GITHUB_EVENT_NAME": "workflow_dispatch"})
+        )
+        event_path.write_text(
+            json.dumps({"workflow_run": {**good["workflow_run"], "conclusion": "failure"}}),
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(ValueError, "concluded 'failure'"):
+            stable_signer_script.event_tag(environ)
+
+    def test_stable_signer_command_line_keeps_the_modes_apart(self) -> None:
+        script = SCRIPT_ROOT / "sign_stable_release.py"
+        environment = {
+            key: value for key, value in os.environ.items() if not key.startswith("GITHUB_")
+        }
+
+        def invoke(*arguments: str) -> subprocess.CompletedProcess:
+            return subprocess.run(
+                [sys.executable, str(script), *arguments],
+                env=environment,
+                capture_output=True,
+                text=True,
+                stdin=subprocess.DEVNULL,
+            )
+
+        cases = [
+            (["--tag", "v0.7.2", "--validate-only"], "--validate-only needs --ci"),
+            (["--tag", "v0.7.2", "--approved-summary", "{}"], "--approved-summary needs --ci"),
+            (["--tag", "v0.7.2", "--key-id", "stable-ci-2027-01"], "signs only in CI"),
+            (["--ci", "--validate-only", "--tag", "v0.7.2", "--dry-run"], "does not take --dry-run"),
+            (["--ci", "--tag", "v0.7.2", "--approved-summary", "[1]"], "must be a JSON object"),
+            (["--ci", "--validate-only"], "--tag is required outside a workflow_run job"),
+            (["--ci", "--validate-only", "--tag", "v0.7.2"], "only in GitHub Actions"),
+        ]
+        for arguments, message in cases:
+            with self.subTest(arguments=arguments):
+                result = invoke(*arguments)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                self.assertEqual(result.stdout, "")
 
     def test_release_workflows_publish_bounded_update_channels(self) -> None:
         workflows = SCRIPT_ROOT.parents[1] / ".github/workflows"
