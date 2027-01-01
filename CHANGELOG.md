@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- The Home Assistant notification listener no longer drops its connection when a signal interrupts
+  a socket read or write, such as one sent when a background Git process exits. The browser callback
+  of `vulcan sync forge login` retries an interrupted read the same way.
+
 ## 0.7.1 — 2027-01-01
 
 Vulcan 0.7.1 links imported VCF contacts to existing person notes and treats every `type: person`
