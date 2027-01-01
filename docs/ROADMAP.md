@@ -9043,7 +9043,7 @@ No skill changes required. Confidence tagging is internal metadata that enriches
 
 ## Phase 9.37: Archival document extraction and OCR investigation
 
-**Triage 2026-12-25:** the investigation items are ready, but check with Eric that the investigation is still wanted next to BlobForge/MDAF and geth's large-collection ownership; the decision record needs his acceptance.
+**Triage 2027-01-01:** checked against BlobForge and geth in `docs/investigations/archival-extraction-scope.md`, which proposes narrowing this phase to hardening the shipped `[extraction]` path (a failed extraction is a per-file diagnostic instead of aborting the scan, a recorded outcome, a configurable timeout, a cache key, and a guide section stating its claims) and cutting the corpus, tool evaluation, prototype and daemon-job items, since BlobForge produces and evaluates rich conversions as MDAF and large collections move to geth. The audit and decision-record items are answered there. The proposal waits for Eric's decision; no boxes are changed until then.
 
 **Goal:** Determine the safe, supportable way for Vulcan to preserve, inspect, index, search, and cite archival documents such as PDF/A files, born-digital PDFs, scanned PDFs, and standalone images without weakening the vault/cache boundary or turning the Markdown parser into a document-conversion engine.
 
