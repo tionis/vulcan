@@ -22,6 +22,11 @@ use super::{
     content_revision, SpaceApi, SpaceDiagnostic, SpaceError, SpaceFileMeta, SpaceKind,
     WriteCondition,
 };
+use crate::integrations::contract::{PlanAction, PlanVerb};
+use crate::integrations::planner::{
+    decide_departure, decide_push, Departed, DepartureDecision, Managed, PushConflict,
+    PushDecision, Remote,
+};
 use crate::publication::{
     apply_link_replacements, gate_publication_selection, link_span, unreadable_link_replacements,
     GateOptions, LinkReplacement, PublicationAudience, PublicationAudienceSummary,
@@ -100,6 +105,24 @@ pub struct SpacePushAction {
     pub to_remote_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+impl PlanAction for SpacePushAction {
+    fn verb(&self) -> PlanVerb {
+        match self.kind {
+            SpacePushActionKind::Create => PlanVerb::Create,
+            SpacePushActionKind::Update => PlanVerb::Update,
+            SpacePushActionKind::Adopt => PlanVerb::Adopt,
+            SpacePushActionKind::Overwrite => PlanVerb::Overwrite,
+            SpacePushActionKind::Conflict => PlanVerb::Conflict,
+            SpacePushActionKind::Archive => PlanVerb::Archive,
+            SpacePushActionKind::Retain => PlanVerb::Retain,
+        }
+    }
+
+    fn local_path(&self) -> Option<&str> {
+        Some(&self.local_path)
+    }
 }
 
 /// What a push planned or did.
@@ -683,14 +706,23 @@ pub fn push_space(
             content_type: content_type_for(source.page, &source.local_path),
             action,
         };
-        if current.as_deref() == Some(revision.as_str()) {
-            // The space already holds this projection.
-            if mapping.as_ref().is_some_and(|mapping| {
-                mapping.revision == revision && mapping.local_hash == source.disk_hash
-            }) {
-                report.unchanged += 1;
-            } else {
-                if mapping.is_none() {
+        let managed = mapping.as_ref().map(|mapping| Managed {
+            projection_unchanged: mapping.revision == revision,
+            local_unchanged: mapping.local_hash == source.disk_hash,
+        });
+        let remote = current
+            .as_ref()
+            .map_or(Remote::Absent, |current| Remote::Present {
+                holds_projection: *current == revision,
+                unchanged: mapping
+                    .as_ref()
+                    .is_some_and(|mapping| *current == mapping.revision),
+            });
+        let decision = decide_push(managed, remote, request.overwrite_conflicts);
+        match decision {
+            PushDecision::Unchanged => report.unchanged += 1,
+            PushDecision::Refresh | PushDecision::Adopt => {
+                if decision == PushDecision::Adopt {
                     report.adopted += 1;
                     action(SpacePushActionKind::Adopt, None);
                 } else {
@@ -713,41 +745,28 @@ pub fn push_space(
                     base_text: base_text.clone(),
                 });
             }
-            continue;
-        }
-        if mapping
-            .as_ref()
-            .is_some_and(|mapping| mapping.revision == revision && current.is_some())
-        {
-            // Nothing to publish; the page changed in the space, which a pull
-            // (or a reviewed overwrite once the note changes) settles.
-            report.unchanged += 1;
-            diagnostics.push(SpaceDiagnostic {
-                path: source.local_path.clone(),
-                kind: "remote-drift".to_string(),
-                message: format!("`{remote_path}` was edited in the space; the note is unchanged, so nothing was written"),
-            });
-            continue;
-        }
-        match (&mapping, &current) {
-            (None, None) => {
+            PushDecision::RemoteDrift => {
+                // Nothing to publish; the page changed in the space, which a
+                // pull (or a reviewed overwrite once the note changes) settles.
+                report.unchanged += 1;
+                diagnostics.push(SpaceDiagnostic {
+                    path: source.local_path.clone(),
+                    kind: "remote-drift".to_string(),
+                    message: format!("`{remote_path}` was edited in the space; the note is unchanged, so nothing was written"),
+                });
+            }
+            PushDecision::Create => {
                 report.created += 1;
                 let index = action(SpacePushActionKind::Create, None);
                 plan.push(write(WriteCondition::Create, index));
             }
-            (None, Some(_)) => {
-                report.conflicts += 1;
-                action(
-                    SpacePushActionKind::Conflict,
-                    Some("a page the route does not manage is in the way"),
-                );
-            }
-            (Some(mapping), Some(current)) if *current == mapping.revision => {
+            PushDecision::Update => {
                 report.updated += 1;
                 let index = action(SpacePushActionKind::Update, None);
-                plan.push(write(WriteCondition::Matches(current.clone()), index));
+                let current = current.clone().expect("an update has a remote page");
+                plan.push(write(WriteCondition::Matches(current), index));
             }
-            (Some(_), current) if request.overwrite_conflicts => {
+            PushDecision::Overwrite => {
                 report.overwritten += 1;
                 let index = action(
                     SpacePushActionKind::Overwrite,
@@ -758,18 +777,15 @@ pub fn push_space(
                     .map_or(WriteCondition::Create, WriteCondition::Matches);
                 plan.push(write(condition, index));
             }
-            (Some(_), None) => {
+            PushDecision::Conflict(conflict) => {
                 report.conflicts += 1;
                 action(
                     SpacePushActionKind::Conflict,
-                    Some("deleted in the space since the last run"),
-                );
-            }
-            (Some(_), Some(_)) => {
-                report.conflicts += 1;
-                action(
-                    SpacePushActionKind::Conflict,
-                    Some("edited in the space since the last run"),
+                    Some(match conflict {
+                        PushConflict::Unmanaged => "a page the route does not manage is in the way",
+                        PushConflict::RemoteDeleted => "deleted in the space since the last run",
+                        PushConflict::RemoteEdited => "edited in the space since the last run",
+                    }),
                 );
             }
         }
@@ -798,13 +814,19 @@ pub fn push_space(
             reason: Some(reason.to_string()),
         };
         let current = current_revision(space, &listing, &remote_path, &mapping)?;
-        match (request.remote_archive, current) {
-            (_, None) => {
+        let remote = match &current {
+            None => Departed::Absent,
+            Some(current) if *current == mapping.revision => Departed::Unchanged,
+            Some(_) => Departed::Edited,
+        };
+        match decide_departure(remote, request.remote_archive.is_some()) {
+            DepartureDecision::Forget => {
                 plan.push(Planned::Forget {
                     remote_path: remote_path.clone(),
                 });
             }
-            (Some(archive), Some(current)) if current == mapping.revision => {
+            DepartureDecision::Archive => {
+                let archive = request.remote_archive.expect("archiving needs an archive");
                 let to = archive_path(archive, request.remote_root, &remote_path);
                 report.archived += 1;
                 report.actions.push(push_action(
@@ -815,11 +837,11 @@ pub fn push_space(
                 plan.push(Planned::Archive {
                     remote_path: remote_path.clone(),
                     to,
-                    revision: current,
+                    revision: current.expect("an archived page exists"),
                     action: report.actions.len() - 1,
                 });
             }
-            (Some(_), Some(_)) => {
+            DepartureDecision::Conflict => {
                 report.conflicts += 1;
                 report.actions.push(push_action(
                     SpacePushActionKind::Conflict,
@@ -827,7 +849,7 @@ pub fn push_space(
                     "the note left the selection, but the page was edited in the space; not archived",
                 ));
             }
-            (None, Some(_)) => {
+            DepartureDecision::Retain => {
                 report.retained += 1;
                 report.actions.push(push_action(
                     SpacePushActionKind::Retain,
