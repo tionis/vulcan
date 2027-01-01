@@ -98,6 +98,7 @@ pub mod interchange_props;
 pub mod js_transform;
 pub mod json_schema;
 pub mod kanban;
+pub mod knap;
 pub mod knowledge;
 pub mod language_check;
 pub mod link_diagnostics;
