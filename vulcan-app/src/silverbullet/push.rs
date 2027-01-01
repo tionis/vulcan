@@ -1706,4 +1706,79 @@ mod tests {
             assert_eq!(space.get(&format!("Garden/{path}")).unwrap(), bytes);
         }
     }
+
+    /// Pins every plan decision the push makes, dry and live, so the shared
+    /// planner refactor can prove it changed nothing.
+    #[test]
+    fn push_plans_match_their_golden() {
+        let (_dir, paths) = vault();
+        let space = MemorySpace::default();
+        let mut reports = Vec::new();
+        let mut run = |request: SpacePushRequest<'_>, list: Vec<PushSource>| {
+            let report = push_space(&paths, &space, &request, sources(list)).expect("push");
+            reports.push(report);
+        };
+        space.put("Garden/Theirs.md", "someone else's\n");
+        space.put("Garden/Same.md", "same\n");
+        let first = || {
+            vec![
+                page("Publish/Garden/Same.md", "same\n"),
+                page("Publish/Garden/Theirs.md", "mine\n"),
+                page("Publish/Garden/Edit.md", "one\n"),
+                page("Publish/Garden/Drift.md", "drift\n"),
+                page("Publish/Garden/Gone.md", "gone\n"),
+                page("Publish/Garden/Old.md", "old\n"),
+                page("Publish/Garden/Touched.md", "touched\n"),
+                page("Publish/Garden/Vanished.md", "vanished\n"),
+                page("Publish/Garden/Callout.md", "> [!note] Hi\n"),
+                PushSource {
+                    local_path: "Publish/Garden/img/rose.png".into(),
+                    content: vec![0, 1, 2],
+                    disk_hash: local_hash(&[0, 1, 2]),
+                    page: false,
+                },
+            ]
+        };
+        run(
+            SpacePushRequest {
+                dry_run: true,
+                ..request()
+            },
+            first(),
+        );
+        run(request(), first());
+        run(request(), first());
+
+        space.put("Garden/Drift.md", "theirs\n");
+        space.put("Garden/Edit.md", "theirs\n");
+        space.remove("Garden/Gone.md");
+        space.put("Garden/Touched.md", "theirs\n");
+        space.remove("Garden/Vanished.md");
+        let second = || {
+            vec![
+                page("Publish/Garden/Same.md", "same, changed\n"),
+                page("Publish/Garden/Edit.md", "two\n"),
+                page("Publish/Garden/Drift.md", "drift\n"),
+                page("Publish/Garden/Gone.md", "gone, changed\n"),
+                page("Publish/Garden/New.md", "new\n"),
+            ]
+        };
+        run(
+            SpacePushRequest {
+                dry_run: true,
+                ..request()
+            },
+            second(),
+        );
+        run(request(), second());
+        run(
+            SpacePushRequest {
+                overwrite_conflicts: true,
+                remote_archive: None,
+                ..request()
+            },
+            second(),
+        );
+        crate::integrations::golden::assert_golden("silverbullet-push", &reports);
+    }
 }

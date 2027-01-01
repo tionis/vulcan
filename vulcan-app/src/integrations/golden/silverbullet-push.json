@@ -1,0 +1,382 @@
+[
+  {
+    "route": "garden",
+    "system": "silverbullet",
+    "space_url": "https://sb.example/notes/",
+    "server_version": "3.0.0",
+    "dry_run": true,
+    "applied": false,
+    "selected": 10,
+    "unchanged": 0,
+    "created": 8,
+    "updated": 0,
+    "adopted": 1,
+    "overwritten": 0,
+    "conflicts": 1,
+    "archived": 0,
+    "retained": 0,
+    "actions": [
+      {
+        "kind": "adopt",
+        "local_path": "Publish/Garden/Same.md",
+        "remote_path": "Garden/Same.md"
+      },
+      {
+        "kind": "conflict",
+        "local_path": "Publish/Garden/Theirs.md",
+        "remote_path": "Garden/Theirs.md",
+        "reason": "a page the route does not manage is in the way"
+      },
+      {
+        "kind": "create",
+        "local_path": "Publish/Garden/Edit.md",
+        "remote_path": "Garden/Edit.md"
+      },
+      {
+        "kind": "create",
+        "local_path": "Publish/Garden/Drift.md",
+        "remote_path": "Garden/Drift.md"
+      },
+      {
+        "kind": "create",
+        "local_path": "Publish/Garden/Gone.md",
+        "remote_path": "Garden/Gone.md"
+      },
+      {
+        "kind": "create",
+        "local_path": "Publish/Garden/Old.md",
+        "remote_path": "Garden/Old.md"
+      },
+      {
+        "kind": "create",
+        "local_path": "Publish/Garden/Touched.md",
+        "remote_path": "Garden/Touched.md"
+      },
+      {
+        "kind": "create",
+        "local_path": "Publish/Garden/Vanished.md",
+        "remote_path": "Garden/Vanished.md"
+      },
+      {
+        "kind": "create",
+        "local_path": "Publish/Garden/Callout.md",
+        "remote_path": "Garden/Callout.md"
+      },
+      {
+        "kind": "create",
+        "local_path": "Publish/Garden/img/rose.png",
+        "remote_path": "Garden/img/rose.png"
+      }
+    ],
+    "diagnostics": [
+      {
+        "path": "Publish/Garden/Callout.md",
+        "kind": "callout",
+        "message": "converted 1 callout(s) to SilverBullet admonitions"
+      }
+    ]
+  },
+  {
+    "route": "garden",
+    "system": "silverbullet",
+    "space_url": "https://sb.example/notes/",
+    "server_version": "3.0.0",
+    "dry_run": false,
+    "applied": true,
+    "selected": 10,
+    "unchanged": 0,
+    "created": 8,
+    "updated": 0,
+    "adopted": 1,
+    "overwritten": 0,
+    "conflicts": 1,
+    "archived": 0,
+    "retained": 0,
+    "actions": [
+      {
+        "kind": "adopt",
+        "local_path": "Publish/Garden/Same.md",
+        "remote_path": "Garden/Same.md"
+      },
+      {
+        "kind": "conflict",
+        "local_path": "Publish/Garden/Theirs.md",
+        "remote_path": "Garden/Theirs.md",
+        "reason": "a page the route does not manage is in the way"
+      },
+      {
+        "kind": "create",
+        "local_path": "Publish/Garden/Edit.md",
+        "remote_path": "Garden/Edit.md"
+      },
+      {
+        "kind": "create",
+        "local_path": "Publish/Garden/Drift.md",
+        "remote_path": "Garden/Drift.md"
+      },
+      {
+        "kind": "create",
+        "local_path": "Publish/Garden/Gone.md",
+        "remote_path": "Garden/Gone.md"
+      },
+      {
+        "kind": "create",
+        "local_path": "Publish/Garden/Old.md",
+        "remote_path": "Garden/Old.md"
+      },
+      {
+        "kind": "create",
+        "local_path": "Publish/Garden/Touched.md",
+        "remote_path": "Garden/Touched.md"
+      },
+      {
+        "kind": "create",
+        "local_path": "Publish/Garden/Vanished.md",
+        "remote_path": "Garden/Vanished.md"
+      },
+      {
+        "kind": "create",
+        "local_path": "Publish/Garden/Callout.md",
+        "remote_path": "Garden/Callout.md"
+      },
+      {
+        "kind": "create",
+        "local_path": "Publish/Garden/img/rose.png",
+        "remote_path": "Garden/img/rose.png"
+      }
+    ],
+    "diagnostics": [
+      {
+        "path": "Publish/Garden/Callout.md",
+        "kind": "callout",
+        "message": "converted 1 callout(s) to SilverBullet admonitions"
+      }
+    ]
+  },
+  {
+    "route": "garden",
+    "system": "silverbullet",
+    "space_url": "https://sb.example/notes/",
+    "server_version": "3.0.0",
+    "dry_run": false,
+    "applied": true,
+    "selected": 10,
+    "unchanged": 9,
+    "created": 0,
+    "updated": 0,
+    "adopted": 0,
+    "overwritten": 0,
+    "conflicts": 1,
+    "archived": 0,
+    "retained": 0,
+    "actions": [
+      {
+        "kind": "conflict",
+        "local_path": "Publish/Garden/Theirs.md",
+        "remote_path": "Garden/Theirs.md",
+        "reason": "a page the route does not manage is in the way"
+      }
+    ],
+    "diagnostics": [
+      {
+        "path": "Publish/Garden/Callout.md",
+        "kind": "callout",
+        "message": "converted 1 callout(s) to SilverBullet admonitions"
+      }
+    ]
+  },
+  {
+    "route": "garden",
+    "system": "silverbullet",
+    "space_url": "https://sb.example/notes/",
+    "server_version": "3.0.0",
+    "dry_run": true,
+    "applied": false,
+    "selected": 5,
+    "unchanged": 1,
+    "created": 1,
+    "updated": 1,
+    "adopted": 0,
+    "overwritten": 0,
+    "conflicts": 3,
+    "archived": 3,
+    "retained": 0,
+    "actions": [
+      {
+        "kind": "update",
+        "local_path": "Publish/Garden/Same.md",
+        "remote_path": "Garden/Same.md"
+      },
+      {
+        "kind": "conflict",
+        "local_path": "Publish/Garden/Edit.md",
+        "remote_path": "Garden/Edit.md",
+        "reason": "edited in the space since the last run"
+      },
+      {
+        "kind": "conflict",
+        "local_path": "Publish/Garden/Gone.md",
+        "remote_path": "Garden/Gone.md",
+        "reason": "deleted in the space since the last run"
+      },
+      {
+        "kind": "create",
+        "local_path": "Publish/Garden/New.md",
+        "remote_path": "Garden/New.md"
+      },
+      {
+        "kind": "archive",
+        "local_path": "Publish/Garden/Callout.md",
+        "remote_path": "Garden/Callout.md",
+        "to_remote_path": "Garden/_archive/Callout.md",
+        "reason": "the note left the selection"
+      },
+      {
+        "kind": "archive",
+        "local_path": "Publish/Garden/Old.md",
+        "remote_path": "Garden/Old.md",
+        "to_remote_path": "Garden/_archive/Old.md",
+        "reason": "the note left the selection"
+      },
+      {
+        "kind": "conflict",
+        "local_path": "Publish/Garden/Touched.md",
+        "remote_path": "Garden/Touched.md",
+        "reason": "the note left the selection, but the page was edited in the space; not archived"
+      },
+      {
+        "kind": "archive",
+        "local_path": "Publish/Garden/img/rose.png",
+        "remote_path": "Garden/img/rose.png",
+        "to_remote_path": "Garden/_archive/img/rose.png",
+        "reason": "the note left the selection"
+      }
+    ],
+    "diagnostics": [
+      {
+        "path": "Publish/Garden/Drift.md",
+        "kind": "remote-drift",
+        "message": "`Garden/Drift.md` was edited in the space; the note is unchanged, so nothing was written"
+      }
+    ]
+  },
+  {
+    "route": "garden",
+    "system": "silverbullet",
+    "space_url": "https://sb.example/notes/",
+    "server_version": "3.0.0",
+    "dry_run": false,
+    "applied": true,
+    "selected": 5,
+    "unchanged": 1,
+    "created": 1,
+    "updated": 1,
+    "adopted": 0,
+    "overwritten": 0,
+    "conflicts": 3,
+    "archived": 3,
+    "retained": 0,
+    "actions": [
+      {
+        "kind": "update",
+        "local_path": "Publish/Garden/Same.md",
+        "remote_path": "Garden/Same.md"
+      },
+      {
+        "kind": "conflict",
+        "local_path": "Publish/Garden/Edit.md",
+        "remote_path": "Garden/Edit.md",
+        "reason": "edited in the space since the last run"
+      },
+      {
+        "kind": "conflict",
+        "local_path": "Publish/Garden/Gone.md",
+        "remote_path": "Garden/Gone.md",
+        "reason": "deleted in the space since the last run"
+      },
+      {
+        "kind": "create",
+        "local_path": "Publish/Garden/New.md",
+        "remote_path": "Garden/New.md"
+      },
+      {
+        "kind": "archive",
+        "local_path": "Publish/Garden/Callout.md",
+        "remote_path": "Garden/Callout.md",
+        "to_remote_path": "Garden/_archive/Callout.md",
+        "reason": "the note left the selection"
+      },
+      {
+        "kind": "archive",
+        "local_path": "Publish/Garden/Old.md",
+        "remote_path": "Garden/Old.md",
+        "to_remote_path": "Garden/_archive/Old.md",
+        "reason": "the note left the selection"
+      },
+      {
+        "kind": "conflict",
+        "local_path": "Publish/Garden/Touched.md",
+        "remote_path": "Garden/Touched.md",
+        "reason": "the note left the selection, but the page was edited in the space; not archived"
+      },
+      {
+        "kind": "archive",
+        "local_path": "Publish/Garden/img/rose.png",
+        "remote_path": "Garden/img/rose.png",
+        "to_remote_path": "Garden/_archive/img/rose.png",
+        "reason": "the note left the selection"
+      }
+    ],
+    "diagnostics": [
+      {
+        "path": "Publish/Garden/Drift.md",
+        "kind": "remote-drift",
+        "message": "`Garden/Drift.md` was edited in the space; the note is unchanged, so nothing was written"
+      }
+    ]
+  },
+  {
+    "route": "garden",
+    "system": "silverbullet",
+    "space_url": "https://sb.example/notes/",
+    "server_version": "3.0.0",
+    "dry_run": false,
+    "applied": true,
+    "selected": 5,
+    "unchanged": 3,
+    "created": 0,
+    "updated": 0,
+    "adopted": 0,
+    "overwritten": 2,
+    "conflicts": 0,
+    "archived": 0,
+    "retained": 1,
+    "actions": [
+      {
+        "kind": "overwrite",
+        "local_path": "Publish/Garden/Edit.md",
+        "remote_path": "Garden/Edit.md",
+        "reason": "changed in the space since the last run; overwriting as reviewed"
+      },
+      {
+        "kind": "overwrite",
+        "local_path": "Publish/Garden/Gone.md",
+        "remote_path": "Garden/Gone.md",
+        "reason": "changed in the space since the last run; overwriting as reviewed"
+      },
+      {
+        "kind": "retain",
+        "local_path": "Publish/Garden/Touched.md",
+        "remote_path": "Garden/Touched.md",
+        "reason": "the note left the selection; the page stays in the space"
+      }
+    ],
+    "diagnostics": [
+      {
+        "path": "Publish/Garden/Drift.md",
+        "kind": "remote-drift",
+        "message": "`Garden/Drift.md` was edited in the space; the note is unchanged, so nothing was written"
+      }
+    ]
+  }
+]
