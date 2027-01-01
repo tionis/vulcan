@@ -666,7 +666,12 @@ mod tests {
             .await;
 
         // Connecting is followed by one refresh of every source, so nothing
-        // that happened before is missed.
+        // that happened before is missed. The sources count as pushed just
+        // before the refresh is requested, so wait for the requests too.
+        held.until("the catch-up refresh", |held| {
+            held.triggers.peek() == keys(&["team", "people"])
+        })
+        .await;
         assert_eq!(held.triggers.drain(), keys(&["team", "people"]));
 
         // After that each change wakes only the sources it concerns.
@@ -716,8 +721,10 @@ mod tests {
     async fn a_closed_stream_falls_back_to_polling_and_reconnects_with_a_catch_up_refresh() {
         let (server, streams) = FakeJmap::start(true, 2).await;
         let held = hold(server.address, false);
-        held.until("the connection", |held| held.pushed() == 2)
-            .await;
+        held.until("the connection", |held| {
+            held.pushed() == 2 && held.triggers.peek() == keys(&["team", "people"])
+        })
+        .await;
         held.triggers.drain();
 
         streams[0].send(None).unwrap();
@@ -730,7 +737,10 @@ mod tests {
             .is_some_and(|error| error.contains("closed")));
 
         // The reconnect finds the server again and refreshes once more.
-        held.until("the reconnect", |held| held.pushed() == 2).await;
+        held.until("the reconnect", |held| {
+            held.pushed() == 2 && held.triggers.peek() == keys(&["team", "people"])
+        })
+        .await;
         assert_eq!(held.triggers.drain(), keys(&["team", "people"]));
         assert_eq!(server.requests("/es"), 2);
         held.stop();
