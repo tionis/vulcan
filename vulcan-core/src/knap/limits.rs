@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::value::{utf16_len, Value};
+use super::value::{utf16_len, Map, Value};
 use super::ErrorCode;
 
 pub(crate) const LIMIT_EXCEEDED_MAX_DEPTH: &str = "Template exceeded maxDepth";
@@ -102,6 +102,14 @@ fn exceeds(text_bytes: usize, limit: usize, utf16: impl FnOnce() -> usize) -> bo
     text_bytes > limit && utf16() > limit
 }
 
+/// Bytes of string data one operation pays for. Reading, comparing,
+/// searching, converting, or serializing a string charges its length in
+/// these units on top of upstream's per-step count, so `max_operations`
+/// bounds the work a render does on large strings, not just its step count.
+/// Strings under this size cost nothing extra, which keeps the counts of
+/// ordinary templates identical to upstream's.
+pub(crate) const BYTES_PER_OPERATION: usize = 256;
+
 pub(crate) struct Budget {
     pub limits: Limits,
     operations: usize,
@@ -123,13 +131,12 @@ impl Budget {
         Ok(())
     }
 
-    /// Checks the combined length of two output pieces.
-    pub(crate) fn output(&self, first: &str, second: &str) -> Result<(), Fault> {
-        let limit = self.limits.max_output_length;
-        if exceeds(first.len() + second.len(), limit, || {
-            utf16_len(first) + utf16_len(second)
-        }) {
-            return Err(Fault::limit("maxOutputLength"));
+    /// Charges for touching `bytes` of string data (see
+    /// [`BYTES_PER_OPERATION`]).
+    pub(crate) fn touch(&mut self, bytes: usize) -> Result<(), Fault> {
+        self.operations = self.operations.saturating_add(bytes / BYTES_PER_OPERATION);
+        if self.operations > self.limits.max_operations {
+            return Err(Fault::limit("maxOperations"));
         }
         Ok(())
     }
@@ -154,9 +161,34 @@ impl Budget {
     /// depth. Repeated references count each time, since serialization
     /// repeats them.
     pub(crate) fn value(&mut self, value: &Value) -> Result<(), Fault> {
-        let mut pending = vec![(value, 0_u32)];
-        let mut size = 0_usize;
-        let mut entries = 0_usize;
+        self.walk(vec![(value, 0)], 0, 0)
+    }
+
+    /// [`Budget::value`] for the variables object, without copying it into
+    /// a [`Value`].
+    pub(crate) fn variables(&mut self, map: &Map) -> Result<(), Fault> {
+        self.step()?;
+        let mut size = 0;
+        let mut pending = Vec::with_capacity(map.len());
+        for (key, item) in map {
+            size += utf16_len(key) + 4;
+            if pending.len() + 1 >= self.limits.max_operations {
+                return Err(Fault::limit("maxOperations"));
+            }
+            pending.push((item, 1));
+        }
+        if size > self.limits.max_value_length {
+            return Err(Fault::limit("maxValueLength"));
+        }
+        self.walk(pending, size, 1)
+    }
+
+    fn walk(
+        &mut self,
+        mut pending: Vec<(&Value, u32)>,
+        mut size: usize,
+        mut entries: usize,
+    ) -> Result<(), Fault> {
         while let Some((value, depth)) = pending.pop() {
             self.step()?;
             entries += 1;
@@ -167,7 +199,10 @@ impl Budget {
                 return Err(Fault::limit("maxDepth"));
             }
             match value {
-                Value::String(text) => size += utf16_len(text),
+                Value::String(text) => {
+                    self.touch(text.len())?;
+                    size += utf16_len(text);
+                }
                 Value::Array(items) => {
                     for (index, item) in items.iter().enumerate() {
                         size += decimal_digits(index) + 4;
@@ -198,6 +233,7 @@ impl Budget {
     /// [`Budget::value`] for a string.
     pub(crate) fn text(&mut self, text: &str) -> Result<(), Fault> {
         self.step()?;
+        self.touch(text.len())?;
         if exceeds(text.len(), self.limits.max_value_length, || utf16_len(text)) {
             return Err(Fault::limit("maxValueLength"));
         }
@@ -276,13 +312,19 @@ mod tests {
     }
 
     #[test]
-    fn output_counts_utf16_code_units() {
-        let budget = Budget::new(Limits {
-            max_output_length: 2,
+    fn large_strings_cost_operations() {
+        let mut budget = Budget::new(Limits {
+            max_operations: 10,
             ..Limits::default()
         });
-        assert!(budget.output("é", "ü").is_ok());
-        assert!(budget.output("😀", "").is_ok());
-        assert!(budget.output("😀", "a").is_err());
+        assert!(budget.touch(BYTES_PER_OPERATION - 1).is_ok());
+        assert!(budget.touch(BYTES_PER_OPERATION * 10).is_ok());
+        assert!(budget.touch(BYTES_PER_OPERATION).is_err());
+        let mut walked = Budget::new(Limits {
+            max_operations: 10,
+            ..Limits::default()
+        });
+        let text = Value::from("x".repeat(BYTES_PER_OPERATION * 10));
+        assert!(walked.value(&text).is_err());
     }
 }

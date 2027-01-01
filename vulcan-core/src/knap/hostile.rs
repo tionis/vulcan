@@ -1,0 +1,148 @@
+//! Hostile input: templates and data that would overflow the stack or take
+//! quadratic time if the parser or the budget let them. Each case asserts
+//! its outcome and that it finishes well within a generous time bound, at a
+//! size where the quadratic behaviour would take many seconds.
+
+use std::time::{Duration, Instant};
+
+use super::*;
+
+/// Far above the linear cost of any case in a debug build.
+const FAST: Duration = Duration::from_secs(3);
+
+fn timed(name: &str, run: impl FnOnce() -> RenderResult) -> RenderResult {
+    let start = Instant::now();
+    let result = run();
+    let elapsed = start.elapsed();
+    assert!(elapsed < FAST, "{name} took {elapsed:?}");
+    result
+}
+
+/// Default limits but enough operations for tens of thousands of tags, so
+/// the cases measure the parser and the output check, not the budget.
+fn roomy() -> Engine {
+    Engine::default().with_limits(Limits {
+        max_operations: 10_000_000,
+        ..Limits::default()
+    })
+}
+
+fn codes(result: &RenderResult) -> Vec<ErrorCode> {
+    result.errors.iter().map(|error| error.code).collect()
+}
+
+fn string_variable(name: &str, value: String) -> Map {
+    let mut map = Map::new();
+    map.insert(name.to_owned(), Value::String(value));
+    map
+}
+
+fn with_items(mut map: Map, count: usize) -> Map {
+    let items = (0..count).map(value::count).collect();
+    map.insert("items".to_owned(), Value::array(items));
+    map
+}
+
+/// Left-deep chains nest without recursing in the parser; at 100,000 links
+/// they must stop at the depth limit instead of building a tree whose
+/// recursive drop would overflow a 2 MiB stack (tokio's blocking threads).
+#[test]
+fn long_chains_fail_the_depth_limit_on_a_small_stack() {
+    const LINKS: usize = 100_000;
+    let templates = [
+        ("filters", format!("{{{{ a{} }}}}", " | f".repeat(LINKS))),
+        (
+            "dotted token",
+            format!("{{{{ (a){} }}}}", ".b".repeat(LINKS)),
+        ),
+        (
+            "dot members",
+            format!("{{{{ (a){} }}}}", ".b ".repeat(LINKS)),
+        ),
+        ("brackets", format!("{{{{ a{} }}}}", "[0]".repeat(LINKS))),
+        ("or", format!("{{{{ a{} }}}}", " or a".repeat(LINKS))),
+        ("and", format!("{{{{ a{} }}}}", " and a".repeat(LINKS))),
+        ("fallbacks", format!("{{{{ a{} }}}}", " ?? a".repeat(LINKS))),
+        ("not", format!("{{{{ {}a }}}}", "not ".repeat(LINKS))),
+        (
+            "parentheses",
+            format!("{{{{ {}a{} }}}}", "(".repeat(LINKS), ")".repeat(LINKS)),
+        ),
+        ("nested if", "{% if a %}".repeat(LINKS)),
+        (
+            "filter in set",
+            format!("{{% set x = a{} %}}", " | f".repeat(LINKS)),
+        ),
+    ];
+    let worker = std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || {
+            for (name, template) in templates {
+                let result = timed(name, || render(&template, &Map::new()));
+                assert_eq!(codes(&result), [ErrorCode::LimitExceeded], "{name}");
+                assert_eq!(result.errors[0].message, "Template exceeded maxDepth");
+                assert_eq!(result.output, "", "{name}");
+            }
+        })
+        .expect("spawn");
+    worker.join().expect("no stack overflow");
+}
+
+#[test]
+fn joined_identifier_names_parse_in_linear_time() {
+    // 980 KB, within max_template_length.
+    let template = "{{a b}}".repeat(140_000);
+    let vars = string_variable("a b", "x".to_owned());
+    let result = timed("joined names", || roomy().render(&template, &vars));
+    assert!(result.errors.is_empty(), "{:?}", result.errors.first());
+    assert_eq!(result.output.len(), 140_000);
+}
+
+#[test]
+fn output_length_is_tracked_not_recounted() {
+    // Over 5 MB of UTF-8 but under 5,000,000 UTF-16 code units, so every
+    // check falls back from bytes to code units.
+    let mut vars = string_variable("s", "中".repeat(1_700_000));
+    vars.insert("x".to_owned(), Value::from("a"));
+    let template = format!("{{{{s}}}}{}", "{{x}}".repeat(30_000));
+    let result = timed("large non-ASCII output", || {
+        roomy().render(&template, &vars)
+    });
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    assert_eq!(utf16_len(&result.output), 1_730_000);
+}
+
+#[test]
+fn searching_a_large_string_in_a_loop_runs_out_of_operations() {
+    let vars = with_items(string_variable("s", "A".repeat(1_000_000)), 12_000);
+    let template = r#"{% for i in items %}{% if s contains "zz" %}x{% endif %}{% endfor %}"#;
+    let result = timed("contains in a loop", || render(template, &vars));
+    assert_eq!(codes(&result), [ErrorCode::LimitExceeded]);
+    assert_eq!(result.errors[0].message, "Template exceeded maxOperations");
+}
+
+#[test]
+fn reading_and_comparing_large_strings_in_a_loop_runs_out_of_operations() {
+    let vars = with_items(string_variable("s", "A".repeat(1_000_000)), 12_000);
+    let templates = [
+        "{% for i in items %}{% if s %}{% endif %}{% endfor %}",
+        "{% for i in items %}{% if s == t %}{% endif %}{% endfor %}",
+        "{% for i in items %}{% if s > 1 %}{% endif %}{% endfor %}",
+        "{% for i in items %}{% if s.length > 1 %}{% endif %}{% endfor %}",
+        "{% for i in items %}{% if items == 1 %}{% endif %}{% endfor %}",
+        "{% for i in items %}{% if items contains 99999 %}{% endif %}{% endfor %}",
+    ];
+    for template in templates {
+        let result = timed(template, || render(template, &vars));
+        assert_eq!(codes(&result), [ErrorCode::LimitExceeded], "{template}");
+    }
+}
+
+#[test]
+fn a_large_string_iterable_is_charged_before_each_parse() {
+    let vars = with_items(string_variable("s", "x".repeat(1_000_000)), 12_000);
+    let template = "{% for i in items %}{% for y in s %}{% endfor %}{% endfor %}";
+    let result = timed("string iterable", || render(template, &vars));
+    assert_eq!(codes(&result).last(), Some(&ErrorCode::LimitExceeded));
+    assert!(result.errors.len() < 1_000, "{}", result.errors.len());
+}

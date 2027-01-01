@@ -68,6 +68,9 @@ render as the empty string, but `undefined` also decides the filter-argument fal
   optional `-`, digits, and an optional fraction; there is no exponent syntax and no arithmetic in
   expressions (`{{ 1 + 2 }}` is a parse error; `calc` is a filter).
 - **Strings** follow JavaScript: lengths, indexes, and source columns count UTF-16 code units.
+  One known divergence: Rust strings cannot hold a lone surrogate, so an index that lands in the
+  middle of a surrogate pair (`{{ s[1] }}` with `s = "😀"`) yields U+FFFD where JavaScript yields
+  the lone surrogate `\ude00`.
 - **Objects** keep insertion order and are compared by identity (§4.5).
 - **Property access** reads own data properties only. Arrays and strings expose their indexes and
   `length` (`{{ tags.length }}`, `{{ title[0] }}`); nothing else from a prototype.
@@ -179,7 +182,10 @@ condition is truthy.
   `name_index` bound to its 0-based index (the legacy `item_index` form, named after the iterator),
   and `loop` = `{index, index0, first, last, length}` (`index` 1-based). An inner loop's `loop`
   shadows the outer one; there is no parent access. After the loop, the previous values of `name`,
-  `name_index`, and `loop` (including a host variable called `loop`) are visible again.
+  `name_index`, and `loop` (including a host variable called `loop`) are visible again. An
+  iterator named `loop` loses to the loop object, because upstream binds `loop` after the
+  iterator: `{% for loop in items %}{{ loop }}` prints the loop values, while `loop_index` still
+  counts (`vulcan/loops/iterator-named-loop` in `fixtures/vulcan.json`).
 - Iteration output: drop each iteration's leading spaces/tabs and one line break (the opening
   tag's), drop iterations that rendered empty (they create no separator), end every kept iteration
   but the last with a line break if it lacks one, and remove the last one's trailing spaces/tabs
@@ -294,6 +300,27 @@ are bounded by `max_operations` and the joined loop output by `max_output_length
 filter needs no recursion bound of its own: upstream's substitutes `${path}` in a string and never
 renders a nested template, so KNP.3 bounds it like any filter, through `FilterContext::check_value`
 (`max_value_length`, `max_depth`). Limits are configurable per vault (§6) and never unbounded.
+
+Invalid limits (below 1, above JavaScript's safe integers, or `max_depth` above 256) behave as
+upstream's do: upstream's `parse` catches its own `resolveLimits` error, so `render` returns an
+empty output with one `LIMIT_EXCEEDED` error ("Invalid maxDepth limit") rather than throwing, and
+Vulcan's render does the same. Configuration is the better place to catch them: KNP.4's
+`[data_templates]` section should reject such values as configuration errors, so a render never
+sees them.
+
+Vulcan bounds two costs upstream leaves to its host, because a daemon renders untrusted
+templates and data on small worker stacks:
+
+- **Parsing.** Left-deep chains (`??`, `|`, `or`, `and`, `.name`, `[expr]`) nest without
+  recursing; the parser stops a chain once it is longer than `max_depth`, which would fail the
+  depth check anyway, and expression trees drop iteratively. Joining `{{ First name }}` is one pass
+  over the tokens, not a rewrite of the token array per tag. The output length is tracked as it
+  grows, not recounted.
+- **Work on large strings.** Reading, indexing, comparing, converting, searching, parsing, or
+  serializing a string charges one operation per 256 bytes on top of upstream's step count, and an
+  operator that stringifies or scans a collection charges the collection's entries. Templates over
+  small values count exactly as upstream's do; a loop that searches a 4 MB page 10,000 times runs
+  out of operations instead of running for minutes (`knap/hostile.rs`).
 
 ## 5. Web Clipper template fields (for KNP.5)
 

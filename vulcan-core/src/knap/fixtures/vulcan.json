@@ -558,6 +558,22 @@
 			}
 		},
 		{
+			"id": "vulcan/loops/iterator-named-loop",
+			"source": "vulcan: an iterator named loop loses to the loop object",
+			"template": "{% for loop in items %}[{{ loop.index }}|{{ loop_index }}]{% endfor %}",
+			"variables": {
+				"items": [
+					"a",
+					"b"
+				]
+			},
+			"expected": {
+				"output": "[1|0]\n[2|1]",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
 			"id": "vulcan/set/visibility",
 			"source": "vulcan: set at top level and in if is visible after; set a.b defines the key",
 			"template": "{% set a = 1 %}{% if true %}{% set b = a %}{% endif %}{{ a }}{{ b }}{% set c.d = \"key\" %}{{ c.d }}{% set t = title | no_such ?? \"x\" %}{{ t }}",

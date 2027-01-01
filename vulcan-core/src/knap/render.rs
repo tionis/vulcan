@@ -53,7 +53,7 @@ pub(crate) fn render(
     };
     let result = renderer
         .budget
-        .value(&Value::object(variables.clone()))
+        .variables(variables)
         .and_then(|()| renderer.nodes(ast));
     match result {
         Ok(output) => Rendered {
@@ -119,13 +119,21 @@ impl Renderer<'_> {
 
     fn nodes(&mut self, nodes: &[Node]) -> Result<String, Fault> {
         let mut output = String::new();
+        // The output's length in UTF-16 code units, kept as it grows so the
+        // limit check never recounts what is already there.
+        let mut length = 0;
         for node in nodes {
             let rendered = self.node(node)?;
-            self.budget.output(&output, &rendered)?;
+            let rendered_length = utf16_len(&rendered);
+            self.budget.output_length(length + rendered_length)?;
             if self.pending_trim && !rendered.is_empty() {
-                output.push_str(trim_leading_line(&rendered));
+                let trimmed = trim_leading_line(&rendered);
+                let removed = &rendered[..rendered.len() - trimmed.len()];
+                length += rendered_length - utf16_len(removed);
+                output.push_str(trimmed);
                 self.pending_trim = false;
             } else {
+                length += rendered_length;
                 output.push_str(&rendered);
             }
         }
@@ -247,6 +255,7 @@ impl Renderer<'_> {
             return Ok(String::new());
         }
         if let Value::String(text) = &value {
+            self.budget.touch(text.len())?;
             if let Ok(parsed @ Value::Array(_)) = Value::from_json(text) {
                 value = parsed;
             }
@@ -327,7 +336,12 @@ impl Renderer<'_> {
                 Literal::Bool(value) => Value::Bool(*value),
                 Literal::Null => Value::Null,
             }),
-            ExprKind::Identifier { name, path } => Ok(self.resolve(name, path.as_deref())),
+            ExprKind::Identifier { name, path } => {
+                let (value, touched) = self.resolve(name, path.as_deref());
+                self.budget.touch(touched)?;
+                self.charge_string(&value)?;
+                Ok(value)
+            }
             ExprKind::Group(inner) => self.evaluate(inner),
             ExprKind::Not(argument) => Ok(Value::Bool(!self.evaluate(argument)?.is_truthy())),
             ExprKind::Member { object, property } => {
@@ -336,7 +350,11 @@ impl Renderer<'_> {
                 if object.is_nullish() {
                     return Ok(Value::Undefined);
                 }
-                Ok(object.property(&property))
+                // Indexing a string and its `length` walk it.
+                self.charge_string(&object)?;
+                let value = object.property(&property);
+                self.charge_string(&value)?;
+                Ok(value)
             }
             ExprKind::Binary { op, left, right } => {
                 let left = self.evaluate(left)?;
@@ -348,6 +366,7 @@ impl Renderer<'_> {
                     };
                 }
                 let right = self.evaluate(right)?;
+                self.charge_operands(*op, &left, &right)?;
                 let ordering = || left.js_compare(&right);
                 Ok(Value::Bool(match op {
                     BinaryOp::Eq => left.loose_eq(&right),
@@ -366,6 +385,43 @@ impl Renderer<'_> {
                 self.filter(value, name, args, expression.line, expression.column)
             }
         }
+    }
+
+    /// Charges for the copy of a large string that a read produces.
+    fn charge_string(&mut self, value: &Value) -> Result<(), Fault> {
+        if let Value::String(text) = value {
+            self.budget.touch(text.len())?;
+        }
+        Ok(())
+    }
+
+    /// Charges for the work an operator does on its operands beyond
+    /// upstream's step: strings are compared, converted, or searched in full,
+    /// and collections are stringified or scanned when the operator needs
+    /// their contents rather than their identity.
+    fn charge_operands(&mut self, op: BinaryOp, left: &Value, right: &Value) -> Result<(), Fault> {
+        let collection = |value: &Value| matches!(value, Value::Array(_) | Value::Object(_));
+        let scanned = |value: &Value, other: &Value| match op {
+            BinaryOp::Eq | BinaryOp::NotEq => {
+                collection(value) && !collection(other) && !other.is_nullish()
+            }
+            BinaryOp::Greater | BinaryOp::Less | BinaryOp::GreaterEq | BinaryOp::LessEq => {
+                collection(value)
+            }
+            BinaryOp::Contains => collection(value) && !left.is_nullish() && !right.is_nullish(),
+            BinaryOp::And | BinaryOp::Or | BinaryOp::Nullish => false,
+        };
+        if matches!(op, BinaryOp::And | BinaryOp::Or | BinaryOp::Nullish) {
+            return Ok(());
+        }
+        for (value, other) in [(left, right), (right, left)] {
+            if scanned(value, other) {
+                self.budget.value(value)?;
+            } else {
+                self.charge_string(value)?;
+            }
+        }
+        Ok(())
     }
 
     fn filter(
@@ -458,15 +514,17 @@ impl Renderer<'_> {
     }
 
     /// §4.2: the `{{name}}`-wrapped key, the plain key, then a dotted path.
-    fn resolve(&self, name: &str, path: Option<&[String]>) -> Value {
+    /// Also returns the bytes of intermediate strings the path walk read
+    /// properties of, for the budget.
+    fn resolve(&self, name: &str, path: Option<&[String]>) -> (Value, usize) {
         let trimmed = name.trim_matches(is_js_whitespace);
         let wrapped = self.lookup(&format!("{{{{{trimmed}}}}}"));
         if !matches!(wrapped, Value::Undefined) {
-            return wrapped;
+            return (wrapped, 0);
         }
         let plain = self.lookup(trimmed);
         if !matches!(plain, Value::Undefined) || !trimmed.contains('.') {
-            return plain;
+            return (plain, 0);
         }
         match path {
             Some(path) => self.nested(path.iter().map(String::as_str)),
@@ -474,12 +532,17 @@ impl Renderer<'_> {
         }
     }
 
-    fn nested<'k>(&self, keys: impl Iterator<Item = &'k str>) -> Value {
+    fn nested<'k>(&self, keys: impl Iterator<Item = &'k str>) -> (Value, usize) {
         let mut cursor = Cursor::Scope;
+        let mut touched = 0;
         for key in keys {
+            if let Cursor::Value(Value::String(text)) = &cursor {
+                // `length` and indexes walk the string, once per key form.
+                touched += 2 * text.len();
+            }
             if let Cursor::Value(value) = &cursor {
                 if value.is_nullish() {
-                    return Value::Undefined;
+                    return (Value::Undefined, touched);
                 }
             }
             if let Some((array_key, index)) = bracket_segment(key) {
@@ -498,7 +561,7 @@ impl Renderer<'_> {
                 cursor = Cursor::Value(match &base {
                     Value::Array(_) => base.property(&Value::Number(parse_int(index))),
                     Value::Object(_) => base.property_str(strip_one_quote(index)),
-                    _ => return Value::Undefined,
+                    _ => return (Value::Undefined, touched),
                 });
                 continue;
             }
@@ -510,8 +573,8 @@ impl Renderer<'_> {
             });
         }
         match cursor {
-            Cursor::Scope => Value::Undefined,
-            Cursor::Value(value) => value,
+            Cursor::Scope => (Value::Undefined, touched),
+            Cursor::Value(value) => (value, touched),
         }
     }
 }

@@ -11,6 +11,8 @@
 #[cfg(test)]
 mod conformance;
 mod filters;
+#[cfg(test)]
+mod hostile;
 mod limits;
 mod parser;
 mod render;

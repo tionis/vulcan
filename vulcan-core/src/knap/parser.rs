@@ -51,6 +51,46 @@ pub(crate) struct Expr {
     pub column: u32,
 }
 
+/// Drops an expression tree without recursion, so even a tree far deeper
+/// than any accepted template cannot overflow the stack when discarded.
+impl Drop for Expr {
+    fn drop(&mut self) {
+        fn take_children(kind: &mut ExprKind, pending: &mut Vec<Expr>) {
+            let placeholder = ExprKind::Literal {
+                value: Literal::Null,
+                unquoted: None,
+            };
+            match std::mem::replace(kind, placeholder) {
+                ExprKind::Binary { left, right, .. } => {
+                    pending.push(*left);
+                    pending.push(*right);
+                }
+                ExprKind::Not(inner) | ExprKind::Group(inner) => pending.push(*inner),
+                ExprKind::Filter { value, args, .. } => {
+                    pending.push(*value);
+                    pending.extend(args);
+                }
+                ExprKind::Member { object, property } => {
+                    pending.push(*object);
+                    pending.push(*property);
+                }
+                ExprKind::Literal { .. } | ExprKind::Identifier { .. } => {}
+            }
+        }
+        if matches!(
+            self.kind,
+            ExprKind::Literal { .. } | ExprKind::Identifier { .. }
+        ) {
+            return;
+        }
+        let mut pending = Vec::new();
+        take_children(&mut self.kind, &mut pending);
+        while let Some(mut expression) = pending.pop() {
+            take_children(&mut expression.kind, &mut pending);
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum Literal {
     String(String),
@@ -178,7 +218,7 @@ pub(crate) fn parse(input: &str, limits: &Limits) -> Parsed {
     }
     let (tokens, tokenizer_errors) = tokenize(input);
     let mut parser = Parser {
-        tokens,
+        tokens: join_leading_identifiers(tokens),
         pos: 0,
         errors: tokenizer_errors
             .into_iter()
@@ -194,7 +234,7 @@ pub(crate) fn parse(input: &str, limits: &Limits) -> Parsed {
         limit_exceeded: false,
     };
     let mut ast = Vec::new();
-    while !parser.at_end() {
+    while !parser.at_end() && !parser.limit_exceeded {
         if let Some(node) = parser.node() {
             ast.push(node);
         }
@@ -261,6 +301,19 @@ impl Parser {
         result
     }
 
+    /// Counts `added` more links of a left-deep chain (`??`, `|`, `or`,
+    /// `and`, `.name`, `[expr]`), which nest without recursing. A chain longer
+    /// than `max_depth` would fail the depth check anyway, so parsing stops
+    /// there instead of building (and later dropping) an unbounded tree.
+    fn chain_link(&mut self, links: &mut usize, added: usize) -> bool {
+        *links += added;
+        if *links > self.max_depth as usize {
+            self.limit_exceeded = true;
+            return false;
+        }
+        true
+    }
+
     fn check_tag_keyword(&self, keywords: &[TokenKind]) -> bool {
         self.check(TokenKind::TagStart)
             && self
@@ -325,30 +378,6 @@ impl Parser {
 
     fn variable(&mut self) -> Option<Node> {
         let start = self.advance();
-        // `{{ First name | upper }}`: a run of leading identifiers is one name.
-        if self.check(TokenKind::Identifier)
-            && self
-                .tokens
-                .get(self.pos + 1)
-                .is_some_and(|token| token.kind == TokenKind::Identifier)
-        {
-            let mut end = self.pos + 1;
-            while self
-                .tokens
-                .get(end)
-                .is_some_and(|token| token.kind == TokenKind::Identifier)
-            {
-                end += 1;
-            }
-            let joined = self.tokens[self.pos..end]
-                .iter()
-                .map(|token| token.value.as_str())
-                .collect::<Vec<_>>()
-                .join(" ");
-            let mut first = self.tokens[self.pos].clone();
-            first.value = joined;
-            self.tokens.splice(self.pos..end, [first]);
-        }
         let Some(expression) = self.expression() else {
             self.error(
                 "Empty variable - add a variable name between {{ and }}",
@@ -535,7 +564,7 @@ impl Parser {
 
     fn body_inner(&mut self, stop: &[TokenKind], trim_closing_line: bool) -> Vec<Node> {
         let mut nodes = Vec::new();
-        while !self.at_end() {
+        while !self.at_end() && !self.limit_exceeded {
             if self.check_tag_keyword(stop) {
                 if trim_closing_line {
                     // Remove only the source line break before a standalone
@@ -566,7 +595,8 @@ impl Parser {
 
     fn expression(&mut self) -> Option<Expr> {
         let mut left = self.filter_expression()?;
-        while self.check(TokenKind::Nullish) {
+        let mut links = 0;
+        while self.check(TokenKind::Nullish) && self.chain_link(&mut links, 1) {
             let op = self.advance();
             let Some(right) = self.filter_expression() else {
                 self.error("Missing fallback value after ??", op.line, op.column);
@@ -579,7 +609,8 @@ impl Parser {
 
     fn filter_expression(&mut self) -> Option<Expr> {
         let mut left = self.or_expression()?;
-        while self.check(TokenKind::Pipe) {
+        let mut links = 0;
+        while self.check(TokenKind::Pipe) && self.chain_link(&mut links, 1) {
             self.advance();
             if !self.check(TokenKind::Identifier) {
                 self.error_here("Missing filter name after |");
@@ -645,7 +676,7 @@ impl Parser {
         let mut combined = format!("\"{first}\"");
         while self.check(TokenKind::Colon) {
             self.advance();
-            match self.or_expression() {
+            match &self.or_expression() {
                 Some(Expr {
                     kind:
                         ExprKind::Literal {
@@ -655,7 +686,7 @@ impl Parser {
                     ..
                 }) => {
                     combined.push_str(":\"");
-                    combined.push_str(&next);
+                    combined.push_str(next);
                     combined.push('"');
                 }
                 _ => break,
@@ -762,10 +793,10 @@ impl Parser {
                             ..
                         },
                     ..
-                }) = self.primary()
+                }) = &self.primary()
                 {
                     combined.push_str(":\"");
-                    combined.push_str(&next);
+                    combined.push_str(next);
                     combined.push('"');
                     pair = true;
                 }
@@ -866,7 +897,8 @@ impl Parser {
     fn or_expression(&mut self) -> Option<Expr> {
         self.with_depth(|parser| {
             let mut left = parser.and_expression()?;
-            while parser.check(TokenKind::Or) {
+            let mut links = 0;
+            while parser.check(TokenKind::Or) && parser.chain_link(&mut links, 1) {
                 let op = parser.advance();
                 let Some(right) = parser.and_expression() else {
                     parser.error("Missing value after \"or\"", op.line, op.column);
@@ -880,7 +912,8 @@ impl Parser {
 
     fn and_expression(&mut self) -> Option<Expr> {
         let mut left = self.not_expression()?;
-        while self.check(TokenKind::And) {
+        let mut links = 0;
+        while self.check(TokenKind::And) && self.chain_link(&mut links, 1) {
             let op = self.advance();
             let Some(right) = self.not_expression() else {
                 self.error("Missing value after \"and\"", op.line, op.column);
@@ -935,7 +968,10 @@ impl Parser {
 
     fn postfix(&mut self) -> Option<Expr> {
         let mut left = self.primary()?;
-        while self.check(TokenKind::LBracket) || self.check(TokenKind::Dot) {
+        let mut links = 0;
+        while (self.check(TokenKind::LBracket) || self.check(TokenKind::Dot))
+            && self.chain_link(&mut links, 1)
+        {
             if self.check(TokenKind::Dot) {
                 let dot = self.advance();
                 let property = self.peek().clone();
@@ -944,6 +980,10 @@ impl Parser {
                     || !parts.iter().all(|part| is_property_name(part))
                 {
                     self.error("Expected a property name after .", dot.line, dot.column);
+                    break;
+                }
+                // The first segment was counted with the loop.
+                if !self.chain_link(&mut links, parts.len() - 1) {
                     break;
                 }
                 self.advance();
@@ -1072,6 +1112,30 @@ impl Parser {
             _ => None,
         }
     }
+}
+
+/// `{{ First name | upper }}`: in a print tag, a run of leading identifiers
+/// is one name joined by spaces. Upstream rewrites its token array in place
+/// for each tag; one pass over the tokens here keeps parsing linear.
+fn join_leading_identifiers(tokens: Vec<Token>) -> Vec<Token> {
+    let mut joined: Vec<Token> = Vec::with_capacity(tokens.len());
+    let mut tokens = tokens.into_iter().peekable();
+    while let Some(token) = tokens.next() {
+        let after_start = token.kind == TokenKind::VariableStart;
+        joined.push(token);
+        if !after_start {
+            continue;
+        }
+        let Some(mut first) = tokens.next_if(|token| token.kind == TokenKind::Identifier) else {
+            continue;
+        };
+        while let Some(next) = tokens.next_if(|token| token.kind == TokenKind::Identifier) {
+            first.value.push(' ');
+            first.value.push_str(&next.value);
+        }
+        joined.push(first);
+    }
+    joined
 }
 
 fn binary(op: BinaryOp, left: Expr, right: Expr, token: &Token) -> Expr {
