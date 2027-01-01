@@ -57,6 +57,16 @@ pub struct Claimed {
     pub claimed_unlocked: bool,
 }
 
+/// Who holds the cursor file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ownership {
+    Owned,
+    /// Another channel claimed it.
+    Displaced,
+    /// The file is gone (or unreadable as a cursor): lost, not taken over.
+    Missing,
+}
+
 /// What became of a save.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Saved {
@@ -133,16 +143,21 @@ impl ChannelCursor {
     }
 
     /// Whether this channel still owns the cursor.
-    pub fn owned(&self) -> io::Result<bool> {
+    pub fn ownership(&self) -> io::Result<Ownership> {
         let _lock = self.lock()?;
-        Ok(read_file(&self.json_path())?.is_some_and(|file| file.owner == self.owner))
+        Ok(match read_file(&self.json_path())? {
+            Some(file) if file.owner == self.owner => Ownership::Owned,
+            Some(_) => Ownership::Displaced,
+            None => Ownership::Missing,
+        })
     }
 
     /// Saves `position` as the last event pushed or passed over, unless
-    /// another channel claimed the cursor since.
+    /// another channel claimed the cursor since. A missing file is lost,
+    /// not taken over: the save writes it anew with this channel's nonce.
     pub fn save(&self, position: u64, now: jiff::Timestamp) -> io::Result<Saved> {
         let _lock = self.lock()?;
-        if read_file(&self.json_path())?.is_none_or(|file| file.owner != self.owner) {
+        if read_file(&self.json_path())?.is_some_and(|file| file.owner != self.owner) {
             return Ok(Saved::Displaced);
         }
         self.write(position, now)?;
@@ -346,13 +361,13 @@ mod tests {
     fn the_newest_claim_owns_the_cursor() {
         let dir = tempfile::tempdir().unwrap();
         let (old, _) = ChannelCursor::claim(dir.path(), "k", None, 3, at(0)).unwrap();
-        assert!(old.owned().unwrap());
+        assert_eq!(old.ownership().unwrap(), Ownership::Owned);
         let (new, _) = ChannelCursor::claim(dir.path(), "k", None, 3, at(1)).unwrap();
-        assert!(!old.owned().unwrap());
+        assert_eq!(old.ownership().unwrap(), Ownership::Displaced);
         // The old channel's save after the claim writes nothing.
         assert_eq!(old.save(9, at(2)).unwrap(), Saved::Displaced);
         assert_eq!(new.save(4, at(2)).unwrap(), Saved::Saved);
-        assert!(!old.owned().unwrap());
+        assert_eq!(old.ownership().unwrap(), Ownership::Displaced);
         let file = read_file(&dir.path().join("k.json")).unwrap().unwrap();
         assert_eq!(file.position, 4);
         assert_eq!(file.owner, new.owner);
@@ -408,9 +423,22 @@ mod tests {
         let file = read_file(&dir.path().join("k.json")).unwrap().unwrap();
         assert_eq!(file.owner, new.owner);
         // Reads and saves give up with an error instead of hanging.
-        assert_eq!(old.owned().unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert_eq!(old.ownership().unwrap_err().kind(), io::ErrorKind::TimedOut);
         drop(stuck);
-        assert!(!old.owned().unwrap());
-        assert!(new.owned().unwrap());
+        assert_eq!(old.ownership().unwrap(), Ownership::Displaced);
+        assert_eq!(new.ownership().unwrap(), Ownership::Owned);
+    }
+
+    #[test]
+    fn a_deleted_cursor_file_is_lost_not_taken_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cursor, _) = ChannelCursor::claim(dir.path(), "k", None, 3, at(0)).unwrap();
+        fs::remove_file(dir.path().join("k.json")).unwrap();
+        assert_eq!(cursor.ownership().unwrap(), Ownership::Missing);
+        // A save writes it anew with this channel's nonce.
+        assert_eq!(cursor.save(7, at(1)).unwrap(), Saved::Saved);
+        assert_eq!(cursor.ownership().unwrap(), Ownership::Owned);
+        let file = read_file(&dir.path().join("k.json")).unwrap().unwrap();
+        assert_eq!((file.position, file.owner), (7, cursor.owner.clone()));
     }
 }

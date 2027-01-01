@@ -67,13 +67,27 @@ has pushed (or passed over, §5). The feed is already a delivery cursor rather t
   network request or a write to standard output, so a process whose client stopped reading
   cannot block the others. A channel waits at most 3 seconds for the lock. A start that cannot
   get it claims the cursor anyway (the write is still an atomic rename) and says so on standard
-  error, so `initialize` is always answered; a poll or save that cannot get it treats the
-  cursor as broken (below).
-- **A broken cursor** (it cannot be read, written or locked, or its directory was deleted)
-  degrades to delivery in memory, as with `--replay 0`: the channel reports the error on
-  standard error once, drops the cursor for the rest of the process and keeps delivering. The
-  position in memory moves after every pushed event whatever becomes of the save, so no event
-  is pushed twice because a save failed.
+  error (`the hub channel cursor is locked by a process that does not let go; claimed it
+  without the lock`), so `initialize` is always answered. This claim can be undone: if the
+  stuck holder resumes and renames its own file over the new one, the old nonce is back, the
+  new channel reads that as a takeover and stops pushing (`another channel took over this hub
+  cursor; this one no longer pushes events`), and if the old process's client is gone,
+  delivery stops until that process exits. It needs the holder to stall for more than 3
+  seconds between reading and renaming, so it is rare; restarting the session recovers.
+- **Cursor failures** never stop delivery, and never stop the channel from being taken over.
+  The position in memory moves after every pushed event whatever becomes of the save, so no
+  event is pushed twice because a save failed, and each problem is said on standard error once.
+  - A poll that cannot check ownership (a lock timeout, an unreadable file, a deleted
+    directory) delivers from memory, saves nothing, and checks again at the next poll. What it
+    pushed is not saved, so a later start may push it again: a duplicate, never a loss.
+  - A failed save is retried at the next poll. After a persistent failure (the directory is
+    gone or may not be written) or five failures in a row, the channel stops saving and
+    delivers in memory, as with `--replay 0`, but keeps checking the nonce whenever the file
+    can be read, so a later start under the same key still takes over. The file then keeps
+    its old position, and the next start replays up to `--replay` posts from it, with the
+    backlog notice.
+  - A cursor file that is missing (deleted by hand) or does not parse is lost, not taken over:
+    the channel says so and the next save writes it anew with its own nonce.
 - **Retention:** a cursor file not updated for 90 days is ignored (treated as absent, §3). A
   running channel rewrites its cursor at least daily even with nothing to push, so a quiet
   channel's file stays fresh. A starting channel removes other keys' cursor files only when
@@ -190,9 +204,11 @@ cursor directory injected rather than read from the environment):
 - **Restart overlap:** an old and a new server share a key; once the new one has claimed the
   cursor the old one pushes nothing, reports it once, and still answers `reply`.
 - **Error paths:** a feed error mid-catch-up keeps the bound; a cursor that cannot be saved or
-  whose directory was deleted falls back to delivery in memory without pushing anything twice;
-  a start while another process holds the lock answers `initialize` after the bounded wait; a
-  quiet channel keeps its cursor fresh.
+  whose directory was deleted falls back to delivery in memory without pushing anything twice,
+  and the channel can still be taken over afterwards; a cursor file deleted by hand is written
+  anew, not read as a takeover; a start while another process holds the lock answers
+  `initialize` after the bounded wait, a poll during the stuck lock delivers without saving,
+  and once the lock is free a later start takes over; a quiet channel keeps its cursor fresh.
 - **Burst:** a backlog over `--replay` gives one backlog notice with the right count and the
   newest n events; `--replay 0` keeps no cursor.
 - **Pruned cursor:** a trimmed store with the index intact delivers the old posts; with a rebuilt

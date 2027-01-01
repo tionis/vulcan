@@ -15,7 +15,7 @@ use std::path::PathBuf;
 
 use serde_json::{json, Map, Value};
 
-use super::channel_cursor::{cursor_key, ChannelCursor, Saved};
+use super::channel_cursor::{cursor_key, ChannelCursor, Ownership, Saved};
 
 use super::{
     Address, AskOrigin, AskOutcome, AskRequest, AskScope, AskType, FeedEvent, FeedPage, Hub,
@@ -38,6 +38,8 @@ pub const DEFAULT_REPLAY: usize = 50;
 /// How often a running channel with nothing to push rewrites its cursor,
 /// so stale-cursor cleanup never takes a quiet channel's.
 const CURSOR_REFRESH: std::time::Duration = std::time::Duration::from_hours(24);
+/// Failed saves in a row after which the channel stops trying to save.
+const MAX_SAVE_FAILURES: u32 = 5;
 /// Approval prompts the relay remembers; older ones are forgotten (Claude
 /// Code drops a verdict for a prompt it no longer has anyway).
 const MAX_PENDING_PERMISSIONS: usize = 32;
@@ -296,6 +298,15 @@ struct Replay {
     saved_at: std::time::Instant,
     /// How often an idle cursor is rewritten ([`CURSOR_REFRESH`]).
     refresh: std::time::Duration,
+    /// Saving was given up after a persistent failure; the nonce is still
+    /// checked, so the channel can still be taken over.
+    saving: bool,
+    /// This poll could not check ownership or a save failed: it saves
+    /// nothing more and the next poll tries again.
+    skip_saves: bool,
+    save_failures: u32,
+    /// The last cursor problem reported, so a recurring one is said once.
+    reported: Option<String>,
 }
 
 /// Why a poll stopped.
@@ -367,6 +378,10 @@ impl<S: ChannelSource> ChannelServer<S> {
             displaced: false,
             saved_at: std::time::Instant::now(),
             refresh: CURSOR_REFRESH,
+            saving: true,
+            skip_saves: false,
+            save_failures: 0,
+            reported: None,
         });
         self
     }
@@ -444,19 +459,25 @@ impl<S: ChannelSource> ChannelServer<S> {
     }
 
     /// Saves the cursor at `position`; `false` when another channel has
-    /// claimed it, after which this one pushes nothing more. A cursor that
-    /// cannot be written is dropped: delivery goes on in memory, as with
-    /// `--replay 0`.
+    /// claimed it, after which this one pushes nothing more. A failed save
+    /// is retried by the next poll; after a persistent failure (the
+    /// directory is gone or not writable) or five in a row, saving stops
+    /// and delivery goes on in memory, as with `--replay 0`, while the
+    /// nonce is still checked.
     fn save_cursor(&mut self, position: u64) -> bool {
         let Some(replay) = self.replay.as_mut() else {
             return true;
         };
+        if !replay.saving || replay.skip_saves {
+            return true;
+        }
         let Some(cursor) = replay.cursor.as_ref() else {
             return true;
         };
         match cursor.save(position, jiff::Timestamp::now()) {
             Ok(Saved::Saved) => {
                 replay.saved_at = std::time::Instant::now();
+                replay.save_failures = 0;
                 true
             }
             Ok(Saved::Displaced) => {
@@ -465,8 +486,18 @@ impl<S: ChannelSource> ChannelServer<S> {
                 false
             }
             Err(error) => {
-                replay.cursor = None;
-                self.problems.push(cursor_failed(&error));
+                replay.save_failures += 1;
+                let problem = if persistent(&error) || replay.save_failures >= MAX_SAVE_FAILURES {
+                    replay.saving = false;
+                    format!(
+                        "hub channel cursor cannot be saved ({error}); delivery goes on, but posts sent while this channel is down will not be replayed"
+                    )
+                } else {
+                    // Nothing more this poll; the next one tries again.
+                    replay.skip_saves = true;
+                    format!("hub channel cursor not saved ({error}); retrying")
+                };
+                report(&mut self.problems, &mut replay.reported, problem);
                 true
             }
         }
@@ -626,17 +657,36 @@ impl<S: ChannelSource> ChannelServer<S> {
             return Ok(());
         }
         if let Some(replay) = self.replay.as_mut() {
+            replay.skip_saves = false;
             if let Some(cursor) = replay.cursor.as_ref() {
-                match cursor.owned() {
-                    Ok(true) => {}
-                    Ok(false) => {
+                match cursor.ownership() {
+                    Ok(Ownership::Owned) => {
+                        if replay.saving {
+                            replay.reported = None;
+                        }
+                    }
+                    Ok(Ownership::Displaced) => {
                         replay.displaced = true;
                         self.problems.push(DISPLACED.to_string());
                         return Ok(());
                     }
+                    // Lost, not taken over: the next save writes it anew.
+                    Ok(Ownership::Missing) => report(
+                        &mut self.problems,
+                        &mut replay.reported,
+                        "hub channel cursor file is missing; writing it anew".to_string(),
+                    ),
+                    // A lock timeout or another error: deliver in memory
+                    // this poll, save nothing, and check again next poll.
                     Err(error) => {
-                        replay.cursor = None;
-                        self.problems.push(cursor_failed(&error));
+                        replay.skip_saves = true;
+                        report(
+                            &mut self.problems,
+                            &mut replay.reported,
+                            format!(
+                                "hub channel cursor could not be checked ({error}); delivering without saving until it can"
+                            ),
+                        );
                     }
                 }
             }
@@ -687,7 +737,7 @@ impl<S: ChannelSource> ChannelServer<S> {
         let next = page.next.max(pushed);
         self.position = Some(next);
         let idle = self.replay.as_ref().is_some_and(|replay| {
-            replay.cursor.is_some() && replay.saved_at.elapsed() >= replay.refresh
+            replay.cursor.is_some() && replay.saving && replay.saved_at.elapsed() >= replay.refresh
         });
         if next != pushed || idle {
             self.save_cursor(next);
@@ -1186,10 +1236,23 @@ pub fn channel_notification(vault: &str, event: &FeedEvent) -> Value {
 const DISPLACED: &str =
     "another channel took over this hub cursor; this one no longer pushes events";
 
-fn cursor_failed(error: &std::io::Error) -> String {
-    format!(
-        "hub channel cursor failed ({error}); delivery goes on, but posts sent while this channel is down will not be replayed"
+/// Whether a cursor error will not go away by itself: its directory is
+/// gone or may not be written.
+fn persistent(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::NotFound
+            | std::io::ErrorKind::PermissionDenied
+            | std::io::ErrorKind::ReadOnlyFilesystem
     )
+}
+
+/// Adds `problem` unless it is the one reported last.
+fn report(problems: &mut Vec<String>, reported: &mut Option<String>, problem: String) {
+    if reported.as_ref() != Some(&problem) {
+        problems.push(problem.clone());
+        *reported = Some(problem);
+    }
 }
 
 /// The notice that catch-up left older events out: `count` of them, or

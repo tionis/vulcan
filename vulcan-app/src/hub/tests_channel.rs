@@ -336,7 +336,7 @@ fn a_cursor_that_cannot_be_saved_falls_back_to_delivery_in_memory() {
     assert_eq!(contents(&server.poll().unwrap()), ["One.", "Two."]);
     let problems = server.take_problems();
     assert_eq!(problems.len(), 1, "{problems:?}");
-    assert!(problems[0].contains("cursor failed"));
+    assert!(problems[0].contains("cannot be saved"), "{problems:?}");
     // No event is pushed again, and delivery goes on.
     assert!(server.poll().unwrap().is_empty());
     send(&fixture.hub, "Three.");
@@ -355,12 +355,51 @@ fn delivery_goes_on_when_the_cursor_directory_is_deleted() {
     std::fs::remove_dir_all(&cursors).unwrap();
     send(&fixture.hub, "After the deletion.");
     assert_eq!(contents(&server.poll().unwrap()), ["After the deletion."]);
+    let problems = server.take_problems();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("could not be checked"));
+    send(&fixture.hub, "Later.");
+    assert_eq!(contents(&server.poll().unwrap()), ["Later."]);
+    assert!(server.take_problems().is_empty());
+    // A channel started later recreates the directory and takes over.
+    let mut next = channel(&fixture, &cursors);
+    initialize(&mut next);
+    send(&fixture.hub, "After the takeover.");
+    assert!(server.poll().unwrap().is_empty());
     assert!(server
         .take_problems()
         .iter()
-        .any(|problem| problem.contains("cursor failed")));
-    send(&fixture.hub, "Later.");
-    assert_eq!(contents(&server.poll().unwrap()), ["Later."]);
+        .any(|problem| problem.contains("took over")));
+    assert_eq!(contents(&next.poll().unwrap()), ["After the takeover."]);
+}
+
+#[test]
+fn a_deleted_cursor_file_is_written_anew_not_read_as_a_takeover() {
+    let fixture = fixture(config());
+    let cursors = fixture.directory.with_file_name("cursors");
+    let mut server = channel(&fixture, &cursors);
+    initialize(&mut server);
+    assert!(server.poll().unwrap().is_empty());
+    for entry in std::fs::read_dir(&cursors).unwrap().flatten() {
+        if entry
+            .path()
+            .extension()
+            .is_some_and(|extension| extension == "json")
+        {
+            std::fs::remove_file(entry.path()).unwrap();
+        }
+    }
+    send(&fixture.hub, "After the deletion.");
+    assert_eq!(contents(&server.poll().unwrap()), ["After the deletion."]);
+    let problems = server.take_problems();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("missing"));
+    // Written anew at the position pushed: a restart replays nothing.
+    assert!(cursor_file(&cursors)["position"].as_u64().is_some());
+    drop(server);
+    let mut next = channel(&fixture, &cursors);
+    initialize(&mut next);
+    assert!(next.poll().unwrap().is_empty());
 }
 
 #[test]
@@ -399,11 +438,31 @@ fn a_start_does_not_wait_on_a_process_stuck_holding_the_cursor_lock() {
         .any(|problem| problem.contains("without the lock")));
     server.handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
     send(&fixture.hub, "While the lock is stuck.");
+    // The poll cannot check ownership in time: it delivers without saving.
     assert_eq!(
         contents(&server.poll().unwrap()),
         ["While the lock is stuck."]
     );
+    assert!(server
+        .take_problems()
+        .iter()
+        .any(|problem| problem.contains("could not be checked")));
     drop(stuck);
+    // Once the lock is free again, the channel can still be taken over.
+    let mut next = channel(&fixture, &cursors);
+    initialize(&mut next);
+    send(&fixture.hub, "After the takeover.");
+    assert!(server.poll().unwrap().is_empty());
+    assert!(server
+        .take_problems()
+        .iter()
+        .any(|problem| problem.contains("took over")));
+    // What the stuck poll pushed was not saved, so it comes again: a
+    // duplicate, never a loss.
+    assert_eq!(
+        contents(&next.poll().unwrap()),
+        ["While the lock is stuck.", "After the takeover."]
+    );
 }
 
 #[test]
