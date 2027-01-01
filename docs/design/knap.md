@@ -318,7 +318,7 @@ routes, MCP tools, and skills use Vulcan capability names. "Knap" names the lang
 user must know which language a template is written in; "Web Clipper" appears only where its
 format is selected and in provenance and diagnostics.
 
-The capability is **data templates**: a template that renders data it is given into Markdown. It
+**Accepted (Eric, 2027-01-01):** the names below. The capability is **data templates**: a template that renders data it is given into Markdown. It
 is distinct from note templates (`vulcan template`, Templater semantics, vault context) and from
 capture formats (QuickAdd).
 
