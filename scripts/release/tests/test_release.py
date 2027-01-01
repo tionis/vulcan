@@ -1633,6 +1633,25 @@ class ReleasePackagingTests(unittest.TestCase):
         self.assertEqual(report["signature_key_ids"], ["stable-2026-10", "stable-2026-12"])
         self.assertEqual(fixture.signatures, [["stable-2026-10", "stable-2026-12"]])
 
+    @unittest.skipUnless(hasattr(os, "openpty"), "needs a pseudo-terminal")
+    def test_stable_signer_terminal_works_on_a_real_terminal(self) -> None:
+        # Opening a terminal "r+" in text mode always fails, which made every
+        # real signing run refuse with "without a terminal".
+        controller, device = os.openpty()
+        self.addCleanup(os.close, controller)
+        self.addCleanup(os.close, device)
+        terminal = stable_signer_script.Terminal(os.ttyname(device))
+        self.addCleanup(terminal.close)
+        self.assertTrue(terminal.available)
+        os.write(controller, b"yes\n")
+        self.assertEqual(terminal.ask("Sign? "), "yes")
+        self.assertIn(b"Sign? ", os.read(controller, 1024))
+        terminal.close()
+        self.assertFalse(terminal.available)
+
+        missing = stable_signer_script.Terminal(str(self.output / "no-such-tty"))
+        self.assertFalse(missing.available)
+
     def test_stable_signer_takes_the_commit_from_the_local_annotated_tag(self) -> None:
         cases = [
             ({"annotated": False}, {}, "is lightweight"),

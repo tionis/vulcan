@@ -217,14 +217,19 @@ class Terminal:
     never to stdout, which carries only the JSON report."""
 
     def __init__(self, path: str = "/dev/tty") -> None:
+        # One stream each way: Python refuses to open a terminal "r+" in text
+        # mode, since a buffered read-write stream needs a seekable file.
+        self.stream: TextIO | None = None
+        self.input: TextIO | None = None
         try:
-            self.stream: TextIO | None = open(path, "r+", encoding="utf-8")
+            self.stream = open(path, "w", encoding="utf-8")
+            self.input = open(path, encoding="utf-8")
         except OSError:
-            self.stream = None
+            self.close()
 
     @property
     def available(self) -> bool:
-        return self.stream is not None
+        return self.stream is not None and self.input is not None
 
     def show(self, text: str) -> None:
         stream = self.stream or sys.stderr
@@ -232,15 +237,18 @@ class Terminal:
         stream.flush()
 
     def ask(self, question: str) -> str:
-        if self.stream is None:
+        if self.stream is None or self.input is None:
             raise ValueError("no terminal to ask on")
         self.stream.write(question)
         self.stream.flush()
-        return self.stream.readline().strip()
+        return self.input.readline().strip()
 
     def close(self) -> None:
-        if self.stream is not None:
-            self.stream.close()
+        for stream in (self.stream, self.input):
+            if stream is not None:
+                stream.close()
+        self.stream = None
+        self.input = None
 
 
 def summary_text(summary: dict, local: LocalTag | None) -> str:
