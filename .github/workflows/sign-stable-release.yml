@@ -1,0 +1,149 @@
+name: Sign stable release
+
+# CI signing of stable releases (docs/design/ci-stable-signing.md). `validate`
+# checks the release without a key and publishes the approval summary; `sign`
+# waits for the operator's review of the `stable-release-signing` environment,
+# then signs with `stable-ci-2027-01` only if the release still matches that
+# summary. Both jobs run this file and the signer from `main`: a workflow_run
+# job runs in the default branch's context, and the environment admits only
+# `main`. The operator's local card signer remains the fallback.
+
+on:
+  workflow_run:
+    workflows:
+      - Release
+    types:
+      - completed
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Stable tag to validate and sign (vX.Y.Z)
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: stable-release-signing
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tag: ${{ steps.validate.outputs.tag }}
+      summary: ${{ steps.validate.outputs.summary }}
+      sign: ${{ steps.validate.outputs.sign }}
+    steps:
+      - name: Require main
+        shell: bash
+        env:
+          REF: ${{ github.ref }}
+        run: test "$REF" = refs/heads/main
+
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.13"
+
+      - name: Validate the release and build the approval summary
+        id: validate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          arguments=(--ci --validate-only)
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            [[ "$INPUT_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            arguments+=(--tag "$INPUT_TAG")
+          fi
+          report="$RUNNER_TEMP/validate.json"
+          python scripts/release/sign_stable_release.py "${arguments[@]}" > "$report"
+          tag="$(jq -r '.tag' "$report")"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [[ "$(jq -r '.action' "$report")" == "already_signed" ]]; then
+            echo "sign=false" >> "$GITHUB_OUTPUT"
+            echo "$tag is already signed by $(jq -r '(.signature_key_ids // []) | join(", ")' "$report"); nothing to approve." \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "sign=true" >> "$GITHUB_OUTPUT"
+          echo "summary=$(jq -c '.approval_summary' "$report")" >> "$GITHUB_OUTPUT"
+          {
+            echo "## Approve signing $tag"
+            echo
+            echo "Approving the \`stable-release-signing\` deployment signs exactly this release with \`stable-ci-2027-01\`, promotes it to latest and starts the stable apt and container publication."
+            echo
+            echo '| | |'
+            echo '|---|---|'
+            jq -r '.approval_summary | "| tag | \(.tag) |", "| tag object | \(.tag_object) |", "| commit | \(.source_commit) |", "| subject | \(.subject) |", "| version | \(.version) |", "| current latest | \(.latest_tag // "(none)") |"' "$report"
+            echo
+            echo '| artifact | size | SHA-256 |'
+            echo '|---|---|---|'
+            jq -r '.approval_summary.assets[] | "| \(.name) | \(.size) | `\(.sha256)` |"' "$report"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  sign:
+    needs: validate
+    if: needs.validate.outputs.sign == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: stable-release-signing
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.13"
+
+      - name: Sign the approved release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.validate.outputs.tag }}
+          APPROVED_SUMMARY: ${{ needs.validate.outputs.summary }}
+          VULCAN_STABLE_CI_SIGNING_KEY_PEM: ${{ secrets.VULCAN_STABLE_CI_SIGNING_KEY_PEM }}
+        run: |
+          test -n "$VULCAN_STABLE_CI_SIGNING_KEY_PEM"
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          umask 077
+          signing_key="$RUNNER_TEMP/vulcan-stable-ci-signing-key.pem"
+          trap 'rm -f "$signing_key"' EXIT
+          printf '%s\n' "$VULCAN_STABLE_CI_SIGNING_KEY_PEM" > "$signing_key"
+          unset VULCAN_STABLE_CI_SIGNING_KEY_PEM
+          report="$RUNNER_TEMP/sign.json"
+          status=0
+          python scripts/release/sign_stable_release.py \
+            --ci \
+            --tag "$TAG" \
+            --signing-key "$signing_key" \
+            --approved-summary "$APPROVED_SUMMARY" > "$report" || status=$?
+          if [[ -s "$report" ]]; then
+            {
+              echo "## $TAG: $(jq -r '.action' "$report")"
+              echo
+              echo "- signed by: $(jq -r '(.signature_key_ids // []) | join(", ")' "$report")"
+              echo "- latest: $(jq -r '.latest_tag' "$report")"
+              echo "- package publication: $(jq -r '.package_publication.status' "$report")"
+            } >> "$GITHUB_STEP_SUMMARY"
+            cat "$report"
+          fi
+          exit "$status"

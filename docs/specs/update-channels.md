@@ -308,9 +308,9 @@ signing stable releases in GitHub Actions ([design](../design/ci-stable-signing.
   last release published there must stay `latest` so older clients find the new URL.
 
 Stable signing is approval-gated rather than scheduled. Locally the operator approves at the
-signer's prompt; the CI signing workflow (design slice 3, still to be built) runs only after the
-operator approves its environment deployment. There is no service, timer, or unattended stable
-signer.
+signer's prompt; the CI signing workflow (`.github/workflows/sign-stable-release.yml`) signs only
+after the operator approves its environment deployment. There is no service, timer, or unattended
+stable signer.
 
 After a version-tag workflow succeeds, the operator runs the signer once, from the clone that
 created and pushed the tag:
