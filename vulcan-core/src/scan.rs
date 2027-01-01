@@ -60,6 +60,18 @@ pub struct ScanSummary {
     pub updated: usize,
     pub unchanged: usize,
     pub deleted: usize,
+    /// Attachments whose configured extractor failed in this scan. They are
+    /// indexed without text, and `vulcan doctor` lists them until a later
+    /// scan extracts them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub extraction_failures: Vec<ScanExtractionFailure>,
+}
+
+/// One attachment the configured extractor could not read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ScanExtractionFailure {
+    pub path: String,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -86,7 +98,6 @@ pub struct ScanProgress {
 
 #[derive(Debug)]
 pub enum ScanError {
-    AttachmentExtraction(String),
     Cache(CacheError),
     Checkpoint(String),
     Ignore(ignore::Error),
@@ -106,9 +117,7 @@ impl Display for ScanError {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Cache(error) => write!(formatter, "{error}"),
-            Self::AttachmentExtraction(error) | Self::Checkpoint(error) => {
-                write!(formatter, "{error}")
-            }
+            Self::Checkpoint(error) => write!(formatter, "{error}"),
             Self::Ignore(error) => write!(formatter, "{error}"),
             Self::Io(error) => write!(formatter, "{error}"),
             Self::MetadataOverflow { field, path } => {
@@ -132,10 +141,7 @@ impl Error for ScanError {
             Self::Ignore(error) => Some(error),
             Self::Io(error) => Some(error),
             Self::OrdinaryWrite(error) => Some(error),
-            Self::AttachmentExtraction(_)
-            | Self::Checkpoint(_)
-            | Self::MetadataOverflow { .. }
-            | Self::Cancelled => None,
+            Self::Checkpoint(_) | Self::MetadataOverflow { .. } | Self::Cancelled => None,
             Self::Sqlite(error) => Some(error),
             Self::Time(error) => Some(error),
         }
@@ -145,12 +151,6 @@ impl Error for ScanError {
 impl From<CacheError> for ScanError {
     fn from(error: CacheError) -> Self {
         Self::Cache(error)
-    }
-}
-
-impl From<crate::extraction::AttachmentExtractionError> for ScanError {
-    fn from(error: crate::extraction::AttachmentExtractionError) -> Self {
-        Self::AttachmentExtraction(error.to_string())
     }
 }
 
@@ -423,9 +423,41 @@ impl PreparedCanvasContent {
 enum PreparedDerivedContent {
     None,
     Note(PreparedNoteContent),
-    Attachment(Vec<crate::ChunkText>),
+    Attachment(PreparedAttachment),
     Canvas(PreparedCanvasContent),
     Drawing(Box<PreparedDrawing>),
+}
+
+/// What a scan derived from one attachment: its text chunks, or, when the
+/// configured extractor failed, no chunks and the reason. A failure is a
+/// per-file diagnostic, never a scan error, so one unreadable file cannot
+/// block the vault.
+#[derive(Debug, Clone, PartialEq)]
+struct PreparedAttachment {
+    chunks: Vec<crate::ChunkText>,
+    failure: Option<String>,
+}
+
+impl PreparedAttachment {
+    fn extract(file: &DiscoveredFile, config: &crate::VaultConfig) -> Self {
+        match extract_attachment_chunks(config, &file.absolute_path, &file.relative_path) {
+            Ok(chunks) => Self {
+                chunks,
+                failure: None,
+            },
+            Err(error) => Self {
+                chunks: Vec::new(),
+                failure: Some(error.to_string()),
+            },
+        }
+    }
+
+    fn failure_for(&self, file: &DiscoveredFile) -> Option<ScanExtractionFailure> {
+        self.failure.as_ref().map(|message| ScanExtractionFailure {
+            path: file.relative_path.clone(),
+            message: message.clone(),
+        })
+    }
 }
 
 #[must_use]
@@ -729,6 +761,15 @@ where
                             updated: 0,
                             unchanged: 0,
                             deleted: deleted_count,
+                            extraction_failures: prepared
+                                .iter()
+                                .filter_map(|document| match &document.derived {
+                                    PreparedDerivedContent::Attachment(attachment) => {
+                                        attachment.failure_for(&document.file)
+                                    }
+                                    _ => None,
+                                })
+                                .collect(),
                         })
                     });
                 // Restore FK checks regardless of rebuild outcome.
@@ -1160,7 +1201,7 @@ fn prepare_derived_content(
             )))
         }
         DocumentKind::Attachment => Ok(PreparedDerivedContent::Attachment(
-            extract_attachment_chunks(config, &file.absolute_path, &file.relative_path)?,
+            PreparedAttachment::extract(file, config),
         )),
         DocumentKind::Canvas => Ok(PreparedDerivedContent::Canvas(PreparedCanvasContent::new(
             match content_bytes {
@@ -1260,6 +1301,7 @@ fn apply_incremental_scan(
             updated: 0,
             unchanged: 0,
             deleted: 0,
+            extraction_failures: Vec::new(),
         },
         requires_link_resolution: false,
         target_pool_changed: false,
@@ -1503,14 +1545,18 @@ fn apply_incremental_scan(
                                 );
                             }
                         }
-                        PreparedDerivedContent::Attachment(chunks) => {
+                        PreparedDerivedContent::Attachment(attachment) => {
                             replace_attachment_rows(
                                 transaction,
                                 &id,
                                 &item.file.filename,
                                 is_new,
-                                chunks,
+                                attachment,
                             )?;
+                            result
+                                .summary
+                                .extraction_failures
+                                .extend(attachment.failure_for(item.file));
                         }
                         PreparedDerivedContent::Canvas(canvas) => {
                             replace_canvas_rows(
@@ -2027,23 +2073,22 @@ fn prepare_full_scan_document(
 ) -> Result<PreparedFullScanDocument, ScanError> {
     let bytes = fs::read(&file.absolute_path)?;
     let content_hash = blake3::hash(&bytes).as_bytes().to_vec();
-    let derived =
-        match file.kind {
-            DocumentKind::Note => {
-                let source = decode_note_source(bytes, &file.absolute_path)?;
-                PreparedDerivedContent::Note(PreparedNoteContent::new(file, source, config))
-            }
-            DocumentKind::Attachment => PreparedDerivedContent::Attachment(
-                extract_attachment_chunks(config, &file.absolute_path, &file.relative_path)?,
-            ),
-            DocumentKind::Canvas => {
-                PreparedDerivedContent::Canvas(PreparedCanvasContent::new(bytes, config))
-            }
-            DocumentKind::Excalidraw => PreparedDerivedContent::Drawing(Box::new(
-                PreparedDrawing::of_file(&file.relative_path, bytes, config),
-            )),
-            DocumentKind::Base => PreparedDerivedContent::None,
-        };
+    let derived = match file.kind {
+        DocumentKind::Note => {
+            let source = decode_note_source(bytes, &file.absolute_path)?;
+            PreparedDerivedContent::Note(PreparedNoteContent::new(file, source, config))
+        }
+        DocumentKind::Attachment => {
+            PreparedDerivedContent::Attachment(PreparedAttachment::extract(file, config))
+        }
+        DocumentKind::Canvas => {
+            PreparedDerivedContent::Canvas(PreparedCanvasContent::new(bytes, config))
+        }
+        DocumentKind::Excalidraw => PreparedDerivedContent::Drawing(Box::new(
+            PreparedDrawing::of_file(&file.relative_path, bytes, config),
+        )),
+        DocumentKind::Base => PreparedDerivedContent::None,
+    };
 
     Ok(PreparedFullScanDocument {
         file: file.clone(),
@@ -2227,8 +2272,8 @@ fn apply_prepared_full_scan_document(
                 note,
             )?;
         }
-        PreparedDerivedContent::Attachment(chunks) => {
-            replace_attachment_rows(transaction, id, &prepared.file.filename, true, chunks)?;
+        PreparedDerivedContent::Attachment(attachment) => {
+            replace_attachment_rows(transaction, id, &prepared.file.filename, true, attachment)?;
         }
         PreparedDerivedContent::Canvas(canvas) => {
             replace_canvas_rows(
@@ -2528,13 +2573,15 @@ fn replace_attachment_rows(
     document_id: &str,
     document_title: &str,
     is_new: bool,
-    chunks: &[crate::ChunkText],
+    attachment: &PreparedAttachment,
 ) -> Result<(), ScanError> {
     let reusable_chunk_ids = if is_new {
         HashMap::new()
     } else {
         load_reusable_chunk_ids(transaction, document_id)?
     };
+    // Clearing first also drops the text of an earlier successful extraction
+    // when this one failed: stale text never outlives a changed file.
     if !is_new {
         clear_derived_rows(transaction, document_id)?;
     }
@@ -2543,9 +2590,21 @@ fn replace_attachment_rows(
         document_id,
         document_title,
         "",
-        chunks,
+        &attachment.chunks,
         reusable_chunk_ids,
     )?;
+    if let Some(message) = &attachment.failure {
+        transaction.execute(
+            "INSERT INTO diagnostics (id, document_id, kind, message, detail, created_at)
+             VALUES (?1, ?2, 'extraction_failed', ?3, '{}', ?4)",
+            params![
+                Ulid::new().to_string(),
+                document_id,
+                message,
+                current_timestamp()?
+            ],
+        )?;
+    }
     Ok(())
 }
 
@@ -6632,6 +6691,7 @@ mod tests {
                 updated: 0,
                 unchanged: 0,
                 deleted: 0,
+                extraction_failures: Vec::new(),
             }
         );
 
@@ -6760,6 +6820,89 @@ mod tests {
         assert!(search_rows
             .iter()
             .any(|(path, content)| path == "assets/logo.png" && content.contains("dashboard")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_attachment_extraction_is_a_diagnostic_not_a_scan_error() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let vault_root = temp_dir.path().join("vault");
+        std::fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
+        copy_fixture_vault("attachments", &vault_root);
+        write_attachment_sidecar(&vault_root, "assets/guide.pdf.txt", "dashboard manual");
+        write_attachment_sidecar(&vault_root, "assets/logo.png.txt", "dashboard logo");
+        write_attachment_extraction_config(&vault_root);
+        let paths = VaultPaths::new(&vault_root);
+        let extraction_diagnostics = |paths: &VaultPaths| {
+            let database = CacheDatabase::open(paths).expect("database should open");
+            let mut statement = database
+                .connection()
+                .prepare(
+                    "SELECT documents.path, diagnostics.message FROM diagnostics
+                     JOIN documents ON documents.id = diagnostics.document_id
+                     WHERE diagnostics.kind = 'extraction_failed' ORDER BY documents.path",
+                )
+                .expect("statement should prepare");
+            statement
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .expect("query should succeed")
+                .collect::<Result<Vec<_>, _>>()
+                .expect("rows should load")
+        };
+        let indexed_paths = |paths: &VaultPaths| {
+            let database = CacheDatabase::open(paths).expect("database should open");
+            search_content_rows(database.connection())
+                .into_iter()
+                .map(|(path, _)| path)
+                .collect::<Vec<_>>()
+        };
+        scan_vault(&paths, ScanMode::Full).expect("full scan should succeed");
+        assert!(indexed_paths(&paths).contains(&"assets/guide.pdf".to_string()));
+
+        // A failing extractor: the scan goes on, the stale text goes, and the
+        // failure is recorded for the file, in both scan paths.
+        fs::write(
+            vault_root.join(".vulcan/config.local.toml"),
+            "[extraction]\ncommand = \"false\"\nextensions = [\"pdf\"]\n",
+        )
+        .expect("config should write");
+        for mode in [ScanMode::Incremental, ScanMode::Full] {
+            let summary = scan_vault(&paths, mode).expect("scan should succeed");
+            assert_eq!(
+                summary
+                    .extraction_failures
+                    .iter()
+                    .map(|failure| failure.path.as_str())
+                    .collect::<Vec<_>>(),
+                ["assets/guide.pdf"],
+                "{mode:?}"
+            );
+            assert!(summary.extraction_failures[0]
+                .message
+                .contains("attachment extractor `false` failed with exit code 1"));
+            assert!(!indexed_paths(&paths).contains(&"assets/guide.pdf".to_string()));
+            let diagnostics = extraction_diagnostics(&paths);
+            assert_eq!(diagnostics.len(), 1, "{mode:?}");
+            assert_eq!(diagnostics[0].0, "assets/guide.pdf");
+        }
+        let report = crate::doctor_vault(&paths).expect("doctor should run");
+        assert_eq!(report.summary.extraction_failures, 1);
+        assert_eq!(
+            report.extraction_failures[0].document_path.as_deref(),
+            Some("assets/guide.pdf")
+        );
+
+        // An unchanged file is not retried; a working extractor clears it.
+        let summary = scan_vault(&paths, ScanMode::Incremental).expect("scan should succeed");
+        assert!(summary.extraction_failures.is_empty());
+        assert_eq!(extraction_diagnostics(&paths).len(), 1);
+        write_attachment_extraction_config(&vault_root);
+        let summary = scan_vault(&paths, ScanMode::Incremental).expect("scan should succeed");
+        assert!(summary.extraction_failures.is_empty());
+        assert!(extraction_diagnostics(&paths).is_empty());
+        assert!(indexed_paths(&paths).contains(&"assets/guide.pdf".to_string()));
     }
 
     #[test]
@@ -7194,6 +7337,7 @@ mod tests {
                 updated: 0,
                 unchanged: 3,
                 deleted: 0,
+                extraction_failures: Vec::new(),
             }
         );
     }

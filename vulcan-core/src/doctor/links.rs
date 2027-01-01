@@ -187,6 +187,7 @@ impl DoctorReport {
         } else {
             for section in [
                 &mut self.parse_failures,
+                &mut self.extraction_failures,
                 &mut self.type_mismatches,
                 &mut self.unsupported_syntax,
                 &mut self.html_links,
@@ -267,6 +268,7 @@ impl DoctorReport {
 
     fn clear_non_link_sections(&mut self) {
         self.parse_failures.clear();
+        self.extraction_failures.clear();
         self.type_mismatches.clear();
         self.unsupported_syntax.clear();
         self.html_links.clear();
@@ -296,6 +298,7 @@ impl DoctorReport {
         summary.broken_canvas_refs = self.broken_canvas_refs.len();
         summary.link_title_placeholders = self.link_title_placeholders.len();
         summary.parse_failures = self.parse_failures.len();
+        summary.extraction_failures = self.extraction_failures.len();
         summary.type_mismatches = self.type_mismatches.len();
         summary.unsupported_syntax = self.unsupported_syntax.len();
         summary.stale_index_rows = self.stale_index_rows.len();

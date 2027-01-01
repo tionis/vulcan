@@ -300,6 +300,7 @@ impl WatchReport {
                 updated: 0,
                 unchanged: 0,
                 deleted: 0,
+                extraction_failures: Vec::new(),
             },
         }
     }

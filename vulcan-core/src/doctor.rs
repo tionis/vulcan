@@ -101,6 +101,10 @@ pub struct DoctorReport {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub link_title_placeholders: Vec<DoctorLinkIssue>,
     pub parse_failures: Vec<DoctorDiagnosticIssue>,
+    /// Attachments the configured `[extraction]` command could not read
+    /// when they were last scanned: they are indexed without text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extraction_failures: Vec<DoctorDiagnosticIssue>,
     pub type_mismatches: Vec<DoctorDiagnosticIssue>,
     pub unsupported_syntax: Vec<DoctorDiagnosticIssue>,
     pub stale_index_rows: Vec<String>,
@@ -236,6 +240,8 @@ pub struct DoctorSummary {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub link_title_placeholders: usize,
     pub parse_failures: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub extraction_failures: usize,
     pub type_mismatches: usize,
     pub unsupported_syntax: usize,
     pub stale_index_rows: usize,
@@ -408,6 +414,7 @@ pub fn doctor_vault(paths: &VaultPaths) -> Result<DoctorReport, DoctorError> {
         load_orphan_assets(&connection, &indexed_documents, &reconciliation.on_disk)?;
 
     let silverbullet_links = std::mem::take(&mut sections.silverbullet_links);
+    let extraction_failures = std::mem::take(&mut sections.extraction_failures);
     let mut report = DoctorReport::new(
         sections.unresolved_links,
         sections.ambiguous_links,
@@ -433,6 +440,8 @@ pub fn doctor_vault(paths: &VaultPaths) -> Result<DoctorReport, DoctorError> {
     .with_relationship_issues(paths, &connection)?
     .with_mkdocs_issues(paths, Some(&connection))?;
     report.silverbullet_links = silverbullet_links;
+    report.summary.extraction_failures = extraction_failures.len();
+    report.extraction_failures = extraction_failures;
     fill_issue_lines(paths, &mut report);
     Ok(report)
 }
@@ -579,6 +588,12 @@ fn fix_suggestions(summary: &DoctorSummary) -> Vec<String> {
     if summary.parse_failures > 0 {
         suggestions.push(
             "Fix malformed frontmatter before expecting property queries to be correct."
+                .to_string(),
+        );
+    }
+    if summary.extraction_failures > 0 {
+        suggestions.push(
+            "Check the failing attachments and the `[extraction]` command; they are searchable again after a scan extracts them."
                 .to_string(),
         );
     }
@@ -1199,6 +1214,7 @@ impl DoctorReport {
                 broken_canvas_refs: 0,
                 link_title_placeholders: 0,
                 parse_failures: parse_failures.len(),
+                extraction_failures: 0,
                 type_mismatches: type_mismatches.len(),
                 unsupported_syntax: unsupported_syntax.len(),
                 stale_index_rows: stale_index_rows.len(),
@@ -1224,6 +1240,7 @@ impl DoctorReport {
             broken_canvas_refs: Vec::new(),
             link_title_placeholders: Vec::new(),
             parse_failures,
+            extraction_failures: Vec::new(),
             type_mismatches,
             unsupported_syntax,
             stale_index_rows,
@@ -1495,6 +1512,7 @@ struct DiagnosticSections {
     unresolved_links: Vec<DoctorLinkIssue>,
     ambiguous_links: Vec<DoctorLinkIssue>,
     parse_failures: Vec<DoctorDiagnosticIssue>,
+    extraction_failures: Vec<DoctorDiagnosticIssue>,
     type_mismatches: Vec<DoctorDiagnosticIssue>,
     unsupported_syntax: Vec<DoctorDiagnosticIssue>,
     html_links: Vec<DoctorDiagnosticIssue>,
@@ -1509,6 +1527,7 @@ fn classify_diagnostics(
         unresolved_links: Vec::new(),
         ambiguous_links: Vec::new(),
         parse_failures: Vec::new(),
+        extraction_failures: Vec::new(),
         type_mismatches: Vec::new(),
         unsupported_syntax: Vec::new(),
         html_links: Vec::new(),
@@ -1529,6 +1548,11 @@ fn classify_diagnostics(
                 message: diagnostic.message,
                 byte_range: detail_byte_range(detail.as_ref()),
                 line: None,
+                ..Default::default()
+            }),
+            "extraction_failed" => sections.extraction_failures.push(DoctorDiagnosticIssue {
+                document_path: diagnostic.document_path,
+                message: diagnostic.message,
                 ..Default::default()
             }),
             "type_mismatch" => sections.type_mismatches.push(DoctorDiagnosticIssue {
@@ -1575,6 +1599,9 @@ fn classify_diagnostics(
             .cmp(&right.document_path)
             .then(left.message.cmp(&right.message))
     });
+    sections
+        .extraction_failures
+        .sort_by(|left, right| left.document_path.cmp(&right.document_path));
     sections.type_mismatches.sort_by(|left, right| {
         left.document_path
             .cmp(&right.document_path)
@@ -2105,6 +2132,7 @@ mod tests {
                 broken_canvas_refs: 0,
                 link_title_placeholders: 0,
                 parse_failures: 0,
+                extraction_failures: 0,
                 type_mismatches: 0,
                 unsupported_syntax: 0,
                 stale_index_rows: 0,
@@ -2147,6 +2175,7 @@ mod tests {
                     broken_canvas_refs: 0,
                     link_title_placeholders: 0,
                     parse_failures: 0,
+                    extraction_failures: 0,
                     type_mismatches: 0,
                     unsupported_syntax: 0,
                     stale_index_rows: 0,

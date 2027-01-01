@@ -4705,6 +4705,7 @@ fn doctor_summary_has_issues(summary: &vulcan_core::DoctorSummary) -> bool {
         || summary.broken_canvas_refs > 0
         || summary.link_title_placeholders > 0
         || summary.parse_failures > 0
+        || summary.extraction_failures > 0
         || summary.type_mismatches > 0
         || summary.unsupported_syntax > 0
         || summary.stale_index_rows > 0
@@ -9238,6 +9239,14 @@ fn print_scan_summary(output: OutputFormat, summary: &ScanSummary, use_color: bo
                 summary.unchanged,
                 palette.red(&summary.deleted.to_string())
             );
+            for failure in &summary.extraction_failures {
+                println!(
+                    "{} {}: {}",
+                    palette.yellow("Extraction failed for"),
+                    failure.path,
+                    failure.message
+                );
+            }
         }
         OutputFormat::Json => {
             print_json(summary).expect("scan summary JSON serialization should succeed");
@@ -9339,6 +9348,10 @@ fn print_bulk_mutation_report(
 /// The doctor summary lines shown only when their section has issues.
 fn print_optional_summary_counts(summary: &vulcan_core::DoctorSummary) {
     for (label, count) in [
+        (
+            "attachment extraction failures",
+            summary.extraction_failures,
+        ),
         ("config", summary.config),
         ("audience issues", summary.audience),
         ("binding issues", summary.bindings),
@@ -9425,6 +9438,7 @@ fn print_doctor_report(
                 print_link_section("Link title placeholders", &report.link_title_placeholders);
             }
             print_diagnostic_section("Parse failures", &report.parse_failures);
+            print_diagnostic_section("Extraction failures", &report.extraction_failures);
             print_diagnostic_section("Type mismatches", &report.type_mismatches);
             print_diagnostic_section("Unsupported syntax", &report.unsupported_syntax);
             print_path_section("Stale index rows", &report.stale_index_rows);
@@ -12000,6 +12014,7 @@ fn zero_summary() -> vulcan_core::DoctorSummary {
         broken_canvas_refs: 0,
         link_title_placeholders: 0,
         parse_failures: 0,
+        extraction_failures: 0,
         type_mismatches: 0,
         unsupported_syntax: 0,
         stale_index_rows: 0,

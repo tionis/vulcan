@@ -22062,6 +22062,51 @@ fn scan_json_output_indexes_fixture_vault() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_failing_attachment_extractor_does_not_block_scan_or_search() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path().join("vault");
+    copy_fixture_vault("attachments", &vault_root);
+    fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
+    fs::write(
+        vault_root.join(".vulcan/config.local.toml"),
+        "[extraction]\ncommand = \"false\"\nextensions = [\"pdf\"]\n",
+    )
+    .expect("config should write");
+    let root = vault_root
+        .to_str()
+        .expect("vault path should be valid utf-8");
+
+    let assert = vulcan_command()
+        .args(["--root", root, "--output", "json", "scan", "--full"])
+        .assert()
+        .success();
+    let json = parse_stdout_json(&assert);
+    assert_eq!(json["extraction_failures"][0]["path"], "assets/guide.pdf");
+    assert!(json["extraction_failures"][0]["message"]
+        .as_str()
+        .expect("message")
+        .contains("`false` failed"));
+
+    // The automatic scan before a search sees the same failure.
+    fs::write(vault_root.join("assets/guide.pdf"), "changed").expect("pdf should write");
+    vulcan_command()
+        .args(["--root", root, "search", "Guide"])
+        .assert()
+        .success();
+
+    let assert = vulcan_command()
+        .args(["--root", root, "--output", "json", "doctor"])
+        .assert();
+    let json = parse_stdout_json(&assert);
+    assert_eq!(json["summary"]["extraction_failures"], 1);
+    assert_eq!(
+        json["extraction_failures"][0]["document_path"],
+        "assets/guide.pdf"
+    );
+}
+
 #[test]
 fn cache_backed_commands_refresh_before_running_by_default() {
     let temp_dir = TempDir::new().expect("temp dir should be created");
