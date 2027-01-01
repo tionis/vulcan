@@ -393,32 +393,29 @@ jobs:
             This rolling release is replaced in place and is not a stable release. The build workflow stages an unsigned `vulcan-update-channel.unsigned.json`; a separate hosted signing workflow validates the completed release, publishes the `main-2026-09`-signed `vulcan-update-channel.json`, and removes the staged file. Until then, clients keep receiving the previous signed build.
           files: artifacts/*
 
-      - name: Prune superseded rolling assets
-        shell: bash
+      # softprops has stopped partway through an upload and still succeeded;
+      # check the release before anything is pruned.
+      - name: Verify the uploaded rolling assets
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          # Keep the currently signed descriptor and the archives it references:
-          # clients keep receiving it until the signing workflow publishes the
-          # new one and GitHub's download path catches up.
-          temporary="$(mktemp -d)"
-          trap 'rm -rf "$temporary"' EXIT
-          published=()
-          if gh release download rolling-main \
-            --pattern vulcan-update-channel.json \
-            --dir "$temporary/published" >/dev/null 2>&1; then
-            published=(--published-descriptor "$temporary/published/vulcan-update-channel.json")
-          fi
-          gh api "/repos/${GITHUB_REPOSITORY}/releases/tags/rolling-main" > "$temporary/release.json"
-          python scripts/release/rolling_prune.py \
-            --release-json "$temporary/release.json" \
-            --artifacts artifacts \
-            --base-url 'https://github.com/tionis/vulcan/releases/download/rolling-main' \
-            "${published[@]}" > "$temporary/superseded.tsv"
-          while IFS=$'\t' read -r asset_id asset_name; do
-            echo "Deleting superseded asset $asset_name"
-            gh api --method DELETE "/repos/${GITHUB_REPOSITORY}/releases/assets/$asset_id"
-          done < "$temporary/superseded.tsv"
+        run: >-
+          python scripts/release/rolling_prune.py verify
+          --repo "$GITHUB_REPOSITORY"
+          --tag rolling-main
+          --artifacts artifacts
+
+      # Keeps the currently signed descriptor and the archives it references,
+      # and fails before deleting anything unless the whole asset list and that
+      # descriptor were read. Afterwards it checks the exact asset set.
+      - name: Prune superseded rolling assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python scripts/release/rolling_prune.py prune
+          --repo "$GITHUB_REPOSITORY"
+          --tag rolling-main
+          --artifacts artifacts
+          --base-url 'https://github.com/tionis/vulcan/releases/download/rolling-main'
 
       - name: Remove the legacy branch-colliding tag
         shell: bash

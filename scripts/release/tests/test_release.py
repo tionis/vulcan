@@ -1020,7 +1020,7 @@ class ReleasePackagingTests(unittest.TestCase):
         }
         current = {"vulcan-update-channel.unsigned.json", "vulcan_0.2.2~dev.new_amd64.deb"}
         self.assertEqual(
-            rolling_prune_script.superseded_assets(release, current, retained),
+            rolling_prune_script.superseded_assets(release["assets"], current, retained),
             [
                 (4, "vulcan-0.2.2-dev.20260930.51.gcccccccc-x86_64-unknown-linux-gnu.tar.gz"),
                 (6, "vulcan-0.2.2-dev.20261001.52.gaaaaaaaa-manifest.json"),
@@ -2128,7 +2128,12 @@ class ReleasePackagingTests(unittest.TestCase):
         self.assertNotIn("tag_name: main", rolling)
         self.assertIn("retention-days: 1", rolling)
         self.assertIn("scripts/release/rolling_prune.py", rolling)
-        self.assertIn("--published-descriptor", rolling)
+        self.assertIn("rolling_prune.py verify", rolling)
+        self.assertIn("rolling_prune.py prune", rolling)
+        self.assertLess(
+            rolling.index("Verify the uploaded rolling assets"),
+            rolling.index("Prune superseded rolling assets"),
+        )
         self.assertIn("--staged", rolling)
         self.assertIn("vulcan-update-channel.unsigned.json", rolling)
         self.assertIn("hosted signing workflow", rolling)
