@@ -382,12 +382,18 @@ fn wait_for_callback(
 }
 
 /// The request-target of a `GET` request line, if the head arrives intact.
-fn read_request_target(stream: &mut TcpStream) -> Option<String> {
+fn read_request_target(stream: &mut impl Read) -> Option<String> {
     let mut buffer = Vec::new();
     let mut chunk = [0_u8; 1024];
     while buffer.len() < MAX_REQUEST_BYTES && !buffer.windows(4).any(|window| window == b"\r\n\r\n")
     {
-        let read = stream.read(&mut chunk).ok()?;
+        // A signal interrupts a blocking read with a timeout set (signal(7)).
+        let read = loop {
+            match stream.read(&mut chunk) {
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                result => break result.ok()?,
+            }
+        };
         if read == 0 {
             break;
         }

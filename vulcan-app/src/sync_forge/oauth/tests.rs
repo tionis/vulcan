@@ -776,3 +776,33 @@ fn endpoints_respect_a_forge_served_under_a_subpath() {
     assert_eq!(url.path(), "/forge/login/oauth/authorize");
     assert_eq!(forge_origin(&cfg).unwrap(), "https://example.com");
 }
+
+/// A request whose every other read fails with `Interrupted`, as a socket
+/// does when a signal arrives during a blocking read.
+struct InterruptedRequest {
+    interrupt: bool,
+    request: std::io::Cursor<&'static [u8]>,
+}
+
+impl Read for InterruptedRequest {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        self.interrupt = !self.interrupt;
+        if self.interrupt {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
+        let end = buffer.len().min(8);
+        self.request.read(&mut buffer[..end])
+    }
+}
+
+#[test]
+fn the_callback_request_survives_interrupted_reads() {
+    let mut stream = InterruptedRequest {
+        interrupt: false,
+        request: std::io::Cursor::new(b"GET /callback?code=abc HTTP/1.1\r\nHost: x\r\n\r\n"),
+    };
+    assert_eq!(
+        read_request_target(&mut stream).as_deref(),
+        Some("/callback?code=abc")
+    );
+}
