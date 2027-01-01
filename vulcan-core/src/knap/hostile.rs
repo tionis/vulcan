@@ -33,7 +33,7 @@ fn codes(result: &RenderResult) -> Vec<ErrorCode> {
 
 fn string_variable(name: &str, value: String) -> Map {
     let mut map = Map::new();
-    map.insert(name.to_owned(), Value::String(value));
+    map.insert(name.to_owned(), Value::from(value));
     map
 }
 
@@ -125,7 +125,6 @@ fn searching_a_large_string_in_a_loop_runs_out_of_operations() {
 fn reading_and_comparing_large_strings_in_a_loop_runs_out_of_operations() {
     let vars = with_items(string_variable("s", "A".repeat(1_000_000)), 12_000);
     let templates = [
-        "{% for i in items %}{% if s %}{% endif %}{% endfor %}",
         "{% for i in items %}{% if s == t %}{% endif %}{% endfor %}",
         "{% for i in items %}{% if s > 1 %}{% endif %}{% endfor %}",
         "{% for i in items %}{% if s.length > 1 %}{% endif %}{% endfor %}",
@@ -138,9 +137,36 @@ fn reading_and_comparing_large_strings_in_a_loop_runs_out_of_operations() {
     }
 }
 
+/// Strings are shared, so reading one is free however large it is: a page
+/// read many times renders as upstream renders it, and loops that only read
+/// large strings stay within the step count.
+#[test]
+fn reading_large_strings_costs_no_operations() {
+    let content = "A".repeat(1_000_000);
+    let vars = string_variable("content", content.clone());
+    let template =
+        "{{ content }}".repeat(4) + &"{% if content %}{% set c = content %}{% endif %}".repeat(25);
+    let result = timed("repeated reads", || render(&template, &vars));
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    assert_eq!(result.output, content.repeat(4));
+
+    let mut vars = with_items(Map::new(), 300);
+    vars.insert(
+        "big".to_owned(),
+        Value::array(vec![Value::from("A".repeat(4_400_000))]),
+    );
+    let template = "{% for x in big %}{% for i in items %}{% for y in big %}\
+                    {% set z = y %}{% if x %}{% endif %}{% endfor %}{% endfor %}{% endfor %}";
+    let result = timed("nested loops over a large string", || {
+        render(template, &vars)
+    });
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+}
+
 #[test]
 fn a_large_string_iterable_is_charged_before_each_parse() {
-    let vars = with_items(string_variable("s", "x".repeat(1_000_000)), 12_000);
+    // Reads as an array until the end, where it is not one.
+    let vars = with_items(string_variable("s", "[1,".repeat(300_000)), 12_000);
     let template = "{% for i in items %}{% for y in s %}{% endfor %}{% endfor %}";
     let result = timed("string iterable", || render(template, &vars));
     assert_eq!(codes(&result).last(), Some(&ErrorCode::LimitExceeded));

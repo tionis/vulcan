@@ -26,7 +26,7 @@ fn echo(
         "args".to_owned(),
         Value::array(context.raw_arguments.to_vec()),
     );
-    Ok(Value::String(Value::object(map).to_json()))
+    Ok(Value::from(Value::object(map).to_json()))
 }
 
 #[allow(clippy::unnecessary_wraps)]

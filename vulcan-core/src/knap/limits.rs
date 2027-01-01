@@ -102,12 +102,14 @@ fn exceeds(text_bytes: usize, limit: usize, utf16: impl FnOnce() -> usize) -> bo
     text_bytes > limit && utf16() > limit
 }
 
-/// Bytes of string data one operation pays for. Reading, comparing,
-/// searching, converting, or serializing a string charges its length in
-/// these units on top of upstream's per-step count, so `max_operations`
-/// bounds the work a render does on large strings, not just its step count.
-/// Strings under this size cost nothing extra, which keeps the counts of
-/// ordinary templates identical to upstream's.
+/// Bytes of string data one operation pays for. Work proportional to a
+/// string's length (comparing, searching, converting, parsing, serializing,
+/// or building it in a filter) charges its length in these units on top of
+/// upstream's per-step count, so `max_operations` bounds the work a render
+/// does on large strings, not just its step count. Plain reads are free:
+/// strings are shared, so reading one copies nothing. Strings under this
+/// size cost nothing extra, which keeps the counts of ordinary templates
+/// identical to upstream's.
 pub(crate) const BYTES_PER_OPERATION: usize = 256;
 
 pub(crate) struct Budget {
@@ -160,6 +162,11 @@ impl Budget {
     /// Walks a value, counting a step per entry, and checks its size and
     /// depth. Repeated references count each time, since serialization
     /// repeats them.
+    ///
+    /// A string's UTF-8 length bounds its UTF-16 length from above, so the
+    /// walk sums byte lengths, which costs nothing per string, and counts
+    /// code units only once that sum passes `max_value_length`. Only then
+    /// does measuring a string cost operations.
     pub(crate) fn value(&mut self, value: &Value) -> Result<(), Fault> {
         self.walk(vec![(value, 0)], 0, 0)
     }
@@ -185,29 +192,59 @@ impl Budget {
 
     fn walk(
         &mut self,
+        pending: Vec<(&Value, u32)>,
+        size: usize,
+        entries: usize,
+    ) -> Result<(), Fault> {
+        let operations = self.operations;
+        match self.walk_pass(pending.clone(), size, entries, false) {
+            Err(None) => {
+                // The byte sum passed the limit: measure again in code units.
+                self.operations = operations;
+                self.walk_pass(pending, size, entries, true)
+                    .map_err(|fault| fault.unwrap_or_else(|| Fault::limit("maxValueLength")))
+            }
+            result => {
+                result.map_err(|fault| fault.unwrap_or_else(|| Fault::limit("maxValueLength")))
+            }
+        }
+    }
+
+    /// One pass of [`Budget::walk`]. Without `exact`, strings count their
+    /// bytes, and a size over the limit fails with `None` so the caller can
+    /// measure again.
+    fn walk_pass(
+        &mut self,
         mut pending: Vec<(&Value, u32)>,
         mut size: usize,
         mut entries: usize,
-    ) -> Result<(), Fault> {
+        exact: bool,
+    ) -> Result<(), Option<Fault>> {
+        // Whether `size` counts some string in bytes, so may overstate it.
+        let mut approximate = false;
         while let Some((value, depth)) = pending.pop() {
-            self.step()?;
+            self.step().map_err(Some)?;
             entries += 1;
             if entries > self.limits.max_operations {
-                return Err(Fault::limit("maxOperations"));
+                return Err(Some(Fault::limit("maxOperations")));
             }
             if depth > self.limits.max_depth {
-                return Err(Fault::limit("maxDepth"));
+                return Err(Some(Fault::limit("maxDepth")));
             }
             match value {
-                Value::String(text) => {
-                    self.touch(text.len())?;
+                Value::String(text) if exact => {
+                    self.touch(text.len()).map_err(Some)?;
                     size += utf16_len(text);
+                }
+                Value::String(text) => {
+                    approximate |= !text.is_empty();
+                    size += text.len();
                 }
                 Value::Array(items) => {
                     for (index, item) in items.iter().enumerate() {
                         size += decimal_digits(index) + 4;
                         if pending.len() + entries >= self.limits.max_operations {
-                            return Err(Fault::limit("maxOperations"));
+                            return Err(Some(Fault::limit("maxOperations")));
                         }
                         pending.push((item, depth + 1));
                     }
@@ -216,7 +253,7 @@ impl Budget {
                     for (key, item) in map.iter() {
                         size += utf16_len(key) + 4;
                         if pending.len() + entries >= self.limits.max_operations {
-                            return Err(Fault::limit("maxOperations"));
+                            return Err(Some(Fault::limit("maxOperations")));
                         }
                         pending.push((item, depth + 1));
                     }
@@ -224,7 +261,7 @@ impl Budget {
                 _ => size += 8,
             }
             if size > self.limits.max_value_length {
-                return Err(Fault::limit("maxValueLength"));
+                return Err((!approximate).then(|| Fault::limit("maxValueLength")));
             }
         }
         Ok(())
@@ -320,11 +357,40 @@ mod tests {
         assert!(budget.touch(BYTES_PER_OPERATION - 1).is_ok());
         assert!(budget.touch(BYTES_PER_OPERATION * 10).is_ok());
         assert!(budget.touch(BYTES_PER_OPERATION).is_err());
+    }
+
+    #[test]
+    fn measuring_strings_is_free_until_the_size_limit_is_near() {
+        let text = Value::from("x".repeat(BYTES_PER_OPERATION * 10));
         let mut walked = Budget::new(Limits {
             max_operations: 10,
             ..Limits::default()
         });
-        let text = Value::from("x".repeat(BYTES_PER_OPERATION * 10));
-        assert!(walked.value(&text).is_err());
+        assert!(walked.value(&text).is_ok());
+        // Over the limit in bytes, so measured in code units, which costs.
+        let mut near = Budget::new(Limits {
+            max_operations: 10,
+            max_value_length: BYTES_PER_OPERATION * 10 - 1,
+            ..Limits::default()
+        });
+        assert_eq!(
+            near.value(&text).expect_err("measured").message,
+            "Template exceeded maxOperations"
+        );
+        // Three bytes per code unit: over the limit in bytes, not in units.
+        let wide = Value::array(vec![Value::from("中".repeat(10)), Value::from("a")]);
+        let mut units = Budget::new(Limits {
+            max_value_length: 11 + 2 * 5,
+            ..Limits::default()
+        });
+        assert!(units.value(&wide).is_ok());
+        let mut tight = Budget::new(Limits {
+            max_value_length: 10 + 2 * 5,
+            ..Limits::default()
+        });
+        assert_eq!(
+            tight.value(&wide).expect_err("too long").message,
+            "Template exceeded maxValueLength"
+        );
     }
 }

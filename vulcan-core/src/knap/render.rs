@@ -5,6 +5,7 @@
 //! ordering (§4.12) of `docs/design/knap.md`.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use super::filters::{self, FilterInput, FilterRegistry};
 use super::limits::{Budget, Fault, Limits};
@@ -158,7 +159,7 @@ impl Renderer<'_> {
                 .evaluate(expression)
                 .and_then(|value| self.stringify(&value))
             {
-                Ok(text) => Ok(text),
+                Ok(text) => Ok(text.to_string()),
                 Err(fault) => self.record(fault, *line, *column),
             },
             Node::If {
@@ -255,9 +256,14 @@ impl Renderer<'_> {
             return Ok(String::new());
         }
         if let Value::String(text) = &value {
-            self.budget.touch(text.len())?;
-            if let Ok(parsed @ Value::Array(_)) = Value::from_json(text) {
-                value = parsed;
+            // `JSON.parse` stops at the first character of anything else.
+            let rest = text.trim_start_matches(is_js_whitespace);
+            self.budget.touch(text.len() - rest.len())?;
+            if rest.starts_with('[') {
+                self.budget.touch(rest.len())?;
+                if let Ok(parsed @ Value::Array(_)) = Value::from_json(text) {
+                    value = parsed;
+                }
             }
         }
         let Value::Array(items) = value else {
@@ -317,21 +323,25 @@ impl Renderer<'_> {
         Ok(output)
     }
 
-    /// `valueToString` with its size checks.
-    fn stringify(&mut self, value: &Value) -> Result<String, Fault> {
+    /// `valueToString` with its size checks. A string is shared, not
+    /// copied.
+    fn stringify(&mut self, value: &Value) -> Result<Arc<str>, Fault> {
         self.budget.value(value)?;
+        if let Value::String(text) = value {
+            return Ok(Arc::clone(text));
+        }
         let text = value.to_output();
         if value.prints_as_json() {
             self.budget.text(&text)?;
         }
-        Ok(text)
+        Ok(text.into())
     }
 
     fn evaluate(&mut self, expression: &Expr) -> Result<Value, Fault> {
         self.budget.step()?;
         match &expression.kind {
             ExprKind::Literal { value, .. } => Ok(match value {
-                Literal::String(text) => Value::String(text.clone()),
+                Literal::String(text) => Value::String(Arc::clone(text)),
                 Literal::Number(number) => Value::Number(*number),
                 Literal::Bool(value) => Value::Bool(*value),
                 Literal::Null => Value::Null,
@@ -339,7 +349,6 @@ impl Renderer<'_> {
             ExprKind::Identifier { name, path } => {
                 let (value, touched) = self.resolve(name, path.as_deref());
                 self.budget.touch(touched)?;
-                self.charge_string(&value)?;
                 Ok(value)
             }
             ExprKind::Group(inner) => self.evaluate(inner),
@@ -352,9 +361,7 @@ impl Renderer<'_> {
                 }
                 // Indexing a string and its `length` walk it.
                 self.charge_string(&object)?;
-                let value = object.property(&property);
-                self.charge_string(&value)?;
-                Ok(value)
+                Ok(object.property(&property))
             }
             ExprKind::Binary { op, left, right } => {
                 let left = self.evaluate(left)?;
@@ -387,7 +394,8 @@ impl Renderer<'_> {
         }
     }
 
-    /// Charges for the copy of a large string that a read produces.
+    /// Charges for walking a string: indexing it, measuring it, comparing
+    /// or searching it.
     fn charge_string(&mut self, value: &Value) -> Result<(), Fault> {
         if let Value::String(text) = value {
             self.budget.touch(text.len())?;
@@ -439,7 +447,7 @@ impl Renderer<'_> {
             // An unquoted identifier that resolves to nothing stands for its
             // own text: `date:YYYY-MM-DD`, `callout:info`.
             if let (Value::Undefined, ExprKind::Identifier { name, .. }) = (&argument, &arg.kind) {
-                argument = Value::String(name.clone());
+                argument = Value::from(name.as_str());
             }
             self.budget.value(&argument)?;
             arguments.push(argument);
@@ -456,7 +464,7 @@ impl Renderer<'_> {
                     ExprKind::Literal {
                         unquoted: Some(unquoted),
                         ..
-                    } => Value::String(unquoted.clone()),
+                    } => Value::from(unquoted.as_str()),
                     _ => argument.clone(),
                 }
             })

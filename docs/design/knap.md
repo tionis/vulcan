@@ -316,11 +316,19 @@ templates and data on small worker stacks:
   depth check anyway, and expression trees drop iteratively. Joining `{{ First name }}` is one pass
   over the tokens, not a rewrite of the token array per tag. The output length is tracked as it
   grows, not recounted.
-- **Work on large strings.** Reading, indexing, comparing, converting, searching, parsing, or
-  serializing a string charges one operation per 256 bytes on top of upstream's step count, and an
-  operator that stringifies or scans a collection charges the collection's entries. Templates over
-  small values count exactly as upstream's do; a loop that searches a 4 MB page 10,000 times runs
-  out of operations instead of running for minutes (`knap/hostile.rs`).
+- **Work on large strings.** Strings are shared (`Arc<str>`), so reading, assigning, iterating
+  over, or passing a string to a filter copies nothing and costs only upstream's steps. Work
+  proportional to a string's length charges one operation per 256 bytes on top of them: indexing
+  it or reading its `length`, comparing, converting, searching, parsing, or serializing it, and a
+  filter's scan of its input and construction of its result. An operator that stringifies or
+  scans a collection charges the collection's entries. The size check of a value sums string
+  lengths in bytes, which costs nothing, and counts UTF-16 code units (charged) only when that
+  sum passes `max_value_length`. Templates over small values count exactly as upstream's do; a
+  page read 25 times renders as it does upstream, while a loop that searches a 4 MB page 10,000
+  times runs out of operations instead of running for minutes (`knap/hostile.rs`). The remaining
+  divergence: a template that does length-proportional work on a large string many times, such
+  as comparing a 1 MB page in a loop of 400 iterations, fails with `LIMIT_EXCEEDED` where
+  upstream renders it.
 
 ## 5. Web Clipper template fields (for KNP.5)
 

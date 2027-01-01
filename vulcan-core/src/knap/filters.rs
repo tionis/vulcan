@@ -186,7 +186,7 @@ pub(crate) fn format_argument(argument: &Value) -> String {
             let quoted =
                 text.len() >= 2 && text.starts_with(['"', '\'']) && text.ends_with(['"', '\'']);
             if quoted || contains_quoted_pair(text) || is_arrow(text) || is_simple(text) {
-                text.clone()
+                text.to_string()
             } else {
                 format!("\"{text}\"")
             }

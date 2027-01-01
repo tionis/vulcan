@@ -33,7 +33,7 @@ pub enum Value {
     Bool(bool),
     /// An IEEE double, printed the way JavaScript prints numbers.
     Number(f64),
-    String(String),
+    String(Arc<str>),
     Array(Arc<Vec<Value>>),
     Object(Arc<Map>),
 }
@@ -111,7 +111,7 @@ impl Value {
             Value::Null => "null".to_owned(),
             Value::Bool(value) => value.to_string(),
             Value::Number(number) => format_number(*number),
-            Value::String(text) => text.clone(),
+            Value::String(text) => text.to_string(),
             Value::Array(items) => items
                 .iter()
                 .map(|item| {
@@ -154,7 +154,7 @@ impl Value {
     /// `ToPrimitive` for comparisons: collections become their string form.
     fn to_primitive(&self) -> Value {
         match self {
-            Value::Array(_) | Value::Object(_) => Value::String(self.to_js_string()),
+            Value::Array(_) | Value::Object(_) => Value::from(self.to_js_string()),
             other => other.clone(),
         }
     }
@@ -219,7 +219,7 @@ impl Value {
     #[must_use]
     pub fn property(&self, key: &Value) -> Value {
         let key = match key {
-            Value::String(key) => key.clone(),
+            Value::String(key) => return self.property_str(key),
             Value::Number(number) => format_number(*number),
             _ => return Value::Undefined,
         };
@@ -246,7 +246,7 @@ impl Value {
                 array_index(key)
                     .and_then(|index| text.encode_utf16().nth(index))
                     .map_or(Value::Undefined, |unit| {
-                        Value::String(String::from_utf16_lossy(&[unit]))
+                        Value::from(String::from_utf16_lossy(&[unit]))
                     })
             }
             _ => Value::Undefined,
@@ -256,13 +256,13 @@ impl Value {
 
 impl From<&str> for Value {
     fn from(value: &str) -> Self {
-        Value::String(value.to_owned())
+        Value::String(value.into())
     }
 }
 
 impl From<String> for Value {
     fn from(value: String) -> Self {
-        Value::String(value)
+        Value::String(value.into())
     }
 }
 
@@ -287,7 +287,7 @@ impl From<&serde_json::Value> for Value {
             serde_json::Value::Null => Value::Null,
             serde_json::Value::Bool(value) => Value::Bool(*value),
             serde_json::Value::Number(number) => Value::Number(number.as_f64().unwrap_or(f64::NAN)),
-            serde_json::Value::String(text) => Value::String(text.clone()),
+            serde_json::Value::String(text) => Value::from(text.as_str()),
             serde_json::Value::Array(items) => {
                 Value::array(items.iter().map(Value::from).collect())
             }
@@ -346,11 +346,11 @@ impl<'de> Visitor<'de> for ValueVisitor {
     }
 
     fn visit_str<E: de::Error>(self, value: &str) -> Result<Value, E> {
-        Ok(Value::String(value.to_owned()))
+        Ok(Value::from(value))
     }
 
     fn visit_string<E: de::Error>(self, value: String) -> Result<Value, E> {
-        Ok(Value::String(value))
+        Ok(Value::from(value))
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {

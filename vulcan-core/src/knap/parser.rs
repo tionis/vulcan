@@ -4,6 +4,8 @@
 //! error recovery that reports several parse errors at once (§4.12). Every
 //! node and expression keeps its 1-based line and UTF-16 column.
 
+use std::sync::Arc;
+
 use super::limits::{Limits, LIMIT_EXCEEDED_MAX_DEPTH};
 use super::tokenizer::{tokenize, Token, TokenKind};
 use super::ErrorCode;
@@ -93,7 +95,7 @@ impl Drop for Expr {
 
 #[derive(Clone, Debug)]
 pub(crate) enum Literal {
-    String(String),
+    String(Arc<str>),
     Number(f64),
     Bool(bool),
     Null,
@@ -195,7 +197,7 @@ fn literal(value: Literal, line: u32, column: u32) -> Expr {
 }
 
 fn string_literal(value: String, line: u32, column: u32) -> Expr {
-    literal(Literal::String(value), line, column)
+    literal(Literal::String(value.into()), line, column)
 }
 
 /// Parses a template under `limits` (template length and nesting depth). A
@@ -807,7 +809,7 @@ impl Parser {
         }
         Expr {
             kind: ExprKind::Literal {
-                value: Literal::String(combined),
+                value: Literal::String(combined.into()),
                 unquoted: (!pair).then(|| text.to_owned()),
             },
             line: first.line,
@@ -1167,7 +1169,7 @@ fn parse_float(text: &str) -> f64 {
 /// `String(literal.value)`.
 fn literal_text(value: &Literal) -> String {
     match value {
-        Literal::String(text) => text.clone(),
+        Literal::String(text) => text.to_string(),
         Literal::Number(number) => super::value::format_number(*number),
         Literal::Bool(value) => value.to_string(),
         Literal::Null => "null".to_owned(),
