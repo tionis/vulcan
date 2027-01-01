@@ -1,161 +1,26 @@
 //! Line-aware diffs and three-way merges for the shared document.
 //!
-//! `hedgesync_core::diff` strips the common prefix and suffix by
-//! characters, so inserting the line `<b>\n` before `<a>\n` reads as
-//! "insert `b>\n<` after `<`": the new line reuses the old line's first
-//! character. When an editor deletes the old line at the same time (by Yjs
-//! item, or in a three-way merge), the new line loses that character. Here
-//! changes are found between whole lines first; only a changed line paired
-//! with a similar new line is refined by characters, inside that line. New
-//! and removed lines are inserted and deleted whole, so a concurrent edit of
-//! a neighbouring line can never take part of them along.
+//! Both come from `hedgesync_core`, whose diff finds changes between whole
+//! lines first and refines only a changed line paired with a similar new
+//! line by characters, inside that line. New and removed lines are inserted
+//! and deleted whole, so a concurrent edit of a neighbouring line (by Yjs
+//! item, or in a three-way merge) can never take part of them along: a
+//! character diff would read inserting `<b>\n` before `<a>\n` as "insert
+//! `b>\n<` after `<`", and the new line would lose its `<` when someone
+//! deleted `<a>`. The tests here pin the behaviour the document relies on.
 //!
 //! Two edits racing on one line still merge by characters, as in any
 //! co-editor: text inserted into a line someone else deleted survives on its
 //! own. Keeping both versions of such a line instead would duplicate its
 //! unchanged part (I2).
 
-use hedgesync_core::operation::{Op, OtError, TextOperation};
-use std::collections::HashMap;
-
-/// More distinct lines than this, and the diff falls back to characters.
-const MAX_DISTINCT_LINES: usize = 60_000;
-
-fn lines(text: &str) -> Vec<&str> {
-    text.split_inclusive('\n').collect()
-}
-
-fn utf16_len(text: &str) -> usize {
-    text.encode_utf16().count()
-}
-
-/// The `index`th token character: BMP scalars, skipping the surrogate range
-/// and `\n` (which the character diff treats specially), one UTF-16 unit
-/// each.
-fn token(index: usize) -> Option<char> {
-    let mut code = u32::try_from(index).ok()? + 0x20;
-    if code >= 0xD800 {
-        code += 0x800;
-    }
-    if code > 0xFFFF {
-        return None;
-    }
-    char::from_u32(code)
-}
-
-/// One token character per line, the same for equal lines; `None` past
-/// [`MAX_DISTINCT_LINES`].
-fn tokenize<'a>(tokens: &mut HashMap<&'a str, char>, lines: &[&'a str]) -> Option<String> {
-    let mut out = String::with_capacity(lines.len());
-    for line in lines {
-        let next = tokens.len();
-        if let Some(known) = tokens.get(line) {
-            out.push(*known);
-            continue;
-        }
-        if next >= MAX_DISTINCT_LINES {
-            return None;
-        }
-        let character = token(next)?;
-        tokens.insert(line, character);
-        out.push(character);
-    }
-    Some(out)
-}
-
-/// Whether a changed line should be refined by characters: the two lines
-/// share at least half of the longer one as common prefix and suffix.
-fn similar(old: &str, new: &str) -> bool {
-    let prefix = old
-        .chars()
-        .zip(new.chars())
-        .take_while(|(left, right)| left == right)
-        .count();
-    let (old_len, new_len) = (old.chars().count(), new.chars().count());
-    let suffix = old
-        .chars()
-        .rev()
-        .zip(new.chars().rev())
-        .take(old_len.min(new_len) - prefix)
-        .take_while(|(left, right)| left == right)
-        .count();
-    2 * (prefix + suffix) >= old_len.max(new_len)
-}
+use hedgesync_core::operation::{OtError, TextOperation};
 
 /// An operation turning `a` into `b` that inserts and deletes whole lines,
 /// refining only similar replaced lines by characters.
 #[must_use]
 pub fn diff(a: &str, b: &str) -> TextOperation {
-    if a == b {
-        return TextOperation::identity(utf16_len(a));
-    }
-    let (old, new) = (lines(a), lines(b));
-    let mut tokens: HashMap<&str, char> = HashMap::new();
-    let (Some(old_tokens), Some(new_tokens)) =
-        (tokenize(&mut tokens, &old), tokenize(&mut tokens, &new))
-    else {
-        return hedgesync_core::diff::diff(a, b);
-    };
-    let line_ops = hedgesync_core::diff::diff(&old_tokens, &new_tokens);
-    let mut op = TextOperation::new();
-    let (mut old_at, mut new_at) = (0_usize, 0_usize);
-    // A run of deleted and inserted lines, emitted when it ends.
-    let mut deleted: Vec<&str> = Vec::new();
-    let mut inserted: Vec<&str> = Vec::new();
-    let flush = |op: &mut TextOperation, deleted: &mut Vec<&str>, inserted: &mut Vec<&str>| {
-        if deleted.len() == inserted.len()
-            && deleted
-                .iter()
-                .zip(inserted.iter())
-                .all(|(old, new)| similar(old, new))
-        {
-            for (old, new) in deleted.iter().zip(inserted.iter()) {
-                for part in hedgesync_core::diff::diff(old, new).ops() {
-                    match part {
-                        Op::Retain(units) => op.retain(*units),
-                        Op::Insert(text) => op.insert(text),
-                        Op::Delete(units) => op.delete(*units),
-                    };
-                }
-            }
-        } else {
-            let removed: usize = deleted.iter().map(|line| utf16_len(line)).sum();
-            if removed > 0 {
-                op.delete(removed);
-            }
-            let added: String = inserted.concat();
-            if !added.is_empty() {
-                op.insert(&added);
-            }
-        }
-        deleted.clear();
-        inserted.clear();
-    };
-    for part in line_ops.ops() {
-        match part {
-            Op::Retain(count) => {
-                flush(&mut op, &mut deleted, &mut inserted);
-                let units: usize = old[old_at..old_at + count]
-                    .iter()
-                    .map(|line| utf16_len(line))
-                    .sum();
-                op.retain(units);
-                old_at += count;
-                new_at += count;
-            }
-            Op::Delete(count) => {
-                deleted.extend_from_slice(&old[old_at..old_at + count]);
-                old_at += count;
-            }
-            Op::Insert(text) => {
-                let count = text.chars().count();
-                inserted.extend_from_slice(&new[new_at..new_at + count]);
-                new_at += count;
-            }
-        }
-    }
-    flush(&mut op, &mut deleted, &mut inserted);
-    op
+    hedgesync_core::diff::diff(a, b)
 }
 
 /// Applies `base → local` onto `current`, keeping the changes made since
@@ -166,15 +31,13 @@ pub fn diff(a: &str, b: &str) -> TextOperation {
 ///
 /// When the operations do not fit the texts (never for consistent inputs).
 pub fn merge(base: &str, local: &str, current: &str) -> Result<String, OtError> {
-    let mine = diff(base, local);
-    let theirs = diff(base, current);
-    let (operation, _) = TextOperation::transform(&mine, &theirs)?;
-    operation.apply(current)
+    hedgesync_core::merge::merge(base, local, current).map(|merged| merged.text)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hedgesync_core::operation::Op;
 
     fn apply(a: &str, b: &str) -> String {
         diff(a, b).apply(a).unwrap()
@@ -210,11 +73,6 @@ mod tests {
         // The file adds <b> before <a>; the document deletes <a>.
         let merged = merge("x\n<a>\n", "x\n<b>\n<a>\n", "x\n").unwrap();
         assert_eq!(merged, "x\n<b>\n");
-        // hedgesync's character diff loses the shared `<` here.
-        let characters = hedgesync_core::merge::merge("x\n<a>\n", "x\n<b>\n<a>\n", "x\n")
-            .unwrap()
-            .text;
-        assert_ne!(characters, "x\n<b>\n");
     }
 
     #[test]

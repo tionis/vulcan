@@ -799,7 +799,10 @@ What the implementation settled or changed:
   line paired with a similar one (half of the longer line common as prefix plus suffix). The merge
   transforms two such diffs. Keeping both versions of a line both sides changed was tried and
   rejected: it duplicates the line's unchanged part (I2). The remaining edge is the usual
-  co-editor one: text inserted into a line someone else deleted survives on its own.
+  co-editor one: text inserted into a line someone else deleted survives on its own. Since
+  hedgesync 38d2d84 (2027-01-01), `hedgesync_core::diff` is line-aware by this rule itself, pairing
+  similar lines by a longest common subsequence, and `collab::diff` delegates to it and to
+  `hedgesync_core::merge`.
 - **Validation is stricter than §8.3 lists.** Besides the shapes there, the pre-parser refuses
   skips, zero-length items, zero-length deletions and empty delete-set entries (`yrs` keeps an
   empty range for an unknown client pending; the mutation test found it), a client listed twice,
