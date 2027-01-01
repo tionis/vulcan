@@ -17,6 +17,10 @@
 
 ### Fixes
 
+- An attachment whose `[extraction]` command fails (an unreadable or encrypted PDF, a timeout, a
+  missing tool) no longer aborts `vulcan scan` and every command that scans first, such as
+  `vulcan search`. It is indexed without text, the scan summary lists it under
+  `extraction_failures`, and `vulcan doctor` reports it until a later scan extracts it.
 - The Home Assistant notification listener no longer drops its connection when a signal interrupts
   a socket read or write, such as one sent when a background Git process exits. The browser callback
   of `vulcan sync forge login` retries an interrupted read the same way.
