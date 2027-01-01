@@ -147,7 +147,8 @@ snapshot against current policy. A connection used or refreshed under narrower
 permissions stays narrowed even if the profile is later widened, and a profile that
 grows past what a connection's consent approved stops that connection ("current
 permission policy is not a safe attenuation of the approved grant"): expansion needs
-fresh consent. Consent can come from the device's operator instead of a new sign-in or
+fresh consent. An approval that allows `execute` also covers `browser_cookies`, which
+running host programs already reaches. Consent can come from the device's operator instead of a new sign-in or
 token: `vulcan mcp connections reapprove <id>` (or `--all` for every voided service
 token) lists what each profile now allows beyond its approval and, after `[y/N]` in a
 terminal or with `--yes`, approves exactly what it listed; a profile changed in between

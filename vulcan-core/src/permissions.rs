@@ -1003,7 +1003,14 @@ impl PermissionGrant {
             && capability_is_subset(self.config_write, active.config_write)
             && capability_is_subset(self.execute, active.execute)
             && capability_is_subset(self.shell, active.shell)
-            && capability_is_subset(self.browser_cookies, active.browser_cookies)
+            // Running host programs already reaches a browser's cookie store,
+            // so `execute` covers `browser_cookies`: approvals recorded before
+            // the capability existed stay valid under profiles that add it
+            // (`docs/design/browser-cookies-grants.md`).
+            && capability_is_subset(
+                self.browser_cookies,
+                active.browser_cookies || active.execute,
+            )
             && limit_is_subset(self.limits.cpu_limit_ms, active.limits.cpu_limit_ms)
             && limit_is_subset(self.limits.memory_limit_mb, active.limits.memory_limit_mb)
             && limit_is_subset(self.limits.stack_limit_kb, active.limits.stack_limit_kb)
@@ -2321,9 +2328,41 @@ mod tests {
             .remove("browser_cookies");
         let old: PermissionGrant = serde_json::from_value(value).expect("deserialize");
         assert!(!old.browser_cookies);
+        // An approval that may run host programs covers it, so connections
+        // approved under `unrestricted` before it existed stay valid.
         assert!(
-            !PermissionGrant::from_profile(&PermissionProfile::unrestricted()).is_subset_of(&old)
+            PermissionGrant::from_profile(&PermissionProfile::unrestricted()).is_subset_of(&old)
         );
+    }
+
+    #[test]
+    fn only_execute_covers_browser_cookies() {
+        let mut current = PermissionGrant::from_profile(&PermissionProfile::maintainer());
+        current.browser_cookies = true;
+        let mut approved = current.clone();
+        approved.browser_cookies = false;
+
+        approved.execute = false;
+        current.execute = false;
+        assert!(!current.is_subset_of(&approved), "nothing covers it");
+        approved.shell = false;
+        current.shell = false;
+        approved.network = true;
+        assert!(
+            !current.is_subset_of(&approved),
+            "network does not cover it"
+        );
+
+        approved.execute = true;
+        assert!(current.is_subset_of(&approved), "execute covers it");
+
+        // The reverse does not hold: browser_cookies covers nothing else.
+        let mut requested = approved.clone();
+        requested.execute = true;
+        let mut cookies_only = approved.clone();
+        cookies_only.execute = false;
+        cookies_only.browser_cookies = true;
+        assert!(!requested.is_subset_of(&cookies_only));
     }
 
     #[test]

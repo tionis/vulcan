@@ -73,8 +73,10 @@ still allow the path. Creating, appending and patching notes need only `write`.
 browser's own cookie store, which `vulcan assets localize --credentials <name>` does for a
 credential profile with a `browser` source (see [asset localization](assets.md#browser-cookies)).
 It is separate from `network`: a profile that may fetch the web may not read browser cookies unless
-it says so, and the requests still need `network` for every host. Only `unrestricted` allows it;
-grants issued before it existed deny it.
+it says so, and the requests still need `network` for every host. Only `unrestricted` allows it.
+A connection approval that allows `execute` covers it, because running host programs already
+reaches the cookie store: connections approved before the capability existed keep working under a
+profile that adds it. An approval without `execute` is voided until it is re-approved.
 
 `sources` names the calendar and contact sources (`[integrations.routes]` with a `webcal`, `caldav`
 or `carddav` connector) a profile may read or write: `sources = { read = ["team", "family"] }`,

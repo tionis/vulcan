@@ -1307,6 +1307,76 @@ mod tests {
     }
 
     #[test]
+    fn browser_cookies_added_to_a_profile_void_only_grants_without_execute() {
+        let (_temporary, mut runtime) = runtime();
+        let vault = runtime
+            .vaults
+            .get_mut(&WikiId::parse("personal").expect("wiki ID"))
+            .expect("vault");
+        vault.ceiling_profile = "unrestricted".to_string();
+        vault.default_profile = "worker".to_string();
+        fs::create_dir_all(vault.paths.vulcan_dir()).expect("config directory");
+        let config_file = vault.paths.config_file().to_path_buf();
+        let profile = |extra: &str| {
+            fs::write(
+                &config_file,
+                format!("[permissions.profiles.worker]\nread = \"all\"\n{extra}"),
+            )
+            .expect("profile");
+        };
+        let instance_id = Ulid::new();
+        let scopes = vec!["mcp:tools".to_string()];
+        let form = BTreeMap::from([("expiry".to_string(), "7d".to_string())]);
+        let approve = |runtime: &NamedMcpRuntime| {
+            runtime
+                .create_connection_grant(&request(instance_id, &form, &scopes))
+                .expect("approved consent")
+        };
+        let token = |grant_id| NamedTokenRequest {
+            remote_instance_id: instance_id,
+            grant_id,
+            client_id: "https://client.example/app.json",
+            subject: Some("https://identity.example/alice"),
+            scopes: &scopes,
+            resource: "https://mcp.example/personal",
+            credential: "secret access token",
+            now: 1_700_000_001,
+        };
+
+        // Approved before the profile allowed browser cookies, as every
+        // grant recorded before the capability existed was: one that may
+        // run host programs stays valid once the profile allows them.
+        profile("execute = \"allow\"\n");
+        let executes = approve(&runtime);
+        profile("execute = \"allow\"\nbrowser_cookies = \"allow\"\n");
+        runtime
+            .authorize_token(&token(executes))
+            .expect("execute covers browser_cookies");
+        assert!(
+            !runtime
+                .reapproval(executes, 1_700_000_002)
+                .expect("current")
+                .voided
+        );
+
+        // One that may not is voided until it is re-approved.
+        profile("");
+        let reads = approve(&runtime);
+        profile("browser_cookies = \"allow\"\n");
+        assert!(runtime.authorize_token(&token(reads)).is_err());
+        let preview = runtime.reapproval(reads, 1_700_000_002).expect("preview");
+        assert!(preview.voided);
+        assert!(
+            preview
+                .changes
+                .iter()
+                .any(|change| change.path.contains("browser_cookies")),
+            "{:?}",
+            preview.changes
+        );
+    }
+
+    #[test]
     fn reapproving_restores_a_voided_grant_within_the_ceiling_only() {
         let (_temporary, mut runtime) = runtime();
         let vault = runtime
