@@ -10,8 +10,13 @@ own runner (`tests/portable-compatibility.test.ts`) passed all 188 cases at that
 was reviewed on 2027-01-01. The format and the rules for consuming it are upstream's
 `compat/fixtures/README.md`; `docs/design/knap.md` records what Vulcan takes from them.
 
-`skips.toml` is Vulcan's own: the cases the harness in `../conformance.rs` does not execute, each
-with its reason. Copy `render.json` again at every re-pin, update the commit, date, case count,
+`skips.toml` is Vulcan's own: the cases of `render.json` the harness in `../conformance.rs` does
+not expect to pass yet, each with its reason.
+
+`vulcan.json` is Vulcan's own set of cases in the same format (IDs under `vulcan/`). Its templates
+and variables are Vulcan's; its `expected` results are upstream's, produced by
+`regenerate-vulcan.mts` with upstream's engine and standard filters at the pinned commit. Rerun
+that script after editing a case or at a re-pin, and review any changed result. Copy `render.json` again at every re-pin, update the commit, date, case count,
 and checksum here and in `../mod.rs`, and review the diff of the cases as a compatibility change.
 
 Knap is distributed under the MIT licence (upstream `LICENSE`, quoted verbatim):

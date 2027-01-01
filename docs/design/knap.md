@@ -39,15 +39,23 @@ checks (`RENDER_JSON_BLAKE3`, `vulcan_core::knap::REVIEWED_COMMIT`).
   on a skip that names no case, and on a skipped case that passes (a stale skip, so the list only
   shrinks honestly).
 
-Until KNP.2 every case is skipped with "renderer not implemented (KNP.2)"; the reason also names
-the filters KNP.3 adds and, for eight cases, the HTML cleanup filters deferred to KNP.5 (§4.12).
-`render_case` is the single place KNP.2 connects the renderer.
+Since KNP.2 the harness renders every case with `vulcan_core::knap::Engine::default()`. The 13
+cases that need no filter pass; the 175 others stay skipped, each naming the filters KNP.3 adds or,
+for eight cases, the HTML cleanup filters deferred to KNP.5 (§4.12). The standard filter registry
+is empty until KNP.3, so those cases fail with `UNKNOWN_FILTER` and the stale-skip check removes
+each one from the list as its filters land.
+
+`fixtures/vulcan.json` holds Vulcan's own cases in the same format, for semantics the portable
+corpus does not pin: object identity (§4.5), loose and relational comparison, truthiness, `set` and
+loop scoping, comments, whitespace control, parse-error recovery, the depth limit, and the order of
+diagnostics. Their inputs are Vulcan's; their expected results are upstream's, computed by its
+engine at the pin (`fixtures/regenerate-vulcan.mts`), and all of them must pass.
 
 Variable objects must reach the renderer in file order: filters that iterate or serialize objects
 (`yaml`, `table`, `object`, `template`, JSON output) emit keys in insertion order. The workspace's
 `serde_json` does not enable `preserve_order`, and enabling it would change key order in every
-JSON report Vulcan writes, so KNP.2 reads `variables` into its own ordered value type (for example
-through `serde_json::value::RawValue` or a custom visitor), not through `serde_json::Value`.
+JSON report Vulcan writes, so `knap::Value` has its own `Deserialize` (an `IndexMap` per object,
+`Value::from_json`) and the harness reads `variables` through it, not through `serde_json::Value`.
 
 ## 3. Values
 
@@ -142,7 +150,10 @@ Semantics:
 - **`==` and `!=` are JavaScript loose equality**: `"1" == 1`, `null == undefined`, and
   `[1] == "1"` are true. Two objects or arrays are equal only if they are the same value: a
   variable equals itself, but two separately supplied equal objects do not. Vulcan keeps this with
-  shared references (for example `Rc` pointer equality) for values that come from the same binding.
+  shared references (`Arc` pointer equality): a value read through the same binding, including a
+  loop item and the array element it came from, or a `set` copy and its source, is identical to
+  itself, while two equal objects decoded separately from JSON are not (`vulcan/identity/*` in
+  `fixtures/vulcan.json`).
 - **Ordered comparisons are JavaScript relational comparisons**: two strings compare by UTF-16 code
   units; otherwise both sides convert to numbers (arrays through their string form), and any
   comparison with `NaN` is false (`"10" > 2` is true).
@@ -275,9 +286,14 @@ need a DOM) and stay unknown filters until KNP.5 registers them.
 
 Upstream's defaults: 1,000,000 template characters, 5,000,000 output characters, 5,000,000
 characters per value, 100,000 operations, nesting depth 100 (at most 256). Exceeding one yields
-`LIMIT_EXCEEDED` with empty output. Accounting is outside the portable corpus; Vulcan uses the same
-defaults and code, counts its own operations, and adds the `template` filter's recursion depth
-(KNP.2, bullet 2). Limits are configurable per vault (§6) and never unbounded.
+`LIMIT_EXCEEDED` with empty output. Accounting is outside the portable corpus; Vulcan
+(`knap::Limits`) uses the same defaults and code and counts operations where upstream does (a step
+per node, expression, loop iteration, and value entry checked), so the same `max_operations` stops
+the same templates (checked in `knap/tests.rs`). Lengths count UTF-16 code units. Loop iterations
+are bounded by `max_operations` and the joined loop output by `max_output_length`. The `template`
+filter needs no recursion bound of its own: upstream's substitutes `${path}` in a string and never
+renders a nested template, so KNP.3 bounds it like any filter, through `FilterContext::check_value`
+(`max_value_length`, `max_depth`). Limits are configurable per vault (§6) and never unbounded.
 
 ## 5. Web Clipper template fields (for KNP.5)
 

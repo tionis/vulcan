@@ -12,9 +12,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
-use serde_json::Value;
+
+use super::{Engine, Value};
 
 const RENDER_JSON: &str = include_str!("fixtures/render.json");
+/// Vulcan's own cases in the same format, for semantics upstream's corpus
+/// does not pin (identity, scoping, whitespace, parse errors). Their
+/// expected results come from upstream's engine at the pin
+/// (`fixtures/regenerate-vulcan.mts`), not from Vulcan.
+const VULCAN_JSON: &str = include_str!("fixtures/vulcan.json");
 const SKIPS_TOML: &str = include_str!("fixtures/skips.toml");
 
 /// BLAKE3 of the vendored `render.json`, so a re-pin is a deliberate edit
@@ -35,9 +41,8 @@ struct Case {
     id: String,
     source: String,
     template: String,
-    // Upstream requires the key order of the file. `serde_json` here sorts
-    // object keys, so KNP.2 must give the renderer an order-preserving
-    // reading of this object before filters that iterate objects can pass.
+    // Read into Knap's own value type, which keeps the file's key order
+    // (upstream requires it) without `serde_json`'s `preserve_order`.
     variables: Value,
     expected: Outcome,
 }
@@ -74,12 +79,30 @@ fn skips() -> BTreeMap<String, String> {
         .skip
 }
 
-/// Renders one case the way upstream's runner does. `None` while Vulcan has
-/// no renderer; KNP.2 replaces the body with a call to it.
-#[allow(clippy::unnecessary_wraps)]
+/// Renders one case the way upstream's runner does: standard filters,
+/// default options and limits, fresh variables. `None` when the variables
+/// are not an object.
 fn render_case(case: &Case) -> Option<Outcome> {
-    let _ = (&case.template, &case.variables);
-    None
+    let Value::Object(variables) = &case.variables else {
+        return None;
+    };
+    let result = Engine::default().render(&case.template, variables);
+    Some(Outcome {
+        output: result.output,
+        errors: result
+            .errors
+            .iter()
+            .map(|error| error.code.as_str().to_owned())
+            .collect(),
+        warnings: result
+            .warnings
+            .iter()
+            .map(|warning| Warning {
+                code: warning.code.as_str().to_owned(),
+                filter: warning.filter.clone(),
+            })
+            .collect(),
+    })
 }
 
 #[derive(Debug, Default)]
@@ -100,7 +123,7 @@ fn run(corpus: &Corpus, skips: &BTreeMap<String, String>) -> Report {
             (true, false) => report.skipped.push(case.id.clone()),
             (false, true) => report.passed.push(case.id.clone()),
             (false, false) => report.failed.push(match outcome {
-                None => format!("{}: not executed (renderer not implemented)", case.id),
+                None => format!("{}: not executed (variables are not an object)", case.id),
                 Some(actual) => format!(
                     "{} ({}): expected {:?}, got {actual:?}",
                     case.id, case.source, case.expected
@@ -134,7 +157,7 @@ fn corpus_has_the_supported_format() {
             case.id
         );
         assert!(
-            case.variables.is_object(),
+            matches!(case.variables, Value::Object(_)),
             "{}: variables is not an object",
             case.id
         );
@@ -175,30 +198,64 @@ fn portable_rendering_fixtures() {
 }
 
 #[test]
+fn vulcan_rendering_fixtures() {
+    let corpus: Corpus = serde_json::from_str(VULCAN_JSON).expect("vulcan.json parses");
+    assert_eq!(corpus.format_version, super::FIXTURE_FORMAT_VERSION);
+    let mut ids = BTreeSet::new();
+    for case in &corpus.cases {
+        assert!(case.id.starts_with("vulcan/"), "{}", case.id);
+        assert!(
+            ids.insert(case.id.as_str()),
+            "duplicate case ID {}",
+            case.id
+        );
+    }
+    let report = run(&corpus, &BTreeMap::new());
+    assert!(
+        report.failed.is_empty(),
+        "Vulcan fixtures failing:\n{}",
+        report.failed.join("\n")
+    );
+}
+
+#[test]
 fn harness_reports_failures_and_stale_skips() {
+    let case = |id: &str, template: &str, output: &str| Case {
+        id: id.to_owned(),
+        source: "test".to_owned(),
+        template: template.to_owned(),
+        variables: Value::from_json(r#"{"title": "Hello"}"#).expect("json"),
+        expected: Outcome {
+            output: output.to_owned(),
+            errors: Vec::new(),
+            warnings: Vec::new(),
+        },
+    };
     let corpus = Corpus {
         format_version: 1,
         preset: "standard".to_owned(),
-        cases: vec![Case {
-            id: "example/upper".to_owned(),
-            source: "test".to_owned(),
-            template: "{{ title | upper }}".to_owned(),
-            variables: serde_json::json!({ "title": "Hello" }),
-            expected: Outcome {
-                output: "HELLO".to_owned(),
-                errors: Vec::new(),
-                warnings: Vec::new(),
-            },
-        }],
+        cases: vec![
+            case(
+                "example/missing-filter",
+                "{{ title | no_such_filter }}",
+                "HELLO",
+            ),
+            case("example/plain", "{{ title }}", "Hello"),
+        ],
     };
     let unskipped = run(&corpus, &BTreeMap::new());
+    assert_eq!(unskipped.passed, ["example/plain"]);
     assert_eq!(unskipped.failed.len(), 1);
-    assert!(unskipped.failed[0].contains("not executed"));
+    assert!(unskipped.failed[0].contains("UNKNOWN_FILTER"));
 
     let skipped = run(
         &corpus,
-        &BTreeMap::from([("example/upper".to_owned(), "reason".to_owned())]),
+        &BTreeMap::from([
+            ("example/missing-filter".to_owned(), "reason".to_owned()),
+            ("example/plain".to_owned(), "reason".to_owned()),
+        ]),
     );
-    assert_eq!(skipped.skipped, ["example/upper"]);
-    assert!(skipped.failed.is_empty() && skipped.stale_skips.is_empty());
+    assert_eq!(skipped.skipped, ["example/missing-filter"]);
+    assert_eq!(skipped.stale_skips, ["example/plain"]);
+    assert!(skipped.failed.is_empty());
 }

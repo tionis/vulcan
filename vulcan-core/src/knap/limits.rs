@@ -1,0 +1,288 @@
+//! Render limits (`docs/design/knap.md` §4.13), ported from upstream's
+//! `src/limits.ts`: one budget shared by every branch, loop iteration, and
+//! filter of a render. Lengths count UTF-16 code units, as upstream's do.
+
+use serde::{Deserialize, Serialize};
+
+use super::value::{utf16_len, Value};
+use super::ErrorCode;
+
+pub(crate) const LIMIT_EXCEEDED_MAX_DEPTH: &str = "Template exceeded maxDepth";
+
+/// The largest `max_depth` upstream accepts.
+pub const MAX_DEPTH_CEILING: u32 = 256;
+
+/// Bounds on one parse and render. Every limit is at least 1; there is no
+/// unbounded setting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Limits {
+    /// Template length.
+    pub max_template_length: usize,
+    /// Rendered output length, checked as output accumulates.
+    pub max_output_length: usize,
+    /// Size of any one value (variables, `set` results, filter arguments
+    /// and results): string lengths plus a fixed cost per key and scalar.
+    pub max_value_length: usize,
+    /// Evaluation steps: nodes, expressions, loop iterations, and value
+    /// entries visited by the size checks.
+    pub max_operations: usize,
+    /// Nesting depth of the template and of values, at most
+    /// [`MAX_DEPTH_CEILING`].
+    pub max_depth: u32,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_template_length: 1_000_000,
+            max_output_length: 5_000_000,
+            max_value_length: 5_000_000,
+            max_operations: 100_000,
+            max_depth: 100,
+        }
+    }
+}
+
+impl Limits {
+    /// Upstream's `resolveLimits`: every limit at least 1 and within
+    /// JavaScript's safe integers, `max_depth` at most 256.
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        const SAFE_INTEGER: usize = (1 << 53) - 1;
+        let sizes = [
+            ("maxTemplateLength", self.max_template_length),
+            ("maxOutputLength", self.max_output_length),
+            ("maxValueLength", self.max_value_length),
+            ("maxOperations", self.max_operations),
+        ];
+        for (name, value) in sizes {
+            if !(1..=SAFE_INTEGER).contains(&value) {
+                return Err(format!("Invalid {name} limit"));
+            }
+        }
+        if self.max_depth < 1 || self.max_depth > MAX_DEPTH_CEILING {
+            return Err("Invalid maxDepth limit".to_owned());
+        }
+        Ok(())
+    }
+}
+
+/// A failure that stops a statement, or with [`ErrorCode::LimitExceeded`]
+/// the whole render. Without a position, the enclosing filter or statement
+/// supplies one.
+#[derive(Clone, Debug)]
+pub(crate) struct Fault {
+    pub code: ErrorCode,
+    pub message: String,
+    pub line: Option<u32>,
+    pub column: Option<u32>,
+}
+
+impl Fault {
+    pub(crate) fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            line: None,
+            column: None,
+        }
+    }
+
+    fn limit(name: &str) -> Self {
+        Self::new(
+            ErrorCode::LimitExceeded,
+            format!("Template exceeded {name}"),
+        )
+    }
+}
+
+/// Lengths above `limit` in UTF-16 code units. A string's UTF-8 length is
+/// never below its UTF-16 length, so the byte count decides most checks.
+fn exceeds(text_bytes: usize, limit: usize, utf16: impl FnOnce() -> usize) -> bool {
+    text_bytes > limit && utf16() > limit
+}
+
+pub(crate) struct Budget {
+    pub limits: Limits,
+    operations: usize,
+}
+
+impl Budget {
+    pub(crate) fn new(limits: Limits) -> Self {
+        Self {
+            limits,
+            operations: 0,
+        }
+    }
+
+    pub(crate) fn step(&mut self) -> Result<(), Fault> {
+        self.operations += 1;
+        if self.operations > self.limits.max_operations {
+            return Err(Fault::limit("maxOperations"));
+        }
+        Ok(())
+    }
+
+    /// Checks the combined length of two output pieces.
+    pub(crate) fn output(&self, first: &str, second: &str) -> Result<(), Fault> {
+        let limit = self.limits.max_output_length;
+        if exceeds(first.len() + second.len(), limit, || {
+            utf16_len(first) + utf16_len(second)
+        }) {
+            return Err(Fault::limit("maxOutputLength"));
+        }
+        Ok(())
+    }
+
+    /// Checks an output length already counted in UTF-16 code units.
+    pub(crate) fn output_length(&self, length: usize) -> Result<(), Fault> {
+        if length > self.limits.max_output_length {
+            return Err(Fault::limit("maxOutputLength"));
+        }
+        Ok(())
+    }
+
+    /// Checks one length against `max_value_length`.
+    pub(crate) fn length(&self, length: usize) -> Result<(), Fault> {
+        if length > self.limits.max_value_length {
+            return Err(Fault::limit("maxValueLength"));
+        }
+        Ok(())
+    }
+
+    /// Walks a value, counting a step per entry, and checks its size and
+    /// depth. Repeated references count each time, since serialization
+    /// repeats them.
+    pub(crate) fn value(&mut self, value: &Value) -> Result<(), Fault> {
+        let mut pending = vec![(value, 0_u32)];
+        let mut size = 0_usize;
+        let mut entries = 0_usize;
+        while let Some((value, depth)) = pending.pop() {
+            self.step()?;
+            entries += 1;
+            if entries > self.limits.max_operations {
+                return Err(Fault::limit("maxOperations"));
+            }
+            if depth > self.limits.max_depth {
+                return Err(Fault::limit("maxDepth"));
+            }
+            match value {
+                Value::String(text) => size += utf16_len(text),
+                Value::Array(items) => {
+                    for (index, item) in items.iter().enumerate() {
+                        size += decimal_digits(index) + 4;
+                        if pending.len() + entries >= self.limits.max_operations {
+                            return Err(Fault::limit("maxOperations"));
+                        }
+                        pending.push((item, depth + 1));
+                    }
+                }
+                Value::Object(map) => {
+                    for (key, item) in map.iter() {
+                        size += utf16_len(key) + 4;
+                        if pending.len() + entries >= self.limits.max_operations {
+                            return Err(Fault::limit("maxOperations"));
+                        }
+                        pending.push((item, depth + 1));
+                    }
+                }
+                _ => size += 8,
+            }
+            if size > self.limits.max_value_length {
+                return Err(Fault::limit("maxValueLength"));
+            }
+        }
+        Ok(())
+    }
+
+    /// [`Budget::value`] for a string.
+    pub(crate) fn text(&mut self, text: &str) -> Result<(), Fault> {
+        self.step()?;
+        if exceeds(text.len(), self.limits.max_value_length, || utf16_len(text)) {
+            return Err(Fault::limit("maxValueLength"));
+        }
+        Ok(())
+    }
+}
+
+fn decimal_digits(mut number: usize) -> usize {
+    let mut digits = 1;
+    while number >= 10 {
+        number /= 10;
+        digits += 1;
+    }
+    digits
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_are_upstreams() {
+        let limits = Limits::default();
+        assert_eq!(limits.max_template_length, 1_000_000);
+        assert_eq!(limits.max_output_length, 5_000_000);
+        assert_eq!(limits.max_value_length, 5_000_000);
+        assert_eq!(limits.max_operations, 100_000);
+        assert_eq!(limits.max_depth, 100);
+        assert!(limits.validate().is_ok());
+    }
+
+    #[test]
+    fn rejects_zero_and_oversized_limits() {
+        let zero = Limits {
+            max_operations: 0,
+            ..Limits::default()
+        };
+        assert_eq!(
+            zero.validate(),
+            Err("Invalid maxOperations limit".to_owned())
+        );
+        let deep = Limits {
+            max_depth: 257,
+            ..Limits::default()
+        };
+        assert_eq!(deep.validate(), Err("Invalid maxDepth limit".to_owned()));
+    }
+
+    #[test]
+    fn values_count_size_depth_and_steps() {
+        let value = Value::from_json(r#"{"ab": ["x", 1]}"#).expect("json");
+        // Object key 2+4, array indexes (1+4)*2, "x" 1, the number 8.
+        let mut budget = Budget::new(Limits {
+            max_value_length: 25,
+            ..Limits::default()
+        });
+        assert!(budget.value(&value).is_ok());
+        let mut tight = Budget::new(Limits {
+            max_value_length: 24,
+            ..Limits::default()
+        });
+        assert!(tight.value(&value).is_err());
+        let mut shallow = Budget::new(Limits {
+            max_depth: 1,
+            ..Limits::default()
+        });
+        assert_eq!(
+            shallow.value(&value).expect_err("too deep").message,
+            "Template exceeded maxDepth"
+        );
+        let mut counted = Budget::new(Limits {
+            max_operations: 3,
+            ..Limits::default()
+        });
+        assert!(counted.value(&value).is_err());
+    }
+
+    #[test]
+    fn output_counts_utf16_code_units() {
+        let budget = Budget::new(Limits {
+            max_output_length: 2,
+            ..Limits::default()
+        });
+        assert!(budget.output("é", "ü").is_ok());
+        assert!(budget.output("😀", "").is_ok());
+        assert!(budget.output("😀", "a").is_err());
+    }
+}

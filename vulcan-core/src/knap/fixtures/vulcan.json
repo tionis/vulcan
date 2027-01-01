@@ -1,0 +1,1001 @@
+{
+	"format_version": 1,
+	"preset": "standard",
+	"cases": [
+		{
+			"id": "vulcan/identity/same-binding",
+			"source": "vulcan: an object equals itself through the same binding",
+			"template": "{% set b = a %}{{ a == b }} {{ a == a }} {{ a != b }}",
+			"variables": {
+				"a": {
+					"k": 1
+				}
+			},
+			"expected": {
+				"output": "true true false",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/identity/equal-literals",
+			"source": "vulcan: two equal objects or arrays supplied separately are not equal",
+			"template": "{{ a == c }} {{ a != c }} {{ list == other }}",
+			"variables": {
+				"a": {
+					"k": 1
+				},
+				"c": {
+					"k": 1
+				},
+				"list": [
+					1,
+					2
+				],
+				"other": [
+					1,
+					2
+				]
+			},
+			"expected": {
+				"output": "false true false",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/identity/loop-item",
+			"source": "vulcan: a loop item is the array element it came from",
+			"template": "{% for x in items %}{{ x == items[loop.index0] }} {{ x == items[1] }}{% endfor %}",
+			"variables": {
+				"items": [
+					{
+						"n": 1
+					},
+					{
+						"n": 1
+					}
+				]
+			},
+			"expected": {
+				"output": "true false\ntrue true",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/identity/nested-path",
+			"source": "vulcan: a nested object is identical only to itself",
+			"template": "{{ doc.author == doc.author }} {{ doc.author == other.author }}",
+			"variables": {
+				"doc": {
+					"author": {
+						"name": "Ada"
+					}
+				},
+				"other": {
+					"author": {
+						"name": "Ada"
+					}
+				}
+			},
+			"expected": {
+				"output": "true false",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/equality/loose",
+			"source": "vulcan: JavaScript loose equality",
+			"template": "{{ \"1\" == 1 }} {{ null == missing }} {{ 0 == \"\" }} {{ true == 1 }} {{ one == \"1\" }} {{ pair == \"a,b\" }} {{ null == 0 }}",
+			"variables": {
+				"one": [
+					1
+				],
+				"pair": [
+					"a",
+					"b"
+				]
+			},
+			"expected": {
+				"output": "true true true true true true false",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/equality/relational",
+			"source": "vulcan: JavaScript relational comparison",
+			"template": "{{ \"10\" > 2 }} {{ \"10\" > \"2\" }} {{ missing > 0 }} {{ missing <= 0 }} {{ null >= 0 }} {{ \"b\" >= \"a\" }} {{ \"a\" < 1 }} {{ five > 4 }}",
+			"variables": {
+				"five": [
+					5
+				]
+			},
+			"expected": {
+				"output": "true false false false true true false true",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/equality/unicode-order",
+			"source": "vulcan: strings compare by UTF-16 code units",
+			"template": "{{ a > b }}",
+			"variables": {
+				"a": "～",
+				"b": "😀"
+			},
+			"expected": {
+				"output": "true",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/truthiness/values",
+			"source": "vulcan: Knap truthiness",
+			"template": "{% for v in values %}{% if v %}T{% else %}F{% endif %}{% endfor %}",
+			"variables": {
+				"values": [
+					0,
+					"0",
+					"",
+					"false",
+					false,
+					null,
+					[],
+					{},
+					[
+						0
+					],
+					0,
+					0.5
+				]
+			},
+			"expected": {
+				"output": "F\nT\nF\nT\nF\nF\nF\nT\nT\nF\nT",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/truthiness/operators",
+			"source": "vulcan: and, or, not return booleans",
+			"template": "{{ a and b }} {{ a or b }} {{ not a }} {{ not zero }} {{ !a }} {{ a && s }} {{ zero || s }}",
+			"variables": {
+				"a": 1,
+				"b": 0,
+				"zero": 0,
+				"s": "x"
+			},
+			"expected": {
+				"output": "false true false true false true true",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/fallback/truthiness",
+			"source": "vulcan: ?? falls back on any falsy value",
+			"template": "{{ zero ?? 5 }} {{ empty ?? \"none\" }} {{ list ?? \"empty\" }} {{ s ?? \"x\" }}",
+			"variables": {
+				"zero": 0,
+				"empty": "",
+				"list": [],
+				"s": "kept"
+			},
+			"expected": {
+				"output": "5 none empty kept",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/fallback/after-unknown-filter",
+			"source": "vulcan: ?? binds looser than filters",
+			"template": "{{ title | no_such ?? \"x\" }}|{{ missing | no_such ?? \"fallback\" }}",
+			"variables": {
+				"title": "T"
+			},
+			"expected": {
+				"output": "T|fallback",
+				"errors": [
+					"UNKNOWN_FILTER",
+					"UNKNOWN_FILTER"
+				],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/contains/forms",
+			"source": "vulcan: contains on strings, arrays, objects, and undefined",
+			"template": "{{ title contains \"WORLD\" }} {{ version contains 2 }} {{ tags contains \"RUST\" }} {{ nums contains \"3\" }} {{ obj contains \"a\" }} {{ title contains missing }} {{ missing contains \"a\" }} {{ umlaut contains \"ärg\" }}",
+			"variables": {
+				"title": "Hello world",
+				"version": "v2",
+				"tags": [
+					"rust",
+					"go"
+				],
+				"nums": [
+					1,
+					3
+				],
+				"obj": {
+					"a": 1
+				},
+				"umlaut": "ÄRGER"
+			},
+			"expected": {
+				"output": "true true true true false false false true",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/numbers/printing",
+			"source": "vulcan: numbers print like JavaScript",
+			"template": "{{ 1.0 }} {{ 0.50 }} {{ -3 }} {{ big }} {{ small }} {{ sum }} {{ int }} {{ neg0 }}",
+			"variables": {
+				"big": 1e+21,
+				"small": 1.5e-7,
+				"sum": 0.30000000000000004,
+				"int": 123456789012,
+				"neg0": 0
+			},
+			"expected": {
+				"output": "1 0.5 -3 1e+21 1.5e-7 0.30000000000000004 123456789012 0",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/stringify/collections",
+			"source": "vulcan: values print as upstream stringifies them, keys in document order",
+			"template": "{{ one }}|{{ two }}|{{ nested }}|{{ obj }}|{{ nulls }}|{{ single_obj }}|{{ esc }}|{{ flag }}|{{ nothing }}",
+			"variables": {
+				"one": [
+					"only"
+				],
+				"two": [
+					1,
+					"a"
+				],
+				"nested": [
+					[
+						"a"
+					]
+				],
+				"obj": {
+					"b": 1,
+					"a": [
+						true,
+						null
+					]
+				},
+				"nulls": [
+					null
+				],
+				"single_obj": [
+					{
+						"x": 1
+					}
+				],
+				"esc": [
+					"a\"b\\c\n\t\u0001é",
+					2
+				],
+				"flag": false,
+				"nothing": null
+			},
+			"expected": {
+				"output": "only|[1,\"a\"]|[[\"a\"]]|{\"b\":1,\"a\":[true,null]}|[null]|[{\"x\":1}]|[\"a\\\"b\\\\c\\n\\t\\u0001é\",2]|false|",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/properties/length-and-index",
+			"source": "vulcan: arrays and strings expose indexes and length, UTF-16 counted",
+			"template": "{{ tags.length }} {{ title[0] }} {{ title.length }} {{ emoji.length }} {{ obj.length }} {{ tags[5] }}|{{ tags[-1] }}|{{ tags[i] }}",
+			"variables": {
+				"tags": [
+					"a",
+					"b"
+				],
+				"title": "Knap",
+				"emoji": "a😀",
+				"obj": {
+					"x": 1
+				},
+				"i": 1
+			},
+			"expected": {
+				"output": "2 K 4 3  ||b",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/properties/paths",
+			"source": "vulcan: postfix access and dotted paths",
+			"template": "{{ items[1].name }} {{ items[0][\"name\"] }} {{ data.list[0] }} {{ deep.a.b.c }} {{ missing.x.y }}|{{ nul.x }}|",
+			"variables": {
+				"items": [
+					{
+						"name": "A"
+					},
+					{
+						"name": "B"
+					}
+				],
+				"data": {
+					"list": [
+						"z"
+					]
+				},
+				"deep": {
+					"a": {
+						"b": {
+							"c": "C"
+						}
+					}
+				},
+				"nul": null
+			},
+			"expected": {
+				"output": "B A z C ||",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/properties/dotted-key-first",
+			"source": "vulcan: a literal dotted key wins over the path",
+			"template": "{{ a.b }} {{ x.y }}",
+			"variables": {
+				"a.b": "literal",
+				"a": {
+					"b": "path"
+				},
+				"x": {
+					"y": "path only"
+				}
+			},
+			"expected": {
+				"output": "literal path only",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/properties/wrapped-keys",
+			"source": "vulcan: {{name}}-wrapped keys are tried first",
+			"template": "{{ title }} {{ meta:name:author }} {{ doc.inner }} {{ meta:property:og:title }}|",
+			"variables": {
+				"{{title}}": "wrapped",
+				"title": "plain",
+				"{{meta:name:author}}": "Ada",
+				"doc": {
+					"{{inner}}": "w",
+					"inner": "p"
+				}
+			},
+			"expected": {
+				"output": "wrapped Ada w |",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/properties/joined-identifiers",
+			"source": "vulcan: leading identifiers join into one name in print tags",
+			"template": "{{ First name }} {{ Last name | no_such }}",
+			"variables": {
+				"First name": "Ada",
+				"Last name": "Lovelace"
+			},
+			"expected": {
+				"output": "Ada Lovelace",
+				"errors": [
+					"UNKNOWN_FILTER"
+				],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/properties/keyword-case",
+			"source": "vulcan: keywords are case-insensitive",
+			"template": "{% IF True %}yes{% Else %}no{% ENDIF %} {{ NULL == missing }}",
+			"variables": {},
+			"expected": {
+				"output": "yes true",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/loops/non-arrays",
+			"source": "vulcan: undefined and null iterate silently; other non-arrays are render errors",
+			"template": "a{% for x in missing %}{{ x }}{% endfor %}b{% for x in nul %}{{ x }}{% endfor %}c{% for x in obj %}{{ x }}{% endfor %}d{% for x in num %}{{ x }}{% endfor %}e",
+			"variables": {
+				"nul": null,
+				"obj": {
+					"a": 1
+				},
+				"num": 3
+			},
+			"expected": {
+				"output": "abcde",
+				"errors": [
+					"RENDER_ERROR",
+					"RENDER_ERROR"
+				],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/loops/serialized-array",
+			"source": "vulcan: a string holding a JSON array is iterated",
+			"template": "{% for x in s %}[{{ x }}]{% endfor %}{% for x in bad %}{{ x }}{% endfor %}",
+			"variables": {
+				"s": "[1,\"two\",{\"a\":3}]",
+				"bad": "[1,"
+			},
+			"expected": {
+				"output": "[1]\n[two]\n[{\"a\":3}]",
+				"errors": [
+					"RENDER_ERROR"
+				],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/loops/variables-restore",
+			"source": "vulcan: loop bindings shadow and are restored afterwards",
+			"template": "{% for item in items %}{{ item }}{{ item_index }}{{ loop.length }}{% endfor %}|{{ item }}|{{ item_index }}|{{ loop }}",
+			"variables": {
+				"items": [
+					"a",
+					"b"
+				],
+				"item": "outer",
+				"loop": "host"
+			},
+			"expected": {
+				"output": "a02\nb12|outer||host",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/loops/nested-loop-shadows",
+			"source": "vulcan: an inner loop shadows loop; the outer one returns",
+			"template": "{% for a in outer %}{% for b in inner %}{{ loop.index }}{{ loop.length }}{% endfor %}/{{ loop.index }}{% endfor %}",
+			"variables": {
+				"outer": [
+					1,
+					2
+				],
+				"inner": [
+					"x",
+					"y",
+					"z"
+				]
+			},
+			"expected": {
+				"output": "13\n23\n33/1\n13\n23\n33/2",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/loops/set-scope",
+			"source": "vulcan: set inside a loop lasts for the iteration",
+			"template": "{% set n = 0 %}{% for x in items %}{{ n }}{% set n = x %}{{ n }}{% set inner = x %}{% endfor %}|{{ n }}|{{ inner }}|",
+			"variables": {
+				"items": [
+					1,
+					2
+				]
+			},
+			"expected": {
+				"output": "01\n02|0||",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/loops/whitespace",
+			"source": "vulcan: iteration line breaks and kept blank lines",
+			"template": "List:\n{% for x in items %}\n- {{ x }}\n\n{% endfor %}\nEnd",
+			"variables": {
+				"items": [
+					"a",
+					"b"
+				]
+			},
+			"expected": {
+				"output": "List:\n- a\n\n- b\n\nEnd",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/loops/empty-iterations",
+			"source": "vulcan: empty iterations add no separator",
+			"template": "{% for x in items %}\n{% if x %}{{ x }}{% endif %}\n{% endfor %}\nafter",
+			"variables": {
+				"items": [
+					0,
+					"a",
+					0,
+					"b",
+					0
+				]
+			},
+			"expected": {
+				"output": "a\nb\nafter",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/loops/loop-object",
+			"source": "vulcan: loop prints its properties in order",
+			"template": "{% for x in items %}{{ loop }}{% endfor %}",
+			"variables": {
+				"items": [
+					"only"
+				]
+			},
+			"expected": {
+				"output": "{\"index\":1,\"index0\":0,\"first\":true,\"last\":true,\"length\":1}",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/set/visibility",
+			"source": "vulcan: set at top level and in if is visible after; set a.b defines the key",
+			"template": "{% set a = 1 %}{% if true %}{% set b = a %}{% endif %}{{ a }}{{ b }}{% set c.d = \"key\" %}{{ c.d }}{% set t = title | no_such ?? \"x\" %}{{ t }}",
+			"variables": {
+				"title": "T"
+			},
+			"expected": {
+				"output": "11keyT",
+				"errors": [
+					"UNKNOWN_FILTER"
+				],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/set/shared-reference",
+			"source": "vulcan: set shares the value",
+			"template": "{% set copy = obj %}{% set copy2 = copy %}{{ copy2 == obj }}",
+			"variables": {
+				"obj": {
+					"a": 1
+				}
+			},
+			"expected": {
+				"output": "true",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/comments/forms",
+			"source": "vulcan: comments leave surrounding whitespace",
+			"template": "a {# one #} b\n{# own line #}\nc{# multi\nline #}d {# {{ not evaluated }} #}e",
+			"variables": {},
+			"expected": {
+				"output": "a  b\n\ncd e",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/comments/unclosed",
+			"source": "vulcan: an unclosed comment is a parse error",
+			"template": "a {# never closed",
+			"variables": {},
+			"expected": {
+				"output": "",
+				"errors": [
+					"PARSE_ERROR"
+				],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/comments/joins-text",
+			"source": "vulcan: text around a comment joins before whitespace control",
+			"template": "{% if false %}{% endif %}{# c #}\nnext",
+			"variables": {},
+			"expected": {
+				"output": "next",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/whitespace/false-if-swallows",
+			"source": "vulcan: a false if swallows the following line break",
+			"template": "a\n{% if false %}\nX\n{% endif %}\nb",
+			"variables": {},
+			"expected": {
+				"output": "a\nb",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/whitespace/set-line",
+			"source": "vulcan: set lines leave no blank lines",
+			"template": "{% set a = 1 %}\n{{ a }}\n{% set b = 2 %}\n{{ b }}",
+			"variables": {},
+			"expected": {
+				"output": "1\n2",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/whitespace/standalone-branches",
+			"source": "vulcan: standalone branch tags leave no blank lines",
+			"template": "{% if x %}\n  yes\n{% elseif y %}\n  maybe\n{% else %}\n  no\n{% endif %}\nafter",
+			"variables": {
+				"y": true
+			},
+			"expected": {
+				"output": "  maybe\nafter",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/whitespace/inline-branches",
+			"source": "vulcan: inline branches keep their spaces",
+			"template": "[{% if x %} yes {% else %} no {% endif %}] tail",
+			"variables": {},
+			"expected": {
+				"output": "[no ] tail",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/whitespace/dash-close",
+			"source": "vulcan: -%} is %}, {%- is a parse error",
+			"template": "{% if true -%}\n  x\n{%- endif %}",
+			"variables": {},
+			"expected": {
+				"output": "",
+				"errors": [
+					"PARSE_ERROR"
+				],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/whitespace/print-dash",
+			"source": "vulcan: {{- is a parse error",
+			"template": "{{- title }}",
+			"variables": {
+				"title": "t"
+			},
+			"expected": {
+				"output": "",
+				"errors": [
+					"PARSE_ERROR"
+				],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/whitespace/crlf",
+			"source": "vulcan: trimming accepts CRLF",
+			"template": "{% if true %}\r\nA\r\n{% endif %}\r\nB{% set z = 1 %}\r\nC",
+			"variables": {},
+			"expected": {
+				"output": "A\r\nBC",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/whitespace/print-preserved",
+			"source": "vulcan: print tags preserve surrounding whitespace",
+			"template": "  {{ a }}  \n{{ missing }}\nx",
+			"variables": {
+				"a": "A"
+			},
+			"expected": {
+				"output": "  A  \n\nx",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/whitespace/empty-if-then-print",
+			"source": "vulcan: the pending trim skips empty output",
+			"template": "{% if false %}{% endif %}{{ missing }}  {{ a }}",
+			"variables": {
+				"a": "A"
+			},
+			"expected": {
+				"output": "A",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/parse/several-errors",
+			"source": "vulcan: the parser recovers and reports several errors",
+			"template": "{% endif %}{% if x %}{{ }}",
+			"variables": {},
+			"expected": {
+				"output": "",
+				"errors": [
+					"PARSE_ERROR",
+					"PARSE_ERROR",
+					"PARSE_ERROR"
+				],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/parse/unknown-tag",
+			"source": "vulcan: an unknown tag is a parse error",
+			"template": "a{% bogus x %}b",
+			"variables": {},
+			"expected": {
+				"output": "",
+				"errors": [
+					"PARSE_ERROR"
+				],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/parse/chained-comparison",
+			"source": "vulcan: comparisons do not chain",
+			"template": "{{ a == b == c }}",
+			"variables": {},
+			"expected": {
+				"output": "",
+				"errors": [
+					"PARSE_ERROR",
+					"PARSE_ERROR",
+					"PARSE_ERROR",
+					"PARSE_ERROR"
+				],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/parse/group-with-fallback",
+			"source": "vulcan: parentheses hold no ??",
+			"template": "{{ (a ?? b) }}",
+			"variables": {},
+			"expected": {
+				"output": "",
+				"errors": [
+					"PARSE_ERROR",
+					"PARSE_ERROR",
+					"PARSE_ERROR",
+					"PARSE_ERROR"
+				],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/parse/group-with-filter",
+			"source": "vulcan: parentheses hold no filter",
+			"template": "{{ (a | x) }}",
+			"variables": {},
+			"expected": {
+				"output": "",
+				"errors": [
+					"PARSE_ERROR",
+					"PARSE_ERROR",
+					"PARSE_ERROR",
+					"PARSE_ERROR"
+				],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/parse/arithmetic",
+			"source": "vulcan: there is no arithmetic",
+			"template": "{{ 1 + 2 }}",
+			"variables": {},
+			"expected": {
+				"output": "",
+				"errors": [
+					"PARSE_ERROR",
+					"PARSE_ERROR",
+					"PARSE_ERROR",
+					"PARSE_ERROR"
+				],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/parse/non-ascii-identifier",
+			"source": "vulcan: identifiers are ASCII",
+			"template": "{{ héllo }}",
+			"variables": {},
+			"expected": {
+				"output": "",
+				"errors": [
+					"PARSE_ERROR"
+				],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/parse/unclosed-string",
+			"source": "vulcan: an unclosed string",
+			"template": "{{ \"abc }}",
+			"variables": {},
+			"expected": {
+				"output": "",
+				"errors": [
+					"PARSE_ERROR"
+				],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/parse/unclosed-tag",
+			"source": "vulcan: an unclosed tag before another tag",
+			"template": "{% if x\n{{ y }}",
+			"variables": {
+				"y": 1
+			},
+			"expected": {
+				"output": "",
+				"errors": [
+					"PARSE_ERROR"
+				],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/parse/missing-endfor",
+			"source": "vulcan: a missing endfor",
+			"template": "{% for x in xs %}a",
+			"variables": {
+				"xs": [
+					1
+				]
+			},
+			"expected": {
+				"output": "",
+				"errors": [
+					"PARSE_ERROR"
+				],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/parse/missing-filter-name",
+			"source": "vulcan: a pipe without a filter name",
+			"template": "{{ a | }}",
+			"variables": {},
+			"expected": {
+				"output": "",
+				"errors": [
+					"PARSE_ERROR"
+				],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/parse/depth-limit",
+			"source": "vulcan: nesting deeper than maxDepth is a limit error",
+			"template": "{{ not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not x }}",
+			"variables": {},
+			"expected": {
+				"output": "",
+				"errors": [
+					"LIMIT_EXCEEDED"
+				],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/parse/chain-depth-limit",
+			"source": "vulcan: long filter chains count toward maxDepth",
+			"template": "{{ x | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f | f }}",
+			"variables": {},
+			"expected": {
+				"output": "",
+				"errors": [
+					"LIMIT_EXCEEDED"
+				],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/parse/grouping",
+			"source": "vulcan: grouping and not precedence",
+			"template": "{{ not (a and b) }} {{ not a == b }} {{ (a or b) and c }}",
+			"variables": {
+				"a": 1,
+				"b": 0,
+				"c": 1
+			},
+			"expected": {
+				"output": "true true true",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/diagnostics/order",
+			"source": "vulcan: validation errors come first, each chain outermost filter first, then render errors",
+			"template": "{% for x in obj %}{% endfor %}{{ a | bb | cc }}{{ d | ee }}",
+			"variables": {
+				"obj": {
+					"a": 1
+				}
+			},
+			"expected": {
+				"output": "",
+				"errors": [
+					"UNKNOWN_FILTER",
+					"UNKNOWN_FILTER",
+					"UNKNOWN_FILTER",
+					"RENDER_ERROR"
+				],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/diagnostics/unknown-filter-typed",
+			"source": "vulcan: an unknown filter passes the text form through",
+			"template": "{{ items | nope }} {{ obj | nope }} {{ n | nope }}",
+			"variables": {
+				"items": [
+					1,
+					2
+				],
+				"obj": {
+					"a": 1
+				},
+				"n": 2.5
+			},
+			"expected": {
+				"output": "[1,2] {\"a\":1} 2.5",
+				"errors": [
+					"UNKNOWN_FILTER",
+					"UNKNOWN_FILTER",
+					"UNKNOWN_FILTER"
+				],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/diagnostics/unknown-filter-in-tags",
+			"source": "vulcan: filters in tags are validated too",
+			"template": "{% set a = x | nope1 %}{% if y | nope2 %}{% endif %}{% for i in z | nope3 %}{% endfor %}",
+			"variables": {},
+			"expected": {
+				"output": "",
+				"errors": [
+					"UNKNOWN_FILTER",
+					"UNKNOWN_FILTER",
+					"UNKNOWN_FILTER",
+					"RENDER_ERROR"
+				],
+				"warnings": []
+			}
+		}
+	]
+}
