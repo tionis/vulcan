@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Changed
+
+- `vulcan hub channel` keeps its place in the hub's feed on the device, so posts sent while a
+  session was closed, or while its channel was starting, arrive when it starts again, each once.
+  After a long absence it pushes at most `--replay` posts (default 50), the newest, with one notice
+  of how many older ones wait unread in the inbox; `--replay 0` starts at the hub's end every time.
+
+### Upgrade notes
+
+- Two `vulcan hub channel` processes under the same identity (grant and `--session`) no longer both
+  receive every post: the newest takes over, so a restarted session's old channel stops pushing.
+  Agents that share a grant side by side need distinct `--session` labels.
+
 ### Fixes
 
 - The Home Assistant notification listener no longer drops its connection when a signal interrupts
