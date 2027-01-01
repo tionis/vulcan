@@ -1,8 +1,8 @@
 # Stable releases signed in CI with their own key
 
 Status: accepted, 2027-01-01, after one adversarial review (§11); Eric answered the open questions
-the same day (§12). Slices 1 (trust), 2 (signer CI mode) and 3 (workflow and environment) are
-implemented; slice 4 (docs) is open. Eric asked (2027-01-01) for CI to sign stable releases, with a key of its own: if stable signing moves away from GitHub, the CI
+the same day (§12). All four slices are implemented; the first CI-signed release is 0.7.2 at
+the earliest. Eric asked (2027-01-01) for CI to sign stable releases, with a key of its own: if stable signing moves away from GitHub, the CI
 key is dropped and releases are signed with the operator's local key again, without touching the
 keys that stay. This supersedes the out-of-scope note in [`release-flow.md`](release-flow.md) §2
 (2026-12-30: no combined local-and-CI workflow; the standby key was to keep a later move cheap).

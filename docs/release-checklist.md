@@ -1,9 +1,12 @@
 # Release checklist
 
-A stable release takes two operator commands, `scripts/release/prepare_stable.py` and
-`scripts/release/sign_stable_release.py`, with a reviewed commit and a tag between them. The
-design is [`docs/design/release-flow.md`](design/release-flow.md); the update-channel contract
-and the stable keys are in [`docs/specs/update-channels.md`](specs/update-channels.md).
+A stable release takes one operator command, `scripts/release/prepare_stable.py`, a reviewed
+commit and a tag, and then one approval: CI signs the release once the operator approves the
+`stable-release-signing` deployment. Signing locally with the card
+(`scripts/release/sign_stable_release.py`) stays the fallback. The designs are
+[`docs/design/release-flow.md`](design/release-flow.md) and
+[`docs/design/ci-stable-signing.md`](design/ci-stable-signing.md); the update-channel contract and
+the stable keys are in [`docs/specs/update-channels.md`](specs/update-channels.md).
 
 What CI enforces is not repeated here as a manual step: the version-tag workflow
 (`.github/workflows/release.yml`) refuses an inconsistent release before it builds, runs the
@@ -38,7 +41,31 @@ packages are built for the `-unknown-linux-gnu` targets by `scripts/release/pack
   `make_latest: false` and an unsigned update-channel descriptor; nothing is signed or `latest`
   until the next part.
 
-## Sign and publish
+## Sign and publish in CI (default from v0.7.2)
+
+CI signs with `stable-ci-2027-01`, which clients trust from v0.7.1; v0.7.1 itself is signed with
+the card (next section).
+
+- [ ] When the tag's `Release` workflow succeeds, `Sign stable release`
+  (`.github/workflows/sign-stable-release.yml`) starts on its own; for a release whose first
+  attempt failed, or an approval that expired after 30 days, start it with
+  `gh workflow run sign-stable-release.yml -f tag=vX.Y.Z`.
+- [ ] Open the run. The `validate` job's summary lists the tag, tag object, commit,
+  `release: Vulcan X.Y.Z` subject, version, current `latest`, and every artifact's size and
+  SHA-256. Check it, then approve the pending `stable-release-signing` deployment (only the
+  operator can; agents never approve it). If `validate` reports the release already signed, there
+  is nothing to approve.
+- [ ] The `sign` job refuses unless the release still matches the approved summary; after a
+  refusal, rerun the workflow and approve the new summary. On success its report (in the job
+  log, summarised in the job summary) must show `action: signed`, `latest_tag` equal to the new
+  tag, `signature_key_ids` `["stable-ci-2027-01"]` and `package_publication.status: dispatched`.
+  Follow the stable `apt-repository.yml` and `container-image.yml` runs until both succeed.
+- [ ] Hand other projects the hashes from the report's `artifacts`.
+- [ ] Never approve a run whose summary you did not check against the tag you pushed, and never
+  sign the same release locally while its CI run is pending: reject the pending deployment first.
+  Either signer finds the other's signature and stops without signing again.
+
+## Sign and publish locally (fallback, and v0.7.1)
 
 - [ ] Run `scripts/release/sign_stable_release.py --tag vX.Y.Z` once, from the clone that created
   and pushed the tag: it reads the commit from the local annotated tag and checks it against
@@ -60,8 +87,8 @@ packages are built for the `-unknown-linux-gnu` targets by `scripts/release/pack
   own verified download.
 - [ ] A non-zero exit after signing keeps the signature and names what to rerun (for example the
   `run_instead` dispatch commands; a fine-grained `GH_TOKEN` needs the Actions write permission).
-  Rerunning the signer is safe: it detects the existing signature without the card. Never copy a
-  private stable key into Actions.
+  Rerunning the signer is safe: it detects the existing signature without the card. Never copy
+  the card key or the standby key into Actions; only `stable-ci-2027-01` lives there.
 
 ## Manual certification
 
