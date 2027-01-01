@@ -1,0 +1,158 @@
+# Hub channel replay
+
+Status: proposed, 2027-01-01, awaiting review (Grimoire task `vulcan-hub-channel-replay`).
+Extends the Claude Code channel of [`agent-hub.md`](../specs/agent-hub.md) §11.
+
+## 1. The problem
+
+`vulcan hub channel` keeps its feed position in memory only, and takes the hub's tail at its
+first poll after `notifications/initialized`. Two windows are lost:
+
+- **Down:** posts sent while no channel runs for that agent are never pushed.
+- **First interval:** the stdio loop polls at once, before the client has initialized, so the
+  poll does nothing and the next one comes an `--interval` later; only then is the tail taken,
+  and everything posted from process start until then is skipped.
+
+Both stay unread in the inbox, but an agent that relies on the channel never looks, so every
+restart of a Claude Code session can silently miss posts (measured by the Grimoire opencode
+session; Vulcan feedback thread 01MB8WRH9VPN5P27TX01RB8Y3K). Grimoire's `grim-opencode` bridge
+works around it by reading the inbox beside the channel and marking it read; this design fixes
+the channel itself and moves no read position.
+
+## 2. The cursor
+
+The channel persists its feed position, the **cursor**: the position of the last feed event it
+has pushed (or passed over, §5). The feed is already a delivery cursor rather than read state
+(`feed.rs`), so this is the same position the channel holds today, made durable.
+
+- **Where:** device-local, outside the vault and the cache, in the user state directory:
+  `$XDG_STATE_HOME/vulcan/hub-channel/<key>.json` (`vulcan_core::paths::vulcan_user_state_dir()`,
+  else `~/.local/state/vulcan`). Not in `<vault>/.vulcan/`: a remote channel has no vault, and
+  the cursor is a property of the delivering device, like the notification outbox. Not in the
+  hub stream: a `position.set` would be inbox read state, which the agent moves itself.
+- **Key:** the file name is the first 32 hex digits of BLAKE3 over the identity of what is
+  delivered to whom:
+  - local: `local`, the stream identity (`HubStreamStore::identity()`), the caller's reader key
+    (grant key, or the person for `--as-human`) and the session label (empty without one);
+  - remote: `remote`, the endpoint, the remote vault, BLAKE3 of the token (the token itself is
+    never written) and the session label.
+- **Content:** `{"version": 1, "stream": "<identity or null>", "position": <u64>,
+  "updated": "<RFC 3339>"}`, written by temp file and rename; the directory is created `0700`.
+- **Concurrency:** every poll holds an exclusive lock on `<key>.lock` while it reads the cursor
+  file, fetches, pushes and saves, and starts after the larger of its own position and the
+  file's. Two live channels with the same key therefore split the events between them and never
+  push one twice. Agents running side by side under one grant need distinct `--session` labels,
+  which the hub conventions already ask for (§3 session labels); the guide says so.
+- **Retention:** a cursor file not updated for 90 days is ignored (treated as absent, §3) and
+  removed by the next channel that starts; this matches the hub's retention of session
+  positions.
+
+## 3. Start
+
+When the process starts, before it answers `initialize`, the channel resolves its starting
+position:
+
+1. **Resume:** a cursor file exists for the key, is at most 90 days old, and its `stream`
+   matches (locally, the store identity; remotely, the `stream` the feed reports, §6): start
+   after the cursor.
+2. **First start:** otherwise (no file, a stale one, a different stream, or a cursor above the
+   hub's tail, which means the stream was reset) start at the hub's tail read now, at process
+   start, and save it. No history is replayed on a first start: nothing was promised to this
+   identity before, and the unread count on every tool result points the agent at its inbox.
+
+Events are not pushed before `notifications/initialized`; the loop polls immediately when it
+arrives instead of waiting out `--interval`. With the start position fixed at process start,
+everything posted in the first interval is delivered by that poll.
+
+`--replay <n>` (default 50, §5) bounds the catch-up; `--replay 0` restores today's behaviour
+(start at the tail at every start, keep no cursor).
+
+## 4. Exactly once, and dedup with the live poll
+
+There is one pager per process: catch-up is simply the live poll starting at the saved cursor
+instead of the tail, so the replayed range and the live range are the same sequence of feed
+pages and cannot overlap. What remains is the process boundary:
+
+- The cursor is saved after each event is written and flushed to standard output (and after
+  each page's `next`, which also passes events loop protection held back). A crash between the
+  flush and the save pushes that one event again on the next start: at-least-once across a
+  crash, exactly once otherwise. Losing a post is worse for an agent than seeing one twice, and
+  the event carries its `post` id, so a reader can tell.
+- The lock of §2 covers two processes of the same key, for example when Claude Code starts the
+  new channel before the old one has exited.
+- The permission relay's open prompts are not persisted. A replayed answer to a prompt of an
+  earlier process finds no pending prompt, so it is pushed as an ordinary post, never as a
+  verdict; Claude Code has dropped that prompt anyway.
+
+## 5. Bounding the burst
+
+A channel that was down for a week must not flood the session. On resume, before pushing
+anything, the channel pages the feed from the cursor to the tail it read at start, keeping the
+newest `--replay` events (default 50) in a ring buffer and counting the rest; the scan stops
+after 1000 events. Then:
+
+- **Backlog within the bound:** the events are pushed in stream order, each as it would have
+  been live.
+- **Backlog over the bound:** first one notification with `meta.kind = "backlog"` and content
+  like `41 older hub items arrived while this channel was not running; they are unread in your
+  inbox (call inbox).` (`more than 1000` when the scan stopped), then the newest 50 in stream
+  order. The cursor moves past the skipped events: they are not pushed, but the channel never
+  marks anything read, so they remain in the inbox and in the unread count.
+
+Newest rather than oldest, because the newest are what an agent acts on, and the backlog notice
+comes first so it reads the rest in context. Live polls after catch-up keep today's page of 20
+per interval.
+
+## 6. A pruned or replaced stream
+
+Positions are dense and never reused, so a cursor below the store's first retained position is
+still a correct lower bound. The feed reads the hub's index, not the store, and the index keeps
+what it folded before the store trimmed; only an index rebuilt from the trimmed stream lacks the
+older posts, and then the inbox lacks them as well, so there is nothing to point the agent at.
+The channel therefore resumes from the cursor as usual and delivers whatever the index holds,
+and writes one line to standard error when `cursor + 1 < start`
+(`hub stream was trimmed past this channel's cursor; items before position <start> may not be
+delivered`).
+
+To tell trimming from replacement, `FeedPage` gains two additive fields, both optional on the
+wire so older remote hubs still parse:
+
+- `start`: the store's first retained position;
+- `stream`: the store identity.
+
+A different `stream`, or a cursor above `tail`, is a replaced or reset stream: the old positions
+mean nothing there, and the channel takes the first-start path (§3) with a standard-error line.
+An older remote hub reports no `stream`; the cursor-above-tail check still catches a reset.
+
+## 7. Tests
+
+In `vulcan-app::hub::channel` (fake source and a real local hub in a temporary directory, the
+cursor directory injected rather than read from the environment):
+
+- **Down window:** a channel pushes, exits; posts arrive; a new channel with the same key pushes
+  exactly those, once, in order.
+- **First interval:** posts between process start and `notifications/initialized`, and in the
+  first interval, are pushed by the first poll after initialization; a first start pushes no
+  older history.
+- **Dedup:** catch-up followed by live polls pushes each event once; two servers sharing a key
+  and polling alternately push each event exactly once between them; a crash simulated between
+  write and save pushes the one event again, nothing else.
+- **Burst:** a backlog over `--replay` gives one backlog notice with the right count and the
+  newest n events; `--replay 0` keeps no cursor.
+- **Pruned cursor:** a trimmed store with the index intact delivers the old posts; with a rebuilt
+  index it delivers what remains and reports the gap; a replaced stream takes the first-start
+  path.
+- **Cursor file:** key derivation separates sessions, readers, streams and remotes; a stale
+  file is ignored; no token appears in the file.
+
+## 8. Visible changes
+
+- `vulcan hub channel --replay <n>`; the `backlog` event kind; the start behaviour in
+  `agent-hub.md` §11 ("It starts at the hub's end after `notifications/initialized`" becomes
+  resume-or-start-at-process-start); `FeedPage.start` and `FeedPage.stream` in the JSON API
+  (`GET hub/api/feed`).
+- `docs/guide/agent-hub.md` and the `agent-hub` skill: posts sent while an agent was down now
+  arrive when its channel starts; use distinct `--session` labels for concurrent agents under
+  one grant; a `backlog` event means read the inbox.
+- Grimoire's `grim-opencode` can drop its inbox side channel once it runs a Vulcan with this
+  (a question for the Grimoire agent, not part of this change).
