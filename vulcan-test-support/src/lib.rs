@@ -29,6 +29,41 @@ pub fn patient(duration: Duration) -> Duration {
     duration.mul_f64(time_scale())
 }
 
+/// A stream whose reads and writes go on when a signal interrupts them, for
+/// test clients that read a socket with a timeout. Tests that wait for Git
+/// with a timeout install a SIGCHLD handler (through `wait-timeout`), and a
+/// socket read with a timeout is not restarted after a handler runs
+/// (signal(7)), so a child exiting elsewhere in the test process would fail
+/// the read with EINTR. std's `read_exact`, `read_to_string` and `read_line`
+/// already retry; a WebSocket client calling `read` directly does not.
+pub struct RetryInterrupted<S>(pub S);
+
+impl<S: std::io::Read> std::io::Read for RetryInterrupted<S> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            match self.0.read(buffer) {
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                result => return result,
+            }
+        }
+    }
+}
+
+impl<S: std::io::Write> std::io::Write for RetryInterrupted<S> {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        loop {
+            match self.0.write(buffer) {
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                result => return result,
+            }
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
 /// A directory standing in for the user's home and XDG base directories,
 /// created once per test process under the system temporary directory and
 /// shared by every test in it. Nothing removes it when the process exits, so
@@ -136,7 +171,7 @@ fn parse_scale(value: Option<&str>) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_scale, user_dir_env};
+    use super::{parse_scale, user_dir_env, RetryInterrupted};
 
     #[test]
     fn the_scale_defaults_to_one_and_never_shrinks() {
@@ -160,5 +195,51 @@ mod tests {
             assert!(path.is_dir(), "{name}");
             assert!(path.starts_with(std::env::temp_dir()), "{name}");
         }
+    }
+
+    /// Fails its first call of each kind with EINTR, then succeeds.
+    struct Interrupting {
+        read: bool,
+        wrote: bool,
+        written: Vec<u8>,
+    }
+
+    impl std::io::Read for Interrupting {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            if !std::mem::replace(&mut self.read, true) {
+                return Err(std::io::ErrorKind::Interrupted.into());
+            }
+            buffer[0] = b'x';
+            Ok(1)
+        }
+    }
+
+    impl std::io::Write for Interrupting {
+        fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+            if !std::mem::replace(&mut self.wrote, true) {
+                return Err(std::io::ErrorKind::Interrupted.into());
+            }
+            self.written.extend_from_slice(buffer);
+            Ok(buffer.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn interrupted_reads_and_writes_are_retried() {
+        use std::io::{Read, Write};
+        let mut stream = RetryInterrupted(Interrupting {
+            read: false,
+            wrote: false,
+            written: Vec::new(),
+        });
+        let mut buffer = [0; 4];
+        assert_eq!(stream.read(&mut buffer).unwrap(), 1);
+        assert_eq!(buffer[0], b'x');
+        assert_eq!(stream.write(b"hi").unwrap(), 2);
+        assert_eq!(stream.0.written, b"hi");
     }
 }

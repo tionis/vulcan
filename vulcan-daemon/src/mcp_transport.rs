@@ -686,6 +686,7 @@ mod tests {
     use std::sync::Mutex;
     use std::thread;
     use std::time::Instant;
+    use vulcan_test_support::RetryInterrupted;
 
     const TEST_REQUEST: &[u8] =
         b"GET /mcp HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
@@ -1048,13 +1049,18 @@ mod tests {
         )
     }
 
-    fn websocket_client(address: SocketAddr) -> tungstenite::WebSocket<TcpStream> {
+    /// A WebSocket client reading with a timeout, so it retries reads a
+    /// signal interrupts (see [`RetryInterrupted`]).
+    fn websocket_client(
+        address: SocketAddr,
+    ) -> tungstenite::WebSocket<RetryInterrupted<TcpStream>> {
         let stream = TcpStream::connect(address).unwrap();
         stream
             .set_read_timeout(Some(vulcan_test_support::patient(Duration::from_secs(5))))
             .unwrap();
         let (socket, response) =
-            tungstenite::client::client(format!("ws://{address}/collab"), stream).unwrap();
+            tungstenite::client::client(format!("ws://{address}/collab"), RetryInterrupted(stream))
+                .unwrap();
         assert_eq!(response.status(), 101);
         socket
     }
