@@ -67,6 +67,7 @@ pub mod config;
 pub mod contacts;
 pub mod customjs;
 pub mod daemon_config_file;
+pub mod data_templates;
 pub mod decomposition;
 pub mod device_config;
 pub mod device_identity;

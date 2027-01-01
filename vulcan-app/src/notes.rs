@@ -54,14 +54,37 @@ pub struct NoteCreateRequest {
     pub body: String,
 }
 
+/// How a note creation runs beyond its request.
+#[derive(Debug, Clone, Default)]
+pub struct NoteCreateOptions {
+    /// A rendered data template, used in place of a note template.
+    pub data_template: Option<RenderedDataTemplate>,
+    /// Plan the note without writing it.
+    pub dry_run: bool,
+}
+
+/// A data template's rendered output for note creation: its frontmatter
+/// and body, merged with the request's as a note template's are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenderedDataTemplate {
+    /// The template's path, reported as `data_template`.
+    pub template: String,
+    pub output: String,
+    pub warnings: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct NoteCreateReport {
     pub path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub template: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_template: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub engine: Option<String>,
     pub warnings: Vec<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub dry_run: bool,
     #[serde(skip)]
     pub changed_paths: Vec<String>,
     #[serde(skip)]
@@ -74,9 +97,16 @@ pub struct NoteCreateCommandReport {
     pub created: bool,
     pub checked: bool,
     pub template: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_template: Option<String>,
     pub engine: Option<String>,
     pub warnings: Vec<String>,
     pub diagnostics: Vec<DoctorDiagnosticIssue>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub dry_run: bool,
+    /// The planned note, on a dry run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
     #[serde(skip)]
     pub changed_paths: Vec<String>,
 }
@@ -93,12 +123,15 @@ pub fn finish_note_create_report(
     };
     Ok(NoteCreateCommandReport {
         path: report.path,
-        created: true,
+        created: !report.dry_run,
         checked: check,
         template: report.template,
+        data_template: report.data_template,
         engine: report.engine,
         warnings: report.warnings,
         diagnostics,
+        dry_run: report.dry_run,
+        content: report.dry_run.then_some(report.content),
         changed_paths: report.changed_paths,
     })
 }
@@ -1060,6 +1093,29 @@ pub fn apply_note_create_with_vars(
     permission_profile: Option<&str>,
     verbosity: Verbosity,
 ) -> Result<NoteCreateReport, AppError> {
+    apply_note_create_with_options(
+        paths,
+        request,
+        vars,
+        &NoteCreateOptions::default(),
+        permission_profile,
+        verbosity,
+    )
+}
+
+/// [`apply_note_create_with_vars`] with a rendered data template in place of
+/// a note template, or as a dry run that writes nothing. A data template
+/// excludes `request.template` and creation triggers: it is the note's
+/// explicit template.
+#[allow(clippy::too_many_lines)]
+pub fn apply_note_create_with_options(
+    paths: &VaultPaths,
+    request: &NoteCreateRequest,
+    vars: &BTreeMap<String, String>,
+    options: &NoteCreateOptions,
+    permission_profile: Option<&str>,
+    verbosity: Verbosity,
+) -> Result<NoteCreateReport, AppError> {
     let requested_path = normalize_note_path(&request.path)?;
     let config = load_vault_config(paths).config;
     let mutation_guard = note_create_mutation_guard(paths, permission_profile)?;
@@ -1069,11 +1125,25 @@ pub fn apply_note_create_with_vars(
     let mut final_path = requested_path.clone();
     let mut template = None;
     let mut engine = None;
+    let mut data_template = None;
     let mut changed_paths = Vec::new();
     let mut triggered_content = None;
     let staged_creates = staged_template_creates();
 
-    if let Some(template_name) = request.template.as_deref() {
+    if let Some(rendered) = options.data_template.as_ref() {
+        if request.template.is_some() {
+            return Err(AppError::operation(
+                "a note is created from a note template or a data template, not both",
+            ));
+        }
+        let (template_frontmatter, template_body) =
+            parse_frontmatter_document(&rendered.output, true).map_err(AppError::operation)?;
+        frontmatter = merge_explicit_frontmatter(template_frontmatter, frontmatter);
+        body = merge_note_create_bodies(&template_body, &body);
+        warnings.extend(rendered.warnings.iter().cloned());
+        data_template = Some(rendered.template.clone());
+        engine = Some("knap".to_string());
+    } else if let Some(template_name) = request.template.as_deref() {
         let loaded = load_named_template(paths, &config, template_name)?;
         let vars = vars.clone().into_iter().collect::<HashMap<_, _>>();
         let rendered = render_loaded_template_with_staged_creates(
@@ -1085,7 +1155,7 @@ pub fn apply_note_create_with_vars(
                 target_contents: None,
                 engine: TemplateEngineKind::Auto,
                 vars: &vars,
-                allow_mutations: true,
+                allow_mutations: !options.dry_run,
                 run_mode: TemplateRunMode::Create,
                 reference_date: None,
             },
@@ -1143,14 +1213,18 @@ pub fn apply_note_create_with_vars(
     } else {
         render_note_from_parts(frontmatter.as_ref(), &body).map_err(AppError::operation)?
     };
-    let content = persist_note_create_with_template_effects(
-        paths,
-        &final_path,
-        &content,
-        &staged_creates,
-        permission_profile,
-        verbosity,
-    )?;
+    let content = if options.dry_run {
+        content
+    } else {
+        persist_note_create_with_template_effects(
+            paths,
+            &final_path,
+            &content,
+            &staged_creates,
+            permission_profile,
+            verbosity,
+        )?
+    };
     changed_paths.push(final_path.clone());
     changed_paths.sort();
     changed_paths.dedup();
@@ -1158,8 +1232,10 @@ pub fn apply_note_create_with_vars(
     Ok(NoteCreateReport {
         path: final_path,
         template,
+        data_template,
         engine,
         warnings,
+        dry_run: options.dry_run,
         changed_paths,
         content,
     })
@@ -3132,15 +3208,16 @@ mod tests {
     }
 
     use super::{
-        apply_note_append, apply_note_append_expecting, apply_note_create, apply_note_delete,
-        apply_note_delete_expecting, apply_note_patch, apply_note_set, apply_note_set_expecting,
-        build_note_info_report, check_read_markdown_source_access,
-        check_write_markdown_source_access, content_hash, diagnose_note_contents,
-        finish_note_append_report, finish_note_create_report, finish_note_patch_report,
-        finish_note_set_report, json_properties_to_frontmatter, parse_note_frontmatter_bindings,
-        read_note, read_note_outline, resolve_existing_markdown_target, MarkdownTarget,
-        NoteAppendMode, NoteAppendRequest, NoteCreateRequest, NoteDeleteRequest, NoteGetOptions,
-        NotePatchRequest, NoteReadMode, NoteSetRequest,
+        apply_note_append, apply_note_append_expecting, apply_note_create,
+        apply_note_create_with_options, apply_note_delete, apply_note_delete_expecting,
+        apply_note_patch, apply_note_set, apply_note_set_expecting, build_note_info_report,
+        check_read_markdown_source_access, check_write_markdown_source_access, content_hash,
+        diagnose_note_contents, finish_note_append_report, finish_note_create_report,
+        finish_note_patch_report, finish_note_set_report, json_properties_to_frontmatter,
+        parse_note_frontmatter_bindings, read_note, read_note_outline,
+        resolve_existing_markdown_target, MarkdownTarget, NoteAppendMode, NoteAppendRequest,
+        NoteCreateOptions, NoteCreateRequest, NoteDeleteRequest, NoteGetOptions, NotePatchRequest,
+        NoteReadMode, NoteSetRequest, RenderedDataTemplate,
     };
     use crate::templates::{YamlMapping, YamlValue};
     use serde::Serialize;
@@ -3629,6 +3706,86 @@ mod tests {
         assert!(rendered.contains("reviewed: true"));
         assert!(rendered.contains("# Idea"));
         assert!(rendered.contains("Template body\n\nExtra details\n"));
+    }
+
+    #[test]
+    fn note_create_uses_a_rendered_data_template_and_dry_runs_write_nothing() {
+        let temp_dir = tempdir().expect("temp dir");
+        let root = temp_dir.path();
+        let paths = VaultPaths::new(root);
+        let mut frontmatter = YamlMapping::new();
+        frontmatter.insert(
+            YamlValue::String("reviewed".to_string()),
+            YamlValue::Bool(true),
+        );
+        let request = NoteCreateRequest {
+            path: "Inbox/Book".to_string(),
+            template: None,
+            frontmatter: Some(frontmatter),
+            body: String::new(),
+        };
+        let options = NoteCreateOptions {
+            data_template: Some(RenderedDataTemplate {
+                template: "book.knap.md".to_string(),
+                output: "---\nauthor: Le Guin\n---\n# The Dispossessed\n".to_string(),
+                warnings: Vec::new(),
+            }),
+            dry_run: true,
+        };
+
+        let planned = apply_note_create_with_options(
+            &paths,
+            &request,
+            &BTreeMap::new(),
+            &options,
+            None,
+            Verbosity::Quiet,
+        )
+        .expect("dry run");
+        assert!(planned.dry_run);
+        assert_eq!(planned.path, "Inbox/Book.md");
+        assert_eq!(planned.data_template.as_deref(), Some("book.knap.md"));
+        assert_eq!(planned.engine.as_deref(), Some("knap"));
+        assert!(planned.content.contains("author: Le Guin"));
+        assert!(planned.content.contains("reviewed: true"));
+        assert!(planned.content.contains("# The Dispossessed"));
+        assert!(!root.join("Inbox/Book.md").exists());
+        let command = finish_note_create_report(&paths, planned.clone(), false).expect("report");
+        assert!(!command.created);
+        assert_eq!(command.content.as_deref(), Some(planned.content.as_str()));
+
+        let created = apply_note_create_with_options(
+            &paths,
+            &request,
+            &BTreeMap::new(),
+            &NoteCreateOptions {
+                dry_run: false,
+                ..options.clone()
+            },
+            None,
+            Verbosity::Quiet,
+        )
+        .expect("create");
+        assert!(!created.dry_run);
+        assert_eq!(
+            fs::read_to_string(root.join("Inbox/Book.md")).expect("note"),
+            planned.content
+        );
+
+        let both = apply_note_create_with_options(
+            &paths,
+            &NoteCreateRequest {
+                path: "Inbox/Other".to_string(),
+                template: Some("brief".to_string()),
+                ..request
+            },
+            &BTreeMap::new(),
+            &options,
+            None,
+            Verbosity::Quiet,
+        )
+        .expect_err("both templates");
+        assert!(both.message().contains("not both"));
     }
 
     #[test]
