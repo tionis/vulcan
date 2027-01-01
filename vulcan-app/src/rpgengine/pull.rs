@@ -28,6 +28,7 @@ use super::{
     RpgEngineApi, RpgError, Shelf, WriteResult,
 };
 use crate::collab::moves::ConnectorMoves;
+use crate::integrations::contract::{PlanAction, PlanVerb};
 use crate::AppError;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -128,6 +129,26 @@ pub struct RpgPullAction {
     pub from_local_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+impl PlanAction for RpgPullAction {
+    fn verb(&self) -> PlanVerb {
+        match self.kind {
+            RpgPullActionKind::Create | RpgPullActionKind::File => PlanVerb::Create,
+            RpgPullActionKind::Update => PlanVerb::Update,
+            RpgPullActionKind::Merge => PlanVerb::Merge,
+            RpgPullActionKind::Adopt => PlanVerb::Adopt,
+            RpgPullActionKind::Move => PlanVerb::Move,
+            RpgPullActionKind::Conflict => PlanVerb::Conflict,
+            RpgPullActionKind::Overwrite => PlanVerb::Overwrite,
+            RpgPullActionKind::Retain | RpgPullActionKind::Detach => PlanVerb::Retain,
+            RpgPullActionKind::Archive => PlanVerb::Archive,
+        }
+    }
+
+    fn local_path(&self) -> Option<&str> {
+        Some(&self.local_path)
+    }
 }
 
 /// What a pull planned or did.

@@ -326,6 +326,62 @@ mod tests {
     }
 
     #[test]
+    fn connector_actions_share_the_plan_vocabulary() {
+        use crate::hedgedoc::{HedgeDocAction, HedgeDocActionKind};
+        use crate::publish::outline::{OutlinePublishAction, OutlinePublishActionKind};
+        use crate::rpgengine::{RpgPushAction, RpgPushActionKind};
+        use crate::silverbullet::{SpacePullAction, SpacePullActionKind};
+
+        let pull = SpacePullAction {
+            kind: SpacePullActionKind::ConflictMarkers,
+            remote_path: "Garden/A.md".into(),
+            local_path: "A.md".into(),
+            from_local_path: None,
+            reason: None,
+        };
+        assert_eq!(
+            (pull.verb(), pull.local_path()),
+            (PlanVerb::Conflict, Some("A.md"))
+        );
+        let push = RpgPushAction {
+            kind: RpgPushActionKind::Replace,
+            local_path: "B.md".into(),
+            page: "p1".into(),
+            replaced: Some("p0".into()),
+            reason: None,
+            diagnostics: Vec::new(),
+        };
+        assert_eq!(push.verb(), PlanVerb::Update);
+        let publish = OutlinePublishAction {
+            kind: OutlinePublishActionKind::AdoptRemoteResult,
+            source_identity: None,
+            source_path: None,
+            remote_document_id: None,
+            parent_source_path: None,
+            desired_parent_remote_id: None,
+            reason: String::new(),
+            conflict: None,
+            title: None,
+            remote_title: None,
+            requested_remote_document_id: None,
+        };
+        assert_eq!(
+            (publish.verb(), publish.local_path()),
+            (PlanVerb::Adopt, None)
+        );
+        let hedgedoc = HedgeDocAction {
+            path: "C.md".into(),
+            note_url: None,
+            kind: HedgeDocActionKind::Forget,
+            message: None,
+            warnings: Vec::new(),
+        };
+        assert_eq!(hedgedoc.verb(), PlanVerb::Retain);
+        let summary = PlanSummary::of(&[pull.clone(), pull]);
+        assert_eq!((summary.conflicts(), summary.changes()), (2, 0));
+    }
+
+    #[test]
     fn connector_errors_round_trip_through_app_errors() {
         let error = ConnectorError::new(RemoteErrorKind::RateLimited, "slow down");
         let app: AppError = error.clone().into();

@@ -2,6 +2,7 @@ use super::{deterministic_remote_uuid, OutlineApi, OutlineDocumentMapping, Outli
 use crate::export::outline::{
     planned_document_references_attachment, OutlinePublicationPlan, OutlineRemoteRenderIndex,
 };
+use crate::integrations::contract::{PlanAction, PlanVerb};
 use crate::AppError;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -144,6 +145,28 @@ pub struct OutlinePublishAction {
     /// document's real ID is recorded after the readback.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requested_remote_document_id: Option<String>,
+}
+
+impl PlanAction for OutlinePublishAction {
+    fn verb(&self) -> PlanVerb {
+        match self.kind {
+            OutlinePublishActionKind::Create | OutlinePublishActionKind::UploadAttachment => {
+                PlanVerb::Create
+            }
+            OutlinePublishActionKind::Update | OutlinePublishActionKind::UpdateAndMove => {
+                PlanVerb::Update
+            }
+            OutlinePublishActionKind::Move => PlanVerb::Move,
+            OutlinePublishActionKind::Archive => PlanVerb::Archive,
+            OutlinePublishActionKind::AdoptRemoteResult => PlanVerb::Adopt,
+            OutlinePublishActionKind::Conflict => PlanVerb::Conflict,
+            OutlinePublishActionKind::Unchanged => PlanVerb::Unchanged,
+        }
+    }
+
+    fn local_path(&self) -> Option<&str> {
+        self.source_path.as_deref()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

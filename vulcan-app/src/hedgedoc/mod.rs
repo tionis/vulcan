@@ -27,6 +27,7 @@ mod state;
 #[cfg(feature = "web")]
 pub use client::{hedgedoc_error, HedgeDocClient};
 
+use crate::integrations::contract::{PlanAction, PlanVerb};
 use crate::integrations::sessions;
 use crate::AppError;
 use hedgesync_core::markdown::HeaderStyle;
@@ -291,6 +292,25 @@ pub struct HedgeDocAction {
     /// Links HedgeDoc cannot follow, shown there as their labels.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+}
+
+impl PlanAction for HedgeDocAction {
+    fn verb(&self) -> PlanVerb {
+        match self.kind {
+            HedgeDocActionKind::Unchanged => PlanVerb::Unchanged,
+            HedgeDocActionKind::Adopt => PlanVerb::Adopt,
+            HedgeDocActionKind::Pull | HedgeDocActionKind::Push => PlanVerb::Update,
+            HedgeDocActionKind::Merge => PlanVerb::Merge,
+            HedgeDocActionKind::Conflict => PlanVerb::Conflict,
+            HedgeDocActionKind::Unavailable | HedgeDocActionKind::Skipped => PlanVerb::Skip,
+            HedgeDocActionKind::Forget => PlanVerb::Retain,
+            HedgeDocActionKind::Import | HedgeDocActionKind::Create => PlanVerb::Create,
+        }
+    }
+
+    fn local_path(&self) -> Option<&str> {
+        Some(&self.path)
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -32,6 +32,7 @@ use super::{
     check_push_capabilities, new_page_id, CreatePage, FeedResult, PageFile, PageResult, Refusal,
     RpgEngineApi, RpgError, Shelf, UpdatePage, WriteResult, Written, PUSH_ALLOWED_CODES,
 };
+use crate::integrations::contract::{PlanAction, PlanVerb};
 use crate::publication::{
     gate_publication_selection, GateOptions, PublicationAudience, PublicationAudienceSummary,
     PublicationGateReport, PublicationSource,
@@ -125,6 +126,28 @@ pub struct RpgPushAction {
     /// The server's diagnostics, for a refused strict write.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub diagnostics: Vec<String>,
+}
+
+impl PlanAction for RpgPushAction {
+    fn verb(&self) -> PlanVerb {
+        match self.kind {
+            RpgPushActionKind::Create => PlanVerb::Create,
+            RpgPushActionKind::Update
+            | RpgPushActionKind::Replace
+            | RpgPushActionKind::Link
+            | RpgPushActionKind::Tighten => PlanVerb::Update,
+            RpgPushActionKind::Delete => PlanVerb::Delete,
+            RpgPushActionKind::Retain => PlanVerb::Retain,
+            RpgPushActionKind::Rebind => PlanVerb::Adopt,
+            RpgPushActionKind::Conflict => PlanVerb::Conflict,
+            RpgPushActionKind::Refused => PlanVerb::Refused,
+            RpgPushActionKind::Skip => PlanVerb::Skip,
+        }
+    }
+
+    fn local_path(&self) -> Option<&str> {
+        Some(&self.local_path)
+    }
 }
 
 /// Something a push converted or left out, by vault path.

@@ -1,4 +1,5 @@
 use crate::collab::moves::ConnectorMoves;
+use crate::integrations::contract::{PlanAction, PlanVerb};
 use crate::keyed_state::{KeyedStateStore, TrackedMap, TrackedSet};
 use crate::outline_markdown::{
     outline_document_links_to_obsidian, outline_to_obsidian_markdown,
@@ -275,6 +276,34 @@ pub struct OutlinePullAction {
     attachments: Vec<OutlinePullAttachmentPlan>,
     #[serde(skip)]
     stale_attachment_url: Option<String>,
+}
+
+impl PlanAction for OutlinePullAction {
+    fn verb(&self) -> PlanVerb {
+        match self.kind {
+            OutlinePullActionKind::Create => PlanVerb::Create,
+            OutlinePullActionKind::Update => PlanVerb::Update,
+            OutlinePullActionKind::Move => PlanVerb::Move,
+            OutlinePullActionKind::Unchanged => PlanVerb::Unchanged,
+            OutlinePullActionKind::Conflict | OutlinePullActionKind::WriteConflictMarkers => {
+                PlanVerb::Conflict
+            }
+            OutlinePullActionKind::AutoMerge => PlanVerb::Merge,
+            OutlinePullActionKind::RemoteMissing | OutlinePullActionKind::StaleAttachment => {
+                PlanVerb::Retain
+            }
+            OutlinePullActionKind::ArchiveMissing
+            | OutlinePullActionKind::ArchiveStaleAttachment => PlanVerb::Archive,
+            OutlinePullActionKind::DeleteMissing | OutlinePullActionKind::DeleteStaleAttachment => {
+                PlanVerb::Delete
+            }
+            OutlinePullActionKind::OutOfScope => PlanVerb::Skip,
+        }
+    }
+
+    fn local_path(&self) -> Option<&str> {
+        Some(&self.local_path)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

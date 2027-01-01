@@ -23,6 +23,7 @@ use super::state::{
 use super::transform::transform_inbound;
 use super::{is_safe_space_path, SpaceApi, SpaceDiagnostic, SpaceError, SpaceFileMeta, SpaceKind};
 use crate::collab::moves::ConnectorMoves;
+use crate::integrations::contract::{PlanAction, PlanVerb};
 use crate::AppError;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -120,6 +121,28 @@ pub struct SpacePullAction {
     pub from_local_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+impl PlanAction for SpacePullAction {
+    fn verb(&self) -> PlanVerb {
+        match self.kind {
+            SpacePullActionKind::Create => PlanVerb::Create,
+            SpacePullActionKind::Update => PlanVerb::Update,
+            SpacePullActionKind::Merge => PlanVerb::Merge,
+            SpacePullActionKind::Adopt => PlanVerb::Adopt,
+            SpacePullActionKind::Move => PlanVerb::Move,
+            SpacePullActionKind::Conflict | SpacePullActionKind::ConflictMarkers => {
+                PlanVerb::Conflict
+            }
+            SpacePullActionKind::Overwrite => PlanVerb::Overwrite,
+            SpacePullActionKind::Retain => PlanVerb::Retain,
+            SpacePullActionKind::Archive => PlanVerb::Archive,
+        }
+    }
+
+    fn local_path(&self) -> Option<&str> {
+        Some(&self.local_path)
+    }
 }
 
 /// What a pull planned or did.
