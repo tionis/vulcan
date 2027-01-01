@@ -10000,7 +10000,7 @@ Dashboards must keep working on a lifetime of daily notes (50 years, about 18,25
 
 ### KNP: Knap data-to-Markdown templates
 
-**Triage 2026-12-25:** the whole track is an unpromoted candidate; KNP.1–KNP.4 would be the smallest useful slice if promoted.
+**Triage 2026-12-25:** the whole track is an unpromoted candidate; KNP.1–KNP.4 would be the smallest useful slice if promoted. Promoted: KNP.1–KNP.4 (Eric, 2027-01-01); KNP.5–KNP.6 stay candidates.
 
 **Goal:** Adopt [Knap](https://knap.md) as Vulcan's user-editable language for rendering structured data, such as remote connector documents, fetched web pages, and JSON payloads, into note bodies and frontmatter. Use the same renderer to run existing Obsidian Web Clipper templates headlessly. Knap is the MIT-licensed template language behind Obsidian Web Clipper and Obsidian Importer, and upstream encourages other-language implementations through portable rendering fixtures.
 
@@ -10008,15 +10008,15 @@ Dashboards must keep working on a lifetime of daily notes (50 years, about 18,25
 
 **Depends on:** Phase 9.13 QuickAdd/inbox capture, the Phase 9.18 web tools and permission profiles, and Phase 15.3/15.5 route configuration and pull planning for KNP.6.
 
-**Upstream reference:** [obsidianmd/knap](https://github.com/obsidianmd/knap). The project is young and its syntax and filters may change. KNP.1 pins a reviewed commit and its fixtures; later upstream changes are adopted deliberately, not tracked automatically.
+**Upstream reference:** [obsidianmd/knap](https://github.com/obsidianmd/knap). The project is young and its syntax and filters may change. KNP.1 pins a reviewed commit and its fixtures; later upstream changes are adopted deliberately, not tracked automatically. The pin, the semantics Vulcan matches, and the surface names are in [`docs/design/knap.md`](design/knap.md).
 
 **Delivery placement:** KNP.1–KNP.4 form an independently useful headless renderer. KNP.5 is plugin-compatibility work and KNP.6 belongs to Phase 15 import routes. The track as a whole never blocks the daemon.
 
 #### KNP.1 Specification pinning and conformance harness
 
-- [ ] Pin a reviewed upstream commit and vendor its portable rendering fixtures with provenance and license metadata. Run them through a harness with an explicit per-fixture skip list that states the reason for every skip, such as a deferred HTML filter.
-- [ ] Record the semantics Vulcan must match: JavaScript-style truthiness, `??`, `contains`, `loop.*` and legacy `item_index`, `set` scoping, comments, whitespace handling, undefined-variable behavior, filter argument syntax, and error reporting.
-- [ ] Audit the proposed CLI, config, JSON, and skill surfaces so they use stable Vulcan capability names, with "Knap" naming the template language and "Web Clipper" appearing only at import and compatibility selection.
+- [x] Pin a reviewed upstream commit and vendor its portable rendering fixtures with provenance and license metadata. Run them through a harness with an explicit per-fixture skip list that states the reason for every skip, such as a deferred HTML filter. (2027-01-01) Knap `0160089` (0.6.0 plus the fixture commits); the 188 cases of fixture format 1 are in `vulcan-core/src/knap/fixtures/` with `PROVENANCE.md` (MIT text, SHA-256, BLAKE3 the harness checks). `knap/conformance.rs` runs every case not in `fixtures/skips.toml` and fails on unskipped failures, unknown skip IDs, and stale skips; every case is skipped as "renderer not implemented (KNP.2)", naming the KNP.3 filters and the eight HTML cleanup cases deferred to KNP.5.
+- [x] Record the semantics Vulcan must match: JavaScript-style truthiness, `??`, `contains`, `loop.*` and legacy `item_index`, `set` scoping, comments, whitespace handling, undefined-variable behavior, filter argument syntax, and error reporting. (2027-01-01) `docs/design/knap.md` §3–4, checked against upstream's source and probes of the pinned build; §5 pins the Web Clipper template export fields and variable names for KNP.5.
+- [x] Audit the proposed CLI, config, JSON, and skill surfaces so they use stable Vulcan capability names, with "Knap" naming the template language and "Web Clipper" appearing only at import and compatibility selection. (2027-01-01) `docs/design/knap.md` §6: the capability is "data templates" (`vulcan data-template render|check|import --format web-clipper`, `note create --data-template`, `web clip`, `[data_templates]`), upstream's diagnostic codes verbatim, and the open questions for KNP.4.
 
 #### KNP.2 Core renderer
 
