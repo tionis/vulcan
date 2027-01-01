@@ -558,8 +558,17 @@ claude --dangerously-load-development-channels server:hub
 Locally it reads the vault's hub as `cli@<device>` (or `--session`, or `--as-human`) under
 `--permissions`. To follow a hub on another device, point it at that device's MCP listener with a
 bearer token: `vulcan hub channel --remote https://notes.example/mcp --token-env HUB_TOKEN
-[--remote-vault <name>]`. It polls every `--interval` seconds (default 2) and starts at the hub's
-end.
+[--remote-vault <name>]`. It polls every `--interval` seconds (default 2).
+
+It keeps its place in the feed on the device (in `~/.local/state/vulcan/hub-channel/`), so posts
+sent while the session was closed, or while the channel was starting, arrive when it starts
+again, each once. Its first start ever begins at the hub's end. After a long absence it pushes
+at most `--replay` items (default 50), the newest, after one `backlog` event saying how many older
+ones are waiting: those stay unread, so call `inbox`. `--replay 0` keeps no place and starts at
+the hub's end every time. The place belongs to the identity the hub sees (grant and `--session`),
+and the newest channel of an identity takes over delivery, so a restarted session's old channel
+stops pushing; run agents side by side under one grant with distinct `--session` labels. See
+`docs/design/hub-channel-replay.md`.
 
 With `--relay-permissions <name>`, the channel also forwards Claude Code's tool approval prompts
 to that person, so you can approve from your phone while the terminal prompt stays open:

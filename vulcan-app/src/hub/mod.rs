@@ -13,6 +13,7 @@ pub mod awaiting;
 pub mod blobs;
 mod carry;
 pub mod channel;
+pub mod channel_cursor;
 pub mod client;
 pub mod feed;
 pub mod index;

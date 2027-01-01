@@ -912,8 +912,15 @@ Size and sinks:
     with `kind = "changes"` and the paths.
   - Its one tool, `reply`, posts in a thread (`thread`, `body`, `reply_to`, `kind`, `resolve`,
     `idempotency_key`).
-  - It starts at the hub's end after `notifications/initialized` and polls every `--interval`
-    seconds (default 2). Feed errors go to standard error once each.
+  - It polls every `--interval` seconds (default 2), first as soon as `notifications/initialized`
+    arrives. It keeps a device-local cursor per reader in the user state directory and resumes
+    after it, so posts sent while it was down or starting are pushed once when it starts; the
+    first start begins at the hub's end as of process start. A backlog over `--replay`
+    (default 50) is one `kind = "backlog"` event and the newest items; the newest channel of a
+    reader owns the cursor and an older one stops pushing
+    ([hub-channel-replay.md](../design/hub-channel-replay.md)). Feed pages carry `start`, a
+    `stream` fingerprint and the caller's `reader` for it. Feed errors go to standard error
+    once each.
   - Locally it acts as `cli@<device>` (or `--session`, or `--as-human`) under `--permissions`,
     and records its grant name at start so posts can be addressed to it. With
     `--remote <endpoint> --token-env <VAR> [--remote-vault <name>]` it follows a hub on a Vulcan

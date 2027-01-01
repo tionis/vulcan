@@ -20022,6 +20022,17 @@
                 "value_names": [
                   "NAME"
                 ]
+              },
+              {
+                "help": "After a restart, push at most N of the items that arrived while no channel ran (older ones get one backlog notice and stay unread in the inbox); 0 keeps no cursor and starts at the hub's end every time",
+                "id": "replay",
+                "long": "replay",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "N"
+                ]
               }
             ],
             "subcommands": []

@@ -39,6 +39,24 @@ pub struct FeedPage {
     /// The hub's last position when the page was read.
     pub tail: u64,
     pub has_more: bool,
+    /// The store's first retained position; absent from older hubs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<u64>,
+    /// A fingerprint of the store's identity, which changes when the
+    /// stream is replaced; absent from older hubs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream: Option<String>,
+    /// The caller's read-position key (`session:<label>/<grant>`,
+    /// `grant:<grant>` or `human:<name>`); absent from older hubs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reader: Option<String>,
+}
+
+/// The `stream` a feed page reports: the first 32 hex digits of the
+/// store identity's BLAKE3, so a store location is not disclosed.
+#[must_use]
+pub fn stream_fingerprint(identity: &str) -> String {
+    blake3::hash(identity.as_bytes()).to_hex()[..32].to_string()
 }
 
 impl Hub {
@@ -64,7 +82,8 @@ impl Hub {
             self.index
                 .catch_up(&mut connection, self.store.as_ref(), now)?;
         }
-        let tail = self.store.bounds()?.next.saturating_sub(1);
+        let bounds = self.store.bounds()?;
+        let tail = bounds.next.saturating_sub(1);
         let limit = limit.clamp(1, MAX_PAGE);
         let hold = super::asks::answer_hold(&connection, now)?;
         // The feed is a delivery cursor, not read state: a thread read on
@@ -148,6 +167,9 @@ impl Hub {
             next,
             tail,
             has_more,
+            start: Some(bounds.start),
+            stream: Some(stream_fingerprint(&self.store.identity())),
+            reader: Some(caller.reader()),
         })
     }
 }

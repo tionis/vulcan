@@ -46193,6 +46193,107 @@ fn hub_channel_pushes_posts_to_claude_code_and_posts_replies() {
 }
 
 #[test]
+fn hub_channel_replays_posts_sent_while_it_was_down() {
+    let temporary = TempDir::new().expect("temp dir should be created");
+    let root = temporary.path();
+    fs::create_dir_all(root.join(".vulcan")).unwrap();
+    fs::write(
+        root.join(".vulcan/config.toml"),
+        "[hub]\nenabled = true\n\n[hub.humans.eric]\n",
+    )
+    .unwrap();
+    // One channel run: initializes, hands back its first message after
+    // that, and exits when its standard input closes.
+    let run = || {
+        let mut child = ProcessCommand::new(assert_cmd::cargo::cargo_bin("vulcan"))
+            .envs(user_dir_env())
+            .env("VULCAN_DEVICE_NAME", "testbox")
+            .args([
+                "--root",
+                root.to_str().unwrap(),
+                "hub",
+                "channel",
+                "--session",
+                "frodo",
+                "--interval",
+                "60",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let (lines, received) = std::sync::mpsc::channel::<Value>();
+        let stdout = child.stdout.take().unwrap();
+        thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                let _ = lines.send(serde_json::from_str(&line).unwrap());
+            }
+        });
+        let next = || {
+            received
+                .recv_timeout(patient(std::time::Duration::from_secs(30)))
+                .expect("a message from the channel")
+        };
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2025-06-18","capabilities":{{}},"clientInfo":{{"name":"test","version":"0"}}}}}}"#
+        )
+        .unwrap();
+        assert_eq!(next()["id"], 1);
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","method":"notifications/initialized"}}"#
+        )
+        .unwrap();
+        // The poll runs as soon as the client is ready, not an interval
+        // later, so a backlog comes before this ping's answer.
+        writeln!(stdin, r#"{{"jsonrpc":"2.0","id":2,"method":"ping"}}"#).unwrap();
+        let mut messages = Vec::new();
+        loop {
+            let message = next();
+            if message["id"] == 2 {
+                break;
+            }
+            messages.push(message);
+        }
+        drop(stdin);
+        assert!(child.wait().unwrap().success());
+        messages
+    };
+    assert!(run().is_empty());
+    let posted = vulcan_command()
+        .env("VULCAN_DEVICE_NAME", "testbox")
+        .args([
+            "--root",
+            root.to_str().unwrap(),
+            "hub",
+            "post",
+            "--as-human",
+            "eric",
+            "--to",
+            "session:frodo/cli@testbox",
+            "Sent while you were away.",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        posted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&posted.stderr)
+    );
+    let replayed = run();
+    assert_eq!(replayed.len(), 1, "{replayed:?}");
+    assert_eq!(
+        replayed[0]["params"]["content"],
+        "Sent while you were away."
+    );
+    assert!(run().is_empty());
+}
+
+#[test]
 fn hub_channel_relays_permissions_only_to_a_declared_person() {
     let temporary = TempDir::new().expect("temp dir should be created");
     let root = temporary.path();

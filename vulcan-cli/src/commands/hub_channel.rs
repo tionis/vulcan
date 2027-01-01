@@ -6,7 +6,9 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use vulcan_app::hub::channel::{ChannelServer, ChannelSource, LocalChannelSource};
+use vulcan_app::hub::channel::{
+    ChannelServer, ChannelSource, LocalChannelSource, PollError, DEFAULT_REPLAY,
+};
 use vulcan_app::hub::Hub;
 use vulcan_core::VaultPaths;
 
@@ -20,11 +22,13 @@ pub(crate) fn run(cli: &Cli, paths: &VaultPaths, command: &HubCommand) -> Result
         target,
         interval,
         relay_permissions,
+        replay,
     } = command
     else {
         unreachable!("run serves `hub channel`")
     };
     let interval = Duration::from_secs(*interval);
+    let replay = usize::try_from(*replay).unwrap_or(DEFAULT_REPLAY);
     let config = vulcan_core::load_vault_config(paths).config.hub;
     if let Some(remote) = remote_hub(&config, target)? {
         if actor.as_human.is_some() {
@@ -34,7 +38,7 @@ pub(crate) fn run(cli: &Cli, paths: &VaultPaths, command: &HubCommand) -> Result
         }
         let source =
             vulcan_app::hub::channel::RemoteChannelSource::from_hub(remote, actor.session.clone());
-        return serve(source, interval, relay_permissions.as_deref());
+        return serve(source, interval, relay_permissions.as_deref(), replay);
     }
     let hub = Hub::open(paths, &config).map_err(hub_error)?;
     let caller = caller(cli, paths, &config, actor)?;
@@ -63,6 +67,7 @@ pub(crate) fn run(cli: &Cli, paths: &VaultPaths, command: &HubCommand) -> Result
         LocalChannelSource::new(hub, caller, vault),
         interval,
         relay_permissions.as_deref(),
+        replay,
     )
 }
 
@@ -72,6 +77,7 @@ fn serve<S: ChannelSource>(
     source: S,
     interval: Duration,
     relay_permissions: Option<&str>,
+    replay: usize,
 ) -> Result<(), CliError> {
     let (sender, receiver) = mpsc::channel::<String>();
     std::thread::spawn(move || {
@@ -86,12 +92,31 @@ fn serve<S: ChannelSource>(
         Some(approver) => ChannelServer::with_permission_relay(source, approver),
         None => ChannelServer::new(source),
     };
+    // The cursor of `docs/design/hub-channel-replay.md`, device-local.
+    match vulcan_core::paths::vulcan_user_state_dir() {
+        Some(state) if replay > 0 => {
+            server = server.with_replay(state.join("hub-channel"), replay);
+        }
+        Some(_) => {}
+        None => eprintln!(
+            "vulcan hub channel: no user state directory; posts sent while it is down are not replayed"
+        ),
+    }
+    // Where delivery starts is fixed now, before the client initializes,
+    // so nothing posted during start-up is skipped.
+    if let Err(error) = server.start(jiff::Timestamp::now()) {
+        eprintln!("vulcan hub channel: {error}");
+    }
+    for problem in server.take_problems() {
+        eprintln!("vulcan hub channel: {problem}");
+    }
     let mut next_poll = Instant::now();
     let mut last_error: Option<String> = None;
     loop {
         match receiver.recv_timeout(next_poll.saturating_duration_since(Instant::now())) {
             Ok(line) if line.trim().is_empty() => {}
             Ok(line) => {
+                let was_initialized = server.is_initialized();
                 let answer = match serde_json::from_str::<Value>(&line) {
                     Ok(message) => server.handle(&message),
                     Err(error) => Some(json!({
@@ -102,6 +127,9 @@ fn serve<S: ChannelSource>(
                 if let Some(answer) = answer {
                     write_line(&answer)?;
                 }
+                if !was_initialized && server.is_initialized() {
+                    next_poll = Instant::now();
+                }
                 for problem in server.take_problems() {
                     eprintln!("vulcan hub channel: {problem}");
                 }
@@ -110,20 +138,21 @@ fn serve<S: ChannelSource>(
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
         }
         if Instant::now() >= next_poll {
-            match server.poll() {
-                Ok(notifications) => {
-                    last_error = None;
-                    for notification in notifications {
-                        write_line(&notification)?;
-                    }
+            match server.poll_into(&mut |notification| write_message(notification)) {
+                Ok(()) => last_error = None,
+                Err(PollError::Output(error)) => {
+                    return Err(CliError::operation(error.to_string()))
                 }
                 // Say each new problem once, on standard error, which
                 // Claude Code keeps out of the conversation.
-                Err(error) if last_error.as_ref() != Some(&error) => {
+                Err(PollError::Source(error)) if last_error.as_ref() != Some(&error) => {
                     eprintln!("vulcan hub channel: {error}");
                     last_error = Some(error);
                 }
-                Err(_) => {}
+                Err(PollError::Source(_)) => {}
+            }
+            for problem in server.take_problems() {
+                eprintln!("vulcan hub channel: {problem}");
             }
             next_poll = Instant::now() + interval;
         }
@@ -131,11 +160,14 @@ fn serve<S: ChannelSource>(
 }
 
 fn write_line(message: &Value) -> Result<(), CliError> {
+    write_message(message).map_err(|error| CliError::operation(error.to_string()))
+}
+
+/// Writes one message and flushes it, so a saved cursor never runs ahead of
+/// what reached the client's pipe.
+fn write_message(message: &Value) -> std::io::Result<()> {
     let mut stdout = std::io::stdout().lock();
-    serde_json::to_writer(&mut stdout, message)
-        .map_err(|error| CliError::operation(error.to_string()))?;
-    stdout
-        .write_all(b"\n")
-        .and_then(|()| stdout.flush())
-        .map_err(|error| CliError::operation(error.to_string()))
+    serde_json::to_writer(&mut stdout, message)?;
+    stdout.write_all(b"\n")?;
+    stdout.flush()
 }

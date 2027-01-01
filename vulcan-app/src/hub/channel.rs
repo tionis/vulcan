@@ -9,9 +9,13 @@
 //! [`ChannelSource`] that is either a local vault's hub or a remote hub's
 //! HTTP API.
 
+use std::collections::VecDeque;
 use std::fmt::Write as _;
+use std::path::PathBuf;
 
 use serde_json::{json, Map, Value};
+
+use super::channel_cursor::{cursor_key, ChannelCursor};
 
 use super::{
     Address, AskOrigin, AskOutcome, AskRequest, AskScope, AskType, FeedEvent, FeedPage, Hub,
@@ -24,6 +28,13 @@ pub const CHANNEL_SERVER_NAME: &str = "vulcan-hub";
 /// MCP versions this server speaks, newest first.
 const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 const MAX_CONTENT_CHARS: usize = 8_000;
+/// Feed events a live poll pushes at most.
+const LIVE_PAGE: usize = 20;
+/// Backlog events catch-up scans at most before it gives up on finding the
+/// newest (`docs/design/hub-channel-replay.md` §5).
+const MAX_BACKLOG_SCAN: usize = 1_000;
+/// The default of `--replay`: backlog events pushed at most after a start.
+pub const DEFAULT_REPLAY: usize = 50;
 /// Approval prompts the relay remembers; older ones are forgotten (Claude
 /// Code drops a verdict for a prompt it no longer has anyway).
 const MAX_PENDING_PERMISSIONS: usize = 32;
@@ -42,6 +53,21 @@ pub trait ChannelSource {
     fn tail(&self) -> Result<u64, String>;
     /// Feed events after `after`.
     fn feed(&self, after: u64, limit: usize) -> Result<FeedPage, String>;
+    /// An empty page at the hub's end: its tail, and what the hub reports of
+    /// its stream and of the reader.
+    fn head(&self) -> Result<FeedPage, String> {
+        self.feed(u64::MAX - 1, 1)
+    }
+    /// Where the feed comes from, for the cursor key:
+    /// `local|<stream fingerprint>` or `remote|<api>|<vault>`.
+    fn cursor_source(&self, head: &FeedPage) -> String {
+        format!("local|{}", head.stream.as_deref().unwrap_or_default())
+    }
+    /// The reader for the cursor key when the hub reports none (an older
+    /// remote hub).
+    fn fallback_reader(&self) -> String {
+        String::new()
+    }
     /// Posts a reply; returns the post outcome as JSON.
     fn post(&self, request: &PostRequest) -> Result<Value, String>;
     /// The vault name events carry.
@@ -115,6 +141,13 @@ impl ChannelSource for LocalChannelSource {
             .map_err(|error: HubError| error.to_string())
     }
 
+    fn head(&self) -> Result<FeedPage, String> {
+        let tail = self.tail()?;
+        let mut page = self.feed(tail, 1)?;
+        page.events.clear();
+        Ok(page)
+    }
+
     fn post(&self, request: &PostRequest) -> Result<Value, String> {
         let outcome = self
             .hub
@@ -182,6 +215,18 @@ impl ChannelSource for RemoteChannelSource {
             .map_err(|error| error.to_string())
     }
 
+    fn cursor_source(&self, _head: &FeedPage) -> String {
+        format!("remote|{}", self.hub.identity())
+    }
+
+    fn fallback_reader(&self) -> String {
+        format!(
+            "token:{}|{}",
+            self.hub.token_fingerprint(),
+            self.session.as_deref().unwrap_or_default()
+        )
+    }
+
     fn post(&self, request: &PostRequest) -> Result<Value, String> {
         self.hub
             .post(self.session.as_deref(), request)
@@ -228,8 +273,31 @@ pub struct ChannelServer<S> {
     position: Option<u64>,
     initialized: bool,
     relay: Option<PermissionRelay>,
+    replay: Option<Replay>,
     /// Problems the stdio loop should report on standard error.
     problems: Vec<String>,
+}
+
+/// The durable cursor and the catch-up after a start
+/// (`docs/design/hub-channel-replay.md`).
+struct Replay {
+    dir: PathBuf,
+    /// Backlog events pushed at most.
+    limit: usize,
+    cursor: Option<ChannelCursor>,
+    /// The saved cursor and the tail read at start, until catch-up ran.
+    catch_up: Option<(u64, u64)>,
+    /// Another channel claimed the cursor: this one pushes nothing more.
+    displaced: bool,
+}
+
+/// Why a poll stopped.
+#[derive(Debug)]
+pub enum PollError {
+    /// The hub could not be read (reported once on standard error).
+    Source(String),
+    /// A notification could not be written: the client is gone.
+    Output(std::io::Error),
 }
 
 /// Forwards Claude Code's tool approval prompts to one person and relays
@@ -273,8 +341,88 @@ impl<S: ChannelSource> ChannelServer<S> {
             position: None,
             initialized: false,
             relay: None,
+            replay: None,
             problems: Vec::new(),
         }
+    }
+
+    /// Keeps the feed position in a cursor file in `dir` (the user state
+    /// directory) and, after a start, pushes up to `limit` events that
+    /// arrived while no channel ran; `limit` 0 keeps no cursor. Takes effect
+    /// with [`Self::start`].
+    #[must_use]
+    pub fn with_replay(mut self, dir: PathBuf, limit: usize) -> Self {
+        self.replay = (limit > 0).then_some(Replay {
+            dir,
+            limit,
+            cursor: None,
+            catch_up: None,
+            displaced: false,
+        });
+        self
+    }
+
+    /// Fixes where delivery starts, at process start rather than at the
+    /// first poll: after the saved cursor, else at the hub's tail now.
+    pub fn start(&mut self, now: jiff::Timestamp) -> Result<(), String> {
+        let head = self.source.head()?;
+        let tail = head.tail;
+        self.position = Some(tail);
+        let Some(replay) = self.replay.as_mut() else {
+            return Ok(());
+        };
+        let reader = head
+            .reader
+            .clone()
+            .unwrap_or_else(|| self.source.fallback_reader());
+        let key = cursor_key(&self.source.cursor_source(&head), &reader);
+        let (cursor, claimed) = match ChannelCursor::claim(
+            &replay.dir,
+            &key,
+            head.stream.as_deref(),
+            tail,
+            now,
+        ) {
+            Ok(claim) => claim,
+            Err(error) => {
+                self.replay = None;
+                self.problems.push(format!(
+                        "hub channel cursor unavailable ({error}); posts sent while it is down are not replayed"
+                    ));
+                return Ok(());
+            }
+        };
+        if claimed.replaced_live_owner {
+            self.problems
+                .push("another channel with this key was delivering; it stops now".to_string());
+        }
+        if let Some(reason) = claimed.reset {
+            self.problems
+                .push(format!("hub channel starts at the hub's end: {reason}"));
+        }
+        if let Some(after) = claimed.resume {
+            if head
+                .start
+                .is_some_and(|start| after.saturating_add(1) < start)
+            {
+                self.problems.push(format!(
+                    "hub stream was trimmed past this channel's cursor; items before position {} may not be delivered",
+                    head.start.unwrap_or_default()
+                ));
+            }
+            self.position = Some(after);
+            if after < tail {
+                replay.catch_up = Some((after, tail));
+            }
+        }
+        replay.cursor = Some(cursor);
+        Ok(())
+    }
+
+    /// Whether the client finished initializing.
+    #[must_use]
+    pub fn is_initialized(&self) -> bool {
+        self.initialized
     }
 
     /// A channel that also relays tool approval prompts to `approver`, a
@@ -384,28 +532,169 @@ impl<S: ChannelSource> ChannelServer<S> {
         }
     }
 
-    /// Notifications for what arrived since the last call. Nothing before
-    /// the client finished initializing; the first call only finds the
-    /// hub's end, so history is not replayed.
+    /// Notifications for what arrived since the last call, collected; see
+    /// [`Self::poll_into`].
     pub fn poll(&mut self) -> Result<Vec<Value>, String> {
-        if !self.initialized {
-            return Ok(Vec::new());
-        }
-        let Some(after) = self.position else {
-            self.position = Some(self.source.tail()?);
-            return Ok(Vec::new());
-        };
-        let page = self.source.feed(after, 20)?;
-        let vault = self.source.vault().to_string();
         let mut notifications = Vec::new();
+        self.poll_into(&mut |notification| {
+            notifications.push(notification.clone());
+            Ok(())
+        })
+        .map_err(|error| match error {
+            PollError::Source(error) => error,
+            PollError::Output(error) => error.to_string(),
+        })?;
+        Ok(notifications)
+    }
+
+    /// Hands `emit` the notifications for what arrived since the last call,
+    /// saving the cursor after each one `emit` took. Nothing before the
+    /// client finished initializing. Without [`Self::start`] the first call
+    /// only finds the hub's end; after it, the first call pushes what
+    /// arrived since the start and, when a cursor was resumed, the backlog.
+    pub fn poll_into(
+        &mut self,
+        emit: &mut dyn FnMut(&Value) -> std::io::Result<()>,
+    ) -> Result<(), PollError> {
+        if !self.initialized {
+            return Ok(());
+        }
+        let Some(mut after) = self.position else {
+            if self.replay.is_some() {
+                // The hub could not be read at process start: start now.
+                return self
+                    .start(jiff::Timestamp::now())
+                    .map_err(PollError::Source);
+            }
+            self.position = Some(self.source.tail().map_err(PollError::Source)?);
+            return Ok(());
+        };
+        let hold = match self.replay.as_mut() {
+            Some(replay) if replay.displaced => return Ok(()),
+            Some(Replay {
+                cursor: Some(cursor),
+                displaced,
+                ..
+            }) => match cursor.hold() {
+                Ok(Some(hold)) => Some(hold),
+                Ok(None) => {
+                    *displaced = true;
+                    self.problems.push(
+                        "another channel took over this hub cursor; this one no longer pushes events"
+                            .to_string(),
+                    );
+                    return Ok(());
+                }
+                Err(error) => {
+                    return Err(PollError::Source(format!("hub channel cursor: {error}")));
+                }
+            },
+            _ => None,
+        };
+        let save = |position: u64| -> Result<(), PollError> {
+            match &hold {
+                Some(hold) => hold
+                    .save(position, jiff::Timestamp::now())
+                    .map_err(|error| PollError::Source(format!("hub channel cursor: {error}"))),
+                None => Ok(()),
+            }
+        };
+        let vault = self.source.vault().to_string();
+        if let Some((from, start_tail)) = self.replay.as_mut().and_then(|r| r.catch_up.take()) {
+            let limit = self.replay.as_ref().map_or(0, |replay| replay.limit);
+            for notification in self.catch_up(&vault, from, start_tail, limit)? {
+                emit(&notification).map_err(PollError::Output)?;
+            }
+            // Saved once the whole catch-up went out, so a crash during it
+            // replays from the old cursor.
+            save(start_tail)?;
+            after = start_tail;
+            self.position = Some(after);
+        }
+        let page = self
+            .source
+            .feed(after, LIVE_PAGE)
+            .map_err(PollError::Source)?;
+        let mut saved = after;
         for event in &page.events {
+            let notification = match self.verdict(event) {
+                Relayed::Verdict(verdict) => Some(verdict),
+                Relayed::Swallow => None,
+                Relayed::No => Some(channel_notification(&vault, event)),
+            };
+            if let Some(notification) = notification {
+                emit(&notification).map_err(PollError::Output)?;
+            }
+            saved = event.position.max(saved);
+            save(saved)?;
+            self.position = Some(saved);
+        }
+        // `next` also passes events loop protection held back.
+        let next = page.next.max(saved);
+        if next != saved {
+            save(next)?;
+        }
+        self.position = Some(next);
+        Ok(())
+    }
+
+    /// The backlog between the saved cursor and the tail read at start: the
+    /// newest `limit` events, after a backlog notice when there were more.
+    fn catch_up(
+        &mut self,
+        vault: &str,
+        from: u64,
+        start_tail: u64,
+        limit: usize,
+    ) -> Result<Vec<Value>, PollError> {
+        let mut newest: VecDeque<FeedEvent> = VecDeque::new();
+        let mut skipped = 0usize;
+        let mut scanned = 0usize;
+        let mut after = from;
+        let mut stopped = false;
+        'pages: loop {
+            let page = self
+                .source
+                .feed(after, super::MAX_PAGE)
+                .map_err(PollError::Source)?;
+            for event in page.events {
+                if event.position > start_tail {
+                    break 'pages;
+                }
+                if scanned == MAX_BACKLOG_SCAN {
+                    stopped = true;
+                    break 'pages;
+                }
+                scanned += 1;
+                newest.push_back(event);
+                if newest.len() > limit {
+                    newest.pop_front();
+                    skipped += 1;
+                }
+            }
+            if !page.has_more || page.next <= after || page.next >= start_tail {
+                break;
+            }
+            after = page.next;
+        }
+        let mut notifications = Vec::new();
+        if stopped {
+            notifications.push(backlog_notification(
+                vault,
+                &format!("more than {MAX_BACKLOG_SCAN}"),
+            ));
+            return Ok(notifications);
+        }
+        if skipped > 0 {
+            notifications.push(backlog_notification(vault, &skipped.to_string()));
+        }
+        for event in &newest {
             match self.verdict(event) {
                 Relayed::Verdict(verdict) => notifications.push(verdict),
                 Relayed::Swallow => {}
-                Relayed::No => notifications.push(channel_notification(&vault, event)),
+                Relayed::No => notifications.push(channel_notification(vault, event)),
             }
         }
-        self.position = Some(page.next.max(after));
         Ok(notifications)
     }
 
@@ -837,6 +1126,23 @@ pub fn channel_notification(vault: &str, event: &FeedEvent) -> Value {
     })
 }
 
+/// The notice that catch-up left older events out: `count` of them, or
+/// `more than 1000` when the scan stopped.
+#[must_use]
+pub fn backlog_notification(vault: &str, count: &str) -> Value {
+    let noun = if count == "1" { "item" } else { "items" };
+    json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/claude/channel",
+        "params": {
+            "content": format!(
+                "{count} older hub {noun} arrived while this channel was not running; they are unread in your inbox (call inbox)."
+            ),
+            "meta": { "vault": vault, "kind": "backlog", "count": count },
+        },
+    })
+}
+
 /// "Your ask “Which port” was answered by eric: 8080".
 #[must_use]
 pub fn settled_text(ask: &Value) -> String {
@@ -872,24 +1178,34 @@ mod tests {
     struct Fake {
         events: Vec<FeedEvent>,
         posted: RefCell<Vec<PostRequest>>,
+        /// The hub cannot be read.
+        down: std::cell::Cell<bool>,
     }
 
     impl ChannelSource for Fake {
         fn tail(&self) -> Result<u64, String> {
             Ok(1)
         }
-        fn feed(&self, after: u64, _limit: usize) -> Result<FeedPage, String> {
-            let events: Vec<_> = self
+        fn feed(&self, after: u64, limit: usize) -> Result<FeedPage, String> {
+            if self.down.get() {
+                return Err("hub unreachable".to_string());
+            }
+            let mut events: Vec<_> = self
                 .events
                 .iter()
                 .filter(|event| event.position > after)
                 .cloned()
                 .collect();
+            let has_more = events.len() > limit;
+            events.truncate(limit);
             Ok(FeedPage {
                 next: events.last().map_or(after, |event| event.position),
-                tail: 9,
-                has_more: false,
+                tail: self.events.last().map_or(9, |event| event.position.max(9)),
+                has_more,
                 events,
+                start: Some(0),
+                stream: Some("s".to_string()),
+                reader: Some("session:a/g".to_string()),
             })
         }
         fn post(&self, request: &PostRequest) -> Result<Value, String> {
@@ -919,6 +1235,7 @@ mod tests {
         let mut server = ChannelServer::new(Fake {
             events: vec![event(1), event(2)],
             posted: RefCell::new(Vec::new()),
+            down: std::cell::Cell::new(false),
         });
         let initialized = server
             .handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -1036,6 +1353,7 @@ mod tests {
                     post_by(8, Some("eric"), "web@citadel", "yes abcde"),
                 ],
                 posted: RefCell::new(Vec::new()),
+                down: std::cell::Cell::new(false),
             },
             "eric",
         );
@@ -1103,6 +1421,87 @@ mod tests {
         );
         // An answer to a prompt no longer open is an ordinary message.
         assert_eq!(pushed[6]["params"]["content"], "yes abcde");
+    }
+
+    #[test]
+    fn a_backlog_too_long_to_scan_is_only_a_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        let initialize = |server: &mut ChannelServer<Fake>| {
+            server.handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"}));
+            server.handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        };
+        let fake = |count: u64| Fake {
+            events: (1..=count).map(event).collect(),
+            posted: RefCell::new(Vec::new()),
+            down: std::cell::Cell::new(false),
+        };
+        let mut first = ChannelServer::new(fake(0)).with_replay(dir.path().into(), 50);
+        first.start(jiff::Timestamp::now()).unwrap();
+        drop(first);
+        // The cursor sits at 9, the fake's empty tail; 1200 events follow.
+        let mut second = ChannelServer::new(fake(1209)).with_replay(dir.path().into(), 50);
+        second.start(jiff::Timestamp::now()).unwrap();
+        initialize(&mut second);
+        let pushed = second.poll().unwrap();
+        assert_eq!(pushed.len(), 1, "{pushed:?}");
+        assert_eq!(pushed[0]["params"]["meta"]["kind"], "backlog");
+        assert_eq!(pushed[0]["params"]["meta"]["count"], "more than 1000");
+        assert!(second.poll().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_hub_unreachable_at_start_is_started_at_the_first_poll_that_reaches_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Fake {
+            events: vec![event(10)],
+            posted: RefCell::new(Vec::new()),
+            down: std::cell::Cell::new(true),
+        };
+        let mut server = ChannelServer::new(fake).with_replay(dir.path().into(), 50);
+        assert!(server.start(jiff::Timestamp::now()).is_err());
+        server.handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"}));
+        server.handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        assert!(server.poll().is_err());
+        server.source.down.set(false);
+        assert!(server.poll().unwrap().is_empty());
+        assert!(std::fs::read_dir(dir.path()).unwrap().count() > 0);
+    }
+
+    #[test]
+    fn remote_cursor_keys_name_the_reader_not_the_token() {
+        let source = |token: &str| {
+            RemoteChannelSource::new(
+                "https://hub.example/mcp",
+                token.to_string(),
+                Some("grimoire".to_string()),
+                Some("gandalf".to_string()),
+            )
+            .unwrap()
+        };
+        let (before, after) = (source("access-token-one"), source("access-token-two"));
+        let head = FeedPage {
+            events: Vec::new(),
+            next: 3,
+            tail: 3,
+            has_more: false,
+            start: Some(0),
+            stream: Some("s".to_string()),
+            reader: Some("session:gandalf/01GRANT".to_string()),
+        };
+        let key = |source: &RemoteChannelSource| {
+            let reader = head
+                .reader
+                .clone()
+                .unwrap_or_else(|| source.fallback_reader());
+            cursor_key(&source.cursor_source(&head), &reader)
+        };
+        // An OAuth token that rotates keeps the key: the hub names the grant.
+        assert_eq!(key(&before), key(&after));
+        assert!(!before.cursor_source(&head).contains("access-token"));
+        assert!(before.cursor_source(&head).contains("grimoire"));
+        // Only a hub that reports no reader falls back to the token, hashed.
+        assert_ne!(before.fallback_reader(), after.fallback_reader());
+        assert!(!before.fallback_reader().contains("access-token"));
     }
 
     #[test]

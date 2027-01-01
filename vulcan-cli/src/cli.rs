@@ -7310,7 +7310,7 @@ pub enum HubCommand {
     },
     #[command(
         about = "Serve the hub to Claude Code as a channel (stdio MCP server)",
-        long_about = "Run as a Claude Code channel: a stdio MCP server that pushes what reaches you in the hub (posts in your threads, posts addressed to you, subscribed topics and paths) into the session as channel events, and posts replies with its `reply` tool. Register it as an MCP server and start Claude Code with `--dangerously-load-development-channels server:<name>`. It acts as `cli@<device>` (or `--session`) under `--permissions`, or, with `--remote`, as the connection a bearer token belongs to on a Vulcan MCP listener.",
+        long_about = "Run as a Claude Code channel: a stdio MCP server that pushes what reaches you in the hub (posts in your threads, posts addressed to you, subscribed topics and paths) into the session as channel events, and posts replies with its `reply` tool. Register it as an MCP server and start Claude Code with `--dangerously-load-development-channels server:<name>`. It acts as `cli@<device>` (or `--session`) under `--permissions`, or, with `--remote`, as the connection a bearer token belongs to on a Vulcan MCP listener. It keeps its place in the feed in the user state directory, so posts sent while it was down arrive when it starts again; run concurrent agents under one grant with distinct `--session` labels, since the newest channel of an identity takes over delivery.",
         after_help = "Examples:\n  claude mcp add hub -- vulcan --root ~/notes hub channel --session gandalf\n  claude mcp add hub -- vulcan --root ~/notes hub channel --relay-permissions eric\n  vulcan hub channel --remote https://vault.example/mcp --token-env HUB_TOKEN"
     )]
     Channel {
@@ -7332,6 +7332,14 @@ pub enum HubCommand {
             help = "Also send Claude Code's tool approval prompts to this person (declared in [hub.humans]) and relay their `yes <id>` or `no <id>`, answered in the web UI or Telegram"
         )]
         relay_permissions: Option<String>,
+        #[arg(
+            long,
+            value_name = "N",
+            default_value_t = 50,
+            value_parser = clap::value_parser!(u64).range(0..=1000),
+            help = "After a restart, push at most N of the items that arrived while no channel ran (older ones get one backlog notice and stay unread in the inbox); 0 keeps no cursor and starts at the hub's end every time"
+        )]
+        replay: u64,
     },
 }
 

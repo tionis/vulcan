@@ -140,6 +140,24 @@ impl RemoteHub {
         &self.label
     }
 
+    /// Which hub this is, for keys kept on this device: the API URL and the
+    /// selected vault. Never includes the token.
+    #[must_use]
+    pub fn identity(&self) -> String {
+        format!(
+            "{}|{}",
+            self.api,
+            self.vault_query.as_deref().unwrap_or_default()
+        )
+    }
+
+    /// A BLAKE3 fingerprint of the bearer token, for hubs that do not
+    /// report who the caller is.
+    #[must_use]
+    pub fn token_fingerprint(&self) -> String {
+        blake3::hash(self.token.as_bytes()).to_hex()[..32].to_string()
+    }
+
     /// The topics the caller may read.
     pub fn topics(&self, session: Option<&str>) -> Result<Vec<TopicView>, HubError> {
         self.get("topics", &[], session)
