@@ -13,9 +13,9 @@ mod record;
 mod vcard;
 
 pub use notes::{
-    contact_from_note, contact_note_format, contact_to_note, is_contact_note, merge_note_keys,
-    notes_text, replace_notes_section, validate_contact_note, ContactNote, ContactNoteIssue,
-    NATIVE_CONTACT_KEYS,
+    contact_from_note, contact_note_format, contact_to_note, is_contact_note, is_person_note,
+    merge_note_keys, notes_text, person_keys, replace_notes_section, validate_contact_note,
+    ContactNote, ContactNoteIssue, PersonKeys, NATIVE_CONTACT_KEYS,
 };
 pub use record::{
     link_display_text, ContactAddress, ContactAvatar, ContactDate, ContactLoss, ContactRecord,

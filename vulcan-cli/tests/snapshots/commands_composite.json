@@ -26688,7 +26688,7 @@
           },
           {
             "about": "Import vCard files into contact notes",
-            "after_help": "Reads vCard 3.0 and 4.0 files and writes one note per card in `[contacts] folder`.\nA card whose UID matches a contact note updates that note: only its contact keys\nand its notes section change, and it keeps its format. Other cards become new\nnotes named by `[contacts] filename`, in `--format` or `[contacts] format`; a name\nalready taken gets the next free one (`Ada Lovelace 2.md`) unless `--on-conflict`\nsays otherwise. Cards without a UID get a stable one derived from the card when\n`[contacts] assign_uids` is on, so importing the same file again matches the same\nnotes. Inline photos become files under `[contacts] avatar_folder` with\n`--avatars extract`.\n\nEverything is planned before anything is written. A card that would lose\ninformation (a label the format cannot hold, an unsupported character set)\nis reported under `losses`, and the import refuses to write until you pass\n`--accept-loss`. Use `--dry-run` to review the plan.\n\nMigrating from Obsidian's VCF Contacts plugin: `--format vcf-contacts` (or\n`[contacts] format`) writes its `KEY[index:TYPE].SUBKEY` keys, and\n`vulcan config import vcf-contacts` copies its folder, tag, and default fields.",
+            "after_help": "Reads vCard 3.0 and 4.0 files and writes one note per card in `[contacts] folder`.\nA card whose UID matches a contact note updates that note: only its contact keys\nand its notes section change, and it keeps its format. A card no note has the UID\nof finds a person or contact note the way `contact show` does, by email address,\nthen by name (`matched_by`); several matches skip the card, and a note with a\ndifferent UID of its own is another contact. Other cards become new\nnotes named by `[contacts] filename`, in `--format` or `[contacts] format`; a name\nalready taken gets the next free one (`Ada Lovelace 2.md`) unless `--on-conflict`\nsays otherwise. Cards without a UID get a stable one derived from the card when\n`[contacts] assign_uids` is on, so importing the same file again matches the same\nnotes. New people in native keys get `type: person`, the person schema's\nmarker. Inline photos become files under `[contacts] avatar_folder` with\n`--avatars extract`.\n\nEverything is planned before anything is written. A card that would lose\ninformation (a label the format cannot hold, an unsupported character set)\nis reported under `losses`, and the import refuses to write until you pass\n`--accept-loss`. Use `--dry-run` to review the plan.\n\nMigrating from Obsidian's VCF Contacts plugin: `--format vcf-contacts` (or\n`[contacts] format`) writes its `KEY[index:TYPE].SUBKEY` keys, and\n`vulcan config import vcf-contacts` copies its folder, tag, and default fields.",
             "name": "import-vcf",
             "options": [
               {
@@ -26747,7 +26747,7 @@
                 ]
               },
               {
-                "help": "Leave notes whose UID matches a card unchanged",
+                "help": "Leave notes that match a card unchanged",
                 "id": "no_update",
                 "long": "no-update",
                 "possible_values": [

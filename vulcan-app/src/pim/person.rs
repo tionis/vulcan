@@ -5,7 +5,6 @@
 use jiff::tz::TimeZone;
 use jiff::Timestamp;
 use serde::Serialize;
-use serde_json::Value;
 use vulcan_core::pim::contentline::Document;
 use vulcan_core::pim::ical::project;
 use vulcan_core::pim::identity::disambiguate_uids;
@@ -26,7 +25,8 @@ pub struct PersonEvent {
 #[derive(Debug, Clone, Serialize)]
 pub struct PersonPanel {
     pub path: String,
-    /// The addresses the note gives (`email`, `emails`, `mail`).
+    /// The addresses the note gives (`email`, `emails`, `mail`, or a VCF
+    /// Contacts `EMAIL[…]` key).
     pub emails: Vec<String>,
     /// Contacts matching by address, else by name.
     pub contacts: Vec<SourceContact>,
@@ -53,25 +53,9 @@ pub fn person_panel(
         .values()
         .find(|note| note.document_path == path)
         .ok_or_else(|| AppError::operation(format!("`{path}` is not an indexed note")))?;
-    let emails: Vec<String> = ["email", "emails", "mail"]
-        .iter()
-        .filter_map(|key| note.properties.get(*key))
-        .flat_map(|value| match value {
-            Value::String(text) => vec![text.trim().to_lowercase()],
-            Value::Array(items) => items
-                .iter()
-                .filter_map(Value::as_str)
-                .map(|text| text.trim().to_lowercase())
-                .collect(),
-            _ => Vec::new(),
-        })
-        .filter(|email| !email.is_empty())
-        .collect();
-    let mut names = vec![note.file_name.to_lowercase()];
-    if let Some(title) = note.properties.get("title").and_then(Value::as_str) {
-        names.push(title.to_lowercase());
-    }
-    names.extend(note.aliases.iter().map(|alias| alias.to_lowercase()));
+    let keys = super::meeting::note_person_keys(&note.properties);
+    let names = super::meeting::note_names(note, &keys);
+    let emails = keys.emails;
 
     let all = super::query::search_contacts(paths, config, guard, "", None, usize::MAX)?;
     let by_email: Vec<SourceContact> = all

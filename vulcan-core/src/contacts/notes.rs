@@ -41,6 +41,10 @@ pub const NATIVE_CONTACT_KEYS: &[&str] = &[
     "vcard",
 ];
 
+/// The person schema's list of further addresses, read into the record's
+/// emails after `email`. Writing puts every address under `email`.
+const PERSON_EMAILS_KEY: &str = "emails";
+
 /// Native keys that alone mark a note as a contact outside the contacts
 /// folder only together with the contact tag; inside it, any of them does.
 const NATIVE_MARKERS: &[&str] = &[
@@ -255,9 +259,21 @@ fn has_tag(frontmatter: &[(String, Value)], body: &str, tag: &str) -> bool {
         })
 }
 
-/// Whether a note is a contact: it is in the contacts folder and carries
-/// contact keys of either format, or it is anywhere and carries VCF Contacts
-/// keys or the contact tag together with native contact keys.
+/// Whether the frontmatter says `type: person`, the person schema's marker
+/// (case-insensitive; a list containing `person` counts).
+#[must_use]
+pub fn is_person_note(frontmatter: &[(String, Value)]) -> bool {
+    frontmatter
+        .iter()
+        .filter(|(key, _)| key == "type")
+        .flat_map(|(_, value)| strings(value))
+        .any(|value| value.eq_ignore_ascii_case("person"))
+}
+
+/// Whether a note is a contact: it is a person note (`type: person`), it is
+/// in the contacts folder and carries contact keys of either format, or it
+/// is anywhere and carries VCF Contacts keys or the contact tag together
+/// with native contact keys.
 #[must_use]
 pub fn is_contact_note(
     config: &ContactsConfig,
@@ -265,6 +281,9 @@ pub fn is_contact_note(
     frontmatter: &[(String, Value)],
     body: &str,
 ) -> bool {
+    if is_person_note(frontmatter) {
+        return true;
+    }
     let vcf = frontmatter
         .iter()
         .any(|(key, _)| matches!(parse_vcf_key(key), Ok(Some(_))));
@@ -1098,6 +1117,14 @@ fn native_record(
             *target = entries_from_native(key, value, issues);
         }
     }
+    // The person schema's further addresses.
+    if let Some(value) = get(PERSON_EMAILS_KEY) {
+        for entry in entries_from_native(PERSON_EMAILS_KEY, value, issues) {
+            if !record.emails.iter().any(|email| email.value == entry.value) {
+                record.emails.push(entry);
+            }
+        }
+    }
     if let Some(value) = get("address") {
         record.addresses = match value {
             Value::Array(items) => items.iter().filter_map(address_from_native).collect(),
@@ -1327,6 +1354,66 @@ pub fn contact_from_note(
     }
 }
 
+/// What person-note matching compares: a note's email addresses and names.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PersonKeys {
+    /// Lower-cased addresses without `mailto:`.
+    pub emails: Vec<String>,
+    /// The formatted name, the structured name, and its given and family
+    /// names alone, as written.
+    pub names: Vec<String>,
+}
+
+/// The email addresses and names of a note for matching people: the
+/// person schema's `email`, `emails` and `mail`, and the contact record of
+/// either key format (`EMAIL[HOME]`, `FN`, `N.GN`, …), whether or not the
+/// note counts as a contact.
+#[must_use]
+pub fn person_keys(frontmatter: &[(String, Value)]) -> PersonKeys {
+    let mut issues = Vec::new();
+    let mut record = match contact_note_format(frontmatter) {
+        Some(ContactNoteFormat::VcfContacts) => vcf_record(frontmatter, &mut issues),
+        _ => native_record(frontmatter, &mut issues),
+    };
+    if let Some((key, value)) = frontmatter.iter().find(|(key, _)| key == "mail") {
+        record
+            .emails
+            .extend(entries_from_native(key, value, &mut issues));
+    }
+    let mut keys = PersonKeys::default();
+    for email in &record.emails {
+        let email = email.value.trim();
+        let email = email
+            .strip_prefix("mailto:")
+            .or_else(|| email.strip_prefix("MAILTO:"))
+            .unwrap_or(email)
+            .to_lowercase();
+        if !email.is_empty() && !keys.emails.contains(&email) {
+            keys.emails.push(email);
+        }
+    }
+    let parts = record.name_parts.clone().unwrap_or_default();
+    let given_family = parts
+        .given
+        .iter()
+        .chain(&parts.family)
+        .map(|part| part.trim())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    for name in [
+        record.name.unwrap_or_default(),
+        parts.joined(),
+        given_family,
+    ] {
+        let name = name.trim();
+        if !name.is_empty() && !keys.names.iter().any(|known| known == name) {
+            keys.names.push(name.to_string());
+        }
+    }
+    keys
+}
+
 /// The frontmatter edits that make `existing` carry `keys` in `format`: set
 /// every new key whose value differs, remove the format's contact keys that
 /// are no longer present. Other keys are left alone.
@@ -1337,7 +1424,7 @@ pub fn merge_note_keys(
     format: ContactNoteFormat,
 ) -> Vec<(String, Option<Value>)> {
     let owned = |key: &str| match format {
-        ContactNoteFormat::Native => NATIVE_CONTACT_KEYS.contains(&key),
+        ContactNoteFormat::Native => NATIVE_CONTACT_KEYS.contains(&key) || key == PERSON_EMAILS_KEY,
         ContactNoteFormat::VcfContacts => matches!(parse_vcf_key(key), Ok(Some(_))),
     };
     let mut changes = Vec::new();
@@ -1771,5 +1858,75 @@ mod tests {
                 )
             ]
         );
+    }
+
+    #[test]
+    fn person_keys_read_both_formats_and_the_person_schema() {
+        let keys = |yaml: &str| {
+            let mapping: serde_json::Map<String, Value> = yaml_serde::from_str(yaml).unwrap();
+            person_keys(&mapping.into_iter().collect::<Vec<_>>())
+        };
+        let native = keys(
+            "email: [Kim@Example.com, {value: 'mailto:kim@work.example', type: work}]\nemails: [kim@old.example]\nmail: k@mail.example\nname: Kim Lee\nname_prefix: Dr.\ngiven_name: Kim\nfamily_name: Lee\ntitle: CTO\n",
+        );
+        assert_eq!(
+            native.emails,
+            [
+                "kim@example.com",
+                "kim@work.example",
+                "kim@old.example",
+                "k@mail.example"
+            ]
+        );
+        assert_eq!(
+            native.names,
+            ["Kim Lee", "Dr. Kim Lee"],
+            "job title is no name"
+        );
+        let vcf = keys(
+            "FN: Alex Stone\nN.GN: Alex\nN.FN: Stone\nEMAIL[HOME]: alex@home.example\nEMAIL[1:WORK]: Alex@Work.example\n",
+        );
+        let mut emails = vcf.emails.clone();
+        emails.sort();
+        assert_eq!(emails, ["alex@home.example", "alex@work.example"]);
+        assert_eq!(vcf.names, ["Alex Stone"]);
+        assert_eq!(keys("status: open\n"), PersonKeys::default());
+    }
+
+    #[test]
+    fn person_notes_are_contact_notes_anywhere() {
+        let config = ContactsConfig::default();
+        let person = vec![("type".to_string(), Value::String("Person".to_string()))];
+        assert!(is_person_note(&person));
+        assert!(is_contact_note(&config, "People/Kim.md", &person, ""));
+        let listed = vec![("type".to_string(), serde_json::json!(["note", "person"]))];
+        assert!(is_contact_note(&config, "Kim.md", &listed, ""));
+        let other = vec![("type".to_string(), Value::String("event".to_string()))];
+        assert!(!is_contact_note(&config, "People/Kim.md", &other, ""));
+        // The person schema's `emails` are further addresses, and an update
+        // puts them all under `email`.
+        let frontmatter = vec![
+            ("type".to_string(), Value::String("person".to_string())),
+            (
+                "email".to_string(),
+                Value::String("a@example.com".to_string()),
+            ),
+            ("emails".to_string(), serde_json::json!(["b@example.com"])),
+        ];
+        let note = contact_from_note(&frontmatter, "", &config);
+        let emails: Vec<&str> = note
+            .record
+            .emails
+            .iter()
+            .map(|email| email.value.as_str())
+            .collect();
+        assert_eq!(emails, ["a@example.com", "b@example.com"]);
+        let (keys, _, _) = contact_to_note(&note.record, &config, ContactNoteFormat::Native);
+        let changes = merge_note_keys(&frontmatter, &keys, ContactNoteFormat::Native);
+        assert!(
+            changes.contains(&("emails".to_string(), None)),
+            "{changes:?}"
+        );
+        assert!(!changes.iter().any(|(key, _)| key == "type"), "{changes:?}");
     }
 }

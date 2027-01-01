@@ -9708,12 +9708,16 @@ Examples:
 pub(crate) const CONTACT_IMPORT_AFTER_HELP: &str = "\
 Reads vCard 3.0 and 4.0 files and writes one note per card in `[contacts] folder`.
 A card whose UID matches a contact note updates that note: only its contact keys
-and its notes section change, and it keeps its format. Other cards become new
+and its notes section change, and it keeps its format. A card no note has the UID
+of finds a person or contact note the way `contact show` does, by email address,
+then by name (`matched_by`); several matches skip the card, and a note with a
+different UID of its own is another contact. Other cards become new
 notes named by `[contacts] filename`, in `--format` or `[contacts] format`; a name
 already taken gets the next free one (`Ada Lovelace 2.md`) unless `--on-conflict`
 says otherwise. Cards without a UID get a stable one derived from the card when
 `[contacts] assign_uids` is on, so importing the same file again matches the same
-notes. Inline photos become files under `[contacts] avatar_folder` with
+notes. New people in native keys get `type: person`, the person schema's
+marker. Inline photos become files under `[contacts] avatar_folder` with
 `--avatars extract`.
 
 Everything is planned before anything is written. A card that would lose
@@ -9838,7 +9842,7 @@ pub enum ContactCommand {
             help = "When a new contact's file name is taken by another note"
         )]
         on_conflict: ContactConflictArg,
-        #[arg(long, help = "Leave notes whose UID matches a card unchanged")]
+        #[arg(long, help = "Leave notes that match a card unchanged")]
         no_update: bool,
         #[arg(long, help = "Write even though some cards lose information")]
         accept_loss: bool,

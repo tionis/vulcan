@@ -220,7 +220,12 @@ TaskNotes precedent of design document "Native capabilities and compatibility ad
 - **Full Calendar Remastered event notes.** The flat and `rrule` shapes, overrides as child notes
   linked by `recurringEventId`, and its filename-based identity. Its settings importer brings over
   calendar source URLs and names, never credentials.
-- **VCF Contacts person notes** (OBS.5), with loss reports before writing.
+- **VCF Contacts person notes** (OBS.5), with loss reports before writing. Person notes are contact
+  notes: any `type: person` note reads and writes as a contact record in native keys, and notes in
+  either key format take part in person matching. `vulcan contact import-vcf` finds a card's person
+  note by UID, then by email and name with ambiguity skipped, never by path; a vCard file is an
+  export rather than a collection, so cards missing from a later file leave their notes alone
+  (`docs/guide/contacts.md` "Person notes").
 
 Adapters read and write the plugin's fields in place. Migrating to the native keys is explicit and
 can be dry-run.

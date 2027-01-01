@@ -372,3 +372,57 @@ fn collisions_malformed_cards_and_updates() {
         "{validation}"
     );
 }
+
+#[test]
+fn imports_materialize_into_person_notes_found_by_email() {
+    let temp = empty_vault();
+    let vault = temp.path();
+    write(
+        vault,
+        "People/Kim.md",
+        "---\ntype: person\nemail: kim@example.com\n---\nMet at the conference.\n",
+    );
+    write(
+        vault,
+        "in.vcf",
+        "BEGIN:VCARD\nVERSION:4.0\nUID:urn:uuid:kim\nFN:Kim Park\nEMAIL:kim@example.com\nTEL:+82 2 0000 0000\nEND:VCARD\n",
+    );
+    vulcan(vault).arg("scan").assert().success();
+    let output = vulcan(vault)
+        .args(["contact", "import-vcf", "in.vcf"])
+        .current_dir(vault)
+        .assert()
+        .success();
+    let text = String::from_utf8_lossy(&output.get_output().stdout).to_string();
+    assert!(
+        text.contains("updated People/Kim.md (Kim Park)\n  matched by email\n"),
+        "{text}"
+    );
+    let kim = read(vault, "People/Kim.md");
+    assert!(kim.contains("uid: urn:uuid:kim"), "{kim}");
+    assert!(kim.contains("Met at the conference."), "{kim}");
+    assert!(!vault.join("Contacts/Kim Park.md").exists());
+
+    // The person note is a contact note: it exports, and matches by UID now.
+    let export = json(
+        &vulcan(vault)
+            .args(["--output", "json", "contact", "export-vcf"])
+            .assert()
+            .success(),
+    );
+    assert!(
+        export["vcf"]
+            .as_str()
+            .is_some_and(|vcf| vcf.contains("UID:urn:uuid:kim")),
+        "{export}"
+    );
+    let again = json(
+        &vulcan(vault)
+            .args(["--output", "json", "contact", "import-vcf", "in.vcf"])
+            .current_dir(vault)
+            .assert()
+            .success(),
+    );
+    assert_eq!(again["cards"][0]["action"], "unchanged", "{again}");
+    assert!(again["cards"][0].get("matched_by").is_none(), "{again}");
+}
