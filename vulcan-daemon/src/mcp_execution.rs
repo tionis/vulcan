@@ -743,6 +743,41 @@ mod tests {
         }
     }
 
+    /// Runs `call` with a gated core until its worker is inside the core when
+    /// the call times out, and returns the call's result with the gate's
+    /// release and finish channels. On a loaded machine a short timeout can
+    /// fire before the worker thread starts; the worker then sees the
+    /// cancelled request and never dispatches it, which is correct but not
+    /// what these tests examine. Once the caller's core drops its gate, only
+    /// the worker holds it, so a worker that skipped the core drops it and
+    /// disconnects `entered` instead of leaving the test to wait it out.
+    fn run_until_gated<R>(
+        core: &mut CounterCore,
+        mut call: impl FnMut(&mut CounterCore) -> R,
+    ) -> (R, mpsc::Sender<()>, mpsc::Receiver<()>) {
+        loop {
+            let (release, wait) = mpsc::channel();
+            let (entered, observed_entered) = mpsc::channel();
+            let (finished, observed_finished) = mpsc::channel();
+            core.gate = Some(Arc::new(Gate {
+                release: Mutex::new(wait),
+                entered,
+                finished,
+            }));
+            let result = call(core);
+            core.gate = None;
+            match observed_entered
+                .recv_timeout(vulcan_test_support::patient(Duration::from_secs(5)))
+            {
+                Ok(()) => return (result, release, observed_finished),
+                Err(mpsc::RecvTimeoutError::Disconnected) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    panic!("the worker neither entered the core nor stopped")
+                }
+            }
+        }
+    }
+
     #[test]
     fn stdio_execution_publishes_only_completed_core_and_preserves_error_shapes() {
         let temporary = tempfile::tempdir().unwrap();
@@ -813,33 +848,26 @@ mod tests {
         assert!(!complete.session_stale);
         assert_eq!(core.calls, 1);
 
-        let (release, wait) = mpsc::channel();
-        let (entered, observed_entered) = mpsc::channel();
-        let (finished, observed_finished) = mpsc::channel();
-        core.gate = Some(Arc::new(Gate {
-            release: Mutex::new(wait),
-            entered,
-            finished,
-        }));
-        let cancellation = ExecutionCancellationToken::default();
-        let result = process_http_request_with_timeout(
-            &mut core,
-            request,
-            Duration::from_millis(10),
-            &host,
-            &inbound,
-            &authority,
-            &cancellation,
-            None,
-            None,
-        )
-        .unwrap();
+        let ((result, cancellation), release, observed_finished) =
+            run_until_gated(&mut core, |core| {
+                let cancellation = ExecutionCancellationToken::default();
+                let result = process_http_request_with_timeout(
+                    core,
+                    request.clone(),
+                    Duration::from_millis(10),
+                    &host,
+                    &inbound,
+                    &authority,
+                    &cancellation,
+                    None,
+                    None,
+                )
+                .unwrap();
+                (result, cancellation)
+            });
         assert!(result.session_stale);
         assert!(cancellation.is_cancelled());
         assert_eq!(core.calls, 1);
-        observed_entered
-            .recv_timeout(vulcan_test_support::patient(Duration::from_secs(5)))
-            .unwrap();
         release.send(()).unwrap();
         observed_finished
             .recv_timeout(vulcan_test_support::patient(Duration::from_secs(5)))
@@ -855,30 +883,24 @@ mod tests {
         let host = host(&paths);
         let inbound = inbound();
         let authority = host.authenticate(&inbound.headers).unwrap();
-        let (release, wait) = mpsc::channel();
-        let (entered, observed_entered) = mpsc::channel();
-        let (finished, observed_finished) = mpsc::channel();
-        core.gate = Some(Arc::new(Gate {
-            release: Mutex::new(wait),
-            entered,
-            finished,
-        }));
         let request = serde_json::json!({
             "jsonrpc": "2.0", "id": 8, "method": "tools/call",
             "params": {"name": "note_get", "arguments": {}}
         });
-        let result = process_http_request_with_timeout(
-            &mut core,
-            request,
-            Duration::from_millis(10),
-            &host,
-            &inbound,
-            &authority,
-            &ExecutionCancellationToken::default(),
-            None,
-            None,
-        )
-        .unwrap();
+        let (result, release, observed_finished) = run_until_gated(&mut core, |core| {
+            process_http_request_with_timeout(
+                core,
+                request.clone(),
+                Duration::from_millis(10),
+                &host,
+                &inbound,
+                &authority,
+                &ExecutionCancellationToken::default(),
+                None,
+                None,
+            )
+            .unwrap()
+        });
         assert!(result.session_stale);
         let structured = &result.response.unwrap()["result"]["structuredContent"];
         assert_eq!(structured["error"]["code"], "indeterminate");
@@ -893,9 +915,6 @@ mod tests {
             .get_owned("someone-else", &operation_id)
             .is_none());
 
-        observed_entered
-            .recv_timeout(vulcan_test_support::patient(Duration::from_secs(5)))
-            .unwrap();
         release.send(()).unwrap();
         observed_finished
             .recv_timeout(vulcan_test_support::patient(Duration::from_secs(5)))
