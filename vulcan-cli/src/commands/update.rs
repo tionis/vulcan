@@ -58,6 +58,13 @@ const TRUSTED_UPDATE_KEYS: &[(&str, &str, &str)] = &[
         "stable",
         "mvt0ADRpBCDMEs3vZzTFu1/4a4Tj3lFXiOWETH86DL0=",
     ),
+    // CI signing key (raw `ed25519` from a PEM file), held only as a GitHub environment
+    // secret; dropping it is how stable signing leaves CI (docs/design/ci-stable-signing.md).
+    (
+        "stable-ci-2027-01",
+        "stable",
+        "73gaNsVnwBgNpzB0YI1wNIK701lbtQU0U+RcfPvr39k=",
+    ),
     (
         "main-2026-09",
         "main",
@@ -1007,13 +1014,15 @@ mod tests {
     #[test]
     fn embedded_update_keys_are_scoped_to_independent_channels() {
         let keys = trusted_update_keys().expect("decode trusted update keys");
-        assert_eq!(keys.len(), 3);
+        assert_eq!(keys.len(), 4);
         assert_eq!(keys[0].key_id, "stable-2026-10");
         assert_eq!(keys[0].channel, "stable");
         assert_eq!(keys[1].key_id, "stable-2026-12");
         assert_eq!(keys[1].channel, "stable");
-        assert_eq!(keys[2].key_id, "main-2026-09");
-        assert_eq!(keys[2].channel, "main");
+        assert_eq!(keys[2].key_id, "stable-ci-2027-01");
+        assert_eq!(keys[2].channel, "stable");
+        assert_eq!(keys[3].key_id, "main-2026-09");
+        assert_eq!(keys[3].channel, "main");
         assert!(keys.iter().all(|key| key.public_key.len() == 32));
         let distinct: std::collections::BTreeSet<_> =
             keys.iter().map(|key| key.public_key).collect();

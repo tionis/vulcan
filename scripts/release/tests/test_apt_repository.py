@@ -168,6 +168,30 @@ class AptRepositoryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not signed"):
             apt.verified_descriptor_commit(unsigned, keys)
 
+    def test_stable_channel_accepts_a_descriptor_signed_only_by_the_ci_key(self) -> None:
+        # The CI key signs with raw ed25519, the card keys with sshsig: the stable
+        # channel verifies each with its own algorithm.
+        keys = dict(apt.CHANNELS["stable"].expected_keys)
+        self.assertEqual(keys["stable-ci-2027-01"][0], "ed25519")
+        self.assertEqual(keys["stable-2026-10"][0], "sshsig-ed25519")
+        private = self.root / "ci.pem"
+        subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", str(private)],
+                       check=True, capture_output=True)
+        der = subprocess.run(["openssl", "pkey", "-in", str(private), "-pubout", "-outform", "DER"],
+                             check=True, capture_output=True).stdout
+        keys["stable-ci-2027-01"] = ("ed25519", base64.b64encode(der[-32:]).decode())
+        commit = "c" * 40
+        payload = json.dumps({"source_commit": commit}, separators=(",", ":")).encode()
+        signature = apt.signer.update_channel.sign_payload(payload, private)
+        path = self.root / "ci-descriptor.json"
+        path.write_text(json.dumps({
+            "schema_version": 1,
+            "payload": base64.b64encode(payload).decode(),
+            "signatures": [{"algorithm": "ed25519", "key_id": "stable-ci-2027-01",
+                            "signature": base64.b64encode(signature).decode()}],
+        }), encoding="utf-8")
+        self.assertEqual(apt.verified_descriptor_commit(path, keys), commit)
+
     @unittest.skipUnless(HAS_APT, "apt-get, dpkg and gpg are needed")
     def test_apt_accepts_the_signed_repository_and_rejects_a_tampered_one(self) -> None:
         fingerprint, private = generate_gpg_key(self.root / "gnupg")

@@ -270,8 +270,8 @@ The current stable-channel identity was added on 2026-10-04:
 - authority: `stable` only; it must never authorize `main` metadata
 
 A standby stable identity was added on 2026-12-30 and is trusted by every release from `v0.7.1`
-on, so stable signing can move to it (to CI, another forge, or a new card) without an overlap
-release, and it is the recovery path if `stable-2026-10` is lost:
+on. It is the recovery path if `stable-2026-10` is lost, and stable signing can move to it (to
+another forge or a new card) without an overlap release:
 
 - key ID: `stable-2026-12`
 - algorithm: `sshsig-ed25519`
@@ -289,8 +289,28 @@ release, and it is the recovery path if `stable-2026-10` is lost:
   `sign_stable_release.py --key-id stable-2026-12`. The signer refuses it as the only signer of a
   release older than `v0.7.1`, whose clients do not trust it.
 
-Stable signing is approval-gated rather than scheduled: there is no service, timer, Actions secret,
-or unattended stable signer.
+A CI stable identity was added on 2027-01-01 and is trusted by every release from `v0.7.1` on, for
+signing stable releases in GitHub Actions ([design](../design/ci-stable-signing.md)):
+
+- key ID: `stable-ci-2027-01`
+- algorithm: `ed25519` (raw Ed25519 over the payload, from a PEM file)
+- raw Ed25519 public key (base64): `73gaNsVnwBgNpzB0YI1wNIK701lbtQU0U+RcfPvr39k=`
+- SHA-256 fingerprint of the raw 32-byte public key:
+  `b5094be4ad42173347f0af503b7f8f5fecf54f25bfb48fe2d66f5865b6a63348`
+- custody: the GitHub secret `VULCAN_STABLE_CI_SIGNING_KEY_PEM` in tionis/vulcan's
+  `stable-release-signing` environment, whose deployments need the operator's approval; one
+  recovery copy in the operator's Bitwarden, for setting the secret again. No other copy exists.
+- authority: `stable` only. It signs only in CI: the local signer refuses it, and it never signs
+  beside another key. The signer refuses it as the only signer of a release older than `v0.7.1`.
+- leaving: to stop signing in CI, delete the environment and its secret, remove this key from the
+  trusted keys, and sign that release locally with `stable-2026-10`. No overlap release is needed,
+  because `stable-2026-10` stays trusted throughout. If the channel URL itself leaves GitHub, the
+  last release published there must stay `latest` so older clients find the new URL.
+
+Stable signing is approval-gated rather than scheduled. Locally the operator approves at the
+signer's prompt; the CI signing workflow (being built, design slices 2–3) runs only after the
+operator approves its environment deployment. There is no service, timer, or unattended stable
+signer.
 
 After a version-tag workflow succeeds, the operator runs the signer once, from the clone that
 created and pushed the tag:
@@ -337,20 +357,23 @@ fails closed. `--dry-run` validates and prints the same summary, ending in `NOT 
 but never calls the signer, so the card is not asked; its report says `would_sign`.
 
 `--key-id` selects the signing key, `stable-2026-10` by default or `stable-2026-12`, and may be given
-twice so an overlap release carries both signatures. The signer knows each key's pinned public key
+twice so an overlap release carries both signatures; `stable-ci-2027-01` is refused locally. The signer knows each key's pinned public key
 and the first release whose clients trust it, and refuses to sign unless at least one of the chosen
 keys is trusted by the release being signed. The SSH public key is read from
 `~/.config/vulcan/release-signing/<key-id>.pub` unless `--ssh-signing-key` names another file (once
 per `--key-id`, in order); `ssh-agent` (here `gpg-agent` for the card) holds the private half and
-must be able to prompt for the PIN on the operator's terminal. The apt repository and container
-image publishers accept a stable release signed by any of these keys.
+must be able to prompt for the PIN on the operator's terminal. Verification, in the signer's
+already-signed check and in the apt repository and container image publishers, accepts a stable
+release signed by any of the three stable keys, each with its own algorithm, so a local run after a
+CI signature reports `already_signed`.
 
 The `v0.1.0` release predates this descriptor contract, so there is no older stable descriptor to
 retrofit or sign.
 
 Rotation uses an overlap release whose envelope carries signatures from both the retiring and new
 stable keys while clients embed both public keys. A later out-of-band release removes the retiring
-key.
+key. Adding or removing a key while another trusted key keeps signing, as with the CI key, needs no
+overlap release.
 
 Stable trust history:
 
@@ -362,7 +385,10 @@ Stable trust history:
 - The release after `v0.3.0` stops embedding `stable-2026-09` and is signed only with
   `stable-2026-10`. Binaries older than `v0.3.0` can no longer verify the stable channel and need one
   checksummed manual installation. The retired private key and its SOPS recovery copy are then
-  destroyed.
+  destroyed (the last operator copy on 2027-01-01).
+- `v0.7.1` adds the standby `stable-2026-12` and the CI key `stable-ci-2027-01`. Clients older than
+  `v0.7.1` trust neither; once a release signed only by the CI key is `latest`, they need one
+  checksummed manual installation (accepted, 2027-01-01).
 
 If a stable private key is lost before an overlap, or suspected compromised, stop signing with it,
 remove its trust in a manually verified release, install that release through checksums/packages,

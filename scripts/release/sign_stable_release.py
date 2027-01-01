@@ -19,6 +19,7 @@ import sys
 from typing import Callable, NamedTuple, TextIO
 
 from sign_rolling_release import (
+    ED25519_ALGORITHM,
     SSHSIG_ALGORITHM,
     Approval,
     GitHub,
@@ -35,9 +36,11 @@ class StableKey(NamedTuple):
     public_key: str
     # The first release whose clients trust the key.
     first_version: tuple[int, int, int]
+    # `sshsig-ed25519` keys sign locally through ssh-agent (`ssh-keygen -Y sign`);
+    # `ed25519` keys sign from a PEM file, only in CI.
+    algorithm: str = SSHSIG_ALGORITHM
 
 
-# Both sign with `sshsig-ed25519` through ssh-agent (`ssh-keygen -Y sign`).
 STABLE_KEY_RING = {
     # The operator's OpenPGP-card key. It replaced the file-held `stable-2026-09`
     # and was first trusted by v0.3.0.
@@ -45,12 +48,27 @@ STABLE_KEY_RING = {
     # The offline standby key, first trusted by the first release after 0.7.0
     # (commit 050e45d2).
     "stable-2026-12": StableKey("mvt0ADRpBCDMEs3vZzTFu1/4a4Tj3lFXiOWETH86DL0=", (0, 7, 1)),
+    # The CI signing key, held only as a GitHub environment secret (recovery copy in the
+    # operator's Bitwarden), first trusted by 0.7.1. See docs/design/ci-stable-signing.md.
+    "stable-ci-2027-01": StableKey(
+        "73gaNsVnwBgNpzB0YI1wNIK701lbtQU0U+RcfPvr39k=", (0, 7, 1), ED25519_ALGORITHM
+    ),
 }
 STABLE_KEY_ID = "stable-2026-10"  # the default signer
 STABLE_PUBLIC_KEY = STABLE_KEY_RING[STABLE_KEY_ID].public_key
-STABLE_KEYS = {
-    key_id: (SSHSIG_ALGORITHM, key.public_key) for key_id, key in STABLE_KEY_RING.items()
-}
+
+
+def expected_stable_keys(key_ring: dict[str, StableKey]) -> dict[str, tuple[str, str]]:
+    """Every key that may verify a stable descriptor, with its own algorithm."""
+    return {key_id: (key.algorithm, key.public_key) for key_id, key in key_ring.items()}
+
+
+# Verification (this signer's already-signed check, the apt and container publishers)
+# accepts every stable key; local signing only uses the agent-held ones.
+STABLE_KEYS = expected_stable_keys(STABLE_KEY_RING)
+LOCAL_SIGNING_KEY_IDS = sorted(
+    key_id for key_id, key in STABLE_KEY_RING.items() if key.algorithm == SSHSIG_ALGORITHM
+)
 DEFAULT_KEY_DIRECTORY = pathlib.Path("~/.config/vulcan/release-signing")
 REPOSITORY = pathlib.Path(__file__).resolve().parents[2]
 PUBLICATION_WORKFLOWS = ("apt-repository.yml", "container-image.yml")
@@ -278,10 +296,16 @@ def sign_stable_release(
             f"stable release signer does not accept key ID {', '.join(unknown)}; "
             f"expected one of {', '.join(sorted(key_ring))}"
         )
+    ci_only = [
+        signer.key_id for signer in signers if key_ring[signer.key_id].algorithm != SSHSIG_ALGORITHM
+    ]
+    if ci_only:
+        raise ValueError(
+            f"key ID {', '.join(ci_only)} signs only in CI; sign locally with one of "
+            f"{', '.join(key_id for key_id, key in sorted(key_ring.items()) if key.algorithm == SSHSIG_ALGORITHM)}"
+        )
     check_key_trust([signer.key_id for signer in signers], version, key_ring)
-    expected_keys = {
-        key_id: (SSHSIG_ALGORITHM, key.public_key) for key_id, key in key_ring.items()
-    }
+    expected_keys = expected_stable_keys(key_ring)
     # Checked again by the shared core; here so a wrong key file fails first.
     validate_signers(signers, expected_keys, "stable")
     terminal = terminal or Terminal()
@@ -373,7 +397,7 @@ def main() -> None:
     parser.add_argument(
         "--key-id",
         action="append",
-        choices=sorted(STABLE_KEY_RING),
+        choices=LOCAL_SIGNING_KEY_IDS,
         help=f"stable key to sign with (default {STABLE_KEY_ID}); give it twice to sign"
         " with both keys",
     )

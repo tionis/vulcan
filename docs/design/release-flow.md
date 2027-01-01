@@ -46,7 +46,8 @@ the operator on their own machine, and the update-channel contract of
 
 Out of scope: publishing the Homebrew formula and WinGet manifests the release already builds
 (no tap or upstream submission exists yet), moving stable signing into CI (Eric decided against a
-combined workflow on 2026-12-30; the standby key keeps that migration cheap), and the rolling
+combined workflow on 2026-12-30; on 2027-01-01 he asked for CI signing with a key of its own,
+designed in [`ci-stable-signing.md`](ci-stable-signing.md)), and the rolling
 flow, which runs unattended and has not caused trouble.
 
 ## 3. The new flow

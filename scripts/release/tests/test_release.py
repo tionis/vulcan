@@ -924,13 +924,23 @@ class ReleasePackagingTests(unittest.TestCase):
                     rolling_signer_script.SSHSIG_ALGORITHM,
                     "mvt0ADRpBCDMEs3vZzTFu1/4a4Tj3lFXiOWETH86DL0=",
                 ),
+                "stable-ci-2027-01": (
+                    rolling_signer_script.ED25519_ALGORITHM,
+                    "73gaNsVnwBgNpzB0YI1wNIK701lbtQU0U+RcfPvr39k=",
+                ),
             },
+        )
+        # The CI key signs only in CI; locally only the agent-held keys sign.
+        self.assertEqual(
+            stable_signer_script.LOCAL_SIGNING_KEY_IDS, ["stable-2026-10", "stable-2026-12"]
         )
         self.assertEqual(stable_signer_script.STABLE_KEY_ID, "stable-2026-10")
         ring = stable_signer_script.STABLE_KEY_RING
         self.assertEqual(ring["stable-2026-10"].first_version, (0, 3, 0))
         # Trusted from the first release containing commit 050e45d2.
         self.assertEqual(ring["stable-2026-12"].first_version, (0, 7, 1))
+        # Trusted from the first release after design ci-stable-signing slice 1.
+        self.assertEqual(ring["stable-ci-2027-01"].first_version, (0, 7, 1))
 
     def test_stable_promotion_never_moves_latest_backwards(self) -> None:
         promote = rolling_signer_script.should_promote
@@ -1252,11 +1262,24 @@ class ReleasePackagingTests(unittest.TestCase):
         key_ring = {}
         key_directory = pathlib.Path(tempfile.mkdtemp(prefix="keys-", dir=self.root))
         for key_id, real in stable_signer_script.STABLE_KEY_RING.items():
-            public = self.ssh_keypair(key_id, key_directory).with_suffix(".pub")
-            keys[key_id] = public
-            raw = rolling_signer_script.ssh_ed25519_public_key(public.read_text(encoding="utf-8"))
+            if real.algorithm == rolling_signer_script.ED25519_ALGORITHM:
+                # A PEM file stands in for the CI secret.
+                private = self.pem_key(key_id)
+                keys[key_id] = private
+                der = subprocess.run(
+                    ["openssl", "pkey", "-in", str(private), "-pubout", "-outform", "DER"],
+                    check=True,
+                    capture_output=True,
+                ).stdout
+                raw = der[-32:]
+            else:
+                public = self.ssh_keypair(key_id, key_directory).with_suffix(".pub")
+                keys[key_id] = public
+                raw = rolling_signer_script.ssh_ed25519_public_key(
+                    public.read_text(encoding="utf-8")
+                )
             key_ring[key_id] = stable_signer_script.StableKey(
-                base64.b64encode(raw).decode("ascii"), real.first_version
+                base64.b64encode(raw).decode("ascii"), real.first_version, real.algorithm
             )
         signatures: list[list[str]] = []
 
@@ -1265,7 +1288,13 @@ class ReleasePackagingTests(unittest.TestCase):
             events.append("sign")
             signatures.append([signer.key_id for signer in signers])
             return rolling_signer_script.signed_envelope(
-                payload, [signer._replace(path=signer.path.with_suffix("")) for signer in signers]
+                payload,
+                [
+                    signer._replace(path=signer.path.with_suffix(""))
+                    if signer.algorithm == rolling_signer_script.SSHSIG_ALGORITHM
+                    else signer
+                    for signer in signers
+                ],
             )
 
         def await_public(url: str, expected: bytes) -> float:
@@ -1297,7 +1326,9 @@ class ReleasePackagingTests(unittest.TestCase):
 
     def stable_signers(self, fixture: types.SimpleNamespace, *key_ids: str) -> list:
         return [
-            rolling_signer_script.Signer(key_id, rolling_signer_script.SSHSIG_ALGORITHM, fixture.keys[key_id])
+            rolling_signer_script.Signer(
+                key_id, fixture.key_ring[key_id].algorithm, fixture.keys[key_id]
+            )
             for key_id in key_ids or ("stable-2026-10",)
         ]
 
@@ -1384,10 +1415,7 @@ class ReleasePackagingTests(unittest.TestCase):
         # What was uploaded verifies against the key ring.
         descriptor = self.root / "uploaded.json"
         descriptor.write_bytes(fixture.github.files[update_channel_script.CANONICAL_DESCRIPTOR])
-        expected_keys = {
-            key_id: (rolling_signer_script.SSHSIG_ALGORITHM, key.public_key)
-            for key_id, key in fixture.key_ring.items()
-        }
+        expected_keys = stable_signer_script.expected_stable_keys(fixture.key_ring)
         self.assertEqual(
             rolling_signer_script.verified_descriptor_commit(descriptor, expected_keys), fixture.commit
         )
@@ -1472,6 +1500,25 @@ class ReleasePackagingTests(unittest.TestCase):
         self.assertEqual(fixture.github.latest, "v1.2.2")
         self.assertEqual(fixture.github.dispatched, [])
 
+    def test_stable_signer_treats_a_ci_signature_as_already_signed(self) -> None:
+        # CI signed first (ed25519 from a PEM file): a local run verifies the
+        # signature with the key's own algorithm and never signs again.
+        fixture = self.stable_signing("0.7.1", latest="v0.7.0")
+        self.presign(fixture, "stable-ci-2027-01")
+        report = self.sign_stable(fixture)
+        self.assertEqual(report["action"], "already_signed")
+        self.assertEqual(report["signature_key_ids"], ["stable-ci-2027-01"])
+        self.assertEqual(fixture.signatures, [])
+        self.assertEqual(fixture.terminal.asked, [])
+        self.assertEqual(fixture.github.latest, "v0.7.1")
+
+    def test_stable_signer_refuses_to_sign_locally_with_the_ci_key(self) -> None:
+        fixture = self.stable_signing("0.7.1", latest="v0.7.0")
+        with self.assertRaisesRegex(ValueError, "stable-ci-2027-01 signs only in CI"):
+            self.sign_stable(fixture, "stable-ci-2027-01")
+        self.assertEqual(fixture.events, [])
+        self.assertEqual(fixture.signatures, [])
+
     def test_stable_signer_refuses_an_existing_signature_it_cannot_verify(self) -> None:
         fixture = self.stable_signing()
         self.presign(fixture)
@@ -1517,6 +1564,9 @@ class ReleasePackagingTests(unittest.TestCase):
         check(["stable-2026-10"], "0.7.0")
         with self.assertRaisesRegex(ValueError, r"trusted from v0\.7\.1"):
             check(["stable-2026-12"], "0.7.0")
+        check(["stable-ci-2027-01"], "0.7.1")
+        with self.assertRaisesRegex(ValueError, r"stable-ci-2027-01 \(trusted from v0\.7\.1\)"):
+            check(["stable-ci-2027-01"], "0.7.0")
 
         # 0.7.0 clients do not trust the standby key: alone it is refused,
         # beside stable-2026-10 it signs too.
