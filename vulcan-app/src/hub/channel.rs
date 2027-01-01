@@ -15,7 +15,7 @@ use std::path::PathBuf;
 
 use serde_json::{json, Map, Value};
 
-use super::channel_cursor::{cursor_key, ChannelCursor};
+use super::channel_cursor::{cursor_key, ChannelCursor, Saved};
 
 use super::{
     Address, AskOrigin, AskOutcome, AskRequest, AskScope, AskType, FeedEvent, FeedPage, Hub,
@@ -35,6 +35,9 @@ const LIVE_PAGE: usize = 20;
 const MAX_BACKLOG_SCAN: usize = 1_000;
 /// The default of `--replay`: backlog events pushed at most after a start.
 pub const DEFAULT_REPLAY: usize = 50;
+/// How often a running channel with nothing to push rewrites its cursor,
+/// so stale-cursor cleanup never takes a quiet channel's.
+const CURSOR_REFRESH: std::time::Duration = std::time::Duration::from_hours(24);
 /// Approval prompts the relay remembers; older ones are forgotten (Claude
 /// Code drops a verdict for a prompt it no longer has anyway).
 const MAX_PENDING_PERMISSIONS: usize = 32;
@@ -289,6 +292,10 @@ struct Replay {
     catch_up: Option<(u64, u64)>,
     /// Another channel claimed the cursor: this one pushes nothing more.
     displaced: bool,
+    /// When the cursor was last written.
+    saved_at: std::time::Instant,
+    /// How often an idle cursor is rewritten ([`CURSOR_REFRESH`]).
+    refresh: std::time::Duration,
 }
 
 /// Why a poll stopped.
@@ -358,7 +365,18 @@ impl<S: ChannelSource> ChannelServer<S> {
             cursor: None,
             catch_up: None,
             displaced: false,
+            saved_at: std::time::Instant::now(),
+            refresh: CURSOR_REFRESH,
         });
+        self
+    }
+
+    /// Rewrites an idle cursor this often instead of daily (tests).
+    #[cfg(test)]
+    pub(crate) fn with_cursor_refresh(mut self, every: std::time::Duration) -> Self {
+        if let Some(replay) = self.replay.as_mut() {
+            replay.refresh = every;
+        }
         self
     }
 
@@ -392,6 +410,11 @@ impl<S: ChannelSource> ChannelServer<S> {
                 return Ok(());
             }
         };
+        if claimed.claimed_unlocked {
+            self.problems.push(
+                "the hub channel cursor is locked by a process that does not let go; claimed it without the lock".to_string(),
+            );
+        }
         if claimed.replaced_live_owner {
             self.problems
                 .push("another channel with this key was delivering; it stops now".to_string());
@@ -416,7 +439,37 @@ impl<S: ChannelSource> ChannelServer<S> {
             }
         }
         replay.cursor = Some(cursor);
+        replay.saved_at = std::time::Instant::now();
         Ok(())
+    }
+
+    /// Saves the cursor at `position`; `false` when another channel has
+    /// claimed it, after which this one pushes nothing more. A cursor that
+    /// cannot be written is dropped: delivery goes on in memory, as with
+    /// `--replay 0`.
+    fn save_cursor(&mut self, position: u64) -> bool {
+        let Some(replay) = self.replay.as_mut() else {
+            return true;
+        };
+        let Some(cursor) = replay.cursor.as_ref() else {
+            return true;
+        };
+        match cursor.save(position, jiff::Timestamp::now()) {
+            Ok(Saved::Saved) => {
+                replay.saved_at = std::time::Instant::now();
+                true
+            }
+            Ok(Saved::Displaced) => {
+                replay.displaced = true;
+                self.problems.push(DISPLACED.to_string());
+                false
+            }
+            Err(error) => {
+                replay.cursor = None;
+                self.problems.push(cursor_failed(&error));
+                true
+            }
+        }
     }
 
     /// Whether the client finished initializing.
@@ -569,53 +622,50 @@ impl<S: ChannelSource> ChannelServer<S> {
             self.position = Some(self.source.tail().map_err(PollError::Source)?);
             return Ok(());
         };
-        let hold = match self.replay.as_mut() {
-            Some(replay) if replay.displaced => return Ok(()),
-            Some(Replay {
-                cursor: Some(cursor),
-                displaced,
-                ..
-            }) => match cursor.hold() {
-                Ok(Some(hold)) => Some(hold),
-                Ok(None) => {
-                    *displaced = true;
-                    self.problems.push(
-                        "another channel took over this hub cursor; this one no longer pushes events"
-                            .to_string(),
-                    );
-                    return Ok(());
+        if self.replay.as_ref().is_some_and(|replay| replay.displaced) {
+            return Ok(());
+        }
+        if let Some(replay) = self.replay.as_mut() {
+            if let Some(cursor) = replay.cursor.as_ref() {
+                match cursor.owned() {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        replay.displaced = true;
+                        self.problems.push(DISPLACED.to_string());
+                        return Ok(());
+                    }
+                    Err(error) => {
+                        replay.cursor = None;
+                        self.problems.push(cursor_failed(&error));
+                    }
                 }
-                Err(error) => {
-                    return Err(PollError::Source(format!("hub channel cursor: {error}")));
-                }
-            },
-            _ => None,
-        };
-        let save = |position: u64| -> Result<(), PollError> {
-            match &hold {
-                Some(hold) => hold
-                    .save(position, jiff::Timestamp::now())
-                    .map_err(|error| PollError::Source(format!("hub channel cursor: {error}"))),
-                None => Ok(()),
             }
-        };
+        }
         let vault = self.source.vault().to_string();
-        if let Some((from, start_tail)) = self.replay.as_mut().and_then(|r| r.catch_up.take()) {
+        if let Some((from, start_tail)) = self.replay.as_ref().and_then(|replay| replay.catch_up) {
             let limit = self.replay.as_ref().map_or(0, |replay| replay.limit);
-            for notification in self.catch_up(&vault, from, start_tail, limit)? {
-                emit(&notification).map_err(PollError::Output)?;
+            // Built before it is marked done, so a feed error keeps the
+            // bound for the next poll.
+            let notifications = self.catch_up(&vault, from, start_tail, limit)?;
+            if let Some(replay) = self.replay.as_mut() {
+                replay.catch_up = None;
+            }
+            for notification in &notifications {
+                emit(notification).map_err(PollError::Output)?;
             }
             // Saved once the whole catch-up went out, so a crash during it
             // replays from the old cursor.
-            save(start_tail)?;
             after = start_tail;
             self.position = Some(after);
+            if !self.save_cursor(start_tail) {
+                return Ok(());
+            }
         }
         let page = self
             .source
             .feed(after, LIVE_PAGE)
             .map_err(PollError::Source)?;
-        let mut saved = after;
+        let mut pushed = after;
         for event in &page.events {
             let notification = match self.verdict(event) {
                 Relayed::Verdict(verdict) => Some(verdict),
@@ -625,16 +675,23 @@ impl<S: ChannelSource> ChannelServer<S> {
             if let Some(notification) = notification {
                 emit(&notification).map_err(PollError::Output)?;
             }
-            saved = event.position.max(saved);
-            save(saved)?;
-            self.position = Some(saved);
+            // The position moves whatever becomes of the save, so a cursor
+            // that cannot be written never repeats an event.
+            pushed = event.position.max(pushed);
+            self.position = Some(pushed);
+            if !self.save_cursor(pushed) {
+                return Ok(());
+            }
         }
         // `next` also passes events loop protection held back.
-        let next = page.next.max(saved);
-        if next != saved {
-            save(next)?;
-        }
+        let next = page.next.max(pushed);
         self.position = Some(next);
+        let idle = self.replay.as_ref().is_some_and(|replay| {
+            replay.cursor.is_some() && replay.saved_at.elapsed() >= replay.refresh
+        });
+        if next != pushed || idle {
+            self.save_cursor(next);
+        }
         Ok(())
     }
 
@@ -1126,6 +1183,15 @@ pub fn channel_notification(vault: &str, event: &FeedEvent) -> Value {
     })
 }
 
+const DISPLACED: &str =
+    "another channel took over this hub cursor; this one no longer pushes events";
+
+fn cursor_failed(error: &std::io::Error) -> String {
+    format!(
+        "hub channel cursor failed ({error}); delivery goes on, but posts sent while this channel is down will not be replayed"
+    )
+}
+
 /// The notice that catch-up left older events out: `count` of them, or
 /// `more than 1000` when the scan stopped.
 #[must_use]
@@ -1180,6 +1246,9 @@ mod tests {
         posted: RefCell<Vec<PostRequest>>,
         /// The hub cannot be read.
         down: std::cell::Cell<bool>,
+        /// Feed reads so far, and the one that fails.
+        calls: std::cell::Cell<usize>,
+        fail_call: std::cell::Cell<Option<usize>>,
     }
 
     impl ChannelSource for Fake {
@@ -1187,7 +1256,9 @@ mod tests {
             Ok(1)
         }
         fn feed(&self, after: u64, limit: usize) -> Result<FeedPage, String> {
-            if self.down.get() {
+            let call = self.calls.get() + 1;
+            self.calls.set(call);
+            if self.down.get() || self.fail_call.get() == Some(call) {
                 return Err("hub unreachable".to_string());
             }
             let mut events: Vec<_> = self
@@ -1236,6 +1307,8 @@ mod tests {
             events: vec![event(1), event(2)],
             posted: RefCell::new(Vec::new()),
             down: std::cell::Cell::new(false),
+            calls: std::cell::Cell::new(0),
+            fail_call: std::cell::Cell::new(None),
         });
         let initialized = server
             .handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -1354,6 +1427,8 @@ mod tests {
                 ],
                 posted: RefCell::new(Vec::new()),
                 down: std::cell::Cell::new(false),
+                calls: std::cell::Cell::new(0),
+                fail_call: std::cell::Cell::new(None),
             },
             "eric",
         );
@@ -1434,6 +1509,8 @@ mod tests {
             events: (1..=count).map(event).collect(),
             posted: RefCell::new(Vec::new()),
             down: std::cell::Cell::new(false),
+            calls: std::cell::Cell::new(0),
+            fail_call: std::cell::Cell::new(None),
         };
         let mut first = ChannelServer::new(fake(0)).with_replay(dir.path().into(), 50);
         first.start(jiff::Timestamp::now()).unwrap();
@@ -1456,6 +1533,8 @@ mod tests {
             events: vec![event(10)],
             posted: RefCell::new(Vec::new()),
             down: std::cell::Cell::new(true),
+            calls: std::cell::Cell::new(0),
+            fail_call: std::cell::Cell::new(None),
         };
         let mut server = ChannelServer::new(fake).with_replay(dir.path().into(), 50);
         assert!(server.start(jiff::Timestamp::now()).is_err());
@@ -1465,6 +1544,36 @@ mod tests {
         server.source.down.set(false);
         assert!(server.poll().unwrap().is_empty());
         assert!(std::fs::read_dir(dir.path()).unwrap().count() > 0);
+    }
+
+    #[test]
+    fn a_feed_error_during_catch_up_keeps_the_replay_bound() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = |count: u64| Fake {
+            events: (1..=count).map(event).collect(),
+            posted: RefCell::new(Vec::new()),
+            down: std::cell::Cell::new(false),
+            calls: std::cell::Cell::new(0),
+            fail_call: std::cell::Cell::new(None),
+        };
+        let mut first = ChannelServer::new(fake(0)).with_replay(dir.path().into(), 50);
+        first.start(jiff::Timestamp::now()).unwrap();
+        drop(first);
+        // 250 events after the cursor at 9: catch-up reads three pages, and
+        // the second read fails.
+        let mut second = ChannelServer::new(fake(259)).with_replay(dir.path().into(), 50);
+        second.start(jiff::Timestamp::now()).unwrap();
+        second.handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"}));
+        second.handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        let calls = second.source.calls.get();
+        second.source.fail_call.set(Some(calls + 2));
+        assert!(second.poll().is_err());
+        let pushed = second.poll().unwrap();
+        assert_eq!(pushed[0]["params"]["meta"]["kind"], "backlog");
+        assert_eq!(pushed[0]["params"]["meta"]["count"], "200");
+        assert_eq!(pushed.len(), 51);
+        assert_eq!(pushed[1]["params"]["meta"]["post"], "p210");
+        assert!(second.poll().unwrap().is_empty());
     }
 
     #[test]

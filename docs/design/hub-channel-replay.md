@@ -50,18 +50,36 @@ has pushed (or passed over, §5). The feed is already a delivery cursor rather t
   session before the old one exits, and the old one can still write events into a pipe nobody
   reads: the writes succeed, a shared cursor would move, and the posts would reach no session.
   So at start a channel claims the cursor by writing a fresh owner nonce (a ULID) and its pid.
-  Every poll takes the lock, reads the file and checks the nonce before it pushes anything; a
-  channel whose nonce was replaced stops delivering for good: it writes one line to standard
+  Every poll checks the nonce before it pushes anything, and every save checks it again and
+  writes nothing when it was replaced; a channel whose nonce was replaced stops delivering for
+  good: it writes one line to standard
   error (`another channel took over this hub cursor; this one no longer pushes events`) and
   keeps answering MCP (the `reply` tool still works), but pushes nothing. When a start replaces
   an owner whose pid is still alive, it warns on standard error (`another channel with this key
   was delivering; it stops now`). Two agents running side by side under one grant therefore
   need distinct `--session` labels, which the hub conventions already ask for; the guide says
   so. (A doctor check for duplicate keys can come later.)
+  Ownership stops pushes after the claim, and what the old channel pushes between its last
+  check and the refused save is not saved, so the new one pushes it again. Events the old
+  process wrote to a dead pipe before the claim, and saved, are lost to the channel; they
+  remain unread in the inbox.
+- **Locking:** `<key>.lock` is held only while the file is read or written, never across a
+  network request or a write to standard output, so a process whose client stopped reading
+  cannot block the others. A channel waits at most 3 seconds for the lock. A start that cannot
+  get it claims the cursor anyway (the write is still an atomic rename) and says so on standard
+  error, so `initialize` is always answered; a poll or save that cannot get it treats the
+  cursor as broken (below).
+- **A broken cursor** (it cannot be read, written or locked, or its directory was deleted)
+  degrades to delivery in memory, as with `--replay 0`: the channel reports the error on
+  standard error once, drops the cursor for the rest of the process and keeps delivering. The
+  position in memory moves after every pushed event whatever becomes of the save, so no event
+  is pushed twice because a save failed.
 - **Retention:** a cursor file not updated for 90 days is ignored (treated as absent, §3). A
-  starting channel removes other keys' cursor files only when they are regular files (never
-  symlinks), their `updated` is over 90 days old, and their lock can be taken without waiting,
-  so a live channel's file is never deleted. This matches the hub's retention of session
+  running channel rewrites its cursor at least daily even with nothing to push, so a quiet
+  channel's file stays fresh. A starting channel removes other keys' cursor files only when
+  they are regular files (never symlinks), their `updated` is over 90 days old, and their lock
+  can be taken without waiting. It removes only the `.json`, never the `.lock`: deleting a lock
+  file would let two channels lock different inodes of one key. This matches the hub's retention of session
   positions.
 
 ## 3. Start
@@ -82,8 +100,9 @@ Events are not pushed before `notifications/initialized`; the loop polls immedia
 arrives instead of waiting out `--interval`. With the start position fixed at process start,
 everything posted in the first interval is delivered by that poll.
 
-`--replay <n>` (default 50, §5) bounds the catch-up; `--replay 0` restores today's behaviour
-(start at the tail at every start, keep no cursor).
+`--replay <n>` (default 50, §5) bounds the catch-up; `--replay 0` keeps no cursor and starts at
+the tail at every start. Since that tail is read at process start, it still delivers what is
+posted in the first interval, which the channel before this change did not.
 
 ## 4. Exactly once, and dedup with the live poll
 
@@ -97,12 +116,18 @@ pages and cannot overlap. What remains is the process boundary:
   crash, exactly once otherwise. Losing a post is worse for an agent than seeing one twice, and
   the event carries its `post` id, so a reader can tell.
 - The ownership rule of §2 covers two processes of the same key, for example when Claude Code
-  starts the new channel before the old one has exited: only the newer one pushes.
+  starts the new channel before the old one has exited: only the newer one pushes after its
+  claim. What the old one wrote to a dead pipe before the claim is lost to the channel and
+  stays unread in the inbox.
 - The permission relay's open prompts are not persisted. A replayed answer to a prompt of an
   earlier process finds no pending prompt, so it is pushed as an ordinary post, never as a
   verdict; Claude Code has dropped that prompt anyway.
 
 ## 5. Bounding the burst
+
+A feed error during catch-up leaves it pending: the next poll builds the backlog again from the
+saved cursor, so the bound and the notice survive a network blip.
+
 
 A channel that was down for a week must not flood the session. On resume, before pushing
 anything, the channel pages the feed from the cursor to the tail it read at start, keeping the
@@ -164,6 +189,10 @@ cursor directory injected rather than read from the environment):
   write and save pushes the one event again, nothing else.
 - **Restart overlap:** an old and a new server share a key; once the new one has claimed the
   cursor the old one pushes nothing, reports it once, and still answers `reply`.
+- **Error paths:** a feed error mid-catch-up keeps the bound; a cursor that cannot be saved or
+  whose directory was deleted falls back to delivery in memory without pushing anything twice;
+  a start while another process holds the lock answers `initialize` after the bounded wait; a
+  quiet channel keeps its cursor fresh.
 - **Burst:** a backlog over `--replay` gives one backlog notice with the right count and the
   newest n events; `--replay 0` keeps no cursor.
 - **Pruned cursor:** a trimmed store with the index intact delivers the old posts; with a rebuilt

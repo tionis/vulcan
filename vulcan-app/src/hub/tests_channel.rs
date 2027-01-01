@@ -301,3 +301,120 @@ fn feed_pages_report_the_stream_start_and_reader() {
             .unwrap();
     assert_eq!((old.start, old.stream, old.reader), (None, None, None));
 }
+
+/// The one cursor file in `cursors`.
+fn cursor_file(cursors: &Path) -> Value {
+    let path = std::fs::read_dir(cursors)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "json")
+        })
+        .unwrap();
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_cursor_that_cannot_be_saved_falls_back_to_delivery_in_memory() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let fixture = fixture(config());
+    let cursors = fixture.directory.with_file_name("cursors");
+    let mut server = channel(&fixture, &cursors);
+    initialize(&mut server);
+    assert!(server.poll().unwrap().is_empty());
+    std::fs::set_permissions(&cursors, std::fs::Permissions::from_mode(0o500)).unwrap();
+    if std::fs::write(cursors.join("probe"), b"").is_ok() {
+        // Permissions do not bind this user (root): nothing to test.
+        return;
+    }
+    send(&fixture.hub, "One.");
+    send(&fixture.hub, "Two.");
+    assert_eq!(contents(&server.poll().unwrap()), ["One.", "Two."]);
+    let problems = server.take_problems();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("cursor failed"));
+    // No event is pushed again, and delivery goes on.
+    assert!(server.poll().unwrap().is_empty());
+    send(&fixture.hub, "Three.");
+    assert_eq!(contents(&server.poll().unwrap()), ["Three."]);
+    assert!(server.take_problems().is_empty());
+    std::fs::set_permissions(&cursors, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[test]
+fn delivery_goes_on_when_the_cursor_directory_is_deleted() {
+    let fixture = fixture(config());
+    let cursors = fixture.directory.with_file_name("cursors");
+    let mut server = channel(&fixture, &cursors);
+    initialize(&mut server);
+    assert!(server.poll().unwrap().is_empty());
+    std::fs::remove_dir_all(&cursors).unwrap();
+    send(&fixture.hub, "After the deletion.");
+    assert_eq!(contents(&server.poll().unwrap()), ["After the deletion."]);
+    assert!(server
+        .take_problems()
+        .iter()
+        .any(|problem| problem.contains("cursor failed")));
+    send(&fixture.hub, "Later.");
+    assert_eq!(contents(&server.poll().unwrap()), ["Later."]);
+}
+
+#[test]
+fn a_start_does_not_wait_on_a_process_stuck_holding_the_cursor_lock() {
+    use fs2::FileExt as _;
+
+    let fixture = fixture(config());
+    let cursors = fixture.directory.with_file_name("cursors");
+    drop(channel(&fixture, &cursors));
+    let lock_path = std::fs::read_dir(&cursors)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "lock")
+        })
+        .unwrap();
+    let stuck = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .unwrap();
+    stuck.lock_exclusive().unwrap();
+
+    let started = std::time::Instant::now();
+    let mut server = channel(&fixture, &cursors);
+    let answer = server
+        .handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"}))
+        .unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    assert!(answer.get("result").is_some(), "{answer}");
+    assert!(server
+        .take_problems()
+        .iter()
+        .any(|problem| problem.contains("without the lock")));
+    server.handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+    send(&fixture.hub, "While the lock is stuck.");
+    assert_eq!(
+        contents(&server.poll().unwrap()),
+        ["While the lock is stuck."]
+    );
+    drop(stuck);
+}
+
+#[test]
+fn a_quiet_channel_keeps_its_cursor_fresh() {
+    let fixture = fixture(config());
+    let cursors = fixture.directory.with_file_name("cursors");
+    let mut server = channel(&fixture, &cursors).with_cursor_refresh(std::time::Duration::ZERO);
+    initialize(&mut server);
+    assert!(server.poll().unwrap().is_empty());
+    let before = cursor_file(&cursors)["updated"].clone();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    assert!(server.poll().unwrap().is_empty());
+    assert_ne!(cursor_file(&cursors)["updated"], before);
+}

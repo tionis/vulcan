@@ -14,6 +14,10 @@ const CURSOR_VERSION: u32 = 1;
 /// A cursor not updated for this long is treated as absent, and other
 /// channels may remove it.
 const STALE: jiff::SignedDuration = jiff::SignedDuration::from_hours(90 * 24);
+/// How long a channel waits for the cursor's lock. The lock is only held
+/// for a file read or write, never across network or standard output, so
+/// a longer wait means a stuck process.
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// The file name (without extension) of the cursor for a feed `source`
 /// (`local|<stream>` or `remote|<api>|<vault>`) and its `reader`.
@@ -48,6 +52,17 @@ pub struct Claimed {
     pub reset: Option<String>,
     /// The previous owner's process is still running (it stops pushing).
     pub replaced_live_owner: bool,
+    /// The lock could not be taken within a few seconds, so the cursor was
+    /// claimed without it.
+    pub claimed_unlocked: bool,
+}
+
+/// What became of a save.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Saved {
+    Saved,
+    /// Another channel claimed the cursor; nothing was written.
+    Displaced,
 }
 
 /// One channel's claim on a cursor file.
@@ -78,12 +93,20 @@ impl ChannelCursor {
             owner: ulid::Ulid::new().to_string(),
             stream: stream.map(str::to_string),
         };
-        let lock = cursor.lock()?;
+        // A stuck holder must not keep the new channel from answering
+        // `initialize`: after a bounded wait it claims without the lock
+        // (the write is still an atomic rename).
+        let lock = match cursor.lock() {
+            Ok(lock) => Some(lock),
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => None,
+            Err(error) => return Err(error),
+        };
         let previous = read_file(&cursor.json_path())?;
         let mut claimed = Claimed {
             resume: None,
             reset: None,
             replaced_live_owner: false,
+            claimed_unlocked: lock.is_none(),
         };
         if let Some(previous) = &previous {
             claimed.replaced_live_owner =
@@ -104,32 +127,54 @@ impl ChannelCursor {
                 claimed.resume = Some(previous.position);
             }
         }
-        cursor.write(&lock, claimed.resume.unwrap_or(tail), now)?;
+        cursor.write(claimed.resume.unwrap_or(tail), now)?;
+        drop(lock);
         Ok((cursor, claimed))
     }
 
-    /// Takes the cursor's lock for one poll; `None` when another channel
-    /// has claimed the cursor since.
-    pub fn hold(&self) -> io::Result<Option<CursorHold>> {
-        let lock = self.lock()?;
-        let owned = read_file(&self.json_path())?.is_some_and(|file| file.owner == self.owner);
-        Ok(owned.then(|| CursorHold {
-            cursor: self.clone(),
-            lock,
-        }))
+    /// Whether this channel still owns the cursor.
+    pub fn owned(&self) -> io::Result<bool> {
+        let _lock = self.lock()?;
+        Ok(read_file(&self.json_path())?.is_some_and(|file| file.owner == self.owner))
+    }
+
+    /// Saves `position` as the last event pushed or passed over, unless
+    /// another channel claimed the cursor since.
+    pub fn save(&self, position: u64, now: jiff::Timestamp) -> io::Result<Saved> {
+        let _lock = self.lock()?;
+        if read_file(&self.json_path())?.is_none_or(|file| file.owner != self.owner) {
+            return Ok(Saved::Displaced);
+        }
+        self.write(position, now)?;
+        Ok(Saved::Saved)
     }
 
     fn json_path(&self) -> PathBuf {
         self.dir.join(format!("{}.json", self.key))
     }
 
+    /// The cursor's lock, waited for at most [`LOCK_WAIT`]; released when
+    /// the file is dropped.
     fn lock(&self) -> io::Result<File> {
         let file = open_lock(&self.dir.join(format!("{}.lock", self.key)))?;
-        file.lock_exclusive()?;
-        Ok(file)
+        let deadline = std::time::Instant::now() + LOCK_WAIT;
+        loop {
+            match file.try_lock_exclusive() {
+                Ok(()) => return Ok(file),
+                Err(_) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(_) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "the hub channel cursor is locked by a process that does not let go",
+                    ))
+                }
+            }
+        }
     }
 
-    fn write(&self, _lock: &File, position: u64, now: jiff::Timestamp) -> io::Result<()> {
+    fn write(&self, position: u64, now: jiff::Timestamp) -> io::Result<()> {
         let file = CursorFile {
             version: CURSOR_VERSION,
             stream: self.stream.clone(),
@@ -152,25 +197,6 @@ impl ChannelCursor {
         out.sync_all()?;
         drop(out);
         fs::rename(&temp, &path)
-    }
-}
-
-/// The cursor held for one poll by its owner.
-pub struct CursorHold {
-    cursor: ChannelCursor,
-    lock: File,
-}
-
-impl CursorHold {
-    /// Saves `position` as the last event pushed or passed over.
-    pub fn save(&self, position: u64, now: jiff::Timestamp) -> io::Result<()> {
-        self.cursor.write(&self.lock, position, now)
-    }
-}
-
-impl Drop for CursorHold {
-    fn drop(&mut self) {
-        let _ = FileExt::unlock(&self.lock);
     }
 }
 
@@ -248,9 +274,11 @@ fn remove_stale(dir: &Path, own: &str, now: jiff::Timestamp) {
         let Ok(lock) = open_lock(&lock_path) else {
             continue;
         };
+        // Only the cursor goes: removing the lock file would let a channel
+        // that opens it now lock another inode than one that opened it
+        // before.
         if lock.try_lock_exclusive().is_ok() {
             let _ = fs::remove_file(&path);
-            let _ = fs::remove_file(&lock_path);
             let _ = FileExt::unlock(&lock);
         }
     }
@@ -290,7 +318,7 @@ mod tests {
         let (cursor, first) = ChannelCursor::claim(dir.path(), "k", Some("s1"), 7, at(0)).unwrap();
         assert_eq!(first.resume, None);
         assert_eq!(first.reset, None);
-        cursor.hold().unwrap().unwrap().save(9, at(1)).unwrap();
+        assert_eq!(cursor.save(9, at(1)).unwrap(), Saved::Saved);
         drop(cursor);
 
         let (_, resumed) = ChannelCursor::claim(dir.path(), "k", Some("s1"), 12, at(2)).unwrap();
@@ -318,11 +346,13 @@ mod tests {
     fn the_newest_claim_owns_the_cursor() {
         let dir = tempfile::tempdir().unwrap();
         let (old, _) = ChannelCursor::claim(dir.path(), "k", None, 3, at(0)).unwrap();
-        assert!(old.hold().unwrap().is_some());
+        assert!(old.owned().unwrap());
         let (new, _) = ChannelCursor::claim(dir.path(), "k", None, 3, at(1)).unwrap();
-        assert!(old.hold().unwrap().is_none());
-        new.hold().unwrap().unwrap().save(4, at(2)).unwrap();
-        assert!(old.hold().unwrap().is_none());
+        assert!(!old.owned().unwrap());
+        // The old channel's save after the claim writes nothing.
+        assert_eq!(old.save(9, at(2)).unwrap(), Saved::Displaced);
+        assert_eq!(new.save(4, at(2)).unwrap(), Saved::Saved);
+        assert!(!old.owned().unwrap());
         let file = read_file(&dir.path().join("k.json")).unwrap().unwrap();
         assert_eq!(file.position, 4);
         assert_eq!(file.owner, new.owner);
@@ -332,15 +362,17 @@ mod tests {
     fn only_stale_unlocked_regular_cursors_are_removed() {
         let dir = tempfile::tempdir().unwrap();
         let (_, _) = ChannelCursor::claim(dir.path(), "old", None, 1, at(0)).unwrap();
-        let (held, _) = ChannelCursor::claim(dir.path(), "held", None, 1, at(0)).unwrap();
+        let (_, _) = ChannelCursor::claim(dir.path(), "held", None, 1, at(0)).unwrap();
         let (_, _) = ChannelCursor::claim(dir.path(), "fresh", None, 1, at(0)).unwrap();
         let later = at(0) + jiff::SignedDuration::from_hours(91 * 24);
-        // A running channel holds "held"; "fresh" is updated recently.
-        let running = held.hold().unwrap().unwrap();
-        running.save(1, at(0)).unwrap();
+        // A channel is writing "held" right now; "fresh" is updated recently.
+        let running = open_lock(&dir.path().join("held.lock")).unwrap();
+        running.lock_exclusive().unwrap();
         let (fresh, _) = ChannelCursor::claim(dir.path(), "fresh", None, 1, later).unwrap();
         drop(fresh);
         assert!(!dir.path().join("old.json").exists());
+        // Its lock file stays, so every channel keeps locking one inode.
+        assert!(dir.path().join("old.lock").exists());
         fs::copy(dir.path().join("held.json"), dir.path().join("old.json")).unwrap();
         #[cfg(unix)]
         {
@@ -360,5 +392,25 @@ mod tests {
             assert!(!dir.path().join("elsewhere.json").exists());
         }
         drop(running);
+    }
+
+    #[test]
+    fn a_claim_does_not_wait_for_a_stuck_holder() {
+        let dir = tempfile::tempdir().unwrap();
+        let (old, _) = ChannelCursor::claim(dir.path(), "k", None, 3, at(0)).unwrap();
+        let stuck = open_lock(&dir.path().join("k.lock")).unwrap();
+        stuck.lock_exclusive().unwrap();
+        let started = std::time::Instant::now();
+        let (new, claimed) = ChannelCursor::claim(dir.path(), "k", None, 5, at(1)).unwrap();
+        assert!(started.elapsed() < LOCK_WAIT * 3);
+        assert!(claimed.claimed_unlocked);
+        assert_eq!(claimed.resume, Some(3));
+        let file = read_file(&dir.path().join("k.json")).unwrap().unwrap();
+        assert_eq!(file.owner, new.owner);
+        // Reads and saves give up with an error instead of hanging.
+        assert_eq!(old.owned().unwrap_err().kind(), io::ErrorKind::TimedOut);
+        drop(stuck);
+        assert!(!old.owned().unwrap());
+        assert!(new.owned().unwrap());
     }
 }
