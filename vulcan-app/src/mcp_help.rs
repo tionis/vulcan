@@ -79,7 +79,7 @@ pub fn help_overview() -> HelpTopicReport {
                 ("note set", "Replace a note's content from stdin or a file"),
                 (
                     "note create",
-                    "Create a new note with optional template and frontmatter",
+                    "Create a new note with an optional template, data template, and frontmatter",
                 ),
                 ("note append", "Append text to a note or under a heading"),
                 (
@@ -105,6 +105,10 @@ pub fn help_overview() -> HelpTopicReport {
                 (
                     "template",
                     "Create notes from templates or insert templates into existing notes",
+                ),
+                (
+                    "data-template",
+                    "Render data templates (the Knap language) over JSON data",
                 ),
             ],
         ),

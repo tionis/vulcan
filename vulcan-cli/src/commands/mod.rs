@@ -12,6 +12,7 @@ pub(crate) mod config;
 pub(crate) mod contacts;
 pub(crate) mod daemon;
 pub(crate) mod daemon_apply;
+pub(crate) mod data_template;
 pub(crate) mod dataview;
 pub(crate) mod device;
 pub(crate) mod devices;

@@ -435,13 +435,13 @@ pub use cli::{
     ContactConflictArg, ContactExportAvatarsArg, ContactFormatArg, ContactImportAvatarsArg,
     ContactLookupFormat, CustomJsCommand, DaemonAgentKindArg, DaemonCommand,
     DaemonCompanionCommand, DaemonConfigCommand, DaemonWebhookFormatArg, DailyCommand,
-    DataviewCommand, DataviewJsArg, DescribeFormatArg, DeviceConfigCommand, DoctorFilterArgs,
-    DoctorGroupBy, EpubTocStyle, ExchangeCommand, ExportArgs, ExportCommand, ExportEvaluateArgs,
-    ExportFormat, ExportProfileCommand, ExportProfileFormatArg, ExportProfileRuleCommand,
-    ExportQueryArgs, ExportTransformArgs, FolderNotePlacementArg, GeneratedContentPolicyArg,
-    GitChangesetCommand, GitCommand, GraphCommand, GraphExportFormat, HedgedocCommand,
-    IndexCommand, InitArgs, IntegrationBindingCommand, IntegrationCommand, KanbanCommand,
-    LintCommand, LoginModeArg, McpCommand, McpConnectionsCommand, McpRemoteCommand,
+    DataTemplateCommand, DataviewCommand, DataviewJsArg, DescribeFormatArg, DeviceConfigCommand,
+    DoctorFilterArgs, DoctorGroupBy, EpubTocStyle, ExchangeCommand, ExportArgs, ExportCommand,
+    ExportEvaluateArgs, ExportFormat, ExportProfileCommand, ExportProfileFormatArg,
+    ExportProfileRuleCommand, ExportQueryArgs, ExportTransformArgs, FolderNotePlacementArg,
+    GeneratedContentPolicyArg, GitChangesetCommand, GitCommand, GraphCommand, GraphExportFormat,
+    HedgedocCommand, IndexCommand, InitArgs, IntegrationBindingCommand, IntegrationCommand,
+    KanbanCommand, LintCommand, LoginModeArg, McpCommand, McpConnectionsCommand, McpRemoteCommand,
     McpRequestFilters, McpRequestsCommand, McpTransportArg, MdbaseCommand,
     MdbaseWriteRepairCommand, MetabindCommand, NavigationCommand, NavigationFormatArg,
     NoteAppendPeriodicArg, NoteCheckboxState, NoteCommand, NoteGetMode, NotifyChannelArg,
@@ -5521,6 +5521,14 @@ fn dispatch(cli: &Cli) -> Result<(), CliError> {
             commands::mdbase::handle_mdbase_command(cli, &paths, command)
         }
         Command::Wb { ref command } => commands::wb::handle_wb_command(cli, &paths, command),
+        Command::DataTemplate { ref command } => {
+            commands::data_template::handle_data_template_command(
+                cli.output,
+                &paths,
+                command,
+                cli.permissions.as_deref(),
+            )
+        }
         Command::Mcp {
             ref command,
             ref removed_tool_pack,

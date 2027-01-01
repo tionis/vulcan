@@ -20,7 +20,7 @@ Choosing a vault (default: discovered from the current directory):
   vulcan -C ~/notes/Projects today                     Run from a directory, like git -C
 
 Command groups (run `vulcan help` for the full grouped reference):
-  Notes:       note, inbox, template
+  Notes:       note, inbox, template, data-template
   Query:       query, search, ls, backlinks, links
   Refactor:    refactor, move, rename-property
   Tasks:       tasks, kanban
@@ -771,6 +771,18 @@ Examples:
   vulcan inbox \"Call Alice about launch notes\"
   echo \"idea\" | vulcan inbox -
   vulcan inbox --file scratch.txt";
+
+const DATA_TEMPLATE_COMMAND_AFTER_HELP: &str = "\
+Examples:
+  vulcan data-template render book --data book.json
+  curl -s https://example.com/api/book | vulcan data-template render book --data -
+  vulcan data-template render Templates/Data/book.knap.md --data book.json --output json
+  vulcan data-template check book
+  vulcan note create Books/Dispossessed --data-template book --data book.json --dry-run
+
+Data templates are not note templates: they render only the data they are given, with no vault
+context. Files named *.knap.md or *.knap, and the files in the [data_templates] folder, are not
+indexed as notes. See `vulcan help templates`.";
 
 const TEMPLATE_COMMAND_AFTER_HELP: &str = "\
 Template source:
@@ -2557,6 +2569,33 @@ pub enum CacheCommand {
     Vacuum {
         #[arg(long, help = "Report the vacuum scope without mutating the cache")]
         dry_run: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum DataTemplateCommand {
+    #[command(
+        about = "Render a data template over JSON data and print the Markdown",
+        long_about = "Renders a data template (written in the Knap language) over JSON data and prints the Markdown. TEMPLATE is a vault path, a file path, or a name in the `[data_templates] folder` (with or without `.knap.md`, `.knap`, or `.md`). The data is a JSON object whose keys are the template's variables, read from --data FILE or `--data -` (stdin); without --data the template renders with no variables. Rendering is pure: it reads only the template and the data, under the `[data_templates]` limits. `--output json` gives the report (language, language_commit, output, errors with code, message, line, and column, and warnings). Exits non-zero when the render reports an error.",
+        after_help = DATA_TEMPLATE_COMMAND_AFTER_HELP
+    )]
+    Render {
+        #[arg(help = "Template path or name in the [data_templates] folder")]
+        template: String,
+        #[arg(
+            long,
+            value_name = "FILE|-",
+            help = "JSON data file, or `-` to read it from stdin"
+        )]
+        data: Option<String>,
+    },
+    #[command(
+        about = "Parse a data template and validate its filters without rendering",
+        long_about = "Parses a data template and validates its filters without rendering it: parse errors, else unknown filters and invalid literal filter arguments, with the codes of the render report. Exits non-zero when it finds an error."
+    )]
+    Check {
+        #[arg(help = "Template path or name in the [data_templates] folder")]
+        template: String,
     },
 }
 
@@ -10680,6 +10719,25 @@ pub enum NoteCommand {
         #[arg(long, help = "Render a template before creating the note")]
         template: Option<String>,
         #[arg(
+            long,
+            value_name = "TEMPLATE",
+            conflicts_with = "template",
+            help = "Render a data template over --data for the note's frontmatter and body"
+        )]
+        data_template: Option<String>,
+        #[arg(
+            long,
+            value_name = "FILE|-",
+            requires = "data_template",
+            help = "JSON data for --data-template: a file, or `-` to read it from stdin"
+        )]
+        data: Option<String>,
+        #[arg(
+            long,
+            help = "Report the note that would be created without writing it"
+        )]
+        dry_run: bool,
+        #[arg(
             long = "frontmatter",
             action = ArgAction::Append,
             help = "Add or override a top-level frontmatter key using key=value syntax"
@@ -11621,6 +11679,15 @@ pub enum Command {
         render: TemplateRenderArgs,
         #[arg(long, help = "Suppress auto-commit for this invocation")]
         no_commit: bool,
+    },
+    #[command(
+        name = "data-template",
+        about = "Render data templates (the Knap language) over JSON data",
+        after_help = DATA_TEMPLATE_COMMAND_AFTER_HELP
+    )]
+    DataTemplate {
+        #[command(subcommand)]
+        command: DataTemplateCommand,
     },
     #[command(
         about = "Run checks, repairs, and saved reports for CI and scripts",

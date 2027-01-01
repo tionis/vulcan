@@ -1448,6 +1448,26 @@ CustomJS-compatible vault classes for DataviewJS and the Vulcan-only DQL functio
   Classes whose `invoke()` method `vulcan plugin customjs startup` runs, in order.
   Example: `vulcan config set customjs.startup_scripts <value>`
 
+### Data Templates
+
+Where named data templates live and the limits every data-template render runs under.
+
+- `data_templates.allow_regex` — type: `boolean`; target: `shared|local|device`; default: `true`
+  Let data-template filters use regular expressions, as upstream does; `false` makes `split` literal and refuses regex `replace`, the mode for untrusted templates.
+  Example: `vulcan config set data_templates.allow_regex <value>`
+- `data_templates.folder` — type: `string`; target: `shared|local|device`; unset by default; example: `Templates/Data`
+  Vault folder holding named data templates (the Knap language), which `vulcan data-template render NAME` and `note create --data-template NAME` find by name, with or without a `.knap.md`, `.knap`, or `.md` extension. The scan skips its files, like every `*.knap.md` and `*.knap` file, so template syntax never shows up in search, links, or tasks.
+  Example: `vulcan config set data_templates.folder <value>`
+- `data_templates.max_depth` — type: `integer`; target: `shared|local|device`; default: `100`
+  Deepest nesting of a data template and of the values it renders (1 to 256).
+  Example: `vulcan config set data_templates.max_depth <value>`
+- `data_templates.max_operations` — type: `integer`; target: `shared|local|device`; default: `100000`
+  Evaluation steps one data-template render may take (1 or more): nodes, expressions, loop iterations, and value entries, counted as upstream Knap counts them.
+  Example: `vulcan config set data_templates.max_operations <value>`
+- `data_templates.max_output_length` — type: `integer`; target: `shared|local|device`; default: `5000000`
+  Longest rendered output of a data template, in UTF-16 code units (1 or more); a render that exceeds it fails with `LIMIT_EXCEEDED` and empty output.
+  Example: `vulcan config set data_templates.max_output_length <value>`
+
 ### Editor
 
 Defaults for editors connected through `vulcan lsp`.

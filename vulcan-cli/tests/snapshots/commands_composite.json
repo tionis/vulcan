@@ -152,7 +152,7 @@
   ],
   "describe": {
     "about": "Headless CLI for Obsidian-style vaults and Markdown directories",
-    "after_help": "Quick start:\n  vulcan query 'from notes where status = \"open\"'    Query by property\n  vulcan search \"meeting notes\"                       Full-text search\n  vulcan today                                         Open today's daily note\n  vulcan note create Projects/new-idea.md              Create a note\n  vulcan render README.md                              Render markdown in the terminal\n  vulcan plugin list                                   Inspect registered JS plugins\n  vulcan run                                           Start the JS REPL\n\nChoosing a vault (default: discovered from the current directory):\n  vulcan --vault personal today                        A registered vault, by ID\n  vulcan --root ~/notes today                          A vault root directory\n  vulcan -C ~/notes/Projects today                     Run from a directory, like git -C\n\nCommand groups (run `vulcan help` for the full grouped reference):\n  Notes:       note, inbox, template\n  Query:       query, search, ls, backlinks, links\n  Refactor:    refactor, move, rename-property\n  Tasks:       tasks, kanban\n  Periodic:    today, daily, periodic\n  Plugins:     bases, dataview\n  Analysis:    graph, suggest, doctor\n  Index:       index, vectors, cache, repair\n  Interactive: browse, edit, open\n  Scripting:   run, web, render, plugin, tool, skill\n  AI/MCP:      mcp\n  Git/sync:    git, sync, changes\n  Automation:  saved, automation, export, integration, checkpoint\n  Setup:       init, vault, agent, config, trust, self-update\n  Reference:   help, describe, completions, status\n\nReference:\n  vulcan help <command>              Integrated help for any command\n  vulcan help --search <keyword>     Search all help topics\n  vulcan query --help                DQL syntax and field reference\n  vulcan search --help               Search query syntax and filters\n  Machine-readable schema: vulcan describe\n\nFreshness:\n  Override automatic cache refresh with --refresh <off|blocking|background>\n\nColor:\n  --color always|never|auto   Force or suppress ANSI color output (default: auto)\n  NO_COLOR env var also suppresses color when set",
+    "after_help": "Quick start:\n  vulcan query 'from notes where status = \"open\"'    Query by property\n  vulcan search \"meeting notes\"                       Full-text search\n  vulcan today                                         Open today's daily note\n  vulcan note create Projects/new-idea.md              Create a note\n  vulcan render README.md                              Render markdown in the terminal\n  vulcan plugin list                                   Inspect registered JS plugins\n  vulcan run                                           Start the JS REPL\n\nChoosing a vault (default: discovered from the current directory):\n  vulcan --vault personal today                        A registered vault, by ID\n  vulcan --root ~/notes today                          A vault root directory\n  vulcan -C ~/notes/Projects today                     Run from a directory, like git -C\n\nCommand groups (run `vulcan help` for the full grouped reference):\n  Notes:       note, inbox, template, data-template\n  Query:       query, search, ls, backlinks, links\n  Refactor:    refactor, move, rename-property\n  Tasks:       tasks, kanban\n  Periodic:    today, daily, periodic\n  Plugins:     bases, dataview\n  Analysis:    graph, suggest, doctor\n  Index:       index, vectors, cache, repair\n  Interactive: browse, edit, open\n  Scripting:   run, web, render, plugin, tool, skill\n  AI/MCP:      mcp\n  Git/sync:    git, sync, changes\n  Automation:  saved, automation, export, integration, checkpoint\n  Setup:       init, vault, agent, config, trust, self-update\n  Reference:   help, describe, completions, status\n\nReference:\n  vulcan help <command>              Integrated help for any command\n  vulcan help --search <keyword>     Search all help topics\n  vulcan query --help                DQL syntax and field reference\n  vulcan search --help               Search query syntax and filters\n  Machine-readable schema: vulcan describe\n\nFreshness:\n  Override automatic cache refresh with --refresh <off|blocking|background>\n\nColor:\n  --color always|never|auto   Force or suppress ANSI color output (default: auto)\n  NO_COLOR env var also suppresses color when set",
     "commands": [
       {
         "about": "Inspect and validate an mdbase typed Markdown collection",
@@ -22227,6 +22227,62 @@
         ]
       },
       {
+        "about": "Render data templates (the Knap language) over JSON data",
+        "after_help": "Examples:\n  vulcan data-template render book --data book.json\n  curl -s https://example.com/api/book | vulcan data-template render book --data -\n  vulcan data-template render Templates/Data/book.knap.md --data book.json --output json\n  vulcan data-template check book\n  vulcan note create Books/Dispossessed --data-template book --data book.json --dry-run\n\nData templates are not note templates: they render only the data they are given, with no vault\ncontext. Files named *.knap.md or *.knap, and the files in the [data_templates] folder, are not\nindexed as notes. See `vulcan help templates`.",
+        "name": "data-template",
+        "options": [],
+        "subcommands": [
+          {
+            "about": "Render a data template over JSON data and print the Markdown",
+            "after_help": "Examples:\n  vulcan data-template render book --data book.json\n  curl -s https://example.com/api/book | vulcan data-template render book --data -\n  vulcan data-template render Templates/Data/book.knap.md --data book.json --output json\n  vulcan data-template check book\n  vulcan note create Books/Dispossessed --data-template book --data book.json --dry-run\n\nData templates are not note templates: they render only the data they are given, with no vault\ncontext. Files named *.knap.md or *.knap, and the files in the [data_templates] folder, are not\nindexed as notes. See `vulcan help templates`.",
+            "name": "render",
+            "options": [
+              {
+                "help": "Template path or name in the [data_templates] folder",
+                "id": "template",
+                "long": null,
+                "possible_values": [],
+                "required": true,
+                "short": null,
+                "value_names": [
+                  "TEMPLATE"
+                ]
+              },
+              {
+                "help": "JSON data file, or `-` to read it from stdin",
+                "id": "data",
+                "long": "data",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "FILE|-"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
+            "about": "Parse a data template and validate its filters without rendering",
+            "name": "check",
+            "options": [
+              {
+                "help": "Template path or name in the [data_templates] folder",
+                "id": "template",
+                "long": null,
+                "possible_values": [],
+                "required": true,
+                "short": null,
+                "value_names": [
+                  "TEMPLATE"
+                ]
+              }
+            ],
+            "subcommands": []
+          }
+        ]
+      },
+      {
         "about": "Run checks, repairs, and saved reports for CI and scripts",
         "after_help": "Notes:\n  `automation run` is intended for CI, cron jobs, and other non-interactive workflows.\n  Pass saved report names positionally, or use --all / --all-reports to run everything in .vulcan/reports.\n  `--fail-on-issues` returns exit code 2 when checks complete but still report problems.\n\nExamples:\n  vulcan automation list\n  vulcan automation run weekly --scan --doctor\n  vulcan automation run --all --verify-cache --repair-fts --fail-on-issues\n\nSee also:\n  `vulcan saved` — create and manage report definitions\n  `vulcan help reports` — conceptual overview of the report system",
         "name": "automation",
@@ -22829,6 +22885,42 @@
                 "short": null,
                 "value_names": [
                   "TEMPLATE"
+                ]
+              },
+              {
+                "help": "Render a data template over --data for the note's frontmatter and body",
+                "id": "data_template",
+                "long": "data-template",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "TEMPLATE"
+                ]
+              },
+              {
+                "help": "JSON data for --data-template: a file, or `-` to read it from stdin",
+                "id": "data",
+                "long": "data",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "FILE|-"
+                ]
+              },
+              {
+                "help": "Report the note that would be created without writing it",
+                "id": "dry_run",
+                "long": "dry-run",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "DRY_RUN"
                 ]
               },
               {

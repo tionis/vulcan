@@ -14,12 +14,13 @@ use crate::{
     OutputFormat,
 };
 use serde::Serialize;
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use vulcan_app::browse::move_note_with_profile;
 use vulcan_app::notes::{
-    apply_note_append_expecting, apply_note_create, apply_note_delete_expecting,
+    apply_note_append_expecting, apply_note_create_with_options, apply_note_delete_expecting,
     apply_note_patch_expecting, apply_note_set_expecting, build_note_info_report,
     check_read_markdown_source_access as app_check_read_markdown_source_access,
     check_write_markdown_source_access as app_check_write_markdown_source_access,
@@ -30,10 +31,11 @@ use vulcan_app::notes::{
     resolve_existing_markdown_target as app_resolve_existing_markdown_target,
     MarkdownTarget as AppMarkdownTarget, NoteAppendCommandReport as NoteAppendReport,
     NoteAppendRequest as AppNoteAppendRequest, NoteCreateCommandReport as NoteCreateReport,
-    NoteCreateRequest as AppNoteCreateRequest, NoteDeleteRequest as AppNoteDeleteRequest,
-    NoteGetOptions as AppNoteGetOptions, NoteGetReport, NoteInfoReport, NoteOutlineReport,
-    NotePatchCommandReport as NotePatchReport, NotePatchRequest as AppNotePatchRequest,
-    NoteReadMode, NoteSetCommandReport as NoteSetReport, NoteSetRequest as AppNoteSetRequest,
+    NoteCreateOptions as AppNoteCreateOptions, NoteCreateRequest as AppNoteCreateRequest,
+    NoteDeleteRequest as AppNoteDeleteRequest, NoteGetOptions as AppNoteGetOptions, NoteGetReport,
+    NoteInfoReport, NoteOutlineReport, NotePatchCommandReport as NotePatchReport,
+    NotePatchRequest as AppNotePatchRequest, NoteReadMode, NoteSetCommandReport as NoteSetReport,
+    NoteSetRequest as AppNoteSetRequest, RenderedDataTemplate,
 };
 use vulcan_app::routed::note::{NoteReadAnswer, NoteReadRequest};
 use vulcan_app::templates::parse_template_var_bindings;
@@ -262,22 +264,35 @@ pub(crate) fn handle_note_command(
         NoteCommand::Create {
             path,
             template,
+            data_template,
+            data,
+            dry_run,
             frontmatter,
             check,
             no_commit,
         } => {
             let auto_commit = AutoCommitPolicy::for_mutation(paths, *no_commit);
-            warn_auto_commit_if_needed(&auto_commit, cli.verbosity());
+            if !*dry_run {
+                warn_auto_commit_if_needed(&auto_commit, cli.verbosity());
+            }
             check_write_path_access(cli, paths, path)?;
             let report = run_note_create_command(
                 paths,
-                path,
-                template.as_deref(),
-                frontmatter,
-                *check,
+                &NoteCreateCommandOptions {
+                    path,
+                    template: template.as_deref(),
+                    data_template: data_template.as_deref(),
+                    data: data.as_deref(),
+                    frontmatter,
+                    check: *check,
+                    dry_run: *dry_run,
+                },
                 cli.permissions.as_deref(),
                 cli.verbosity(),
             )?;
+            if report.dry_run {
+                return print_note_create_report(cli.output, &report);
+            }
             auto_commit
                 .commit(
                     paths,
@@ -930,54 +945,103 @@ pub(crate) fn run_note_set_with_content(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn run_note_create_command(
-    paths: &VaultPaths,
-    path: &str,
-    template: Option<&str>,
-    frontmatter: &[String],
-    check: bool,
-    permission_profile: Option<&str>,
-    verbosity: Verbosity,
-) -> Result<NoteCreateReport, CliError> {
-    let body = read_optional_stdin_text().map_err(CliError::operation)?;
-    run_note_create_with_body(
-        paths,
-        path,
-        template,
-        frontmatter,
-        &body,
-        check,
-        permission_profile,
-        verbosity,
-    )
+/// What `note create` was asked to do.
+pub(crate) struct NoteCreateCommandOptions<'a> {
+    pub(crate) path: &'a str,
+    pub(crate) template: Option<&'a str>,
+    pub(crate) data_template: Option<&'a str>,
+    /// `--data FILE|-` for the data template.
+    pub(crate) data: Option<&'a str>,
+    pub(crate) frontmatter: &'a [String],
+    pub(crate) check: bool,
+    pub(crate) dry_run: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn run_note_create_with_body(
+pub(crate) fn run_note_create_command(
     paths: &VaultPaths,
-    path: &str,
-    template: Option<&str>,
-    frontmatter: &[String],
-    body: &str,
-    check: bool,
+    options: &NoteCreateCommandOptions<'_>,
     permission_profile: Option<&str>,
     verbosity: Verbosity,
 ) -> Result<NoteCreateReport, CliError> {
-    let report = apply_note_create(
+    // `--data -` takes stdin for the data; otherwise stdin is the body.
+    let body = if options.data == Some("-") {
+        String::new()
+    } else {
+        read_optional_stdin_text().map_err(CliError::operation)?
+    };
+    let data_template = options
+        .data_template
+        .map(|template| {
+            render_data_template_for_note(paths, template, options.data, permission_profile)
+        })
+        .transpose()?;
+    let report = apply_note_create_with_options(
         paths,
         &AppNoteCreateRequest {
-            path: path.to_string(),
-            template: template.map(ToOwned::to_owned),
-            frontmatter: parse_frontmatter_bindings(frontmatter)?,
-            body: body.to_string(),
+            path: options.path.to_string(),
+            template: options.template.map(ToOwned::to_owned),
+            frontmatter: parse_frontmatter_bindings(options.frontmatter)?,
+            body,
+        },
+        &BTreeMap::new(),
+        &AppNoteCreateOptions {
+            data_template,
+            dry_run: options.dry_run,
         },
         permission_profile,
         verbosity,
     )?;
     let changed = report.changed_paths.clone();
-    let report = finish_note_create_report(paths, report, check)?;
-    refresh_after_write(paths, &changed)?;
+    let dry_run = report.dry_run;
+    let report = finish_note_create_report(paths, report, options.check)?;
+    if !dry_run {
+        refresh_after_write(paths, &changed)?;
+    }
     Ok(report)
+}
+
+/// Renders `--data-template` over `--data`; a render error stops the
+/// creation with the report's errors.
+fn render_data_template_for_note(
+    paths: &VaultPaths,
+    template: &str,
+    data: Option<&str>,
+    permission_profile: Option<&str>,
+) -> Result<RenderedDataTemplate, CliError> {
+    let data = crate::commands::data_template::read_data_argument(data)?;
+    let report = vulcan_app::data_templates::render_data_template_command(
+        paths,
+        &crate::commands::data_template::template_reference(template),
+        &data,
+        permission_profile,
+    )?;
+    if !report.report.is_ok() {
+        return Err(CliError::operation(format!(
+            "data template {} did not render:\n{}",
+            report.template,
+            report.report.error_summary()
+        )));
+    }
+    Ok(RenderedDataTemplate {
+        warnings: report
+            .report
+            .warnings
+            .iter()
+            .map(|warning| {
+                format!(
+                    "{}:{}:{}: {} ({}) {}",
+                    report.template,
+                    warning.line,
+                    warning.column,
+                    warning.code.as_str(),
+                    warning.filter,
+                    warning.message
+                )
+            })
+            .collect(),
+        template: report.template,
+        output: report.report.output,
+    })
 }
 
 fn note_append_periodic_type(periodic: NoteAppendPeriodicArg) -> &'static str {
@@ -1538,10 +1602,24 @@ pub(crate) fn print_note_create_report(
 ) -> Result<(), CliError> {
     match output {
         OutputFormat::Human | OutputFormat::Markdown => {
-            println!("Created {}.", report.path);
+            if report.dry_run {
+                println!("Would create {}.", report.path);
+            } else {
+                println!("Created {}.", report.path);
+            }
             if let Some(template) = report.template.as_deref() {
                 let engine = report.engine.as_deref().unwrap_or("auto");
                 println!("Template: {template} ({engine})");
+            }
+            if let Some(template) = report.data_template.as_deref() {
+                println!("Data template: {template}");
+            }
+            if let Some(content) = report.content.as_deref() {
+                println!();
+                print!("{content}");
+                if !content.ends_with('\n') {
+                    println!();
+                }
             }
             for warning in &report.warnings {
                 eprintln!("warning: {warning}");
