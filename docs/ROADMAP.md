@@ -7439,7 +7439,7 @@ Done (2026-11-30):
 
 #### 15.11.3 Linking, materialization and vault-native records
 
-**Triage 2026-12-25:** the VCF link waits for OBS.5, an unpromoted candidate.
+**Triage 2026-12-25:** the VCF link waits for OBS.5, an unpromoted candidate. (OBS.5 merged 2026-12-27; the link is done 2027-01-01.)
 
 - [x] Use 15.2 `reference` bindings (source + UID, plus RECURRENCE-ID for one occurrence) to link notes to remote items. A vanished item yields a diagnostic. Match contacts by email address, then name, with ambiguity diagnostics, and show backlinks in both directions.
   - Done (2026-11-30): `integration binding add <note> <source> <uid> [--recurrence-id]`; `integration binding validate` warns when a bound item vanished from its source. `pim::meeting::person_notes` matches contacts and attendees by email, then name, reporting ambiguity; `calendar event` and `contact show` (CLI and MCP) list bound notes, and contacts their person notes.
@@ -7449,7 +7449,8 @@ Done (2026-11-30):
   - Done (2026-11-30): starter `event` and `person` mdbase types (`vulcan-app/src/pim/types/`), installed with `vulcan calendar types install` and checked by `mdbase validate`; `rrule` is limited to a simple pattern, and the person `email`/`emails` keys are what person-note matching reads.
 - [x] Add a Full Calendar Remastered adapter for its local event notes (flat and `rrule` shapes, child override notes, filename identity). Also add a settings importer that brings over source URLs and names, never credentials, and warns when a published collection would show twice.
   - Done (2026-11-30) except the double-display warning, which needs Vulcan-published collections (15.11.6): `vulcan_core::pim::full_calendar` converts the plugin's note shapes to native keys (with `exdates`, now in the starter `event` type), and `vulcan calendar full-calendar list|migrate|import-settings` (`vulcan-app/src/pim/full_calendar.rs`) reads, migrates and imports without credentials. The format was checked against the plugin's source (`src/types/schema.ts`, `src/providers/fullnote/`, `src/types/calendar_settings.ts`, `src/types/settings.ts`).
-- [ ] Connect OBS.5's VCF Contacts adapter to the person schema and to contact linking.
+- [x] Connect OBS.5's VCF Contacts adapter to the person schema and to contact linking.
+  - Done (2027-01-01, `ca0797ea`): `type: person` notes are contact notes in native keys, and the starter `person` type (version 2) takes the native contact keys; person matching (`contact show`, the person panel, meeting notes) reads either key format through `vulcan_core::contacts::person_keys`; `contact import-vcf` finds a card's person note by UID, then by email and name (`matched_by`), skipping ambiguous matches and notes with a UID of their own, and writes `type: person` for new native individuals. VCF versus CardDAV (identity, UID-less cards, renames, vanished cards) is decided in `docs/guide/contacts.md` "Person notes".
 
 #### 15.11.4 Read-only views
 
