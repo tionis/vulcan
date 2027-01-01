@@ -352,3 +352,26 @@ fn results_serialize_with_upstreams_codes() {
         "INVALID_FILTER_INPUT"
     );
 }
+
+/// `now` and the fields a strict input format leaves out come from the
+/// engine's clock, in its time zone.
+#[test]
+fn date_filters_read_the_engine_clock() {
+    let zone = crate::timefmt::time_zone("Asia/Tokyo").expect("zone");
+    let now: jiff::Timestamp = "2024-12-31T20:30:00Z".parse().expect("timestamp");
+    let engine = Engine::default().with_time_zone(zone).with_now(now);
+    let vars = variables(r#"{"now": "now", "time": "10:15 PM"}"#);
+    let result = engine.render(
+        "{{ now | date }}|{{ now | date:\"YYYY-MM-DD HH:mm Z\" }}|\
+         {{ time | date:(\"YYYY-MM-DD HH:mm\", \"hh:mm A\") }}|\
+         {{ now | date:(\"YYYY\", \"YYYY\") }}",
+        &vars,
+    );
+    assert_eq!(
+        result.output,
+        "2025-01-01|2025-01-01 05:30 +09:00|2025-01-01 22:15|now"
+    );
+    // A format never parses `now`, which is a `Date` object upstream.
+    assert_eq!(result.warnings.len(), 1);
+    assert_eq!(result.warnings[0].code, WarningCode::InvalidFilterInput);
+}

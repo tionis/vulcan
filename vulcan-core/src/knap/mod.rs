@@ -133,6 +133,8 @@ pub struct Engine {
     filters: FilterRegistry,
     limits: Limits,
     allow_regex: bool,
+    time_zone: Option<jiff::tz::TimeZone>,
+    now: Option<jiff::Timestamp>,
 }
 
 impl Default for Engine {
@@ -148,7 +150,25 @@ impl Engine {
             filters,
             limits: Limits::default(),
             allow_regex: true,
+            time_zone: None,
+            now: None,
         }
+    }
+
+    /// The zone the date filters read and write local time in (upstream's
+    /// JavaScript runtime zone). The system zone by default.
+    #[must_use]
+    pub fn with_time_zone(mut self, time_zone: jiff::tz::TimeZone) -> Self {
+        self.time_zone = Some(time_zone);
+        self
+    }
+
+    /// A fixed current time for `now` and for date formats that leave
+    /// fields out. The time of each render by default.
+    #[must_use]
+    pub fn with_now(mut self, now: jiff::Timestamp) -> Self {
+        self.now = Some(now);
+        self
     }
 
     #[must_use]
@@ -201,12 +221,20 @@ impl Engine {
             };
         }
         let mut errors = self.validate_filters(&parsed.ast);
+        let clock = filters::Clock {
+            time_zone: self
+                .time_zone
+                .clone()
+                .unwrap_or_else(jiff::tz::TimeZone::system),
+            now: self.now.unwrap_or_else(jiff::Timestamp::now),
+        };
         let rendered = render::render(
             &parsed.ast,
             variables,
             &self.filters,
             self.limits,
             self.allow_regex,
+            &clock,
         );
         errors.extend(rendered.errors);
         let output = if options.trim_output {

@@ -6,16 +6,6 @@
 # Remove entries as those land; never add one without a reason.
 
 [skip]
-"filters/date/format-a-date" = "filter `date` (KNP.3)"
-"filters/date/specify-the-data-format" = "filter `date` (KNP.3)"
-"filters/date/iso-week-and-literal-text" = "filter `date` (KNP.3)"
-"filters/date-modify/add-time" = "filter `date_modify` (KNP.3)"
-"filters/date-modify/subtract-time" = "filter `date_modify` (KNP.3)"
-"filters/date-modify/cross-midnight-and-format" = "filters `date_modify`, `date` (KNP.3)"
-"filters/duration/iso-8601-duration" = "filter `duration` (KNP.3)"
-"filters/duration/seconds" = "filter `duration` (KNP.3)"
-"filters/duration/default-format" = "filter `duration` (KNP.3)"
-"filters/duration/more-than-24-hours" = "filter `duration` (KNP.3)"
 "filters/remove-attr/one-attribute" = "HTML cleanup filter `remove_attr` (KNP.5)"
 "filters/remove-attr/multiple-attributes" = "HTML cleanup filter `remove_attr` (KNP.5)"
 "filters/remove-tags/one-tag" = "HTML cleanup filter `remove_tags` (KNP.5)"
@@ -24,4 +14,3 @@
 "filters/strip-attr/basic-usage" = "HTML cleanup filter `strip_attr` (KNP.5)"
 "filters/strip-tags/remove-every-tag" = "HTML cleanup filter `strip_tags` (KNP.5)"
 "filters/strip-tags/keep-selected-tags" = "HTML cleanup filter `strip_tags` (KNP.5)"
-"diagnostics/pass-through-warnings" = "filters `replace`, `date` (KNP.3)"

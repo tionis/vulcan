@@ -2504,6 +2504,359 @@
 				],
 				"warnings": []
 			}
+		},
+		{
+			"id": "vulcan/filters/date/every-token-utc",
+			"source": "vulcan: every format token",
+			"template": "{{ t | date:\"YYYY|YY|M|MM|MMM|MMMM|D|DD|d|dd|ddd|dddd|H|HH|h|hh|a|A|m|mm|s|ss|SSS|Z|ZZ|Q|Do|w|ww|wo|W|WW|GGGG|k|kk|X|x|S|[lit W]\" }}",
+			"variables": {
+				"t": "2024-12-01T00:05:09.042"
+			},
+			"time_zone": "UTC",
+			"expected": {
+				"output": "2024|24|12|12|Dec|December|1|01|0|Su|Sun|Sunday|0|00|12|12|am|AM|5|05|9|09|042|+00:00|+0000|4|1st|49|49|49th|48|48|2024|24|24|1733011509|1733011509042|S|lit W",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/date/every-token-kolkata",
+			"source": "vulcan: tokens in a half-hour zone",
+			"template": "{{ t | date:\"YYYY|YY|M|MM|MMM|MMMM|D|DD|d|dd|ddd|dddd|H|HH|h|hh|a|A|m|mm|s|ss|SSS|Z|ZZ|Q|Do|w|ww|wo|W|WW|GGGG|k|kk|X|x|S|[lit W]\" }}",
+			"variables": {
+				"t": "2024-12-31T23:59:59.999Z"
+			},
+			"time_zone": "Asia/Kolkata",
+			"expected": {
+				"output": "2025|25|1|01|Jan|January|1|01|3|We|Wed|Wednesday|5|05|5|05|am|AM|29|29|59|59|999|+05:30|+0530|1|1st|1|01|1st|1|01|2025|5|05|1735689599|1735689599999|S|lit W",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/date/every-token-kathmandu",
+			"source": "vulcan: tokens in a 45-minute zone, ISO week 53",
+			"template": "{{ t | date:\"YYYY|YY|M|MM|MMM|MMMM|D|DD|d|dd|ddd|dddd|H|HH|h|hh|a|A|m|mm|s|ss|SSS|Z|ZZ|Q|Do|w|ww|wo|W|WW|GGGG|k|kk|X|x|S|[lit W]\" }}",
+			"variables": {
+				"t": "2021-01-03T12:00:00Z"
+			},
+			"time_zone": "Asia/Kathmandu",
+			"expected": {
+				"output": "2021|21|1|01|Jan|January|3|03|0|Su|Sun|Sunday|17|17|5|05|pm|PM|45|45|0|00|000|+05:45|+0545|1|3rd|2|02|2nd|53|53|2020|17|17|1609675200|1609675200000|S|lit W",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/date/every-token-new-york",
+			"source": "vulcan: tokens at a year boundary west of UTC",
+			"template": "{{ t | date:\"YYYY|YY|M|MM|MMM|MMMM|D|DD|d|dd|ddd|dddd|H|HH|h|hh|a|A|m|mm|s|ss|SSS|Z|ZZ|Q|Do|w|ww|wo|W|WW|GGGG|k|kk|X|x|S|[lit W]\" }}",
+			"variables": {
+				"t": "2024-12-30T01:00:00Z"
+			},
+			"time_zone": "America/New_York",
+			"expected": {
+				"output": "2024|24|12|12|Dec|December|29|29|0|Su|Sun|Sunday|20|20|8|08|pm|PM|0|00|0|00|000|-05:00|-0500|4|29th|1|01|1st|52|52|2024|20|20|1735520400|1735520400000|S|lit W",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/date/input-forms",
+			"source": "vulcan: ISO, offset, legacy, and compact inputs",
+			"template": "{{ a | date:\"YYYY-MM-DD HH:mm:ss.SSS Z\" }}|{{ b | date:\"YYYY-MM-DD HH:mm Z\" }}|{{ c | date:\"YYYY-MM-DD HH:mm\" }}|{{ d | date }}|{{ e | date }}|{{ f | date }}|{{ g | date:\"YYYY-MM-DD HH:mm:ss.SSS\" }}",
+			"variables": {
+				"a": "2024-12-01T10:00:00Z",
+				"b": "2024-12-01T10:00:00+02:00",
+				"c": "Dec 1, 2024 10:30 PM",
+				"d": "12/01/2024",
+				"e": "2024",
+				"f": "20241201",
+				"g": "2024-12-01 10:30:15.123456"
+			},
+			"time_zone": "America/New_York",
+			"expected": {
+				"output": "2024-12-01 05:00:00.000 -05:00|2024-12-01 03:00 -05:00|2024-12-01 22:30|2024-12-01|2024-01-01|2024-12-01|2024-12-01 10:30:15.123",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/date/input-edge-forms",
+			"source": "vulcan: overflowing and legacy inputs",
+			"template": "{{ a | date }}|{{ b | date }}|{{ c | date:\"YYYY-MM-DD HH\" }}|{{ d | date }}|{{ e | date }}|{{ f | date }}|{{ g | date }}|{{ h | date:\"YYYY-MM-DD HH:mm Z\" }}",
+			"variables": {
+				"a": "0050-01-01",
+				"b": "June 5",
+				"c": "2024-12-01T25:00:00",
+				"d": "2024-00-10",
+				"e": "2024-12-00",
+				"f": "Sun, 01 Dec 2024 23:30:00 GMT",
+				"g": "01.12.2024",
+				"h": "Sun Dec 01 2024 10:00:00 GMT+0100 (CET)"
+			},
+			"time_zone": "Europe/Berlin",
+			"expected": {
+				"output": "1950-01-01|2001-06-05|2024-12-02 01|2023-12-10|2024-11-30|2024-12-02|2024-01-12|2024-12-01 10:00 +01:00",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/date/invalid-inputs",
+			"source": "vulcan: invalid input",
+			"template": "{{ a | date }}|{{ b | date:\"YYYY\" }}|{{ c | date:\"YYYY\" }}|{{ d | date_modify:\"+1 day\" }}",
+			"variables": {
+				"a": "tomorrow",
+				"b": "2024-13-01T00:00:00Z",
+				"c": "24:00",
+				"d": "not a date"
+			},
+			"time_zone": "UTC",
+			"expected": {
+				"output": "Invalid Date|2024-13-01T00:00:00Z|24:00|not a date",
+				"errors": [],
+				"warnings": [
+					{
+						"code": "INVALID_FILTER_INPUT",
+						"filter": "date"
+					},
+					{
+						"code": "INVALID_FILTER_INPUT",
+						"filter": "date"
+					},
+					{
+						"code": "INVALID_FILTER_INPUT",
+						"filter": "date_modify"
+					}
+				]
+			}
+		},
+		{
+			"id": "vulcan/filters/date/dst-gap-and-fold",
+			"source": "vulcan: times in a DST gap and fold",
+			"template": "{{ gap | date:\"YYYY-MM-DD HH:mm Z\" }}|{{ fold | date:\"YYYY-MM-DD HH:mm Z\" }}|{{ after | date:\"HH:mm Z\" }}",
+			"variables": {
+				"gap": "2024-03-10T02:30:00",
+				"fold": "2024-11-03T01:30:00",
+				"after": "2024-11-03T06:30:00Z"
+			},
+			"time_zone": "America/New_York",
+			"expected": {
+				"output": "2024-03-10 03:30 -04:00|2024-11-03 01:30 -04:00|01:30 -05:00",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/date/dst-modify",
+			"source": "vulcan: date_modify across a DST change",
+			"template": "{{ a | date_modify:\"+23 hours\" }}|{{ b | date_modify:\"+23 hours\" }}|{{ c | date_modify:\"+1 day\" | date:\"YYYY-MM-DD HH:mm Z\" }}|{{ d | date_modify:\"-1 days\" }}",
+			"variables": {
+				"a": "2024-03-09T23:30:00",
+				"b": "2024-03-09T00:30:00",
+				"c": "2024-03-09T02:30:00",
+				"d": "2024-03-10T00:30:00"
+			},
+			"time_zone": "America/New_York",
+			"expected": {
+				"output": "2024-03-10|2024-03-09|2024-03-10 00:00 -05:00|2024-03-09",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/date/dst-lord-howe",
+			"source": "vulcan: a half-hour DST shift",
+			"template": "{{ a | date:\"YYYY-MM-DD HH:mm Z\" }}|{{ b | date:\"YYYY-MM-DD HH:mm Z\" }}",
+			"variables": {
+				"a": "2024-10-06T02:15:00",
+				"b": "2024-04-07T01:45:00"
+			},
+			"time_zone": "Australia/Lord_Howe",
+			"expected": {
+				"output": "2024-10-06 02:45 +11:00|2024-04-07 01:45 +11:00",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/date-modify/calendar-units",
+			"source": "vulcan: month clamping, aliases, and spacing",
+			"template": "{{ a | date_modify:\"+1 month\" }}|{{ b | date_modify:\"-1 year\" }}|{{ c | date_modify:\"+2 weeks\" }}|{{ c | date_modify:\"+1 M\" }}|{{ c | date_modify:\"+600 m\" }}|{{ c | date_modify:\"- 3 days\" }}|{{ c | date_modify:\"+1Day\" }}|{{ c | date_modify:\"+14 months\" }}",
+			"variables": {
+				"a": "2024-01-31",
+				"b": "2024-02-29",
+				"c": "2024-12-31T20:00:00"
+			},
+			"time_zone": "UTC",
+			"expected": {
+				"output": "2024-02-29|2023-02-28|2025-01-14|2025-01-31|2025-01-01|2024-12-28|2025-01-01|2026-02-28",
+				"errors": [
+					"INVALID_FILTER_ARGUMENTS",
+					"INVALID_FILTER_ARGUMENTS"
+				],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/date-modify/odd-units",
+			"source": "vulcan: units dayjs adds as milliseconds",
+			"template": "{{ c | date_modify:\"+1 D\" }}|{{ c | date_modify:\"+3 quarters\" }}|{{ c | date_modify:\"+1 fortnight\" }}|{{ c | date_modify:\"1 day\" }}|{{ c | date_modify:\"+86400000 ms\" }}",
+			"variables": {
+				"c": "2024-12-31T23:59:59.999"
+			},
+			"time_zone": "UTC",
+			"expected": {
+				"output": "2025-01-01|2025-01-01|2025-01-01|2024-12-31T23:59:59.999|2025-01-01",
+				"errors": [
+					"INVALID_FILTER_ARGUMENTS",
+					"INVALID_FILTER_ARGUMENTS",
+					"INVALID_FILTER_ARGUMENTS",
+					"INVALID_FILTER_ARGUMENTS",
+					"INVALID_FILTER_ARGUMENTS"
+				],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/date/strict-input-formats",
+			"source": "vulcan: strict parsing by format",
+			"template": "{{ a | date:(\"YYYY-MM-DD\", \"DD.MM.YYYY\") }}|{{ b | date:(\"YYYY-MM-DD\", \"MMMM Do, YYYY\") }}|{{ c | date:(\"YYYY-MM-DD\", \"MM/DD/YY\") }}|{{ d | date:(\"YYYY-MM-DD\", \"YYYY-MM-DD\") }}|{{ e | date:(\"YYYY-MM-DD HH:mm\", \"X\") }}|{{ f | date:(\"HH:mm\", \"YYYY-MM-DD hh:mm A\") }}|{{ g | date:(\"YYYY\", \"L\") }}",
+			"variables": {
+				"a": "01.12.2024",
+				"b": "December 1st, 2024",
+				"c": "12/01/24",
+				"d": "2024-1-5",
+				"e": "1733050800",
+				"f": "2024-12-01 10:30 PM",
+				"g": "12/01/2024"
+			},
+			"time_zone": "UTC",
+			"expected": {
+				"output": "2024-12-01|2024-12-01|2024-12-01|2024-1-5|2024-12-01 11:00|22:30|12/01/2024",
+				"errors": [],
+				"warnings": [
+					{
+						"code": "INVALID_FILTER_INPUT",
+						"filter": "date"
+					},
+					{
+						"code": "INVALID_FILTER_INPUT",
+						"filter": "date"
+					}
+				]
+			}
+		},
+		{
+			"id": "vulcan/filters/date/strict-zone-format",
+			"source": "vulcan: strict parsing with offsets",
+			"template": "{{ a | date:(\"HH:mm\", \"YYYY-MM-DDTHH:mm:ssZ\") }}|{{ b | date:(\"HH:mm\", \"YYYY-MM-DDTHH:mm:ssZ\") }}|{{ c | date:(\"MMM\", \"MMM YYYY\") }}",
+			"variables": {
+				"a": "2024-12-01T10:00:00+00:00",
+				"b": "2024-12-01T10:00:00+05:30",
+				"c": "Dec 2024"
+			},
+			"time_zone": "UTC",
+			"expected": {
+				"output": "10:00|2024-12-01T10:00:00+05:30|Dec",
+				"errors": [],
+				"warnings": [
+					{
+						"code": "INVALID_FILTER_INPUT",
+						"filter": "date"
+					}
+				]
+			}
+		},
+		{
+			"id": "vulcan/filters/date/missing-plugin-tokens",
+			"source": "vulcan: tokens whose plugins are not loaded",
+			"template": "{{ a | date:\"gggg\" }}|{{ a | date:\"z\" }}|{{ a | date:\"[z] YYYY\" }}",
+			"variables": {
+				"a": "2024-12-01"
+			},
+			"time_zone": "UTC",
+			"expected": {
+				"output": "||z 2024",
+				"errors": [
+					"FILTER_ERROR",
+					"FILTER_ERROR"
+				],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/date/no-parameter",
+			"source": "vulcan: the default formats",
+			"template": "{{ a | date }}|{{ b | date }}|{{ c | date:\"\" }}",
+			"variables": {
+				"a": "2024-12-01T22:00:00Z",
+				"b": "garbage",
+				"c": "2024-12-01T22:00:00Z"
+			},
+			"time_zone": "Pacific/Kiritimati",
+			"expected": {
+				"output": "2024-12-02|Invalid Date|2024-12-02T12:00:00+14:00",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/date/week-boundaries",
+			"source": "vulcan: week numbers around the new year",
+			"template": "{{ a | date:\"w W GGGG\" }}|{{ b | date:\"w W GGGG\" }}|{{ c | date:\"w W GGGG\" }}|{{ d | date:\"w W GGGG\" }}",
+			"variables": {
+				"a": "2021-01-03",
+				"b": "2024-12-30",
+				"c": "2022-01-01",
+				"d": "2026-12-27"
+			},
+			"time_zone": "UTC",
+			"expected": {
+				"output": "2 53 2020|1 1 2025|1 52 2021|1 52 2026",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/duration/forms",
+			"source": "vulcan: duration inputs and formats",
+			"template": "{{ a | duration }}|{{ b | duration }}|{{ c | duration }}|{{ d | duration }}|{{ e | duration:\"(H:mm)\" }}|{{ f | duration }}|{{ g | duration }}|{{ h | duration }}|{{ i | duration }}|{{ j | duration:\"H[h] m[m] s[s]\" }}",
+			"variables": {
+				"a": "P1Y2M3DT4H5M6S",
+				"b": "PT59S",
+				"c": "90",
+				"d": "-90",
+				"e": "PT1H5M",
+				"f": "P",
+				"g": "1.5",
+				"h": "abc",
+				"i": "\"PT5M\"",
+				"j": "PT5M30.5S"
+			},
+			"time_zone": "UTC",
+			"expected": {
+				"output": "10276:05:06|00:59|01:30|-1:-30|(1:05)|00:00|00:01|abc|05:00|PT5M30.5S",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/duration/negative-and-large",
+			"source": "vulcan: negative and large durations",
+			"template": "{{ a | duration }}|{{ b | duration:\"HH:mm:ss\" }}|{{ c | duration }}",
+			"variables": {
+				"a": "-3725",
+				"b": "99999999999",
+				"c": 3600
+			},
+			"time_zone": "UTC",
+			"expected": {
+				"output": "-2:-5|27777777:46:39|01:00:00",
+				"errors": [],
+				"warnings": []
+			}
 		}
 	]
 }

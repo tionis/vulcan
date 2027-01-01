@@ -330,6 +330,42 @@ templates and data on small worker stacks:
   as comparing a 1 MB page in a loop of 400 iterations, fails with `LIMIT_EXCEEDED` where
   upstream renders it.
 
+### 4.14 Date filters
+
+`date`, `date_modify`, and `duration` are upstream's filters over dayjs 1.11 (with the
+`customParseFormat`, `advancedFormat`, `isoWeek`, `weekOfYear`, and `duration` plugins) on V8's
+`Date`. Vulcan ports that stack (`knap/filters/date.rs`) rather than mapping it onto Vulcan's
+Dataview or Templater date formats, whose tokens and parsing differ.
+
+- **Time zone.** Local time is the render's zone, `Engine::with_time_zone` (the system zone by
+  default; the conformance harness renders in UTC unless a `vulcan.json` case names a
+  `time_zone`). Conversions go through jiff: a local time in a DST gap moves forward by the gap
+  and an ambiguous one takes the earlier instant, as V8 resolves them. `now` and the fields a
+  strict input format leaves out read `Engine::with_now` (the render's start by default).
+- **Parsing.** A string dayjs reads itself (`YYYY[-/]M[-/]D[T ]h:m:s.ms`, no trailing `Z`) is
+  local time, with the `Date` constructor's overflow (`2024-00-10` is 2023-12-10, day `00` the
+  previous month's last) and years 0–99 as 1900–1999. Anything else is `new Date(string)`, a port
+  of V8's date parser: the specification's ISO form (date-only UTC, offsets, `24:00`, extended
+  years) and V8's legacy rules (`12/01/2024`, `Dec 1, 2024 10:30 PM`,
+  `Sun, 01 Dec 2024 10:00:00 GMT`, `June 5` in 2001). An input format parses strictly: fields are
+  read as dayjs reads them and the result must format back to the input; `L`-style localized
+  tokens make it invalid, as the English locale has no formats.
+- **Formatting.** dayjs's two passes: `advancedFormat` (`Q`, `Do`, `w`, `W`, `GGGG`, `k`, `X`,
+  `x`), then the core tokens, English names, offsets rounded to a quarter hour as `utcOffset()`
+  rounds them. `gggg`, `z`, and `zzz` fail with `FILTER_ERROR`, as upstream's plugins that would
+  define them are not loaded.
+- **Arithmetic.** `date_modify` adds months and years by local field (clamping the day), days
+  and weeks by local date, and hours, minutes, and seconds in elapsed time, then formats
+  `YYYY-MM-DD`. Units dayjs does not know (`quarter`, `D`, `ms`, misspellings) add milliseconds,
+  as upstream's do. `duration` reads ISO 8601 durations (a year is 365 days, a month 30) or whole
+  seconds and formats whole hours, minutes, and seconds, negative parts keeping their sign.
+
+Fixtures in `vulcan.json` cover every token in UTC, half-hour, 45-minute, and DST zones, ISO
+week 53, DST gaps and folds (New York, Lord Howe), strict formats, invalid input, and the legacy
+forms. Known divergences: V8's parser is ported, its locale is not (English only, as upstream
+runs); offsets before 1900 keep their seconds, where V8 drops them; dates beyond years ±9999 are
+invalid where JavaScript allows ±275760.
+
 ## 5. Web Clipper template fields (for KNP.5)
 
 A Web Clipper template export (`<name>-clipper.json`, tab-indented JSON) has these fields, in

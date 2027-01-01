@@ -45,6 +45,10 @@ struct Case {
     // (upstream requires it) without `serde_json`'s `preserve_order`.
     variables: Value,
     expected: Outcome,
+    /// Vulcan's extension for `vulcan.json`: the IANA zone the case renders
+    /// in (upstream's `TZ`), UTC when absent.
+    #[serde(default)]
+    time_zone: Option<String>,
 }
 
 /// What a render produced, in the fields format 1 compares.
@@ -86,7 +90,13 @@ fn render_case(case: &Case) -> Option<Outcome> {
     let Value::Object(variables) = &case.variables else {
         return None;
     };
-    let result = Engine::default().render(&case.template, variables);
+    // Date filters read local time; the corpus is computed in UTC unless a
+    // case names its zone.
+    let zone = case.time_zone.as_deref().unwrap_or("UTC");
+    let zone = crate::timefmt::time_zone(zone).expect("a known IANA zone");
+    let result = Engine::default()
+        .with_time_zone(zone)
+        .render(&case.template, variables);
     Some(Outcome {
         output: result.output,
         errors: result
@@ -230,6 +240,7 @@ fn harness_reports_failures_and_stale_skips() {
             errors: Vec::new(),
             warnings: Vec::new(),
         },
+        time_zone: None,
     };
     let corpus = Corpus {
         format_version: 1,

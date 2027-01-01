@@ -177,6 +177,7 @@ fn a_large_string_iterable_is_charged_before_each_parse() {
 /// as it grows, so a filter over a large value fails fast rather than
 /// building far more than `max_value_length` or looping for minutes.
 #[test]
+#[allow(clippy::too_many_lines)]
 fn filters_over_large_values_fail_fast() {
     let lines = "a\n".repeat(100_000);
     let commas = "a,".repeat(500_000);
@@ -188,6 +189,10 @@ fn filters_over_large_values_fail_fast() {
     vars.insert("commas".to_owned(), Value::from(commas));
     vars.insert("many".to_owned(), Value::array(items));
     vars.insert("short".to_owned(), Value::from("a".repeat(40)));
+    vars.insert("digits".to_owned(), Value::from("1 ".repeat(200_000)));
+    vars.insert("fields".to_owned(), Value::from("D ".repeat(200_000)));
+    vars.insert("day".to_owned(), Value::from("2024-12-01"));
+    vars.insert("stamps".to_owned(), Value::from("x".repeat(500_000)));
     let mut wide: Vec<Value> = vec![Value::from("w".repeat(100_000))];
     wide.extend((0..20_000).map(|_| Value::from("x")));
     vars.insert("wide".to_owned(), Value::array(wide));
@@ -264,6 +269,18 @@ fn filters_over_large_values_fail_fast() {
         (
             "map in a loop",
             "{% for i in items %}{{ many | map:x => \"${x}!\" | length }}{% endfor %}",
+            ErrorCode::LimitExceeded,
+        ),
+        // Each field of a strict input format searches the input again.
+        (
+            "strict parse fields",
+            "{{ digits | date:(\"YYYY\", fields) }}",
+            ErrorCode::LimitExceeded,
+        ),
+        // Thirteen characters for each `x` of the format.
+        (
+            "date format growth",
+            "{{ day | date:stamps }}",
             ErrorCode::LimitExceeded,
         ),
         // A catastrophic pattern fails the filter instead of hanging.

@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use super::filters::{self, FilterInput, FilterRegistry};
+use super::filters::{self, Clock, FilterInput, FilterRegistry};
 use super::limits::{Budget, Fault, Limits};
 use super::parser::{is_literal_argument, BinaryOp, Expr, ExprKind, Literal, Node};
 use super::value::{count, is_js_whitespace, utf16_len, Map, Value};
@@ -22,6 +22,7 @@ pub(crate) struct Rendered {
 struct Renderer<'a> {
     filters: &'a FilterRegistry,
     allow_regex: bool,
+    clock: &'a Clock,
     budget: Budget,
     errors: Vec<TemplateError>,
     warnings: Vec<TemplateWarning>,
@@ -40,10 +41,12 @@ pub(crate) fn render(
     filters: &FilterRegistry,
     limits: Limits,
     allow_regex: bool,
+    clock: &Clock,
 ) -> Rendered {
     let mut renderer = Renderer {
         filters,
         allow_regex,
+        clock,
         budget: Budget::new(limits),
         errors: Vec::new(),
         warnings: Vec::new(),
@@ -494,6 +497,7 @@ impl Renderer<'_> {
             &raw_arguments,
             validate_resolved,
             self.allow_regex,
+            self.clock,
             &mut self.budget,
         );
         for (code, message) in warnings {

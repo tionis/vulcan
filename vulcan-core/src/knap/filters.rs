@@ -16,11 +16,14 @@ use super::value::{is_js_whitespace, utf16_len, Map, Value};
 use super::{ErrorCode, WarningCode};
 
 mod collection;
+mod date;
 mod markdown;
 mod number;
 pub(crate) mod params;
 mod regex;
 mod text;
+
+pub use date::Clock;
 
 /// The value a filter is applied to.
 pub struct FilterInput<'a> {
@@ -45,6 +48,8 @@ pub struct FilterContext<'a> {
     pub raw_arguments: &'a [Value],
     /// `false` makes `split` literal and disables regex replacements.
     pub allow_regex: bool,
+    /// The time zone and current time of the render, for the date filters.
+    pub(crate) clock: &'a Clock,
     budget: &'a mut Budget,
     warnings: Vec<(WarningCode, String)>,
 }
@@ -235,6 +240,7 @@ pub fn standard_filters() -> FilterRegistry {
     number::register(&mut registry);
     collection::register(&mut registry);
     markdown::register(&mut registry);
+    date::register(&mut registry);
     for name in [
         "remove_attr",
         "remove_tags",
@@ -417,6 +423,7 @@ pub(crate) fn apply(
     raw_arguments: &[Value],
     validate_resolved: bool,
     allow_regex: bool,
+    clock: &Clock,
     budget: &mut Budget,
 ) -> Applied {
     let Some(filter) = registry.get(name) else {
@@ -443,6 +450,7 @@ pub(crate) fn apply(
     let mut context = FilterContext {
         raw_arguments,
         allow_regex,
+        clock,
         budget,
         warnings: Vec::new(),
     };

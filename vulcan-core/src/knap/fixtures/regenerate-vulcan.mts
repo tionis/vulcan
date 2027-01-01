@@ -13,6 +13,8 @@ const { createEngine, standardFilters } = await import(resolve(checkout, 'src/in
 const engine = createEngine({ filters: standardFilters });
 const corpus = JSON.parse(readFileSync(file, 'utf8'));
 for (const testCase of corpus.cases) {
+	// Node rereads TZ when it changes, so each case renders in its zone.
+	process.env.TZ = testCase.time_zone ?? 'UTC';
 	const result = await engine.render(testCase.template, { variables: structuredClone(testCase.variables) });
 	testCase.expected = {
 		output: result.output,
