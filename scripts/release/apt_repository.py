@@ -260,6 +260,17 @@ def source_release(repo: str, channel: Channel) -> tuple[dict, str] | None:
     return signer.fetch_release(repo, tag, prerelease=False, release_kind="stable")
 
 
+def with_recovery(channel: Channel, error: ValueError) -> ValueError:
+    """Name the way out of a rolling release that a publish left half pruned."""
+    if channel.name == "rolling" and "more than one Vulcan manifest" in str(error):
+        return ValueError(
+            f"{error}. A Rolling main release run stopped between uploading a build and "
+            "pruning the previous one; rerun that run's failed jobs (gh run rerun --failed) "
+            "so it prunes the superseded assets, then rerun this workflow"
+        )
+    return error
+
+
 def validated_packages(
     repo: str, channel: Channel, release: dict, tag_commit: str, directory: pathlib.Path
 ) -> tuple[str, list[pathlib.Path], str]:
@@ -280,16 +291,19 @@ def validated_packages(
     source_commit = verified_descriptor_commit(descriptor, channel.expected_keys)
     if channel.name == "stable" and source_commit != tag_commit:
         raise ValueError("the stable descriptor does not name the tagged commit")
-    validated = signer.validate_downloaded_release(
-        directory,
-        release,
-        source_commit,
-        repo,
-        tag=tag,
-        channel=channel.update_channel,
-        prerelease=channel.prerelease,
-        release_kind=channel.release_kind,
-    )
+    try:
+        validated = signer.validate_downloaded_release(
+            directory,
+            release,
+            source_commit,
+            repo,
+            tag=tag,
+            channel=channel.update_channel,
+            prerelease=channel.prerelease,
+            release_kind=channel.release_kind,
+        )
+    except ValueError as error:
+        raise with_recovery(channel, error) from error
     manifest = signer.load_json(
         directory / f"vulcan-{validated.version}-manifest.json", "release manifest"
     )

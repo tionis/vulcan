@@ -421,7 +421,12 @@ def validate_downloaded_release(
     }
 
     manifests = sorted(directory.glob("vulcan-*-manifest.json"))
-    if len(manifests) != 1:
+    if len(manifests) > 1:
+        raise ValueError(
+            f"{release_kind} release carries more than one Vulcan manifest: "
+            + ", ".join(path.name for path in manifests)
+        )
+    if not manifests:
         raise ValueError(f"{release_kind} release must contain exactly one Vulcan manifest")
     manifest_path = manifests[0]
     manifest = load_json(manifest_path, "release manifest")

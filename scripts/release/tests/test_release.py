@@ -1048,6 +1048,26 @@ class ReleasePackagingTests(unittest.TestCase):
                 "tionis/vulcan",
             )
 
+    def test_rolling_signer_names_every_manifest_of_a_half_pruned_release(self) -> None:
+        release, source_commit, _ = self.rolling_release_fixture()
+        stale = self.output / "vulcan-1.2.4-dev.20260831.41.gbbbbbbbb-manifest.json"
+        stale.write_text("{}", encoding="utf-8")
+        release["assets"].append(
+            {
+                "id": 999,
+                "name": stale.name,
+                "label": "",
+                "size": stale.stat().st_size,
+                "updated_at": "2026-08-31T12:01:00Z",
+            }
+        )
+        with self.assertRaisesRegex(
+            ValueError, f"more than one Vulcan manifest: {stale.name}, vulcan-1.2.4-dev"
+        ):
+            rolling_signer_script.validate_downloaded_release(
+                self.output, release, source_commit, "tionis/vulcan"
+            )
+
     def test_rolling_signer_requires_an_explicit_source_commit(self) -> None:
         for expected_commit in (None, "", "abc123", "A" * 40):
             with self.assertRaisesRegex(ValueError, "full --expected-commit"):

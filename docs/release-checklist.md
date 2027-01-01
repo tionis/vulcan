@@ -144,3 +144,10 @@ succeeds as a skip, and its signing run signs nothing. Confirm the hosted signin
 `public_propagation_seconds` is reported, the staged envelope is gone, and
 `vulcan self-update check --channel main` verifies `main-2026-09` without `--allow-unsigned` from a
 post-bootstrap portable build. The normal path must not depend on a developer workstation timer.
+
+The release job checks that every artifact of the build reached the release at its local size
+before it prunes, and that the release holds exactly the new build, the previous signed
+generation, and the signed descriptor afterwards. When either check fails, or the apt workflow
+reports that the rolling release carries more than one Vulcan manifest, rerun the failed jobs of
+that Rolling main release run (`gh run rerun <run-id> --failed`): the rerun uploads the missing
+assets and prunes the superseded ones, and signing and apt follow.

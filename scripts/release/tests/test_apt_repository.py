@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 
 SCRIPT_ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -93,6 +94,28 @@ class AptRepositoryTests(unittest.TestCase):
         os.chmod(binary, 0o755)
         output = self.root / f"out-{version}-{target}"
         return package_deb_script.package(binary, assets, source, output, target, version)
+
+    def test_a_half_pruned_rolling_release_names_the_recovery(self) -> None:
+        release = {
+            "tag_name": "rolling-main",
+            "assets": [{"name": apt.signer.CANONICAL_DESCRIPTOR, "label": ""}],
+        }
+        failure = ValueError("rolling release carries more than one Vulcan manifest: a, b")
+        for channel, recovery in (("rolling", True), ("stable", False)):
+            with (
+                mock.patch.object(apt, "gh"),
+                mock.patch.object(apt, "verified_descriptor_commit", return_value="a" * 40),
+                mock.patch.object(
+                    apt.signer, "validate_downloaded_release", side_effect=failure
+                ),
+                self.assertRaises(ValueError) as raised,
+            ):
+                apt.validated_packages(
+                    "tionis/vulcan", apt.CHANNELS[channel], release, "a" * 40, self.root
+                )
+            message = str(raised.exception)
+            self.assertIn("more than one Vulcan manifest: a, b", message)
+            self.assertEqual("rerun that run's failed jobs" in message, recovery, message)
 
     def test_the_committed_public_key_is_the_pinned_signing_key(self) -> None:
         if shutil.which("gpg") is None:
