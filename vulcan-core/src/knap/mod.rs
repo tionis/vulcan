@@ -2,11 +2,11 @@
 //! (roadmap track KNP, semantics in `docs/design/knap.md`).
 //!
 //! KNP.1 pinned the upstream language and its portable rendering fixtures;
-//! KNP.2 adds the native renderer: [`tokenizer`], [`parser`], and [`render`]
+//! KNP.2 added the native renderer: [`tokenizer`], [`parser`], and [`render`]
 //! are ports of upstream's modules at [`REVIEWED_COMMIT`], over Knap's own
-//! [`Value`] model. The filters are KNP.3; until then
-//! [`standard_filters`] is empty. [`conformance`] runs upstream's fixtures
-//! (see `fixtures/PROVENANCE.md`) with an explicit skip list.
+//! [`Value`] model. KNP.3 ports the standard filters ([`standard_filters`]).
+//! [`conformance`] runs upstream's fixtures (see `fixtures/PROVENANCE.md`)
+//! with an explicit skip list.
 
 #[cfg(test)]
 mod conformance;

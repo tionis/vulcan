@@ -1012,6 +1012,956 @@
 				],
 				"warnings": []
 			}
+		},
+		{
+			"id": "vulcan/filters/text/case-conversions",
+			"source": "vulcan: case filters on mixed separators",
+			"template": "{{ a | camel }}|{{ a | kebab }}|{{ a | snake }}|{{ a | pascal }}|{{ a | uncamel }}",
+			"variables": {
+				"a": "fooBar baz_qux-Quux  XMLHttp2Request"
+			},
+			"expected": {
+				"output": "fooBarBazquxQuuxXMLHttp2Request|foo-bar-baz-qux-quux-xmlhttp2request|foo_bar_baz_qux_quux_xmlhttp2request|FooBarBazQuxQuuxXMLHttp2Request|foo bar baz_qux-quux  xml http2 request",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/text/case-non-ascii",
+			"source": "vulcan: case filters on non-ASCII letters",
+			"template": "{{ a | camel }}|{{ a | kebab }}|{{ a | pascal }}|{{ a | upper }}|{{ a | lower }}",
+			"variables": {
+				"a": "Über straße ÉCOLE"
+			},
+			"expected": {
+				"output": "ÜBerStraßEÉCOLE|über-straße-école|ÜberStraßeÉCOLE|ÜBER STRASSE ÉCOLE|über straße école",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/text/pascal-line-breaks",
+			"source": "vulcan: pascal across line breaks",
+			"template": "{{ a | pascal }}",
+			"variables": {
+				"a": "a  \nb c -\n"
+			},
+			"expected": {
+				"output": "ABC-\n",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/text/capitalize-json",
+			"source": "vulcan: capitalize parses JSON",
+			"template": "{{ o | capitalize }}|{{ n | capitalize }}|{{ l | capitalize }}",
+			"variables": {
+				"o": {
+					"first key": "hELLO",
+					"x": [
+						1,
+						"aB"
+					]
+				},
+				"n": 5,
+				"l": [
+					"oNE",
+					"two"
+				]
+			},
+			"expected": {
+				"output": "{\"First key\":\"Hello\",\"X\":[1,\"Ab\"]}|5|[\"One\",\"Two\"]",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/text/title-forms",
+			"source": "vulcan: title on strings and JSON",
+			"template": "{{ a | title }}|{{ l | title }}|{{ o | title }}|{{ s | title }}",
+			"variables": {
+				"a": "the lord OF the rings",
+				"l": [
+					"a tale",
+					"of two"
+				],
+				"o": {
+					"the key": "in the end"
+				},
+				"s": "  spaced\twords "
+			},
+			"expected": {
+				"output": "The Lord of the Rings|[\"A Tale\",\"Of Two\"]|{\"The Key\":\"In the End\"}| Spaced Words ",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/text/trim-and-unescape",
+			"source": "vulcan: trim and unescape",
+			"template": "[{{ a | trim }}]{{ b | unescape }}",
+			"variables": {
+				"a": "  x \n ",
+				"b": "q\\\"\\n\\t"
+			},
+			"expected": {
+				"output": "[x]q\"\n\\t",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/text/replace-patterns",
+			"source": "vulcan: replace with JavaScript replacement patterns",
+			"template": "{{ a | replace:\"/(\\w)(\\d)/g\":\"$2$1[$&]\" }}|{{ a | replace:\"/(?<l>[a-z])/\":\"<$<l>>\" }}|{{ a | replace:\"/b/\":\"$`|$'\" }}",
+			"variables": {
+				"a": "a1 b2 c3"
+			},
+			"expected": {
+				"output": "1a[a1] 2b[b2] 3c[c3]|<a>1 b2 c3|a1 a1 |2 c32 c3",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/text/replace-literals",
+			"source": "vulcan: literal replacements",
+			"template": "{{ a | replace:\"a.b\":\"$&!\" }}|{{ a | replace:\"|\":\"-\" }}|{{ a | replace:\"\":\"_\" }}|{{ b | replace:\"\\n\":\" \" }}",
+			"variables": {
+				"a": "a.b|axb",
+				"b": "x\ny"
+			},
+			"expected": {
+				"output": "a.b!|axb|a.b-axb|_a_._b_|_a_x_b_|x y",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/text/replace-invalid-regex",
+			"source": "vulcan: an invalid regex warns and later pairs still run",
+			"template": "{{ a | replace:\"/(/\":\"x\",\"a\":\"b\" }}",
+			"variables": {
+				"a": "a(a"
+			},
+			"expected": {
+				"output": "b(b",
+				"errors": [],
+				"warnings": [
+					{
+						"code": "INVALID_FILTER_INPUT",
+						"filter": "replace"
+					}
+				]
+			}
+		},
+		{
+			"id": "vulcan/filters/text/replace-case-insensitive-unicode",
+			"source": "vulcan: case-insensitive regex",
+			"template": "{{ a | replace:\"/ä/gi\":\"ae\" }}",
+			"variables": {
+				"a": "Ärger ärgert"
+			},
+			"expected": {
+				"output": "aerger aergert",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/text/replace-resolved-argument",
+			"source": "vulcan: a resolved argument is validated at render time",
+			"template": "{{ a | replace:pair }}",
+			"variables": {
+				"a": "abc",
+				"pair": "\"b\":\"x\""
+			},
+			"expected": {
+				"output": "axc",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/text/safe-name-systems",
+			"source": "vulcan: safe_name per system",
+			"template": "{{ a | safe_name }}|{{ a | safe_name:windows }}|{{ a | safe_name:mac }}|{{ a | safe_name:linux }}|{{ b | safe_name }}|{{ c | safe_name:windows }}",
+			"variables": {
+				"a": ".hid<den>: a|b?* [x]#^. ",
+				"b": "...",
+				"c": "COM1.txt"
+			},
+			"expected": {
+				"output": "_hidden ab x|hidden ab x|_hid<den> ab?* x. |_hid<den>: ab?* x. |Untitled|_COM1.txt",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/text/safe-name-invalid",
+			"source": "vulcan: an unknown system",
+			"template": "{{ a | safe_name:amiga }}",
+			"variables": {
+				"a": "x/y"
+			},
+			"expected": {
+				"output": "",
+				"errors": [
+					"INVALID_FILTER_ARGUMENTS"
+				],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/text/indent-forms",
+			"source": "vulcan: indent keeps line endings",
+			"template": "{{ a | indent }}|{{ a | indent:0 }}|{{ a | indent:\"3\" }}",
+			"variables": {
+				"a": "a\r\n\r\nb\n"
+			},
+			"expected": {
+				"output": "  a\r\n\r\n  b\n|a\r\n\r\nb\n|   a\r\n\r\n   b\n",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/text/indent-invalid",
+			"source": "vulcan: indent beyond its maximum",
+			"template": "{{ a | indent:1001 }}",
+			"variables": {
+				"a": "a"
+			},
+			"expected": {
+				"output": "a",
+				"errors": [
+					"INVALID_FILTER_ARGUMENTS"
+				],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/text/truncate-graphemes",
+			"source": "vulcan: truncate counts graphemes",
+			"template": "{{ a | truncate:3 }}|{{ a | truncate:(4, \"....\") }}|{{ a | truncate:0 }}|{{ l | truncate:2 }}",
+			"variables": {
+				"a": "👨‍👩‍👧 family é",
+				"l": [
+					"abc",
+					{
+						"k": "defg"
+					}
+				]
+			},
+			"expected": {
+				"output": "👨‍👩‍👧 …|....||[\"a…\",{\"k\":\"d…\"}]",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/text/truncatewords-forms",
+			"source": "vulcan: truncatewords keeps the text up to the last word",
+			"template": "{{ a | truncatewords:2 }}|{{ a | truncatewords:(2, \"!\") }}|{{ a | truncatewords:9 }}",
+			"variables": {
+				"a": "  one\ttwo  three "
+			},
+			"expected": {
+				"output": "  one\ttwo…|  one\ttwo!|  one\ttwo  three ",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/text/truncate-invalid",
+			"source": "vulcan: invalid limits",
+			"template": "{{ a | truncate:x }}|{{ a | truncatewords:(-1) }}",
+			"variables": {
+				"a": "one two"
+			},
+			"expected": {
+				"output": "|",
+				"errors": [
+					"INVALID_FILTER_ARGUMENTS",
+					"INVALID_FILTER_ARGUMENTS",
+					"FILTER_ERROR"
+				],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/text/uri-coding",
+			"source": "vulcan: URI coding",
+			"template": "{{ a | encode_uri }}|{{ b | decode_uri }}|{{ c | decode_uri }}|{{ o | encode_uri }}",
+			"variables": {
+				"a": "a b&c/ä!'()",
+				"b": "%E2%9C%93%20ok",
+				"c": "%E0%A4%A",
+				"o": {
+					"k": "a b",
+					"n": 1
+				}
+			},
+			"expected": {
+				"output": "a%20b%26c%2F%C3%A4!'()|✓ ok|%E0%A4%A|{\"k\":\"a%20b\",\"n\":1}",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/text/strip-md-forms",
+			"source": "vulcan: strip_md removes Markdown",
+			"template": "{{ a | strip_md }}",
+			"variables": {
+				"a": "# Title\n\n**bold** and _it_ ==hl== ~~s~~ `code`\n- [x] task\n> quote\n![img](a.png) [link](http://x.y) [[Page|Alias]] [[Other]]\n| a | b |\n[^1] :smile: <b>x</b>\n\n\n\nend"
+			},
+			"expected": {
+				"output": "Title\n\nbold and it hl s code\ntask\nquote\n link Alias Other\n\n  x\n\nend",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/text/lower-singleton-array",
+			"source": "vulcan: a singleton array filters as its element",
+			"template": "{{ l | lower }}|{{ l | upper }}",
+			"variables": {
+				"l": [
+					"MiXed"
+				]
+			},
+			"expected": {
+				"output": "mixed|MIXED",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/number/calc-forms",
+			"source": "vulcan: calc operators and fallbacks",
+			"template": "{{ a | calc:\"-2.5\" }}|{{ a | calc:\"/3\" }}|{{ a | calc:\"^0.5\" }}|{{ s | calc:\"*2\" }}|{{ z | calc:\"/0\" }}|{{ l | calc:\"+1\" }}|{{ n | calc:\"+1\" }}",
+			"variables": {
+				"a": 10,
+				"s": " 4 ",
+				"z": 1,
+				"l": [
+					7
+				],
+				"n": null
+			},
+			"expected": {
+				"output": "7.5|3.3333333333|3.1622776602|8|1|8|",
+				"errors": [],
+				"warnings": [
+					{
+						"code": "INVALID_FILTER_INPUT",
+						"filter": "calc"
+					}
+				]
+			}
+		},
+		{
+			"id": "vulcan/filters/number/calc-invalid",
+			"source": "vulcan: invalid calc operations",
+			"template": "{{ a | calc:\"%2\" }}|{{ a | calc:\"+x\" }}",
+			"variables": {
+				"a": 3
+			},
+			"expected": {
+				"output": "3|3",
+				"errors": [
+					"INVALID_FILTER_ARGUMENTS",
+					"INVALID_FILTER_ARGUMENTS"
+				],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/number/number-format-forms",
+			"source": "vulcan: number_format",
+			"template": "{{ a | number_format }}|{{ a | number_format:(3, \",\", \" \") }}|{{ b | number_format:1 }}|{{ c | number_format:2 }}|{{ o | number_format:1 }}|{{ t | number_format }}",
+			"variables": {
+				"a": -1234567.891,
+				"b": "12.34abc",
+				"c": 0.005,
+				"o": {
+					"x": 1.25,
+					"y": "n/a",
+					"z": true
+				},
+				"t": "text"
+			},
+			"expected": {
+				"output": "-1,234,568|-1 234 567,891|12.3|0.01|{\"x\":\"1.3\",\"y\":\"n/a\",\"z\":true}|text",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/number/number-format-dollar-separator",
+			"source": "vulcan: a replacement pattern as separator",
+			"template": "{{ a | number_format:(0, \".\", \"$&\") }}",
+			"variables": {
+				"a": 1234567
+			},
+			"expected": {
+				"output": "1234567",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/number/round-forms",
+			"source": "vulcan: round",
+			"template": "{{ a | round }}|{{ a | round:1 }}|{{ b | round:2 }}|{{ c | round }}|{{ l | round:1 }}|{{ o | round }}|{{ n | round:x }}",
+			"variables": {
+				"a": -2.5,
+				"b": "1.005",
+				"c": true,
+				"l": [
+					1.25,
+					"2.35",
+					"x",
+					null
+				],
+				"o": {
+					"k": 0.5
+				},
+				"n": "3.7"
+			},
+			"expected": {
+				"output": "-2|-2.5|1|true|[1.3,2.4,\"x\",null]|{\"k\":1}|",
+				"errors": [
+					"INVALID_FILTER_ARGUMENTS"
+				],
+				"warnings": [
+					{
+						"code": "INVALID_FILTER_INPUT",
+						"filter": "round"
+					}
+				]
+			}
+		},
+		{
+			"id": "vulcan/filters/collection/first-last-forms",
+			"source": "vulcan: first and last",
+			"template": "{{ s | first }}|{{ l | last }}|{{ n | first }}|{{ e | last }}",
+			"variables": {
+				"s": "[\"x\",\"y\"]",
+				"l": [
+					[
+						1
+					],
+					{
+						"k": 2
+					}
+				],
+				"n": 5,
+				"e": "plain"
+			},
+			"expected": {
+				"output": "x|{\"k\":2}|5|plain",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/collection/length-forms",
+			"source": "vulcan: length",
+			"template": "{{ s | length }}|{{ j | length }}|{{ e | length }}|{{ u | length }}",
+			"variables": {
+				"s": "😀ab",
+				"j": " [1,2,3]",
+				"e": "",
+				"u": "{\"a\":1}"
+			},
+			"expected": {
+				"output": "4|3|0|1",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/collection/compact-forms",
+			"source": "vulcan: compact",
+			"template": "{{ l | compact }}|{{ t | compact }}",
+			"variables": {
+				"l": [
+					" ",
+					0,
+					null,
+					"a",
+					[],
+					{}
+				],
+				"t": "[null,\"x\"]"
+			},
+			"expected": {
+				"output": "[0,\"a\",[],{}]|x",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/collection/join-forms",
+			"source": "vulcan: join",
+			"template": "{{ l | join }}|{{ l | join:\"\\n\" }}|{{ s | join:\"-\" }}|{{ x | join }}",
+			"variables": {
+				"l": [
+					1,
+					null,
+					"a",
+					[
+						2,
+						3
+					],
+					{
+						"k": 1
+					}
+				],
+				"s": "not json",
+				"x": "{\"a\":1}"
+			},
+			"expected": {
+				"output": "1,,a,2,3,[object Object]|1\n\na\n2,3\n[object Object]|not json|{\"a\":1}",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/collection/split-forms",
+			"source": "vulcan: split with strings and expressions",
+			"template": "{{ a | split:\", \" }}|{{ a | split:\"/(,) ?/\" }}|{{ b | split:\"(\\d)\" }}|{{ c | split:\"x*\" }}|{{ e | split:\",\" }}|{{ e | split:\"a*\" }}",
+			"variables": {
+				"a": "a, b,c",
+				"b": "a1b2",
+				"c": "abc",
+				"e": ""
+			},
+			"expected": {
+				"output": "[\"a\",\"b,c\"]|[\"a, b,c\"]|[\"a1b2\"]|[\"a\",\"b\",\"c\"]|[\"\"]|[]",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/collection/split-invalid-regex",
+			"source": "vulcan: split with an invalid expression",
+			"template": "{{ a | split:\"(a\" }}",
+			"variables": {
+				"a": "xa"
+			},
+			"expected": {
+				"output": "",
+				"errors": [
+					"FILTER_ERROR"
+				],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/collection/merge-forms",
+			"source": "vulcan: merge",
+			"template": "{{ l | merge:(\"c\", \"d\") }}|{{ s | merge:\"x\" }}|{{ e | merge:\"x\" }}|{{ l | merge:list }}|{{ l | merge }}",
+			"variables": {
+				"l": [
+					"a"
+				],
+				"s": "single",
+				"e": "",
+				"list": "p, q"
+			},
+			"expected": {
+				"output": "[\"a\",\"c\",\"d\"]|[\"single\",\"x\"]|[]|[\"a\",\"p\",\"q\"]|[\"a\"]",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/collection/nth-forms",
+			"source": "vulcan: nth",
+			"template": "{{ l | nth:3 }}|{{ l | nth:n+4 }}|{{ l | nth:0n }}|{{ l | nth:1:0 }}|{{ s | nth:2 }}|{{ l | nth:x }}",
+			"variables": {
+				"l": [
+					1,
+					2,
+					3,
+					4,
+					5
+				],
+				"s": "nope"
+			},
+			"expected": {
+				"output": "3|[4,5]|[]|[]|nope|",
+				"errors": [
+					"INVALID_FILTER_ARGUMENTS",
+					"INVALID_FILTER_ARGUMENTS"
+				],
+				"warnings": [
+					{
+						"code": "INVALID_FILTER_INPUT",
+						"filter": "nth"
+					}
+				]
+			}
+		},
+		{
+			"id": "vulcan/filters/collection/object-forms",
+			"source": "vulcan: object on arrays, scalars, and bad JSON",
+			"template": "{{ l | object:\"array\" }}|{{ n | object:\"keys\" }}|{{ t | object:\"keys\" }}|{{ o | object:\"other\" }}",
+			"variables": {
+				"l": [
+					"a",
+					"b"
+				],
+				"n": 5,
+				"t": "{bad",
+				"o": {
+					"a": 1
+				}
+			},
+			"expected": {
+				"output": "[[\"0\",\"a\"],[\"1\",\"b\"]]|5|{bad|{\"a\":1}",
+				"errors": [
+					"INVALID_FILTER_ARGUMENTS"
+				],
+				"warnings": [
+					{
+						"code": "INVALID_FILTER_INPUT",
+						"filter": "object"
+					}
+				]
+			}
+		},
+		{
+			"id": "vulcan/filters/collection/parse-json-forms",
+			"source": "vulcan: parse_json",
+			"template": "{{ a | parse_json | length }}|{{ b | parse_json }}|{{ c | parse_json }}",
+			"variables": {
+				"a": "{\"x\":1,\"y\":2}",
+				"b": "nope",
+				"c": 5
+			},
+			"expected": {
+				"output": "2|nope|5",
+				"errors": [],
+				"warnings": [
+					{
+						"code": "INVALID_FILTER_INPUT",
+						"filter": "parse_json"
+					}
+				]
+			}
+		},
+		{
+			"id": "vulcan/filters/collection/reverse-forms",
+			"source": "vulcan: reverse",
+			"template": "{{ a | reverse }}|{{ b | reverse }}|{{ n | reverse }}|{{ e | reverse }}",
+			"variables": {
+				"a": "héllo",
+				"b": "\"quoted\"",
+				"n": 12,
+				"e": null
+			},
+			"expected": {
+				"output": "olléh|\"quoted\"|12|",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/collection/slice-forms",
+			"source": "vulcan: slice on arrays and text",
+			"template": "{{ l | slice:1,2 }}|{{ l | slice:(0,-1) }}|{{ o | slice:0 }}|{{ b | slice:1 }}|{{ u | slice:1,3 }}|{{ n | slice:1 }}",
+			"variables": {
+				"l": [
+					{
+						"k": 1
+					},
+					null,
+					[
+						1,
+						2
+					],
+					"x"
+				],
+				"o": {
+					"a": 1
+				},
+				"b": "[bad",
+				"u": "a😀bc",
+				"n": [
+					null,
+					2
+				]
+			},
+			"expected": {
+				"output": "|[{\"k\":1},null,[1,2]]|{\"a\":1}|bad|😀|2",
+				"errors": [],
+				"warnings": [
+					{
+						"code": "INVALID_FILTER_INPUT",
+						"filter": "slice"
+					}
+				]
+			}
+		},
+		{
+			"id": "vulcan/filters/collection/sort-forms",
+			"source": "vulcan: sort",
+			"template": "{{ l | sort }}|{{ p | sort:(\"a.b\", \"desc\") }}|{{ m | sort:\"desc\" }}|{{ s | sort }}",
+			"variables": {
+				"l": [
+					"b",
+					10,
+					"a",
+					9,
+					true,
+					null
+				],
+				"p": [
+					{
+						"a": {
+							"b": 1
+						}
+					},
+					{
+						"a": {
+							"b": 3
+						}
+					},
+					{
+						"x": 1
+					},
+					{
+						"a": {
+							"b": 2
+						}
+					}
+				],
+				"m": [
+					[
+						2
+					],
+					[
+						1,
+						5
+					],
+					"c"
+				],
+				"s": "text"
+			},
+			"expected": {
+				"output": "[9,10,\"a\",\"b\",true,null]|[{\"a\":{\"b\":3}},{\"a\":{\"b\":2}},{\"a\":{\"b\":1}},{\"x\":1}]|[\"c\",[2],[1,5]]|text",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/collection/sort-invalid",
+			"source": "vulcan: an invalid sort direction",
+			"template": "{{ l | sort:(\"a\", \"up\") }}",
+			"variables": {
+				"l": [
+					2,
+					1
+				]
+			},
+			"expected": {
+				"output": "[2,1]",
+				"errors": [
+					"INVALID_FILTER_ARGUMENTS"
+				],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/collection/sum-forms",
+			"source": "vulcan: sum",
+			"template": "{{ l | sum }}|{{ p | sum:\"a.b\" }}|{{ p | sum:1 }}|{{ s | sum }}|{{ n | sum }}",
+			"variables": {
+				"l": [
+					1,
+					"2",
+					" ",
+					"x",
+					null,
+					true,
+					[
+						3
+					]
+				],
+				"p": [
+					{
+						"a": {
+							"b": "4"
+						}
+					},
+					{
+						"a": {}
+					},
+					{
+						"a": {
+							"b": 1.5
+						}
+					}
+				],
+				"s": "[1,2]",
+				"n": 7
+			},
+			"expected": {
+				"output": "3|5.5|[{\"a\":{\"b\":\"4\"}},{\"a\":{}},{\"a\":{\"b\":1.5}}]|3|7",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/collection/where-forms",
+			"source": "vulcan: where with typed equality",
+			"template": "{{ l | where:(\"k\", 1) }}|{{ l | where:(\"k\", null) }}|{{ l | where:(\"n.m\", \"x\") }}|{{ l | where:(\"k\", v) }}",
+			"variables": {
+				"l": [
+					{
+						"k": 1
+					},
+					{
+						"k": "1"
+					},
+					{
+						"k": null
+					},
+					{
+						"n": {
+							"m": "x"
+						}
+					}
+				],
+				"v": [
+					1
+				]
+			},
+			"expected": {
+				"output": "[{\"k\":1}]|[{\"k\":null}]|[{\"n\":{\"m\":\"x\"}}]|[{\"k\":1},{\"k\":\"1\"},{\"k\":null},{\"n\":{\"m\":\"x\"}}]",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/collection/map-forms",
+			"source": "vulcan: map with paths and arrows",
+			"template": "{{ l | map:\"a.0\" }}|{{ l | map:x => x.a }}|{{ l | map:x => ({v: x.a[1], k: \"c\"}) }}|{{ s | map:t => \"<${t}>\" }}|{{ s | map:t => t.length }}",
+			"variables": {
+				"l": [
+					{
+						"a": [
+							1,
+							2
+						]
+					},
+					{
+						"a": "xy"
+					},
+					{
+						"b": 1
+					}
+				],
+				"s": [
+					"p",
+					"q"
+				]
+			},
+			"expected": {
+				"output": "[1,\"x\",null]|[[1,2],\"xy\",\"undefined\"]|[{\"v\":2,\"k\":\"c\"},{\"v\":\"y\",\"k\":\"c\"},{\"v\":\"undefined\",\"k\":\"c\"}]|[\"<p>\",\"<q>\"]|[\"p\",\"q\"]",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/collection/map-resolved-path",
+			"source": "vulcan: map with a resolved path",
+			"template": "{{ l | map:key }}|{{ l | map:num }}",
+			"variables": {
+				"l": [
+					{
+						"a": 1
+					}
+				],
+				"key": "a",
+				"num": 3
+			},
+			"expected": {
+				"output": "1|[{\"a\":1}]",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/collection/template-forms",
+			"source": "vulcan: template",
+			"template": "{{ o | template:\"${a.b} and ${c}\\n\\n${missing}\" }}|{{ s | template:\"${name}/${str}\" }}|{{ n | template:\"[${x}]\" }}",
+			"variables": {
+				"o": {
+					"a": {
+						"b": [
+							1,
+							2
+						]
+					},
+					"c": null
+				},
+				"s": [
+					"name: \"Ada\", role: x",
+					"plain"
+				],
+				"n": 5
+			},
+			"expected": {
+				"output": "1,2 and null|Ada/name: \"Ada\", role: x\n\n/plain|[]",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/collection/unique-forms",
+			"source": "vulcan: unique",
+			"template": "{{ l | unique }}|{{ m | unique }}|{{ o | unique }}|{{ s | unique }}",
+			"variables": {
+				"l": [
+					1,
+					"1",
+					1,
+					true,
+					true,
+					"a"
+				],
+				"m": [
+					null,
+					null,
+					{
+						"a": 1
+					},
+					{
+						"a": 1
+					},
+					1
+				],
+				"o": {
+					"a": [
+						1
+					],
+					"b": 2,
+					"c": [
+						1
+					]
+				},
+				"s": "x"
+			},
+			"expected": {
+				"output": "[1,\"1\",true,\"a\"]|[null,{\"a\":1},1]|{\"b\":2,\"c\":[1]}|x",
+				"errors": [],
+				"warnings": []
+			}
 		}
 	]
 }

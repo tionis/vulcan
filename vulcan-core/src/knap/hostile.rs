@@ -172,3 +172,91 @@ fn a_large_string_iterable_is_charged_before_each_parse() {
     assert_eq!(codes(&result).last(), Some(&ErrorCode::LimitExceeded));
     assert!(result.errors.len() < 1_000, "{}", result.errors.len());
 }
+
+/// Filters charge the work they do on their input and check what they build
+/// as it grows, so a filter over a large value fails fast rather than
+/// building far more than `max_value_length` or looping for minutes.
+#[test]
+fn filters_over_large_values_fail_fast() {
+    let lines = "a\n".repeat(100_000);
+    let commas = "a,".repeat(500_000);
+    let items: Vec<Value> = (0..40_000)
+        .map(|index| Value::from(format!("item {}", 40_000 - index)))
+        .collect();
+    let mut vars = string_variable("s", "a".repeat(1_000_000));
+    vars.insert("lines".to_owned(), Value::from(lines));
+    vars.insert("commas".to_owned(), Value::from(commas));
+    vars.insert("many".to_owned(), Value::array(items));
+    vars.insert("short".to_owned(), Value::from("a".repeat(40)));
+    let cases = [
+        // Growth past max_value_length stops while building.
+        (
+            "replace growth",
+            r#"{{ s | replace:"a":"bbbbbbbbbb" }}"#,
+            ErrorCode::LimitExceeded,
+        ),
+        (
+            "regex growth",
+            r#"{{ s | replace:"/a/g":"$&$&$&$&$&$&" }}"#,
+            ErrorCode::LimitExceeded,
+        ),
+        (
+            "indent growth",
+            "{{ lines | indent:1000 }}",
+            ErrorCode::LimitExceeded,
+        ),
+        // Results with many entries exceed the step count.
+        (
+            "split entries",
+            r#"{{ commas | split:"," }}"#,
+            ErrorCode::LimitExceeded,
+        ),
+        (
+            "regex split entries",
+            r#"{{ commas | split:"[,]" }}"#,
+            ErrorCode::LimitExceeded,
+        ),
+        // Repeated scans of a large input exceed the step count.
+        (
+            "replace in a loop",
+            r#"{% for i in items %}{{ s | replace:"zz":"y" }}{% endfor %}"#,
+            ErrorCode::LimitExceeded,
+        ),
+        (
+            "case conversion in a loop",
+            "{% for i in items %}{{ s | kebab | length }}{% endfor %}",
+            ErrorCode::LimitExceeded,
+        ),
+        (
+            "sort in a loop",
+            "{% for i in items %}{{ many | sort | length }}{% endfor %}",
+            ErrorCode::LimitExceeded,
+        ),
+        (
+            "join in a loop",
+            "{% for i in items %}{{ many | join | length }}{% endfor %}",
+            ErrorCode::LimitExceeded,
+        ),
+        (
+            "map in a loop",
+            "{% for i in items %}{{ many | map:x => \"${x}!\" | length }}{% endfor %}",
+            ErrorCode::LimitExceeded,
+        ),
+        // A catastrophic pattern fails the filter instead of hanging.
+        (
+            "backtracking",
+            r#"{{ short | replace:"/(a+)+\\1b/":"x" }}"#,
+            ErrorCode::FilterError,
+        ),
+    ];
+    let vars = with_items(vars, 12_000);
+    for (name, template, code) in cases {
+        let result = timed(name, || render(template, &vars));
+        assert_eq!(
+            codes(&result).last(),
+            Some(&code),
+            "{name}: {:?}",
+            result.errors
+        );
+    }
+}

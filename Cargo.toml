@@ -39,6 +39,8 @@ hyper = { version = "1.8.1", features = ["http1", "server"] }
 hyper-util = { version = "0.1.20", features = ["http1", "server", "service", "tokio"] }
 ignore = "0.4.25"
 indexmap = "2.13.0"
+fancy-regex = "0.18.0"
+unicode-segmentation = "1.12.0"
 aes = "0.9.0"
 aes-gcm = { version = "0.11.0", default-features = false, features = ["aes", "alloc"] }
 cbc = { version = "0.2.1", features = ["alloc"] }

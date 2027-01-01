@@ -1,23 +1,41 @@
-//! The filter interface and registry (`docs/design/knap.md` §4.8). The
-//! filters themselves are roadmap KNP.3; [`standard_filters`] stays empty
-//! until they land, so every standard filter is an `UNKNOWN_FILTER` for now.
+//! The filter interface, the registry, and the standard filters
+//! (`docs/design/knap.md` §4.8), ported from upstream's `src/filters/` at
+//! [`super::REVIEWED_COMMIT`].
 //!
 //! A filter receives what upstream's filters receive: the value's text form
 //! with the typed value beside it, the re-serialized parameter string, and
-//! the evaluated arguments before serialization.
+//! the evaluated arguments before serialization. Each filter charges the
+//! work it does in proportion to its input and output (§4.13) and checks
+//! values it builds against `max_value_length` as they grow.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use super::limits::{Budget, Fault};
-use super::value::{is_js_whitespace, Value};
+use super::value::{is_js_whitespace, utf16_len, Map, Value};
 use super::{ErrorCode, WarningCode};
+
+mod collection;
+mod markdown;
+mod number;
+pub(crate) mod params;
+mod regex;
+mod text;
 
 /// The value a filter is applied to.
 pub struct FilterInput<'a> {
     /// The value's text form (upstream's string argument).
-    pub text: &'a str,
+    pub text: &'a Arc<str>,
     /// The typed value before stringification (upstream's `rawValue`).
     pub value: &'a Value,
+}
+
+impl FilterInput<'_> {
+    /// The text form as a string value, shared rather than copied.
+    #[must_use]
+    pub fn text_value(&self) -> Value {
+        Value::String(Arc::clone(self.text))
+    }
 }
 
 /// What a filter may use besides its input and parameter string.
@@ -48,6 +66,72 @@ impl FilterContext<'_> {
         self.budget
             .length(length)
             .map_err(FilterFailure::from_fault)
+    }
+
+    /// Charges for work on `bytes` of string data.
+    pub fn charge(&mut self, bytes: usize) -> Result<(), FilterFailure> {
+        self.budget.touch(bytes).map_err(FilterFailure::from_fault)
+    }
+
+    /// Charges one operation.
+    pub fn step(&mut self) -> Result<(), FilterFailure> {
+        self.budget.step().map_err(FilterFailure::from_fault)
+    }
+
+    /// A string builder that fails once it passes `max_value_length`.
+    pub(crate) fn builder(&self) -> Builder {
+        Builder {
+            out: String::new(),
+            units: 0,
+            limit: self.budget.limits.max_value_length,
+        }
+    }
+
+    /// `JSON.parse`, charged for the text it reads; `None` where JavaScript
+    /// would throw.
+    pub(crate) fn parse_json(&mut self, text: &str) -> Result<Option<Value>, FilterFailure> {
+        let rest = text.trim_start_matches([' ', '\t', '\n', '\r']);
+        let json_start = rest.starts_with(['[', '{', '"', '-', 't', 'f', 'n'])
+            || rest.starts_with(|char: char| char.is_ascii_digit());
+        if !json_start {
+            return Ok(None);
+        }
+        self.charge(text.len())?;
+        Ok(Value::from_json(text).ok())
+    }
+
+    /// Finishes a builder, charging for what it built.
+    pub(crate) fn finish(&mut self, builder: Builder) -> Result<String, FilterFailure> {
+        self.charge(builder.out.len())?;
+        Ok(builder.out)
+    }
+}
+
+/// A string under construction, checked against `max_value_length` in
+/// UTF-16 code units as it grows, so a filter never builds far more than
+/// the limit allows before failing.
+pub(crate) struct Builder {
+    out: String,
+    units: usize,
+    limit: usize,
+}
+
+impl Builder {
+    pub(crate) fn push(&mut self, text: &str) -> Result<(), FilterFailure> {
+        self.grow(utf16_len(text))?;
+        self.out.push_str(text);
+        Ok(())
+    }
+
+    fn grow(&mut self, units: usize) -> Result<(), FilterFailure> {
+        self.units = self.units.saturating_add(units);
+        if self.units > self.limit {
+            return Err(FilterFailure::new(
+                ErrorCode::LimitExceeded,
+                "Template exceeded maxValueLength",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -118,10 +202,194 @@ impl FilterRegistry {
     }
 }
 
-/// The standard filter preset. Empty until KNP.3 implements the filters.
+fn filter(apply: FilterFn) -> Filter {
+    Filter {
+        apply,
+        validate: None,
+    }
+}
+
+fn validated(apply: FilterFn, validate: ParamValidator) -> Filter {
+    Filter {
+        apply,
+        validate: Some(validate),
+    }
+}
+
+/// The standard filter preset: upstream's `standardFilters`. The HTML
+/// cleanup filters are registered but fail with `UNSUPPORTED_FILTER` until
+/// KNP.5 implements them on an HTML parser (§4.12).
 #[must_use]
 pub fn standard_filters() -> FilterRegistry {
-    FilterRegistry::default()
+    let mut registry = FilterRegistry::default();
+    text::register(&mut registry);
+    number::register(&mut registry);
+    collection::register(&mut registry);
+    markdown::register(&mut registry);
+    for name in [
+        "remove_attr",
+        "remove_tags",
+        "replace_tags",
+        "strip_attr",
+        "strip_tags",
+    ] {
+        registry.insert(name, filter(unsupported_html));
+    }
+    registry
+}
+
+/// The HTML cleanup filters before KNP.5: failing is better than rendering
+/// with the markup they should have removed.
+fn unsupported_html(
+    _: &FilterInput<'_>,
+    _: Option<&str>,
+    _: &mut FilterContext<'_>,
+) -> Result<Value, FilterFailure> {
+    Err(FilterFailure::new(
+        ErrorCode::UnsupportedFilter,
+        "HTML cleanup filters are not supported yet",
+    ))
+}
+
+// Upstream's `value_utils.ts`: the shapes a filter reads its input as.
+
+/// `inputValue`: the typed collection, else the text parsed as a JSON
+/// collection when it looks like one, else the text.
+pub(crate) fn input_value(
+    input: &FilterInput<'_>,
+    context: &mut FilterContext<'_>,
+    allow_leading_whitespace: bool,
+) -> Result<Value, FilterFailure> {
+    if matches!(input.value, Value::Array(_) | Value::Object(_)) {
+        return Ok(input.value.clone());
+    }
+    parsed_collection(input, context, allow_leading_whitespace)
+}
+
+/// `collectionInputValue`: like [`input_value`], but a typed value that is
+/// not a string stays as it is.
+pub(crate) fn collection_input_value(
+    input: &FilterInput<'_>,
+    context: &mut FilterContext<'_>,
+    allow_leading_whitespace: bool,
+) -> Result<Value, FilterFailure> {
+    match input.value {
+        Value::String(_) => parsed_collection(input, context, allow_leading_whitespace),
+        other => Ok(other.clone()),
+    }
+}
+
+fn parsed_collection(
+    input: &FilterInput<'_>,
+    context: &mut FilterContext<'_>,
+    allow_leading_whitespace: bool,
+) -> Result<Value, FilterFailure> {
+    let text = if allow_leading_whitespace {
+        input.text.trim_start_matches(is_js_whitespace)
+    } else {
+        input.text
+    };
+    if text.starts_with(['[', '{']) {
+        if let Some(parsed @ (Value::Array(_) | Value::Object(_))) =
+            context.parse_json(input.text)?
+        {
+            return Ok(parsed);
+        }
+    }
+    Ok(input.text_value())
+}
+
+/// `arrayInputValue`: the typed array, a typed non-string as it is, else
+/// the text parsed as a JSON array, else the text.
+pub(crate) fn array_input_value(
+    input: &FilterInput<'_>,
+    context: &mut FilterContext<'_>,
+) -> Result<Value, FilterFailure> {
+    match input.value {
+        Value::String(_) => {}
+        other => return Ok(other.clone()),
+    }
+    if input
+        .text
+        .trim_start_matches(is_js_whitespace)
+        .starts_with('[')
+    {
+        if let Some(parsed @ Value::Array(_)) = context.parse_json(input.text)? {
+            return Ok(parsed);
+        }
+    }
+    Ok(input.text_value())
+}
+
+/// `mapStringValues`: applies `format` to every string in a value, keys
+/// excepted.
+pub(crate) fn map_string_values(
+    value: &Value,
+    context: &mut FilterContext<'_>,
+    format: &mut dyn FnMut(&str, &mut FilterContext<'_>) -> Result<String, FilterFailure>,
+) -> Result<Value, FilterFailure> {
+    context.step()?;
+    Ok(match value {
+        Value::String(text) => Value::from(format(text, context)?),
+        Value::Array(items) => {
+            let mut mapped = Vec::with_capacity(items.len());
+            for item in items.iter() {
+                mapped.push(map_string_values(item, context, format)?);
+            }
+            Value::array(mapped)
+        }
+        Value::Object(map) => {
+            let mut mapped = Map::with_capacity(map.len());
+            for (key, item) in map.iter() {
+                mapped.insert(key.clone(), map_string_values(item, context, format)?);
+            }
+            Value::object(mapped)
+        }
+        other => other.clone(),
+    })
+}
+
+/// `finiteNumber`: a finite number, or a non-blank string that converts to
+/// one.
+pub(crate) fn finite_number(value: &Value) -> Option<f64> {
+    let number = match value {
+        Value::Number(number) => *number,
+        Value::String(text) if !params::js_trim(text).is_empty() => value.to_number(),
+        _ => return None,
+    };
+    number.is_finite().then_some(number)
+}
+
+/// Upstream's `ownPropertyAtPath`: own data properties along a dotted path;
+/// `None` when a segment is missing or the path has an empty segment.
+pub(crate) fn own_property_at_path(value: &Value, path: &str) -> Option<Value> {
+    if path.is_empty() || path.split('.').any(str::is_empty) {
+        return None;
+    }
+    let mut current = value.clone();
+    for segment in path.split('.') {
+        current = own_property(&current, segment)?;
+    }
+    Some(current)
+}
+
+/// Upstream's `ownProperty` with a string key: `None` when the property does
+/// not exist (as opposed to existing with the value `undefined`).
+pub(crate) fn own_property(value: &Value, key: &str) -> Option<Value> {
+    match value {
+        Value::Object(map) => map.get(key).cloned(),
+        Value::Array(_) | Value::String(_) => {
+            let property = value.property_str(key);
+            (!matches!(property, Value::Undefined)).then_some(property)
+        }
+        _ => None,
+    }
+}
+
+/// A string result.
+#[allow(clippy::unnecessary_wraps)]
+pub(crate) fn text_result(text: impl Into<Arc<str>>) -> Result<Value, FilterFailure> {
+    Ok(Value::String(text.into()))
 }
 
 /// A filter's result (`None` when it is unknown) and the warnings it
@@ -158,6 +426,10 @@ pub(crate) fn apply(
             );
             return (Some(Err(fault)), Vec::new());
         }
+    }
+    // Every filter reads its input at least once.
+    if let Err(fault) = budget.touch(input.text.len()) {
+        return (Some(Err(fault)), Vec::new());
     }
     let mut context = FilterContext {
         raw_arguments,

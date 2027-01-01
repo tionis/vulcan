@@ -19,7 +19,7 @@ fn echo(
     context: &mut FilterContext<'_>,
 ) -> Result<Value, FilterFailure> {
     let mut map = Map::new();
-    map.insert("value".to_owned(), Value::from(input.text));
+    map.insert("value".to_owned(), input.text_value());
     map.insert("param".to_owned(), param.map_or(Value::Null, Value::from));
     map.insert("raw".to_owned(), input.value.clone());
     map.insert(
@@ -35,7 +35,7 @@ fn strict(
     _param: Option<&str>,
     _context: &mut FilterContext<'_>,
 ) -> Result<Value, FilterFailure> {
-    Ok(Value::from(input.text))
+    Ok(input.text_value())
 }
 
 fn needs_ok(param: Option<&str>) -> Result<(), String> {
@@ -62,7 +62,7 @@ fn warn(
 ) -> Result<Value, FilterFailure> {
     context.warn(WarningCode::FilterWarning, "fallback");
     context.warn(WarningCode::FilterWarning, "fallback");
-    Ok(Value::from(input.text))
+    Ok(input.text_value())
 }
 
 /// Returns its input repeated, checking the size against the limits.
