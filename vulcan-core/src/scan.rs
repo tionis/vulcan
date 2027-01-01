@@ -1870,21 +1870,48 @@ fn vault_walker(vault_root: &Path, only: Option<PathBuf>) -> WalkBuilder {
     builder.parents(false);
     builder.require_git(false);
     let ancestor_ignores = AncestorGitIgnores::for_vault(vault_root);
-    if !ancestor_ignores.is_empty() || only.is_some() {
-        let walk_root = vault_root.to_path_buf();
-        builder.filter_entry(move |entry| {
-            if only
-                .as_ref()
-                .is_some_and(|target| !target.starts_with(entry.path()))
-            {
-                return false;
-            }
-            let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
-            ancestor_ignores.is_empty()
-                || !ancestor_ignores.is_ignored(&walk_root, entry.path(), is_dir)
-        });
-    }
+    let data_templates = load_vault_config(&VaultPaths::new(vault_root))
+        .config
+        .data_templates;
+    let walk_root = vault_root.to_path_buf();
+    builder.filter_entry(move |entry| {
+        if only
+            .as_ref()
+            .is_some_and(|target| !target.starts_with(entry.path()))
+        {
+            return false;
+        }
+        let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
+        if is_data_template_entry(&data_templates, &walk_root, entry.path(), is_dir) {
+            return false;
+        }
+        ancestor_ignores.is_empty()
+            || !ancestor_ignores.is_ignored(&walk_root, entry.path(), is_dir)
+    });
     builder
+}
+
+/// Data templates (`*.knap.md`, `*.knap`, and the `[data_templates]` folder)
+/// are not notes: their `{{ }}` and `{% %}` text would be noise in search,
+/// links, and tasks (`docs/design/knap.md` §6, open question 1).
+fn is_data_template_entry(
+    config: &crate::config::DataTemplatesConfig,
+    walk_root: &Path,
+    path: &Path,
+    is_dir: bool,
+) -> bool {
+    let Ok(relative) = path.strip_prefix(walk_root) else {
+        return false;
+    };
+    if relative.as_os_str().is_empty() {
+        return false;
+    }
+    let relative = normalize_relative_path(relative);
+    if is_dir {
+        config.folder_path() == Some(relative.as_str())
+    } else {
+        crate::data_templates::is_data_template_path(config, &relative)
+    }
 }
 
 /// The vault-relative paths of the Markdown notes discovery would include
@@ -5204,6 +5231,45 @@ mod tests {
         spilling_vault(clean.path(), NOTES);
         scan_vault(&clean_paths, ScanMode::Incremental).unwrap();
         assert_eq!(cache_fingerprint(&paths), cache_fingerprint(&clean_paths));
+    }
+
+    #[test]
+    fn data_templates_are_not_discovered() {
+        let temp = TempDir::new().unwrap();
+        let paths = VaultPaths::new(temp.path());
+        crate::initialize_vulcan_dir(&paths).unwrap();
+        fs::write(
+            paths.config_file(),
+            "[data_templates]\nfolder = \"Templates/Data\"\n",
+        )
+        .unwrap();
+        fs::create_dir_all(temp.path().join("Templates/Data")).unwrap();
+        fs::write(temp.path().join("Note.md"), "# Note\n").unwrap();
+        fs::write(temp.path().join("Clip.knap.md"), "# {{ title }}\n").unwrap();
+        fs::write(temp.path().join("Raw.knap"), "{{ x }}").unwrap();
+        fs::write(
+            temp.path().join("Templates/Data/book.md"),
+            "- [ ] {{ task }}\n",
+        )
+        .unwrap();
+        fs::write(temp.path().join("Templates/Other.md"), "# Other\n").unwrap();
+        let discovered = discover_relative_paths(temp.path()).unwrap();
+        assert!(
+            discovered
+                .iter()
+                .all(|path| !path.contains("knap") && !path.starts_with("Templates/Data/")),
+            "{discovered:?}"
+        );
+        assert!(discovered.contains(&"Note.md".to_owned()));
+        assert!(discovered.contains(&"Templates/Other.md".to_owned()));
+        assert_eq!(
+            discovery_includes(temp.path(), &temp.path().join("Clip.knap.md")),
+            Some(false)
+        );
+        assert_eq!(
+            discovery_includes(temp.path(), &temp.path().join("Note.md")),
+            Some(true)
+        );
     }
 
     #[test]

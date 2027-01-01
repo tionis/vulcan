@@ -8057,3 +8057,54 @@ email = "ada@example.org"
     );
     assert!(eric.quiet().is_some());
 }
+
+#[test]
+fn data_templates_default_to_knap_limits_and_reject_invalid_ones() {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let paths = VaultPaths::new(temp_dir.path());
+    fs::create_dir_all(temp_dir.path().join(".vulcan")).expect("vulcan dir");
+    let defaults = load_vault_config(&paths).config.data_templates;
+    assert_eq!(defaults, DataTemplatesConfig::default());
+    assert_eq!(defaults.limits(), crate::knap::Limits::default());
+    assert!(defaults.allow_regex);
+    assert_eq!(defaults.folder_path(), None);
+
+    fs::write(
+        paths.config_file(),
+        "[data_templates]\nfolder = \"Templates/Data/\"\nmax_output_length = 10\nmax_operations = 20\nmax_depth = 30\nallow_regex = false\n",
+    )
+    .expect("shared");
+    let loaded = load_vault_config(&paths);
+    assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+    let config = loaded.config.data_templates;
+    assert_eq!(config.folder_path(), Some("Templates/Data"));
+    assert_eq!(config.limits().max_output_length, 10);
+    assert_eq!(config.limits().max_operations, 20);
+    assert_eq!(config.limits().max_depth, 30);
+    assert!(!config.allow_regex);
+
+    fs::write(
+        paths.config_file(),
+        "[data_templates]\nmax_output_length = 0\nmax_depth = 257\nmax_operations = 5\n",
+    )
+    .expect("invalid");
+    let loaded = load_vault_config(&paths);
+    let config = &loaded.config.data_templates;
+    assert_eq!(
+        config.max_output_length,
+        DataTemplatesConfig::default().max_output_length
+    );
+    assert_eq!(config.max_depth, DataTemplatesConfig::default().max_depth);
+    assert_eq!(config.max_operations, 5);
+    let messages = loaded
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    assert!(messages[0].contains("data_templates.max_output_length"));
+    assert!(messages[1].contains("data_templates.max_depth"));
+
+    fs::write(paths.config_file(), "[data_templates]\nunknown = 1\n").expect("unknown key");
+    assert!(!load_vault_config(&paths).diagnostics.is_empty());
+}

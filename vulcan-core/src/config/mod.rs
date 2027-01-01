@@ -4067,6 +4067,8 @@ pub struct VaultConfig {
     pub notifications: NotificationsConfig,
     #[serde(default)]
     pub silverbullet: SilverBulletConfig,
+    #[serde(default)]
+    pub data_templates: DataTemplatesConfig,
 }
 
 /// `[silverbullet]`: vault folders read as SilverBullet 3.0 spaces. Links
@@ -4083,6 +4085,99 @@ pub struct SilverBulletConfig {
     /// folder its profile's `remote_root` names.
     #[serde(default)]
     pub routes: bool,
+}
+
+/// `[data_templates]`: where named data templates live and the limits every
+/// render runs under (`docs/design/knap.md` §4.13 and §6). The limits are
+/// never unbounded; invalid values are rejected with a diagnostic when the
+/// configuration loads, so a render never sees them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DataTemplatesConfig {
+    /// Vault folder holding named data templates. Its files, like every
+    /// `*.knap.md` file, are skipped by the scan.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    pub max_output_length: usize,
+    pub max_operations: usize,
+    pub max_depth: u32,
+    /// Let filters use regular expressions (upstream's default); `false`
+    /// makes `split` literal and refuses regex `replace`.
+    pub allow_regex: bool,
+}
+
+impl Default for DataTemplatesConfig {
+    fn default() -> Self {
+        let limits = crate::knap::Limits::default();
+        Self {
+            folder: None,
+            max_output_length: limits.max_output_length,
+            max_operations: limits.max_operations,
+            max_depth: limits.max_depth,
+            allow_regex: true,
+        }
+    }
+}
+
+impl DataTemplatesConfig {
+    /// The render limits: the configured ones over Knap's defaults.
+    #[must_use]
+    pub fn limits(&self) -> crate::knap::Limits {
+        crate::knap::Limits {
+            max_output_length: self.max_output_length,
+            max_operations: self.max_operations,
+            max_depth: self.max_depth,
+            ..crate::knap::Limits::default()
+        }
+    }
+
+    /// Resets each invalid limit to its default and returns one message per
+    /// reset: every limit is at least 1 and within JavaScript's safe
+    /// integers, and `max_depth` is at most 256, as upstream requires.
+    pub fn reject_invalid_limits(&mut self) -> Vec<String> {
+        const SAFE_INTEGER: usize = (1 << 53) - 1;
+        let defaults = Self::default();
+        let mut messages = Vec::new();
+        for (name, value, default) in [
+            (
+                "max_output_length",
+                &mut self.max_output_length,
+                defaults.max_output_length,
+            ),
+            (
+                "max_operations",
+                &mut self.max_operations,
+                defaults.max_operations,
+            ),
+        ] {
+            if !(1..=SAFE_INTEGER).contains(value) {
+                messages.push(format!(
+                    "ignored data_templates.{name} = {value}: it must be between 1 and {SAFE_INTEGER}; using {default}"
+                ));
+                *value = default;
+            }
+        }
+        if !(1..=crate::knap::MAX_DEPTH_CEILING).contains(&self.max_depth) {
+            messages.push(format!(
+                "ignored data_templates.max_depth = {}: it must be between 1 and {}; using {}",
+                self.max_depth,
+                crate::knap::MAX_DEPTH_CEILING,
+                defaults.max_depth
+            ));
+            self.max_depth = defaults.max_depth;
+        }
+        messages
+    }
+
+    /// The configured folder as a vault-relative path without surrounding
+    /// slashes, or `None` when unset or empty.
+    #[must_use]
+    pub fn folder_path(&self) -> Option<&str> {
+        self.folder
+            .as_deref()
+            .map(|folder| folder.trim_matches('/'))
+            .filter(|folder| !folder.is_empty())
+    }
 }
 
 /// How Vulcan's MCP server treats this vault's connections (`[mcp]`), whatever
@@ -4314,6 +4409,7 @@ impl Default for VaultConfig {
             mcp_remote: VaultMcpRemoteConfig::default(),
             mcp: McpConfig::default(),
             silverbullet: SilverBulletConfig::default(),
+            data_templates: DataTemplatesConfig::default(),
             hub: HubConfig::default(),
             notifications: NotificationsConfig::default(),
         }
@@ -4577,6 +4673,13 @@ fn load_vault_config_uncached(paths: &VaultPaths) -> ConfigLoadResult {
         paths.config_file(),
         &mut loaded.diagnostics,
     );
+    for message in loaded.config.data_templates.reject_invalid_limits() {
+        loaded.diagnostics.push(ConfigDiagnostic {
+            kind: ConfigDiagnosticKind::Message,
+            path: paths.config_file().to_path_buf(),
+            message,
+        });
+    }
 
     loaded
 }
@@ -7710,6 +7813,9 @@ fn apply_vulcan_overrides(config: &mut VaultConfig, overrides: PartialVulcanConf
         if let Some(people) = notifications.people {
             config.notifications.people.extend(people);
         }
+    }
+    if let Some(data_templates) = overrides.data_templates {
+        data_templates.apply_to(&mut config.data_templates);
     }
     if let Some(silverbullet) = overrides.silverbullet {
         if let Some(spaces) = silverbullet.spaces {

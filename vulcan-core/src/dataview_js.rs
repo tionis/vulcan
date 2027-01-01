@@ -346,6 +346,7 @@ mod runtime {
         inbox_config: crate::InboxConfig,
         #[cfg_attr(not(feature = "web"), allow(dead_code))]
         web_config: WebConfig,
+        data_templates_config: crate::config::DataTemplatesConfig,
         shell_path: Option<PathBuf>,
         sandbox: JsRuntimeSandbox,
         permissions: Option<ProfilePermissionGuard>,
@@ -6707,6 +6708,12 @@ const vulcan = {
       return millis == null ? null : __vulcan_format_date(millis, String(format));
     },
   },
+  dataTemplate: {
+    render(template, data = null) {
+      const json = JSON.stringify(__vulcanPlain(data ?? null));
+      return JSON.parse(__vulcan_data_template_render_json(String(template), json));
+    },
+  },
   tempDir() {
     const files = new Map();
     return {
@@ -7339,6 +7346,19 @@ Example:
   if (!vulcan.permissions().canWrite("Daily/")) return tool.error("permission_denied", "Cannot write daily notes");`
 );
 __vulcanRegisterHelp(
+  vulcan.dataTemplate.render,
+  `vulcan.dataTemplate.render(template: string, data?: object): DataTemplateReport
+
+Render a data template (the Knap language) over data and return the report:
+{ language, language_commit, output, errors, warnings }. The render is pure: it
+reads no files, so it works at every sandbox tier, under the vault's
+[data_templates] limits.
+
+Example:
+  const report = vulcan.dataTemplate.render("# {{ title }}", { title: "Hello" });
+  if (report.errors.length === 0) vault.create("Hello.md", report.output);`
+);
+__vulcanRegisterHelp(
   vulcan.date.today,
   `vulcan.date.today(): string
 
@@ -7814,6 +7834,7 @@ globalThis._error = undefined;
                 periodic_config: loaded_config.periodic.clone(),
                 inbox_config: loaded_config.inbox.clone(),
                 web_config: loaded_config.web.clone(),
+                data_templates_config: loaded_config.data_templates.clone(),
                 shell_path: loaded_config.templates.shell_path.clone(),
                 sandbox,
                 permissions,
@@ -9070,6 +9091,28 @@ globalThis._error = undefined;
                             .map_err(|error| Exception::throw_message(&ctx, &error.to_string()))?,
                     )
                 }),
+            )
+            .map_err(|error| DataviewJsError::Message(error.to_string()))?;
+
+        let data_template_state = Arc::clone(&state);
+        globals
+            .set(
+                "__vulcan_data_template_render_json",
+                Func::from(
+                    move |ctx: Ctx<'_>, template: String, data_json: Option<String>| {
+                        let data = crate::data_templates::parse_data(
+                            data_json.as_deref().unwrap_or_default(),
+                        )
+                        .map_err(|error| Exception::throw_message(&ctx, &error))?;
+                        let report = crate::data_templates::render(
+                            &data_template_state.data_templates_config,
+                            &template,
+                            &data,
+                        )
+                        .map_err(|error| Exception::throw_message(&ctx, &error))?;
+                        to_json_string(&ctx, report)
+                    },
+                ),
             )
             .map_err(|error| DataviewJsError::Message(error.to_string()))?;
 
@@ -13774,6 +13817,53 @@ globalThis._error = undefined;
                 }
                 other => panic!("expected table output, got {other:?}"),
             }
+        }
+
+        #[test]
+        fn data_template_render_is_pure_and_uses_the_vault_limits() {
+            let temp_dir = tempdir().expect("temp dir should be created");
+            let vault_root = temp_dir.path().join("vault");
+            std::fs::create_dir_all(vault_root.join(".vulcan"))
+                .expect(".vulcan dir should be created");
+            std::fs::write(
+                vault_root.join(".vulcan/config.toml"),
+                "[data_templates]\nmax_output_length = 8\n",
+            )
+            .expect("config should be written");
+            let paths = VaultPaths::new(&vault_root);
+            scan_vault(&paths, ScanMode::Full).expect("vault should scan");
+
+            let result = evaluate_dataview_js_with_options(
+                &paths,
+                r##"
+                const ok = vulcan.dataTemplate.render("# {{ title }}", { title: "Hi" });
+                const none = vulcan.dataTemplate.render("[{{ title }}]");
+                const long = vulcan.dataTemplate.render("{{ title }}", { title: "much too long" });
+                const broken = vulcan.dataTemplate.render("{% if x %}");
+                let refused = null;
+                try { vulcan.dataTemplate.render("x", [1]); } catch (error) { refused = String(error); }
+                ({ ok, none: none.output, long: long.errors[0].code, broken: broken.errors[0], refused })
+                "##,
+
+                None,
+                DataviewJsEvalOptions {
+                    sandbox: Some(JsRuntimeSandbox::Strict),
+                    ..DataviewJsEvalOptions::default()
+                },
+            )
+            .expect("data template render should evaluate");
+
+            let value = result.value.expect("result should be serializable");
+            assert_eq!(value["ok"]["output"], "# Hi");
+            assert_eq!(value["ok"]["language"], "knap");
+            assert_eq!(value["ok"]["errors"], serde_json::json!([]));
+            assert_eq!(value["none"], "[]");
+            assert_eq!(value["long"], "LIMIT_EXCEEDED");
+            assert_eq!(value["broken"]["code"], "PARSE_ERROR");
+            assert_eq!(value["broken"]["line"], 1);
+            assert!(value["refused"]
+                .as_str()
+                .is_some_and(|message| message.contains("JSON object")));
         }
 
         #[test]

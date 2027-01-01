@@ -397,6 +397,13 @@ name = "{{folder_name}}"   # note stem; examples: index, README, readme, {{folde
 # file_templates = [{ regex = "^Projects/.*\\.md$", template = "Project Template" }]
 # ignore_folders_on_creation = [{ folder = "Archive" }]
 
+# [data_templates]
+# folder = "Templates/Data"  # named data templates; skipped by the scan like *.knap.md
+# max_output_length = 5000000
+# max_operations = 100000
+# max_depth = 100
+# allow_regex = true
+
 # [quickadd]
 # template_folder = "QuickAdd/Templates"
 # global_variables = { project = "[[Projects/Alpha]]", agenda = "- {{VALUE:title}}" }

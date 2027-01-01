@@ -2569,6 +2569,11 @@ fn category_descriptor(display_segments: &[String]) -> CategoryDescriptor {
         },
         Some("integrations") => integration_routes_category_descriptor(),
         Some(key @ ("editor" | "bot" | "mcp_remote")) => small_category_descriptor(key),
+        Some("data_templates") => CategoryDescriptor {
+            key: "data_templates",
+            title: "Data Templates",
+            description: "Where named data templates live and the limits every data-template render runs under.",
+        },
         Some("silverbullet") => CategoryDescriptor {
             key: "silverbullet",
             title: "SilverBullet",
@@ -2851,6 +2856,11 @@ fn config_path_description(path: &str) -> String {
         "hub.remote.token_env" => "Environment variable holding the bearer token for `hub.remote.url`.".to_string(),
         "hub.remote.vault" => "The vault on a named `hub.remote.url`.".to_string(),
         "hub.store.token_env" => "Environment variable holding the PicoMQ bearer token (create, append and read on the stream).".to_string(),
+        "data_templates.folder" => "Vault folder holding named data templates (the Knap language), which `vulcan data-template render NAME` and `note create --data-template NAME` find by name, with or without a `.knap.md`, `.knap`, or `.md` extension. The scan skips its files, like every `*.knap.md` and `*.knap` file, so template syntax never shows up in search, links, or tasks.".to_string(),
+        "data_templates.max_output_length" => "Longest rendered output of a data template, in UTF-16 code units (1 or more); a render that exceeds it fails with `LIMIT_EXCEEDED` and empty output.".to_string(),
+        "data_templates.max_operations" => "Evaluation steps one data-template render may take (1 or more): nodes, expressions, loop iterations, and value entries, counted as upstream Knap counts them.".to_string(),
+        "data_templates.max_depth" => "Deepest nesting of a data template and of the values it renders (1 to 256).".to_string(),
+        "data_templates.allow_regex" => "Let data-template filters use regular expressions, as upstream does; `false` makes `split` literal and refuses regex `replace`, the mode for untrusted templates.".to_string(),
         "silverbullet.spaces" => "Vault folders read as SilverBullet 3.0 spaces: links in their notes resolve as SilverBullet resolves them (an exact path from the space root, then a case-insensitive name or path-suffix lookup ranked by proximity), `$anchor`, `@offset`, and `@L<line>C<col>` targets are indexed and checked, and disagreements with Obsidian resolution are reported. `\"\"` makes the whole vault one space. Notes outside these folders keep Obsidian semantics.".to_string(),
         "silverbullet.routes" => "Also read the `local_root` of every SilverBullet route as a space folder, mapped onto the space path its profile's `remote_root` names.".to_string(),
         "mcp.confirm_destructive" => "Ask the person to confirm each destructive MCP tool call (overwrite or delete) through the client's form. Clients that cannot show one (2025 clients, clients without form elicitation) are refused those calls; dry runs are never asked. Off by default, since client approval prompts usually cover them.".to_string(),
@@ -3783,22 +3793,33 @@ fn apply_config_operation_to_value(
     Ok(())
 }
 
-/// Refuses a bounded `[hub.limits]` value out of range, so `config set`
-/// never writes one the hub would have to clamp.
+/// Refuses a bounded `[hub.limits]` or `[data_templates]` value out of
+/// range, so `config set` never writes one the load would have to reject.
 fn validate_config_bounds(
     descriptor: &ConfigDescriptor,
     value: &TomlValue,
 ) -> Result<(), AppError> {
-    let Some((min, max)) = descriptor
-        .key
-        .strip_prefix("hub.limits.")
-        .and_then(vulcan_core::HubLimitsConfig::bounds)
-    else {
+    const SAFE_INTEGER: i64 = (1 << 53) - 1;
+    let bounds = if let Some(limit) = descriptor.key.strip_prefix("hub.limits.") {
+        vulcan_core::HubLimitsConfig::bounds(limit)
+            .map(|(min, max)| (i64::from(min), i64::from(max)))
+    } else {
+        match descriptor.key.as_str() {
+            "data_templates.max_output_length" | "data_templates.max_operations" => {
+                Some((1, SAFE_INTEGER))
+            }
+            "data_templates.max_depth" => {
+                Some((1, i64::from(vulcan_core::knap::MAX_DEPTH_CEILING)))
+            }
+            _ => None,
+        }
+    };
+    let Some((min, max)) = bounds else {
         return Ok(());
     };
     if value
         .as_integer()
-        .is_some_and(|value| (i64::from(min)..=i64::from(max)).contains(&value))
+        .is_some_and(|value| (min..=max).contains(&value))
     {
         Ok(())
     } else {
@@ -4418,6 +4439,33 @@ read = { allow = ["folder:Projects/**"] }
         // Unbounded limits keep accepting any integer.
         plan_config_set_report(&paths, "hub.limits.posts_per_hour", "1000", true)
             .expect("posts_per_hour has no bound");
+    }
+
+    #[test]
+    fn config_set_refuses_data_template_limits_out_of_their_bounds() {
+        let (_dir, paths) = test_paths();
+
+        for (key, value) in [
+            ("data_templates.max_output_length", "0"),
+            ("data_templates.max_operations", "-1"),
+            ("data_templates.max_depth", "257"),
+            ("data_templates.max_depth", "0"),
+        ] {
+            let error = plan_config_set_report(&paths, key, value, true)
+                .expect_err("an out-of-range limit should be refused");
+            assert!(
+                error.message().contains("expects an integer between 1 and"),
+                "{key} = {value}: {}",
+                error.message()
+            );
+        }
+        let planned = plan_config_set_report(&paths, "data_templates.max_depth", "256", true)
+            .expect("the ceiling itself is allowed");
+        assert_eq!(planned.value, serde_json::json!(256));
+        plan_config_set_report(&paths, "data_templates.folder", "\"Templates/Data\"", true)
+            .expect("the folder is a string key");
+        plan_config_set_report(&paths, "data_templates.allow_regex", "false", true)
+            .expect("allow_regex is a boolean key");
     }
 
     #[test]

@@ -47,6 +47,37 @@ pub(super) struct PartialVulcanConfig {
     pub(super) hub: Option<PartialHubConfig>,
     pub(super) notifications: Option<PartialNotificationsConfig>,
     pub(super) silverbullet: Option<PartialSilverBulletConfig>,
+    pub(super) data_templates: Option<PartialDataTemplatesConfig>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PartialDataTemplatesConfig {
+    pub(super) folder: Option<String>,
+    pub(super) max_output_length: Option<usize>,
+    pub(super) max_operations: Option<usize>,
+    pub(super) max_depth: Option<u32>,
+    pub(super) allow_regex: Option<bool>,
+}
+
+impl PartialDataTemplatesConfig {
+    pub(super) fn apply_to(self, config: &mut super::DataTemplatesConfig) {
+        if let Some(folder) = self.folder {
+            config.folder = Some(folder).filter(|folder| !folder.trim_matches('/').is_empty());
+        }
+        if let Some(value) = self.max_output_length {
+            config.max_output_length = value;
+        }
+        if let Some(value) = self.max_operations {
+            config.max_operations = value;
+        }
+        if let Some(value) = self.max_depth {
+            config.max_depth = value;
+        }
+        if let Some(value) = self.allow_regex {
+            config.allow_regex = value;
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Default)]

@@ -69,6 +69,7 @@ pub mod config;
 pub mod contacts;
 pub mod content_transforms;
 pub mod customjs;
+pub mod data_templates;
 pub mod dataview_js;
 pub mod decomposition;
 pub mod doctor;
@@ -209,22 +210,22 @@ pub use config::{
     AutoLinkTitleImporter, AutoScanMode, ChunkingConfig, ChunkingStrategy, ConfigDiagnostic,
     ConfigDiagnosticKind, ConfigImportError, ConfigImportMapping, ConfigImportReport,
     ConfigLoadResult, ConfigPermissionMode, ContentTransformConfig, ContentTransformRuleConfig,
-    CoreImporter, CustomJsConfig, CustomJsImporter, DataviewConfig, DataviewImporter,
-    EmbeddingProviderConfig, FolderNotesImporter, GitBatchMessages, GitCommitStrategy, GitConfig,
-    GitScope, GitTrigger, HubAccess, HubConfig, HubHumanConfig, HubLimitsConfig,
-    HubNameScopeConfig, HubPermissionConfig, HubPermissionRules, HubProjectsConfig,
-    HubRemindersConfig, HubRemoteConfig, HubRoleConfig, HubScopeKeyword, HubStoreBackend,
-    HubStoreConfig, HubTopicConfig, HubWebhooksConfig, ImportConflict, ImportMigratedFile,
-    ImportMigratedFileAction, ImportSkippedSetting, ImportTarget, InboxConfig, JsRuntimeConfig,
-    JsRuntimeSandbox, KanbanConfig, KanbanImporter, LanguageToolImporter, LinkResolutionMode,
-    LinkStylePreference, LocalImagesPlusImporter, MetaBindConfig, MetaBindImporter,
-    MetaBindInputTemplate, NetworkPermissionConfig, NumeralsConfig, NumeralsCurrencyDisplay,
-    NumeralsCurrencyPrecision, NumeralsImporter, NumeralsNumberFormat, NumeralsRenderStyle,
-    PathPermissionConfig, PathPermissionKeyword, PathPermissionRules, PeriodicCadenceUnit,
-    PeriodicConfig, PeriodicNoteConfig, PeriodicNotesImporter, PeriodicStartOfWeek,
-    PermissionLimit, PermissionLimitKeyword, PermissionMode, PermissionProfile,
-    PermissionProfilesLoadResult, PermissionsConfig, PluginEvent, PluginImporter,
-    PluginRegistration, ScanConfig, SearchBackendKind, SyncConfig, TaskNotesConfig,
+    CoreImporter, CustomJsConfig, CustomJsImporter, DataTemplatesConfig, DataviewConfig,
+    DataviewImporter, EmbeddingProviderConfig, FolderNotesImporter, GitBatchMessages,
+    GitCommitStrategy, GitConfig, GitScope, GitTrigger, HubAccess, HubConfig, HubHumanConfig,
+    HubLimitsConfig, HubNameScopeConfig, HubPermissionConfig, HubPermissionRules,
+    HubProjectsConfig, HubRemindersConfig, HubRemoteConfig, HubRoleConfig, HubScopeKeyword,
+    HubStoreBackend, HubStoreConfig, HubTopicConfig, HubWebhooksConfig, ImportConflict,
+    ImportMigratedFile, ImportMigratedFileAction, ImportSkippedSetting, ImportTarget, InboxConfig,
+    JsRuntimeConfig, JsRuntimeSandbox, KanbanConfig, KanbanImporter, LanguageToolImporter,
+    LinkResolutionMode, LinkStylePreference, LocalImagesPlusImporter, MetaBindConfig,
+    MetaBindImporter, MetaBindInputTemplate, NetworkPermissionConfig, NumeralsConfig,
+    NumeralsCurrencyDisplay, NumeralsCurrencyPrecision, NumeralsImporter, NumeralsNumberFormat,
+    NumeralsRenderStyle, PathPermissionConfig, PathPermissionKeyword, PathPermissionRules,
+    PeriodicCadenceUnit, PeriodicConfig, PeriodicNoteConfig, PeriodicNotesImporter,
+    PeriodicStartOfWeek, PermissionLimit, PermissionLimitKeyword, PermissionMode,
+    PermissionProfile, PermissionProfilesLoadResult, PermissionsConfig, PluginEvent,
+    PluginImporter, PluginRegistration, ScanConfig, SearchBackendKind, SyncConfig, TaskNotesConfig,
     TaskNotesDateDefault, TaskNotesFieldMapping, TaskNotesFilenameFormat,
     TaskNotesIdentificationMethod, TaskNotesImporter, TaskNotesNlpTriggerConfig,
     TaskNotesPriorityConfig, TaskNotesRecurrenceDefault, TaskNotesSavedViewCondition,
