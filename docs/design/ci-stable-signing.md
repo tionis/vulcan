@@ -1,6 +1,7 @@
 # Stable releases signed in CI with their own key
 
-Status: draft, 2027-01-01, revised after one adversarial review (§11). Eric asked (2027-01-01) for
+Status: accepted, 2027-01-01, after one adversarial review (§11); Eric answered the open questions
+the same day (§12). Eric asked (2027-01-01) for
 CI to sign stable releases, with a key of its own: if stable signing moves away from GitHub, the CI
 key is dropped and releases are signed with the operator's local key again, without touching the
 keys that stay. This supersedes the out-of-scope note in [`release-flow.md`](release-flow.md) §2
@@ -25,9 +26,11 @@ That spec's stable signing section is rewritten in slice 1 (§10).
 - **Leaving is a trust removal.** To move stable signing off GitHub: delete the secret and the
   environment, sign the next release with the card, and remove `stable-ci-2027-01` from the trusted
   keys in that same release (§7). No other key changes.
-- **No recovery copy of the CI key.** If the secret is lost, the operator signs with the card and,
-  if CI signing should continue, generates a successor key, trusted from the next release. A
-  recovery copy would only add a place the key can leak from.
+- **One recovery copy of the CI key, in the operator's Bitwarden.** It exists so the secret can be
+  set again without a new key, for example after a repository rename or when the environment has to
+  be recreated. There is no copy in Grimoire. If both copies are lost, the operator signs with the
+  card and, if CI signing should continue, generates a successor key, trusted from the next
+  release.
 - **Rotation without an overlap release.** `update-channels.md` rotates stable keys through an
   overlap release carrying both signatures. Adding or removing the CI key needs none: the card key
   stays trusted throughout and signs the release that changes the trust list.
@@ -40,7 +43,7 @@ That spec's stable signing section is rewritten in slice 1 (§10).
 | algorithm | `ed25519` (raw Ed25519 over the payload, as `main-2026-09` signs) |
 | channel | `stable` only |
 | created by | Eric (`openssl genpkey -algorithm ed25519`); agents never see the private key |
-| custody | GitHub secret `VULCAN_STABLE_CI_SIGNING_KEY_PEM` in the `stable-release-signing` environment of tionis/vulcan; no other copy |
+| custody | GitHub secret `VULCAN_STABLE_CI_SIGNING_KEY_PEM` in the `stable-release-signing` environment of tionis/vulcan; recovery copy in the operator's Bitwarden only |
 | trusted from | v0.7.1, if its public key is on `main` before the 0.7.1 release commit |
 
 `ed25519` rather than `sshsig-ed25519`: the rolling signer already signs from a PEM file in CI and
@@ -201,7 +204,9 @@ rather than leave, add the successor key in step 2 instead of only removing the 
 3. **Workflow and environment.** Eric creates the environment, its reviewer rule and the secret
    (settings and secret changes are his). Then the workflow commit.
 4. **Docs.** `docs/release-checklist.md` gets the CI path as the default and the card path as the
-   fallback; Grimoire's Secrets.md gets a row saying the key has no copy outside GitHub.
+   fallback; Grimoire's Secrets.md gets a row for the key: working copy the GitHub secret, recovery copy in
+   Bitwarden only, restored with `gh secret set VULCAN_STABLE_CI_SIGNING_KEY_PEM --env
+   stable-release-signing`.
 
 Slice 1 must land before 0.7.1 is cut. The first CI-signed release is 0.7.2 at the earliest.
 
@@ -217,8 +222,9 @@ the tag object (§4); self-review prevention would block Eric (§3); the CI tag 
 (§9); the threat model understated what Eric's token allows (§8); existing specs that contradict
 this were not scheduled for rewriting (§10); leaving GitHub could strand old clients (§7).
 
-## 12. Open questions for Eric
+## 12. Decisions by Eric (2027-01-01)
 
-- The key name `stable-ci-2027-01`.
-- No recovery copy (§1): agreed?
-- Accept stranding clients that skip 0.7.1 (§2)?
+- The key is named `stable-ci-2027-01`.
+- It gets one recovery copy, in his Bitwarden (§1), for re-setting the secret after a repository
+  rename or a recreated environment.
+- Clients that skip 0.7.1 needing one manual installation is accepted (§2).
