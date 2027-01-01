@@ -161,9 +161,42 @@ fn listen(paths: &VaultPaths, profile: &str, max_connections: usize) -> Running 
     }
 }
 
+/// A client socket whose reads and writes go on when a signal interrupts
+/// them. Other tests in this process wait for Git with a timeout, which
+/// installs a SIGCHLD handler, and a socket read with a timeout is not
+/// restarted after a handler runs (signal(7)): the child's exit would
+/// otherwise fail a tab's handshake or end its connection.
+struct Socket(TcpStream);
+
+impl std::io::Read for Socket {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            match self.0.read(buffer) {
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                result => return result,
+            }
+        }
+    }
+}
+
+impl std::io::Write for Socket {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        loop {
+            match self.0.write(buffer) {
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                result => return result,
+            }
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
 /// A browser tab speaking Vulcan's provider protocol over a real socket.
 struct Tab {
-    socket: tungstenite::WebSocket<TcpStream>,
+    socket: tungstenite::WebSocket<Socket>,
     doc: yrs::Doc,
     text: TextRef,
     mode: Option<Mode>,
@@ -193,10 +226,11 @@ fn open(running: &Running, path: &str, origin: Option<&str>) -> Result<Tab, (u16
     stream
         .set_read_timeout(Some(vulcan_test_support::patient(Duration::from_secs(10))))
         .unwrap();
-    let socket = match tungstenite::client::client(request, stream) {
+    let socket = match tungstenite::client::client(request, Socket(stream)) {
         Ok((socket, _)) => {
             socket
                 .get_ref()
+                .0
                 .set_read_timeout(Some(Duration::from_millis(50)))
                 .unwrap();
             socket
