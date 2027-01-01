@@ -187,25 +187,38 @@ impl Stream {
 
 impl Read for Stream {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        match self {
+        retry_interrupted(|| match self {
             Self::Plain(stream) => stream.read(buffer),
             Self::Tls(stream) => stream.read(buffer),
-        }
+        })
     }
 }
 
 impl Write for Stream {
     fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
-        match self {
+        retry_interrupted(|| match self {
             Self::Plain(stream) => stream.write(buffer),
             Self::Tls(stream) => stream.write(buffer),
-        }
+        })
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        match self {
+        retry_interrupted(|| match self {
             Self::Plain(stream) => stream.flush(),
             Self::Tls(stream) => stream.flush(),
+        })
+    }
+}
+
+/// Runs `operation` again while it fails with `Interrupted`. A signal such as
+/// the SIGCHLD vulcan-sync's child waits install interrupts a blocking socket
+/// call with a timeout set (signal(7)), and tungstenite doesn't retry, so an
+/// EINTR would otherwise drop the connection.
+fn retry_interrupted<T>(mut operation: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    loop {
+        match operation() {
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            result => return result,
         }
     }
 }
@@ -432,5 +445,49 @@ mod tests {
             press_of(&json!({ "event_type": ACTION_EVENT, "data": {} })),
             None
         );
+    }
+
+    /// A stream whose every other call fails with `Interrupted`, as a socket
+    /// does when a signal arrives during a blocking call.
+    struct Interrupting {
+        interrupt: bool,
+        data: std::io::Cursor<Vec<u8>>,
+        written: Vec<u8>,
+    }
+
+    impl Interrupting {
+        fn tick(&mut self) -> std::io::Result<()> {
+            self.interrupt = !self.interrupt;
+            if self.interrupt {
+                Err(std::io::ErrorKind::Interrupted.into())
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[test]
+    fn interrupted_reads_and_writes_are_retried() {
+        let mut stream = Interrupting {
+            interrupt: false,
+            data: std::io::Cursor::new(b"press".to_vec()),
+            written: Vec::new(),
+        };
+        let mut buffer = [0_u8; 5];
+        let read = retry_interrupted(|| {
+            stream.tick()?;
+            stream.data.read(&mut buffer)
+        })
+        .unwrap();
+        assert_eq!(&buffer[..read], b"press");
+        let written = retry_interrupted(|| {
+            stream.tick()?;
+            stream.written.write(b"ack")
+        })
+        .unwrap();
+        assert_eq!((written, stream.written.as_slice()), (3, &b"ack"[..]));
+        let error =
+            retry_interrupted::<()>(|| Err(std::io::ErrorKind::WouldBlock.into())).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
     }
 }
