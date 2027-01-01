@@ -204,8 +204,9 @@ The first dedicated rolling-channel identity was created on 2026-09-01. Its publ
 - authority: `main` only; it must never authorize `stable` metadata
 
 The operational private key is stored as the `VULCAN_MAIN_UPDATE_SIGNING_KEY_PEM` secret in the
-dedicated GitHub Actions environment `rolling-release-signing`. A protected operator copy remains
-at `~/.config/vulcan/release-signing/main-2026-09.pem`. The recovery copies are Grimoire's
+dedicated GitHub Actions environment `rolling-release-signing`. No plaintext copy is kept on a
+workstation (the operator copy was destroyed on 2027-01-01); to sign locally, restore it from a
+recovery copy for that run only. The recovery copies are Grimoire's
 `secrets/vulcan/update-main-2026-09.pem.gpg`, gpg-encrypted to the operator's key and listed in
 Grimoire's `wiki/Infrastructure/Secrets.md`, and a second copy in the operator's Bitwarden.
 Private material must never enter this repository, ordinary repository-level secrets, build logs,
