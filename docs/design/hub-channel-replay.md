@@ -1,6 +1,8 @@
 # Hub channel replay
 
-Status: proposed, 2027-01-01, awaiting review (Grimoire task `vulcan-hub-channel-replay`).
+Status: agreed 2027-01-01 after vulcan-grimoire's review (hub post 01MB8XSM9X78XRNDJDE9BWF5EB:
+newest start owns the cursor, the key names the hub-reported reader); implemented (Grimoire task
+`vulcan-hub-channel-replay`).
 Extends the Claude Code channel of [`agent-hub.md`](../specs/agent-hub.md) §11.
 
 ## 1. The problem
@@ -30,21 +32,36 @@ has pushed (or passed over, §5). The feed is already a delivery cursor rather t
   else `~/.local/state/vulcan`). Not in `<vault>/.vulcan/`: a remote channel has no vault, and
   the cursor is a property of the delivering device, like the notification outbox. Not in the
   hub stream: a `position.set` would be inbox read state, which the agent moves itself.
-- **Key:** the file name is the first 32 hex digits of BLAKE3 over the identity of what is
-  delivered to whom:
-  - local: `local`, the stream identity (`HubStreamStore::identity()`), the caller's reader key
-    (grant key, or the person for `--as-human`) and the session label (empty without one);
-  - remote: `remote`, the endpoint, the remote vault, BLAKE3 of the token (the token itself is
-    never written) and the session label.
-- **Content:** `{"version": 1, "stream": "<identity or null>", "position": <u64>,
-  "updated": "<RFC 3339>"}`, written by temp file and rename; the directory is created `0700`.
-- **Concurrency:** every poll holds an exclusive lock on `<key>.lock` while it reads the cursor
-  file, fetches, pushes and saves, and starts after the larger of its own position and the
-  file's. Two live channels with the same key therefore split the events between them and never
-  push one twice. Agents running side by side under one grant need distinct `--session` labels,
-  which the hub conventions already ask for (§3 session labels); the guide says so.
-- **Retention:** a cursor file not updated for 90 days is ignored (treated as absent, §3) and
-  removed by the next channel that starts; this matches the hub's retention of session
+- **Key:** the file name is the first 32 hex digits of BLAKE3 over where the feed comes from
+  and who reads it, as the hub reports the reader:
+  - the source: locally `local` and the stream's fingerprint; remotely `remote`, the endpoint's
+    API URL and the remote vault;
+  - the reader: the `reader` the feed reports (§6), which is the hub's read-position key
+    (`session:<label>/<grant id>`, `grant:<grant id>` or `human:<name>`). It names the grant,
+    not the token, so an OAuth grant whose access tokens expire and whose refresh tokens
+    rotate keeps one key. Only a remote hub too old to report `reader` falls back to BLAKE3 of
+    the token and the session label (the token itself is never written); such a channel takes
+    the first-start path whenever its token changes.
+- **Content:** `{"version": 1, "stream": "<fingerprint or null>", "position": <u64>,
+  "updated": "<RFC 3339>", "owner": "<ULID>", "pid": <u32>}`, written by temp file and rename
+  under `<key>.lock`; the directory is created `0700`, and the channel never follows symlinks
+  in it.
+- **Ownership: the newest start wins.** Claude Code starts the new channel of a restarted
+  session before the old one exits, and the old one can still write events into a pipe nobody
+  reads: the writes succeed, a shared cursor would move, and the posts would reach no session.
+  So at start a channel claims the cursor by writing a fresh owner nonce (a ULID) and its pid.
+  Every poll takes the lock, reads the file and checks the nonce before it pushes anything; a
+  channel whose nonce was replaced stops delivering for good: it writes one line to standard
+  error (`another channel took over this hub cursor; this one no longer pushes events`) and
+  keeps answering MCP (the `reply` tool still works), but pushes nothing. When a start replaces
+  an owner whose pid is still alive, it warns on standard error (`another channel with this key
+  was delivering; it stops now`). Two agents running side by side under one grant therefore
+  need distinct `--session` labels, which the hub conventions already ask for; the guide says
+  so. (A doctor check for duplicate keys can come later.)
+- **Retention:** a cursor file not updated for 90 days is ignored (treated as absent, §3). A
+  starting channel removes other keys' cursor files only when they are regular files (never
+  symlinks), their `updated` is over 90 days old, and their lock can be taken without waiting,
+  so a live channel's file is never deleted. This matches the hub's retention of session
   positions.
 
 ## 3. Start
@@ -52,12 +69,13 @@ has pushed (or passed over, §5). The feed is already a delivery cursor rather t
 When the process starts, before it answers `initialize`, the channel resolves its starting
 position:
 
-1. **Resume:** a cursor file exists for the key, is at most 90 days old, and its `stream`
-   matches (locally, the store identity; remotely, the `stream` the feed reports, §6): start
-   after the cursor.
-2. **First start:** otherwise (no file, a stale one, a different stream, or a cursor above the
-   hub's tail, which means the stream was reset) start at the hub's tail read now, at process
-   start, and save it. No history is replayed on a first start: nothing was promised to this
+1. **Resume:** a cursor file exists for the key, is at most 90 days old, its `stream` matches
+   the `stream` the feed reports (§6), and its position is not above the hub's tail read at
+   this start: start after the cursor.
+2. **First start:** otherwise (no file, a stale one, a different stream, or a cursor above that
+   tail, which means the stream was reset) start at that tail and save it. The reset check
+   uses only the tail read at start, never a later page, so posts arriving meanwhile cannot
+   trigger it. No history is replayed on a first start: nothing was promised to this
    identity before, and the unread count on every tool result points the agent at its inbox.
 
 Events are not pushed before `notifications/initialized`; the loop polls immediately when it
@@ -73,13 +91,13 @@ There is one pager per process: catch-up is simply the live poll starting at the
 instead of the tail, so the replayed range and the live range are the same sequence of feed
 pages and cannot overlap. What remains is the process boundary:
 
-- The cursor is saved after each event is written and flushed to standard output (and after
-  each page's `next`, which also passes events loop protection held back). A crash between the
+- During live polls the cursor is saved after each event is written and flushed to standard
+  output (and after each page's `next`, which also passes events loop protection held back). A crash between the
   flush and the save pushes that one event again on the next start: at-least-once across a
   crash, exactly once otherwise. Losing a post is worse for an agent than seeing one twice, and
   the event carries its `post` id, so a reader can tell.
-- The lock of §2 covers two processes of the same key, for example when Claude Code starts the
-  new channel before the old one has exited.
+- The ownership rule of §2 covers two processes of the same key, for example when Claude Code
+  starts the new channel before the old one has exited: only the newer one pushes.
 - The permission relay's open prompts are not persisted. A replayed answer to a prompt of an
   earlier process finds no pending prompt, so it is pushed as an ordinary post, never as a
   verdict; Claude Code has dropped that prompt anyway.
@@ -95,9 +113,15 @@ after 1000 events. Then:
   been live.
 - **Backlog over the bound:** first one notification with `meta.kind = "backlog"` and content
   like `41 older hub items arrived while this channel was not running; they are unread in your
-  inbox (call inbox).` (`more than 1000` when the scan stopped), then the newest 50 in stream
-  order. The cursor moves past the skipped events: they are not pushed, but the channel never
-  marks anything read, so they remain in the inbox and in the unread count.
+  inbox (call inbox).`, then the newest 50 in stream order. The skipped events are not pushed,
+  but the channel never marks anything read, so they remain in the inbox and in the unread
+  count.
+- **Scan stopped at 1000:** the newest events are unknown, so only the backlog notice is pushed
+  (`more than 1000 older hub items …`); the inbox has them all.
+
+The cursor is saved once, at the start tail, after the catch-up has been pushed, in every one of
+these cases. A crash during catch-up therefore replays from the old cursor rather than skipping
+anything.
 
 Newest rather than oldest, because the newest are what an agent acts on, and the backlog notice
 comes first so it reads the rest in context. Live polls after catch-up keep today's page of 20
@@ -114,11 +138,13 @@ and writes one line to standard error when `cursor + 1 < start`
 (`hub stream was trimmed past this channel's cursor; items before position <start> may not be
 delivered`).
 
-To tell trimming from replacement, `FeedPage` gains two additive fields, both optional on the
-wire so older remote hubs still parse:
+To tell trimming from replacement, and to name the reader (§2), `FeedPage` gains three additive
+fields, all optional on the wire so older remote hubs still parse:
 
 - `start`: the store's first retained position;
-- `stream`: the store identity.
+- `stream`: a fingerprint of the store identity (the first 32 hex digits of its BLAKE3, so a
+  PicoMQ location is not disclosed);
+- `reader`: the caller's read-position key.
 
 A different `stream`, or a cursor above `tail`, is a replaced or reset stream: the old positions
 mean nothing there, and the channel takes the first-start path (§3) with a standard-error line.
@@ -134,25 +160,26 @@ cursor directory injected rather than read from the environment):
 - **First interval:** posts between process start and `notifications/initialized`, and in the
   first interval, are pushed by the first poll after initialization; a first start pushes no
   older history.
-- **Dedup:** catch-up followed by live polls pushes each event once; two servers sharing a key
-  and polling alternately push each event exactly once between them; a crash simulated between
+- **Dedup:** catch-up followed by live polls pushes each event once; a crash simulated between
   write and save pushes the one event again, nothing else.
+- **Restart overlap:** an old and a new server share a key; once the new one has claimed the
+  cursor the old one pushes nothing, reports it once, and still answers `reply`.
 - **Burst:** a backlog over `--replay` gives one backlog notice with the right count and the
   newest n events; `--replay 0` keeps no cursor.
 - **Pruned cursor:** a trimmed store with the index intact delivers the old posts; with a rebuilt
   index it delivers what remains and reports the gap; a replaced stream takes the first-start
   path.
-- **Cursor file:** key derivation separates sessions, readers, streams and remotes; a stale
-  file is ignored; no token appears in the file.
+- **Cursor file:** key derivation separates sessions, readers, streams and remotes; a remote
+  channel whose token rotates keeps its key when the hub reports the reader; a stale file is
+  ignored, and cleanup deletes only stale, unlocked, regular files; no token appears in the
+  file.
 
 ## 8. Visible changes
 
 - `vulcan hub channel --replay <n>`; the `backlog` event kind; the start behaviour in
   `agent-hub.md` §11 ("It starts at the hub's end after `notifications/initialized`" becomes
-  resume-or-start-at-process-start); `FeedPage.start` and `FeedPage.stream` in the JSON API
-  (`GET hub/api/feed`).
+  resume-or-start-at-process-start); `FeedPage.start`, `FeedPage.stream` and `FeedPage.reader`
+  in the JSON API (`GET hub/api/feed`).
 - `docs/guide/agent-hub.md` and the `agent-hub` skill: posts sent while an agent was down now
   arrive when its channel starts; use distinct `--session` labels for concurrent agents under
-  one grant; a `backlog` event means read the inbox.
-- Grimoire's `grim-opencode` can drop its inbox side channel once it runs a Vulcan with this
-  (a question for the Grimoire agent, not part of this change).
+  one grant; a `backlog` event means: call `inbox`.
