@@ -1,9 +1,10 @@
 ---
 name: templates-and-capture
-description: Create notes from templates, insert template content, use inbox capture, and reason about Templater/QuickAdd compatibility. Use when the user asks about templates, capture, inbox entries, QuickAdd formats, Templater tags, or note scaffolding.
+description: Create notes from templates, render data templates over JSON data, insert template content, use inbox capture, and reason about Templater/QuickAdd compatibility. Use when the user asks about templates, data templates (Knap, `.knap.md`), turning JSON into notes, capture, inbox entries, QuickAdd formats, Templater tags, or note scaffolding.
 version: 1
 tools:
   - template
+  - data-template
   - inbox
   - note_create
   - note_append
@@ -33,6 +34,29 @@ compatibility matter.
 - Import Obsidian template/QuickAdd/Templater settings before expecting compatibility defaults.
 - Check `templates.trigger_on_file_creation` and its mode before assuming a newly created note is empty. `note create` applies configured creation triggers automatically; an explicit `--template` takes precedence.
 - Keep `vulcan watch` running when creation triggers must also apply to Markdown files created by editors or other filesystem tools.
+
+## Data Templates
+
+A data template renders JSON data it is given into Markdown; it is written in the Knap language
+and has no vault context, unlike a note template. Reach for it when structured data (an API
+response, a script's output, a record from another system) should become a note.
+
+- `vulcan data-template render TEMPLATE --data FILE|-` prints the Markdown; `--output json` gives
+  the report (`output`, `errors` and `warnings` with upstream codes, `line`, and `column`). It
+  exits 2 when the render reports an error, with empty output for parse errors and
+  `LIMIT_EXCEEDED`.
+- `vulcan data-template check TEMPLATE` parses the template and validates its filters without
+  data; run it after editing a template.
+- `vulcan note create PATH --data-template TEMPLATE --data FILE|-` writes the rendered
+  frontmatter and body through the ordinary create workflow; `--frontmatter` still wins, and
+  `--dry-run` shows the planned note without writing it. A render error creates nothing.
+- TEMPLATE is a file path, a vault path, or a name in `[data_templates] folder`. Files named
+  `*.knap.md` or `*.knap` and that folder's files are not indexed, so `search` and `ls` never
+  find them; read them by path.
+- The data must be a JSON object whose keys are the template's variables. In scripts,
+  `vulcan.dataTemplate.render(template, data)` returns the same report without touching files.
+- There is no MCP tool for data templates; over MCP, render in a script or create the note with
+  `note_create` from content you rendered.
 
 ## Guardrails
 

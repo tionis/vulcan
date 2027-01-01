@@ -51,7 +51,7 @@
       "stability": "active",
       "help_topic": "js",
       "sandbox": "strict",
-      "summary": "Runtime metadata, permissions, dates, and scratch helpers."
+      "summary": "Runtime metadata, permissions, dates, pure data-template rendering, and scratch helpers."
     },
     {
       "name": "help",

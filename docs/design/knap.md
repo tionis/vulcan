@@ -469,3 +469,28 @@ Open questions for the reviewer:
    any future fixture with astral characters.
 3. **Object identity in `==`.** Recommended as in §4.5; a structural comparison would be simpler
    but disagrees with upstream for two equal objects.
+
+**Decisions (KNP.4, 2027-01-01).** No reviewer answer was recorded for these questions, so KNP.4
+took the recommendations:
+
+1. **Indexing template files:** skipped. Discovery leaves out `*.knap.md`, `*.knap`, and every file
+   in the `[data_templates] folder` (`vulcan_core::data_templates::is_data_template_path`), so
+   they never reach search, links, tasks, or diagnostics. Commands read them by path or by name.
+2. **String lengths:** UTF-16 code units, as KNP.2 implements.
+3. **Object identity in `==`:** as in §4.5, as KNP.2 implements.
+
+The surfaces as built:
+
+- `vulcan data-template render|check` and `note create --data-template --data` as the table
+  names them. The render and check reports add `template`, the path the command read, to the
+  report above. `note create` also gained `--dry-run`, for every kind of creation, which the
+  creation workflow did not have.
+- `[data_templates]` as named; invalid limits are configuration diagnostics (and `config set`
+  refuses them), so a render never meets them.
+- `vulcan run`: `vulcan.dataTemplate.render(template, data)` in the `vulcan` namespace, at every
+  tier, under the vault's limits, returning the report.
+- **MCP: no `data_template_render` tool.** No agent workflow needs one yet: an agent over MCP
+  renders nothing a script could not, the tool would only echo its arguments back as Markdown,
+  and creating a note from data already works with `note_create` and content the agent composed.
+  KNP.5 (clip) and KNP.6 (routes) render inside their own workflows and do not need it either.
+  Add it when a workflow appears that needs the server's limits and diagnostics over MCP.

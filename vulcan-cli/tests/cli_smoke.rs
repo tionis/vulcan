@@ -19838,6 +19838,9 @@ fn init_agent_files_writes_agents_template_and_default_skills() {
         fs::read_to_string(vault_root.join(".agents/skills/templates-and-capture/SKILL.md"))
             .expect("template skill should be readable");
     assert!(template_skill.contains("`tp.file.create_new` refuses an existing destination"));
+    assert!(template_skill.contains("vulcan data-template render TEMPLATE --data FILE|-"));
+    assert!(template_skill.contains("--data-template TEMPLATE --data FILE|-"));
+    assert!(template_skill.contains("There is no MCP tool for data templates"));
     assert!(template_skill.contains("collection's validated write workflow"));
     assert!(template_skill.contains("reread the note before retrying"));
     assert!(template_skill.contains("`template insert` rejects a note edited since it was read"));

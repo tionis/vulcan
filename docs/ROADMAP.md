@@ -10041,9 +10041,9 @@ Dashboards must keep working on a lifetime of daily notes (50 years, about 18,25
 
 #### KNP.4 Headless surfaces
 
-- [ ] Add a render command that reads a template file and JSON data from a file or stdin, prints Markdown, or creates a note through existing note-create workflows. It supports `--dry-run`, `--output json`, non-interactive operation, and permission checks.
-- [ ] Expose the renderer to `vulcan run` scripts and MCP only where a concrete workflow needs it, using the same limits and diagnostics.
-- [ ] Do a skill-impact review and update the relevant bundled skills when the surface lands.
+- [x] Add a render command that reads a template file and JSON data from a file or stdin, prints Markdown, or creates a note through existing note-create workflows. It supports `--dry-run`, `--output json`, non-interactive operation, and permission checks. Done: `vulcan data-template render|check`, `note create --data-template --data` (and `note create --dry-run`), `[data_templates]`, and the scan skipping template files (`docs/design/knap.md` §6, decisions).
+- [x] Expose the renderer to `vulcan run` scripts and MCP only where a concrete workflow needs it, using the same limits and diagnostics. Done: the pure `vulcan.dataTemplate.render(template, data)` at every tier; no MCP tool, since no agent workflow needs one yet (§6, decisions).
+- [x] Do a skill-impact review and update the relevant bundled skills when the surface lands. Done: `templates-and-capture` and `js-api-guide`.
 
 #### KNP.5 Web Clipper template compatibility
 

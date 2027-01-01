@@ -155,3 +155,50 @@ Differences from Obsidian:
 - `require()` is not available; Node and Obsidian modules cannot be loaded.
 - `template preview` disables `create_new`, `move`, `rename`, and `app.vault.create`, and
   reports a diagnostic instead.
+
+## Data templates
+
+A data template renders JSON data it is given into Markdown. It is written in the Knap language
+(upstream's `{{ }}` variables, `{% if %}`/`{% for %}`/`{% set %}` tags, and filters; the semantics
+Vulcan matches are in `docs/design/knap.md`). Unlike a note template it has no vault context: no
+`tp.*`, no dates of its own, no reads; it sees only the data.
+
+```bash
+vulcan data-template render book --data book.json             # print the Markdown
+curl -s https://example.com/api/book | vulcan data-template render book --data -
+vulcan data-template render book --data book.json --output json
+vulcan data-template check book                               # parse and validate filters
+vulcan note create Books/Dispossessed --data-template book --data book.json --dry-run
+```
+
+- **Finding a template.** `TEMPLATE` is a file path, a vault path, or a name in the
+  `[data_templates] folder`, with or without `.knap.md`, `.knap`, or `.md`. Under a permission
+  profile the template must be a vault file the profile may read.
+- **Data.** A JSON object whose keys are the template's variables, from `--data FILE` or
+  `--data -` (stdin). Without `--data` the template renders with no variables.
+- **The report.** `--output json` prints `{"template", "language": "knap", "language_commit",
+  "output", "errors", "warnings"}`. Errors carry upstream's codes (`PARSE_ERROR`,
+  `UNKNOWN_FILTER`, `INVALID_FILTER_ARGUMENTS`, `FILTER_ERROR`, `LIMIT_EXCEEDED`, …, plus
+  Vulcan's `UNSUPPORTED_FILTER`), a message, and a 1-based line and column; warnings add the
+  filter's name. A parse error or an exceeded limit empties the output; other errors leave the
+  rest in place. `render` and `check` exit 2 when they report an error.
+- **Notes.** `note create --data-template` splits the rendered output into frontmatter and body
+  and merges them with `--frontmatter` and stdin as a note template's output is merged. It goes
+  through the ordinary create workflow (permissions, `--no-commit`, `--dry-run`) and creates
+  nothing when the render reports an error. It excludes `--template` and creation triggers.
+- **Scripts.** `vulcan.dataTemplate.render(template, data)` renders in `vulcan run` scripts and
+  DataviewJS at every sandbox tier: it is pure and reads nothing. It returns the same report.
+- **Indexing.** Files named `*.knap.md` or `*.knap` and every file in the `[data_templates]
+  folder` are not indexed as notes, so template syntax never shows up in search, links, or tasks.
+
+```toml
+[data_templates]
+folder = "Templates/Data"
+max_output_length = 5000000  # UTF-16 code units
+max_operations = 100000
+max_depth = 100              # at most 256
+allow_regex = true           # false: literal split, no regex replace
+```
+
+Every limit is at least 1 and never unbounded; an invalid value is reported when the
+configuration loads and the default is used instead.

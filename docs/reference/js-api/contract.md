@@ -24,7 +24,7 @@ The contract is checked in with the reference docs and should be updated in the 
 | `tool` | active | `strict` | `custom-tools` | Custom tool input, result, progress, confirmation, and audit helpers. |
 | `web` | active | `net` | `web` | Permission-gated search and fetch helpers. |
 | `host` | active | `none` plus execute permission | `js.host` | Permission-gated process execution helpers. |
-| `vulcan` | active | `strict` | `js` | Runtime metadata, permissions, dates, and scratch helpers. |
+| `vulcan` | active | `strict` | `js` | Runtime metadata, permissions, dates, pure data-template rendering, and scratch helpers. |
 | `help` | active | `strict` | `js` | Runtime introspection for objects and namespaces. |
 
 ## Update Checklist

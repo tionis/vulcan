@@ -34,6 +34,7 @@ Use this skill when the workflow genuinely needs scripting or multi-step logic r
 - A transaction holds every note it changes that someone has open in the web editor until it ends: keep it short, do no slow work (web fetches, long loops) inside it, and retry on `live_session_busy`.
 - Read calendars, task lists and contacts with `vault.calendar.agenda|events|event|free|tasks|sources()` and `vault.contacts.search|get|forNote()` (also `dv.calendar()` / `dv.contacts()`): they read device-local replicas through the profile's `sources.read` in any tier, carry `reproducible: false`, and are refused in static renders. Never copy their data into notes unasked; `vault.calendar.materialize()` (fs tier) creates an event's bound note once.
 - Use `vault.plan({ dry_run })` for custom tools that need reviewable changed paths, diffs, and dry-run/apply behavior.
+- Use `vulcan.dataTemplate.render(template, data)` to turn JSON into Markdown with a data template (the Knap language): it is pure, works at every tier under the vault's `[data_templates]` limits, and returns `{ output, errors, warnings }`; check `errors` before writing `output` with `vault.create()` (fs tier).
 - Use `vulcan.permissions()` before optional writes, `tool.result()` for structured returns, and `tools.callChecked()` when composing other tools.
 - Check `docs/reference/js-api/contract.json` when a harness needs a stable namespace inventory instead of prose examples.
 

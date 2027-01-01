@@ -15,7 +15,7 @@ Available today:
 Current top-level namespaces:
 
 - `vault` for note lookup, queries, graph access, periodic note helpers, vault mutations, and the calendar, task-list and contact sources (`vault.calendar`, `vault.contacts`).
-- `vulcan` for permission introspection, vault-aware date helpers, and scratch data.
+- `vulcan` for permission introspection, vault-aware date helpers, pure data-template rendering (`vulcan.dataTemplate.render(template, data)`, any tier), and scratch data.
 - `tool` for custom-tool input, result, progress, confirmation, and audit helpers.
 - `web` for network-gated search and fetch helpers.
 - `tools` for registry-backed skill command tool discovery and invocation.
