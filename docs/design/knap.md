@@ -219,18 +219,22 @@ are surprising. Filters that upstream makes return JSON text (`split`, `map` wit
 Known divergences: strings split or reversed by UTF-16 code unit in JavaScript work by character
 (a Rust string cannot hold half a surrogate pair), and `sort` treats two missing values, or a
 `NaN` difference, as equal, where JavaScript's comparator is inconsistent and its result depends
-on the sort algorithm.
+on the sort algorithm. `sort` serializes objects on every comparison, as upstream's does, without
+charging for it; the work is bounded by the entry count `max_operations` allows (measured in
+review).
 
 Regular expressions (`replace:"/…/flags":"…"`, `split:/…/`) are JavaScript regexes. KNP.3 runs
-them on `fancy-regex` (`knap/filters/regex.rs`), which has the look-around and backreferences
-JavaScript patterns use, after translating where the dialects differ: `\d`, `\w`, and `\b` are
-ASCII, `.` excludes every line terminator, `[]` and `[^]` keep their JavaScript meaning, and `\/`
-and `\0` are JavaScript escapes. An invalid pattern is upstream's `INVALID_FILTER_INPUT` warning;
-a valid one Vulcan cannot run (the sticky flag `y`, `\c` escapes) fails with `FILTER_ERROR`, never
-a literal match. A backtracking limit turns a catastrophic pattern into `FILTER_ERROR` instead of
-a hung render. Replacement patterns (`$1`, `$&`, `$<name>`, `` $` ``, `$'`) expand as JavaScript's
-`GetSubstitution`. Upstream's `allowRegex: false` (literal `split`, no regex `replace`) is the mode
-for untrusted templates.
+them (`knap/filters/regex.rs`) on the `regex` crate, in linear time, when a pattern has neither
+look-around nor backreferences, and otherwise on `fancy-regex`, which has them. Patterns are
+translated where the dialects differ: `\d`, `\w`, and `\b` are ASCII, `.` excludes every line
+terminator, `[]` and `[^]` keep their JavaScript meaning, and `\/` and `\0` are JavaScript escapes.
+An invalid pattern is upstream's `INVALID_FILTER_INPUT` warning; a valid one Vulcan cannot run
+(the sticky flag `y`, `\c` escapes, look-behind of variable length, whose work fancy-regex's limit
+does not count) fails with `FILTER_ERROR`, never a literal match. On the backtracking engine a
+limit turns a catastrophic pattern into `FILTER_ERROR` instead of a hung render. Replacement
+patterns (`$1`, `$&`, `$<name>`, `` $` ``, `$'`) expand as JavaScript's `GetSubstitution`.
+Upstream's `allowRegex: false` (literal `split`, no regex `replace`) is the mode for untrusted
+templates.
 
 **Unknown filters** pass the value's text form (§3) through *and* add an `UNKNOWN_FILTER` error:
 the output still renders. Vulcan's "never silent passthrough" rule is met because the error is always
@@ -380,8 +384,9 @@ Dataview or Templater date formats, whose tokens and parsing differ.
 Fixtures in `vulcan.json` cover every token in UTC, half-hour, 45-minute, and DST zones, ISO
 week 53, DST gaps and folds (New York, Lord Howe), strict formats, invalid input, and the legacy
 forms. Known divergences: V8's parser is ported, its locale is not (English only, as upstream
-runs); offsets before 1900 keep their seconds, where V8 drops them; dates beyond years ±9999 are
-invalid where JavaScript allows ±275760.
+runs); offsets before 1900 keep their seconds, where V8 drops them; dates beyond jiff's range
+(years beyond ±9999) are `Invalid Date`, where JavaScript allows ±275760. The conformance harness
+fixes the clock as well as the zone, so no case depends on the day it runs.
 
 ## 5. Web Clipper template fields (for KNP.5)
 

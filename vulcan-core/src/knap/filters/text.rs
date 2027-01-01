@@ -74,12 +74,12 @@ pub(super) fn replace_with(
     regex: &JsRegex,
     text: &str,
     context: &mut FilterContext<'_>,
-    mut function: impl FnMut(&fancy_regex::Captures<'_>) -> String,
+    mut function: impl FnMut(&super::regex::Captures<'_>) -> String,
 ) -> Result<String> {
     regex::replace(regex, text, Replacement::With(&mut function), context)
 }
 
-fn group<'t>(captures: &fancy_regex::Captures<'t>, index: usize) -> &'t str {
+fn group<'t>(captures: &super::regex::Captures<'t>, index: usize) -> &'t str {
     captures.get(index).map_or("", |found| found.as_str())
 }
 

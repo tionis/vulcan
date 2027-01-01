@@ -240,6 +240,12 @@ fn filters_over_large_values_fail_fast() {
             r#"{{ commas | split:"," }}"#,
             ErrorCode::LimitExceeded,
         ),
+        // Each part is charged before it is allocated.
+        (
+            "split characters",
+            "{{ commas | split }}",
+            ErrorCode::LimitExceeded,
+        ),
         (
             "regex split entries",
             r#"{{ commas | split:"[,]" }}"#,
@@ -300,4 +306,36 @@ fn filters_over_large_values_fail_fast() {
             result.errors
         );
     }
+}
+
+/// Regular expressions stay linear where JavaScript's are: a word boundary
+/// keeps a pattern on the linear engine, so a search of a large page
+/// without a match succeeds, and look-behind of variable length, whose work
+/// the backtracking engine's limit does not count, is refused at once.
+#[test]
+fn regular_expressions_do_not_go_quadratic() {
+    let prose = "The quick brown fox jumps over the lazy dog. ".repeat(23_000);
+    let mut vars = string_variable("prose", prose.clone());
+    vars.insert("a".to_owned(), Value::from("a".repeat(100_000)));
+    let result = timed("word boundaries", || {
+        roomy().render(r#"{{ prose | replace:"/\\bzebra\\b/g":"cat" }}"#, &vars)
+    });
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    assert_eq!(result.output, prose);
+    let result = timed("look-ahead", || {
+        roomy().render(
+            r#"{{ prose | replace:"/zebra(?=s)/g":"cat" | length }}"#,
+            &vars,
+        )
+    });
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let result = timed("variable look-behind", || {
+        render(r#"{{ a | replace:"/(?<=a+)b/":"x" }}"#, &vars)
+    });
+    assert_eq!(codes(&result), [ErrorCode::FilterError]);
+    assert!(
+        result.errors[0].message.contains("look-behind"),
+        "{}",
+        result.errors[0].message
+    );
 }

@@ -155,14 +155,20 @@ fn split(
 ) -> Result<Value> {
     let text: &str = input.text;
     let Some(param) = param else {
-        return json_result(&characters(text), context);
+        let parts = characters(text, context)?;
+        return json_result(&parts, context);
     };
     let separator = unquote_scalar_param(Some(param)).unwrap_or("");
     let parts = if utf16_len(separator) == 1 || !context.allow_regex {
         if separator.is_empty() {
-            characters(text)
+            characters(text, context)?
         } else {
-            Value::array(text.split(separator).map(Value::from).collect())
+            let mut parts = Vec::new();
+            for part in text.split(separator) {
+                context.step()?;
+                parts.push(Value::from(part));
+            }
+            Value::array(parts)
         }
     } else {
         let regex = JsRegex::new(separator, "").map_err(|error| match error {
@@ -177,13 +183,16 @@ fn split(
 }
 
 /// `text.split('')`, by characters rather than UTF-16 code units (a Rust
-/// string cannot hold the halves of a surrogate pair).
-fn characters(text: &str) -> Value {
-    Value::array(
-        text.char_indices()
-            .map(|(index, char)| Value::from(&text[index..index + char.len_utf8()]))
-            .collect(),
-    )
+/// string cannot hold the halves of a surrogate pair). Each part costs a
+/// step before it is allocated, so a long text runs out of operations
+/// instead of building millions of strings first.
+fn characters(text: &str, context: &mut FilterContext<'_>) -> Result<Value> {
+    let mut parts = Vec::new();
+    for (index, char) in text.char_indices() {
+        context.step()?;
+        parts.push(Value::from(&text[index..index + char.len_utf8()]));
+    }
+    Ok(Value::array(parts))
 }
 
 /// `String.prototype.split` with a regular expression: captures are spliced
@@ -973,7 +982,7 @@ fn evaluate_expression(
     if matches!(item, Value::String(_)) {
         return Ok(item.clone());
     }
-    let mut replacer = |captures: &fancy_regex::Captures<'_>| {
+    let mut replacer = |captures: &super::regex::Captures<'_>| {
         let path = captures.get(1).map_or("", |found| found.as_str());
         let mut current = item.clone();
         for key in path.split(['.', '[', ']']).filter(|key| !key.is_empty()) {
@@ -1043,7 +1052,7 @@ fn fill_template(item: &Value, template: &str, context: &mut FilterContext<'_>) 
         }
         other => other.clone(),
     };
-    let mut replacer = |captures: &fancy_regex::Captures<'_>| {
+    let mut replacer = |captures: &super::regex::Captures<'_>| {
         let path = captures.get(1).map_or("", |found| found.as_str());
         match own_property_at_path(&object, path) {
             None | Some(Value::Undefined) => String::new(),

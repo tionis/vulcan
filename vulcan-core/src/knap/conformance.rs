@@ -83,6 +83,9 @@ fn skips() -> BTreeMap<String, String> {
         .skip
 }
 
+/// The harness's current time for the date filters.
+const FIXED_NOW: &str = "2026-06-15T12:00:00Z";
+
 /// Renders one case the way upstream's runner does: standard filters,
 /// default options and limits, fresh variables. `None` when the variables
 /// are not an object.
@@ -91,11 +94,15 @@ fn render_case(case: &Case) -> Option<Outcome> {
         return None;
     };
     // Date filters read local time; the corpus is computed in UTC unless a
-    // case names its zone.
+    // case names its zone. The clock is fixed too, since `now` and strict
+    // input formats without a year or month read it: no case may depend on
+    // the day it runs.
     let zone = case.time_zone.as_deref().unwrap_or("UTC");
     let zone = crate::timefmt::time_zone(zone).expect("a known IANA zone");
+    let now: jiff::Timestamp = FIXED_NOW.parse().expect("a timestamp");
     let result = Engine::default()
         .with_time_zone(zone)
+        .with_now(now)
         .render(&case.template, variables);
     Some(Outcome {
         output: result.output,
