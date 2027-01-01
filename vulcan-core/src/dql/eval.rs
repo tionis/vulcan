@@ -2349,7 +2349,10 @@ LIMIT 1"#,
             };
             let (text_count, text_time) = timed("LIST WHERE contains(file.outlinks, \"hub\")");
             assert_eq!(text_count, NOTES / 10);
-            let bound = text_time * 4 + std::time::Duration::from_secs(1);
+            // Generous enough for slow shared CI runners (a GROUP BY took
+            // 9 times the text match once on macOS), still far below the
+            // 80 times a scan took.
+            let bound = text_time * 12 + std::time::Duration::from_secs(2);
             // A link comparison, links in a TABLE column, and a GROUP BY,
             // which resolves every row's links.
             for (source, count) in [
