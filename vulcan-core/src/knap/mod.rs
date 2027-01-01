@@ -14,6 +14,8 @@ mod filters;
 #[cfg(test)]
 mod hostile;
 mod limits;
+#[cfg(test)]
+mod markdown_index;
 mod parser;
 mod render;
 mod tokenizer;

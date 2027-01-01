@@ -123,6 +123,15 @@ impl Builder {
         Ok(())
     }
 
+    /// Appends `text` `count` times, checking the size before building it.
+    pub(crate) fn repeat(&mut self, text: &str, count: usize) -> Result<(), FilterFailure> {
+        self.grow(utf16_len(text).saturating_mul(count))?;
+        for _ in 0..count {
+            self.out.push_str(text);
+        }
+        Ok(())
+    }
+
     fn grow(&mut self, units: usize) -> Result<(), FilterFailure> {
         self.units = self.units.saturating_add(units);
         if self.units > self.limit {

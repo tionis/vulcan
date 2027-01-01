@@ -1962,6 +1962,548 @@
 				"errors": [],
 				"warnings": []
 			}
+		},
+		{
+			"id": "vulcan/filters/markdown/inline-wrappers",
+			"source": "vulcan: inline wrappers keep surrounding whitespace",
+			"template": "{{ a | bold }}|{{ a | bold:_ }}|{{ a | italic }}|{{ a | strike }}|{{ a | highlight:red }}|{{ a | math }}|{{ a | comment }}|{{ e | bold }}",
+			"variables": {
+				"a": "  padded text \t",
+				"e": "   "
+			},
+			"expected": {
+				"output": "  **padded text** \t|  __padded text__ \t|  *padded text* \t|  ~~padded text~~ \t|  ==🔴padded text== \t|  $padded text$ \t|  %%padded text%% \t|   ",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/markdown/wrappers-on-collections",
+			"source": "vulcan: wrappers map strings in collections",
+			"template": "{{ l | bold }}|{{ o | italic }}|{{ n | strike }}",
+			"variables": {
+				"l": [
+					"a",
+					1,
+					null
+				],
+				"o": {
+					"k": "v"
+				},
+				"n": 5
+			},
+			"expected": {
+				"output": "[\"**a**\",1,null]|{\"k\":\"*v*\"}|~~5~~",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/markdown/invalid-markers",
+			"source": "vulcan: invalid marker, color, position, language",
+			"template": "{{ a | bold:\"~\" }}|{{ a | highlight:pink }}|{{ a | hr:middle }}|{{ a | code:\"x`y\" }}",
+			"variables": {
+				"a": "t"
+			},
+			"expected": {
+				"output": "~~t~~|||```x`y\nt\n```",
+				"errors": [
+					"INVALID_FILTER_ARGUMENTS",
+					"INVALID_FILTER_ARGUMENTS",
+					"INVALID_FILTER_ARGUMENTS",
+					"INVALID_FILTER_ARGUMENTS"
+				],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/markdown/headings",
+			"source": "vulcan: headings prefix lines with content",
+			"template": "{{ a | h2 }}|{{ b | h1 }}|{{ c | h3 }}",
+			"variables": {
+				"a": "one\r\ntwo\n\n three",
+				"b": "",
+				"c": [
+					"x",
+					"y"
+				]
+			},
+			"expected": {
+				"output": "## one\r\n## two\n\n##  three||[\"### x\",\"### y\"]",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/markdown/escape-and-hard-break",
+			"source": "vulcan: escape_md and hard_break",
+			"template": "{{ a | escape_md }}|{{ b | hard_break }}",
+			"variables": {
+				"a": "*x* [y](z) #t `c` 1.",
+				"b": "line one  \nline two\n\nafter blank\n"
+			},
+			"expected": {
+				"output": "\\*x\\* \\[y\\]\\(z\\) \\#t \\`c\\` 1\\.|line one  \nline two\n\nafter blank\n",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/markdown/hr-positions",
+			"source": "vulcan: hr spacing",
+			"template": "{{ a | hr }}|{{ a | hr:before }}|{{ b | hr:both }}|{{ c | hr }}|{{ e | hr }}",
+			"variables": {
+				"a": "text",
+				"b": "\n\nmid\n",
+				"c": "ends\n  \n",
+				"e": ""
+			},
+			"expected": {
+				"output": "text\n\n---|---\n\ntext|---\n\nmid\n\n---|ends\n  \n---|---",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/markdown/code-forms",
+			"source": "vulcan: inline code and fences",
+			"template": "{{ a | code }}|{{ b | code }}|{{ c | code:\"js\" }}|{{ d | code_block }}|{{ e | code }}",
+			"variables": {
+				"a": " x `y` ",
+				"b": "`start",
+				"c": "let a = 1;",
+				"d": "\n\n```\ninner\n```\n\n",
+				"e": "two\nlines"
+			},
+			"expected": {
+				"output": " `` x `y` `` |`` `start ``|```js\nlet a = 1;\n```|\n\n````\n```\ninner\n```\n````\n\n|```\ntwo\nlines\n```",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/markdown/math-and-comment-blocks",
+			"source": "vulcan: math and comment blocks",
+			"template": "{{ a | math }}|{{ a | math_block }}|{{ a | comment }}|{{ b | comment }}",
+			"variables": {
+				"a": "\nx = 1\ny = 2\n",
+				"b": "\n \n"
+			},
+			"expected": {
+				"output": "\n$$\nx = 1\ny = 2\n$$\n|\n$$\nx = 1\ny = 2\n$$\n|\n%%\nx = 1\ny = 2\n%%\n|\n \n",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/markdown/blockquote-forms",
+			"source": "vulcan: blockquote nesting and JSON",
+			"template": "{{ a | blockquote }}|{{ l | blockquote }}|{{ o | blockquote }}|{{ n | blockquote }}",
+			"variables": {
+				"a": "one\ntwo",
+				"l": [
+					"a",
+					[
+						"b",
+						[
+							"c"
+						]
+					],
+					null,
+					{
+						"k": 1
+					}
+				],
+				"o": {
+					"k": [
+						1,
+						{}
+					],
+					"e": []
+				},
+				"n": 3
+			},
+			"expected": {
+				"output": "> one\n> two|> a\n> > b\n> > > c\n> null\n> [object Object]|> {\n>   \"k\": [\n>     1,\n>     {}\n>   ],\n>   \"e\": []\n> }|> 3",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/markdown/callout-forms",
+			"source": "vulcan: callout headers",
+			"template": "{{ a | callout }}|{{ a | callout:(\"warning\", \"\", true) }}|{{ a | callout:(\"\", \"Title\", \"FALSE\") }}",
+			"variables": {
+				"a": "l1\nl2"
+			},
+			"expected": {
+				"output": "> [!info]\n> l1\n> l2|> [!warning]-\n> l1\n> l2|> [!info]+ Title\n> l1\n> l2",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/markdown/footnote-forms",
+			"source": "vulcan: footnote ids",
+			"template": "{{ l | footnote }}|{{ o | footnote }}|{{ s | footnote }}|{{ n | footnote }}",
+			"variables": {
+				"l": [
+					"x",
+					null,
+					[
+						1,
+						2
+					]
+				],
+				"o": {
+					"camelKey": "a",
+					"snake_key x": "b"
+				},
+				"s": "plain",
+				"n": 4
+			},
+			"expected": {
+				"output": "[^1]: x\n\n[^2]: null\n\n[^3]: 1,2|[^camel-key]: a\n\n[^snake-key-x]: b|plain|4",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/markdown/fragment-link-forms",
+			"source": "vulcan: fragment_link",
+			"template": "{{ l | fragment_link:\"https://e.x/p\" }}|{{ o | fragment_link:\"Src:https://e.x\" }}|{{ s | fragment_link:\"file://f\" }}|{{ t | fragment_link:\"https://e.x\" }}",
+			"variables": {
+				"l": [
+					{
+						"text": "**Bold** one two three four five six seven eight nine ten eleven",
+						"c": 1
+					},
+					"plain item"
+				],
+				"o": {
+					"k": "v w"
+				},
+				"s": "just text",
+				"t": "\"json string\""
+			},
+			"expected": {
+				"output": "[{\"text\":\"**Bold** one two three four five six seven eight nine ten eleven [link](https://e.x/p#:~:text=Bold%20one%20two%20three%20four,seven%20eight%20nine%20ten%20eleven)\",\"c\":1},\"plain item [link](https://e.x/p#:~:text=plain%20item)\"]|v w [Src](https://e.x#:~:text=v%20w)|just text|json string [link](https://e.x#:~:text=json%20string)",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/markdown/fragment-link-bad-text",
+			"source": "vulcan: fragment_link with a non-string text",
+			"template": "{{ l | fragment_link:\"https://e.x\" }}",
+			"variables": {
+				"l": [
+					{
+						"text": 5
+					}
+				]
+			},
+			"expected": {
+				"output": "[{\"text\":5}]",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/markdown/image-and-link-forms",
+			"source": "vulcan: image and link",
+			"template": "{{ l | image:\"a*b\" }}|{{ o | link }}|{{ s | link:\"go\" }}|{{ l | link }}|{{ x | image }}|{{ q | link }}",
+			"variables": {
+				"l": [
+					"https://x/a b.png",
+					"",
+					0,
+					{
+						"u": "T"
+					},
+					[
+						"n"
+					]
+				],
+				"o": {
+					"https://a": "A [1]",
+					"nested": {
+						"javascript:x": "bad"
+					}
+				},
+				"s": "https://e.x/(p)",
+				"x": "data:image/png",
+				"q": "\"quoted\""
+			},
+			"expected": {
+				"output": "[\"![a\\\\*b](https://x/a%20b.png)\",\"\",\"\",\"![T](u)\",\"![n](0)\"]|[A \\[1\\]](https://a)\n[bad]()|[go](https://e.x/%28p%29)|[link](https://x/a%20b.png)\n\n\n[T](u)\n[n](0)|![]()|\"quoted\"",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/markdown/wikilink-forms",
+			"source": "vulcan: wikilink and embed",
+			"template": "{{ a | wikilink }}|{{ a | wikilink:\"Alias\" }}|{{ l | wikilink }}|{{ l | embed:\"x\" }}|{{ o | embed }}|{{ n | wikilink }}|{{ one | wikilink }}",
+			"variables": {
+				"a": "Page",
+				"l": [
+					"A",
+					"",
+					null,
+					{
+						"B": "b"
+					},
+					7
+				],
+				"o": {
+					"img.png": "cap",
+					"n": {
+						"c.md": true
+					}
+				},
+				"n": 5,
+				"one": [
+					"Only"
+				]
+			},
+			"expected": {
+				"output": "[[Page]]|[[Page|Alias]]|[\"[[A]]\",\"\",\"\",\"[[B|b]]\",\"[[7]]\"]|[\"![[A|x]]\",\"\",\"\",\"![[B|b]]\",\"![[7|x]]\"]|[\"![[img.png|cap]]\",\"![[c.md|true]]\"]|5|[\"[[Only]]\"]",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/markdown/list-forms",
+			"source": "vulcan: list nesting and numbering",
+			"template": "{{ l | list }}|{{ l | list:numbered }}|{{ l | list:task }}|{{ l | list:numbered-task }}|{{ s | list }}|{{ o | list }}",
+			"variables": {
+				"l": [
+					"a",
+					[
+						"b",
+						[
+							"c"
+						]
+					],
+					null,
+					"d"
+				],
+				"s": "plain",
+				"o": {
+					"k": 1
+				}
+			},
+			"expected": {
+				"output": "- a\n\t- b\n\t\t- c\n- null\n- d|1. a\n\t1. b\n\t\t1. c\n3. null\n4. d|- [ ] a\n\t- [ ] b\n\t\t- [ ] c\n- [ ] null\n- [ ] d|1. [ ] a\n\t1. [ ] b\n\t\t1. [ ] c\n3. [ ] null\n4. [ ] d|- plain|- [object Object]",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/markdown/list-invalid",
+			"source": "vulcan: an unknown list type",
+			"template": "{{ l | list:roman }}",
+			"variables": {
+				"l": [
+					"a"
+				]
+			},
+			"expected": {
+				"output": "",
+				"errors": [
+					"INVALID_FILTER_ARGUMENTS"
+				],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/markdown/table-forms",
+			"source": "vulcan: table shapes",
+			"template": "{{ o | table }}|{{ aa | table:(\"x\") }}|{{ ao | table:(\"b\", \"a\") }}|{{ p | table:(\"c1\", \"c2\") }}|{{ e | table }}|{{ bad | table }}",
+			"variables": {
+				"o": {
+					"h1": "h2",
+					"r1": "v|1"
+				},
+				"aa": [
+					[
+						1,
+						2,
+						3
+					],
+					[
+						"a"
+					],
+					[
+						null,
+						true
+					]
+				],
+				"ao": [
+					{
+						"a": 1,
+						"b": null
+					},
+					{
+						"a": [
+							1,
+							2
+						]
+					},
+					5
+				],
+				"p": [
+					1,
+					2,
+					3
+				],
+				"e": {},
+				"bad": "{x"
+			},
+			"expected": {
+				"output": "| h1 | h2 |\n| - | - |\n| r1 | v\\|1 ||| x |  |  |\n| - | - | - |\n| 1 | 2 | 3 |\n| a |  |  |\n| null | true |  ||| b | a |\n| - | - |\n|  | 1 |\n|  | 1,2 |\n|  |  ||| c1 | c2 |\n| - | - |\n| 1 | 2 |\n| 3 |  ||{}|{x",
+				"errors": [],
+				"warnings": [
+					{
+						"code": "INVALID_FILTER_INPUT",
+						"filter": "table"
+					}
+				]
+			}
+		},
+		{
+			"id": "vulcan/filters/markdown/table-pretty-forms",
+			"source": "vulcan: pretty tables pad by code points",
+			"template": "{{ ao | table_pretty }}|{{ aa | table_pretty }}",
+			"variables": {
+				"ao": [
+					{
+						"name": "Zoë",
+						"n": 1
+					},
+					{
+						"name": "B",
+						"n": 22
+					}
+				],
+				"aa": [
+					[
+						"ab",
+						"c"
+					],
+					"xy"
+				]
+			},
+			"expected": {
+				"output": "| name | n   |\n| ---- | --- |\n| Zoë  | 1   |\n| B    | 22  |||     |     |\n| --- | --- |\n| ab  | c   |\n| x   | y   |",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/markdown/table-null-row",
+			"source": "vulcan: rows upstream cannot index",
+			"template": "{{ ao | table }}|{{ aa | table }}",
+			"variables": {
+				"ao": [
+					{
+						"a": 1
+					},
+					null
+				],
+				"aa": [
+					[
+						1
+					],
+					5
+				]
+			},
+			"expected": {
+				"output": "[{\"a\":1},null]|[[1],5]",
+				"errors": [],
+				"warnings": [
+					{
+						"code": "INVALID_FILTER_INPUT",
+						"filter": "table"
+					},
+					{
+						"code": "INVALID_FILTER_INPUT",
+						"filter": "table"
+					}
+				]
+			}
+		},
+		{
+			"id": "vulcan/filters/markdown/yaml-forms",
+			"source": "vulcan: yaml block, flow, and scalars",
+			"template": "{{ o | yaml }}|{{ o | yaml:flow }}|{{ s | yaml }}|{{ n | yaml }}|{{ b | yaml }}|{{ z | yaml }}|{{ u | yaml }}|{{ j | yaml }}",
+			"variables": {
+				"o": {
+					"plain": "v",
+					"Yes": true,
+					"with space": [
+						1,
+						[
+							2,
+							[]
+						],
+						{}
+					],
+					"nested": {
+						"k": null
+					}
+				},
+				"s": "true",
+				"n": 1.5,
+				"b": false,
+				"z": null,
+				"u": "a b",
+				"j": "[1,2]"
+			},
+			"expected": {
+				"output": "plain: \"v\"\n\"Yes\": true\n\"with space\":\n  - 1\n  - - 2\n    - []\n  - {}\nnested:\n  k: null|{\"plain\":\"v\",\"Yes\":true,\"with space\":[1,[2,[]],{}],\"nested\":{\"k\":null}}|\"true\"|1.5|false|null|\"a\\u2028b\\u0085\"|- 1\n- 2",
+				"errors": [],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/markdown/yaml-property-forms",
+			"source": "vulcan: yaml_property",
+			"template": "{{ l | yaml_property:\"tags\" }}|{{ e | yaml_property:\"empty\" }}|{{ s | yaml_property:\"on\" }}|{{ s | yaml_property:(\"a\", \"b\") }}",
+			"variables": {
+				"l": [
+					"x",
+					{
+						"k": "v"
+					}
+				],
+				"e": {},
+				"s": "text"
+			},
+			"expected": {
+				"output": "tags:\n  - \"x\"\n  - k: \"v\"|empty: {}|\"on\": \"text\"|text",
+				"errors": [
+					"INVALID_FILTER_ARGUMENTS"
+				],
+				"warnings": []
+			}
+		},
+		{
+			"id": "vulcan/filters/markdown/yaml-invalid",
+			"source": "vulcan: invalid yaml parameters",
+			"template": "{{ s | yaml:block }}|{{ s | yaml_property }}",
+			"variables": {
+				"s": "x"
+			},
+			"expected": {
+				"output": "|x",
+				"errors": [
+					"INVALID_FILTER_ARGUMENTS",
+					"INVALID_FILTER_ARGUMENTS"
+				],
+				"warnings": []
+			}
 		}
 	]
 }

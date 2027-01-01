@@ -188,6 +188,19 @@ fn filters_over_large_values_fail_fast() {
     vars.insert("commas".to_owned(), Value::from(commas));
     vars.insert("many".to_owned(), Value::array(items));
     vars.insert("short".to_owned(), Value::from("a".repeat(40)));
+    let mut wide: Vec<Value> = vec![Value::from("w".repeat(100_000))];
+    wide.extend((0..20_000).map(|_| Value::from("x")));
+    vars.insert("wide".to_owned(), Value::array(wide));
+    // 90 levels of arrays around 40,000 lines: each line gets a 180-byte
+    // prefix.
+    let mut deep = Value::from("line\n".repeat(40_000));
+    for _ in 0..90 {
+        deep = Value::array(vec![deep]);
+    }
+    vars.insert(
+        "deep".to_owned(),
+        Value::array(vec![deep, Value::from(1.0)]),
+    );
     let cases = [
         // Growth past max_value_length stops while building.
         (
@@ -203,6 +216,17 @@ fn filters_over_large_values_fail_fast() {
         (
             "indent growth",
             "{{ lines | indent:1000 }}",
+            ErrorCode::LimitExceeded,
+        ),
+        // One wide cell pads every row of a pretty table to its width.
+        (
+            "table padding",
+            "{{ wide | table_pretty }}",
+            ErrorCode::LimitExceeded,
+        ),
+        (
+            "blockquote nesting",
+            "{{ deep | blockquote }}",
             ErrorCode::LimitExceeded,
         ),
         // Results with many entries exceed the step count.
