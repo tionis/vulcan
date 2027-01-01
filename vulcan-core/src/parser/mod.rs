@@ -412,6 +412,47 @@ mod tests {
     }
 
     #[test]
+    fn escaped_pipes_separate_wikilink_aliases_only_in_tables() {
+        let parsed = parse_document(
+            "| page |\n| - |\n| [[Alpha\\|First]] |\n| > ![[b.png\\|small]] |\n\n[[Beta\\|x]]\n",
+            &VaultConfig::default(),
+        );
+        let links = parsed
+            .links
+            .iter()
+            .map(|link| {
+                (
+                    link.target_path_candidate.clone(),
+                    link.display_text.clone(),
+                    link.raw_text.clone(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            links,
+            vec![
+                (
+                    Some("Alpha".to_string()),
+                    Some("First".to_string()),
+                    "[[Alpha\\|First]]".to_string()
+                ),
+                (
+                    Some("b.png".to_string()),
+                    Some("small".to_string()),
+                    "![[b.png\\|small]]".to_string()
+                ),
+                // Outside a table the backslash is part of the target, as
+                // the syntax tree reads it.
+                (
+                    Some("Beta\\".to_string()),
+                    Some("x".to_string()),
+                    "[[Beta\\|x]]".to_string()
+                ),
+            ]
+        );
+    }
+
+    #[test]
     fn web_clipper_linked_wikilink_embeds_keep_embed_and_url() {
         // pulldown-cmark 0.13 turns these into images pointing at the URL and
         // corrupts neighbouring events when two share a line.

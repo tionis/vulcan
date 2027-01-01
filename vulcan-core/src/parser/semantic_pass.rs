@@ -112,6 +112,9 @@ struct SemanticProcessor<'a> {
     semantic_blocks: Vec<SemanticBlock>,
     code_ranges: Vec<Range<usize>>,
     saw_body_content: bool,
+    /// Open tables, where `[[a\|b]]` escapes the pipe that separates the
+    /// target from the display text.
+    table_depth: usize,
 }
 
 impl<'a> SemanticProcessor<'a> {
@@ -129,6 +132,7 @@ impl<'a> SemanticProcessor<'a> {
             semantic_blocks: Vec::new(),
             code_ranges: Vec::new(),
             saw_body_content: false,
+            table_depth: 0,
         }
     }
 
@@ -137,8 +141,18 @@ impl<'a> SemanticProcessor<'a> {
             self.code_ranges.push(range.clone());
         }
         match event {
-            Event::Start(tag) => self.handle_start(tag, range),
-            Event::End(tag_end) => self.handle_end(tag_end, range),
+            Event::Start(tag) => {
+                if matches!(tag, Tag::Table(_)) {
+                    self.table_depth += 1;
+                }
+                self.handle_start(tag, range);
+            }
+            Event::End(tag_end) => {
+                if tag_end == TagEnd::Table {
+                    self.table_depth = self.table_depth.saturating_sub(1);
+                }
+                self.handle_end(tag_end, range);
+            }
             Event::Text(text) => self.handle_text(&text, range),
             Event::Code(text) => self.handle_inline_code(&text, range),
             Event::InlineMath(text) | Event::DisplayMath(text) => {
@@ -527,9 +541,17 @@ impl<'a> SemanticProcessor<'a> {
     }
 
     fn finalize_link(&mut self, byte_offset_end: usize) {
-        let Some(link) = self.current_links.pop() else {
+        let Some(mut link) = self.current_links.pop() else {
             return;
         };
+        // `[[a\|b]]` in a table: the escaped pipe separates target and
+        // display, and pulldown-cmark keeps the backslash in the target.
+        if self.table_depth > 0
+            && matches!(link.link_type, LinkType::WikiLink { has_pothole: true })
+            && link.dest_url.ends_with('\\')
+        {
+            link.dest_url.pop();
+        }
 
         if self.is_misparsed_linked_wikilink_embed(&link, byte_offset_end) {
             return;
