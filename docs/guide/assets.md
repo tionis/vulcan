@@ -12,6 +12,9 @@ vulcan assets localize 'from notes where file.path starts_with "Clippings/"'
 vulcan --output json assets localize --no-commit
 ```
 
+The optional query (or `--query-json` with a JSON note query) selects the notes; without one,
+every note is checked.
+
 ## What is localized
 
 - Markdown images, `![alt](https://host/image.png "title")`, and wiki embeds of URLs,
@@ -119,10 +122,11 @@ vulcan assets convert Attachments/Photos --to jpeg --quality 80
 vulcan assets convert --to png --trash-originals
 ```
 
-`--to` is `png`, `jpeg`, or `webp`; sources can be PNG, JPEG, GIF, WebP, or BMP (detected from the
-bytes), limited by `--from` and by the files or folders named. The codecs are pure Rust (the
-`image` crate). PNG and WebP output is lossless; `--quality` (1 to 100, default 85) applies to JPEG
-only. The ICC profile and EXIF data are carried over.
+`--to` is `png`, `jpeg` (or `jpg`), or `webp`; sources can be PNG, JPEG, GIF, WebP, or BMP
+(detected from the bytes), limited by `--from` and by the files or folders named. Images already in
+the target format are skipped. The codecs are pure Rust (the `image` crate). PNG and WebP output is
+lossless; `--quality` (1 to 100, default 85) applies to JPEG only. The ICC profile and EXIF data are
+carried over.
 
 Each converted file is written next to its original with the new extension (`photo.png` becomes
 `photo.webp`, or `photo-1.webp` when a different file has that name; a file with the same bytes is

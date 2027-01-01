@@ -20268,6 +20268,12 @@ fn skill_list_and_get_surface_bundled_skills() {
     assert!(refactoring.contains("vulcan refactor split-note <source>"));
     assert!(refactoring.contains("preserves asset files in place"));
     assert!(refactoring.contains("--preserve-missing-fragments"));
+    assert!(refactoring.contains("vulcan assets localize [query] --dry-run"));
+    assert!(refactoring.contains("--credentials <profile>"));
+    assert!(refactoring.contains("assets convert --to png|jpeg|webp"));
+    assert!(refactoring.contains("--from png,bmp"));
+    assert!(refactoring.contains("--trash-originals"));
+    assert!(refactoring.contains("`bit_depth_reduced`, `larger_output`"));
     assert!(refactoring
         .contains("A note move or move preview refuses a pending ordinary-write journal"));
     assert!(refactoring
