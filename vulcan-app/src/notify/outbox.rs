@@ -147,7 +147,26 @@ const MIGRATE_FROM_1: &str = "ALTER TABLE notifications ADD COLUMN target TEXT;
 /// added without a version bump: an older binary names its columns and
 /// ignores it, so downgrading keeps the outbox readable (plain-text records
 /// then render as Markdown, which escapes raw HTML anyway).
+///
+/// Two daemons may open the outbox at once, so the check and the `ALTER`
+/// run in one immediate transaction (the busy timeout waits for the other
+/// writer), and a "duplicate column" error, should one still slip through,
+/// counts as done.
 fn add_plain_column(connection: &Connection) -> Result<(), AppError> {
+    connection
+        .execute_batch("BEGIN IMMEDIATE;")
+        .map_err(AppError::operation)?;
+    let result = add_plain_column_locked(connection);
+    let end = if result.is_ok() {
+        "COMMIT;"
+    } else {
+        "ROLLBACK;"
+    };
+    connection.execute_batch(end).map_err(AppError::operation)?;
+    result
+}
+
+fn add_plain_column_locked(connection: &Connection) -> Result<(), AppError> {
     let exists = connection
         .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1")
         .and_then(|mut statement| statement.exists(["notifications"]))
@@ -160,12 +179,20 @@ fn add_plain_column(connection: &Connection) -> Result<(), AppError> {
         .prepare("SELECT 1 FROM pragma_table_info('notifications') WHERE name = 'plain'")
         .and_then(|mut statement| statement.exists([]))
         .map_err(AppError::operation)?;
-    if !has_plain {
-        connection
-            .execute_batch("ALTER TABLE notifications ADD COLUMN plain INTEGER NOT NULL DEFAULT 0;")
-            .map_err(AppError::operation)?;
+    if has_plain {
+        return Ok(());
     }
-    Ok(())
+    alter_plain_column(connection)
+}
+
+/// The `ALTER` itself; a column another daemon added first is no error.
+fn alter_plain_column(connection: &Connection) -> Result<(), AppError> {
+    match connection
+        .execute_batch("ALTER TABLE notifications ADD COLUMN plain INTEGER NOT NULL DEFAULT 0;")
+    {
+        Err(error) if error.to_string().contains("duplicate column name") => Ok(()),
+        other => other.map_err(AppError::operation),
+    }
 }
 
 /// A delivery's state.
@@ -1834,6 +1861,91 @@ mod tests {
             version, OUTBOX_VERSION,
             "the plain column needs no new version"
         );
+    }
+
+    /// Writes a version 3 outbox as the release before the `plain` column
+    /// made it, with one pending record inserted as that release did.
+    fn version_3_outbox(state_root: &Path) {
+        let path = Outbox::path(state_root);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        let connection = Connection::open(&path).expect("open");
+        let version_3 = SCHEMA.replace(",\n        plain INTEGER NOT NULL DEFAULT 0", "");
+        assert!(!version_3.contains("plain"));
+        connection.execute_batch(&version_3).expect("schema");
+        connection
+            .execute(
+                "INSERT INTO notifications (id, dedupe, settles, person, vault, kind, level,
+                     subject, summary, body, link, thread, created_ms, target, actions)
+                 VALUES ('01OLD', 'old', NULL, 'eric', 'grimoire', 'sync', 'notify',
+                     'Sync failed', 'Body', 'Body', NULL, NULL, 1000, NULL, NULL)",
+                [],
+            )
+            .expect("old row");
+        connection
+            .execute(
+                "INSERT INTO deliveries (notification, channel, detail, quiet, state,
+                     next_attempt_ms)
+                 VALUES ('01OLD', 'email', 'full', 0, 'pending', 1000)",
+                [],
+            )
+            .expect("old delivery");
+        connection
+            .execute_batch("PRAGMA user_version = 3;")
+            .expect("version");
+    }
+
+    #[test]
+    fn an_outbox_from_before_the_plain_column_keeps_its_rows() {
+        let temp = tempfile::tempdir().expect("temp");
+        version_3_outbox(temp.path());
+        let mut outbox = Outbox::open(temp.path()).expect("migrated");
+        let due = outbox.due(2_000, 10).expect("due");
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].notification.id, "01OLD");
+        assert_eq!(due[0].notification.subject, "Sync failed");
+        assert!(!due[0].notification.plain_text, "old rows read as Markdown");
+        // An older binary's INSERT, which names no `plain`, still works.
+        outbox
+            .connection
+            .execute(
+                "INSERT INTO notifications (id, dedupe, person, vault, kind, level, subject,
+                     summary, created_ms)
+                 VALUES ('01OLDER', 'older', 'eric', 'grimoire', 'sync', 'notify', 'x', 'x', 1)",
+                [],
+            )
+            .expect("insert without plain");
+        let record = record("new", None).plain();
+        outbox
+            .enqueue(&record, &home_assistant(), 2_000)
+            .expect("enqueue");
+        assert!(outbox
+            .due(2_000, 10)
+            .expect("due")
+            .iter()
+            .any(|due| due.notification.plain_text));
+        drop(outbox);
+        // Opening again is a no-op.
+        Outbox::open(temp.path()).expect("reopened");
+    }
+
+    #[test]
+    fn two_daemons_adding_the_plain_column_at_once_both_succeed() {
+        let temp = tempfile::tempdir().expect("temp");
+        version_3_outbox(temp.path());
+        let root = temp.path().to_path_buf();
+        let openers = (0..4)
+            .map(|_| {
+                let root = root.clone();
+                std::thread::spawn(move || Outbox::open(&root).map(|_| ()))
+            })
+            .collect::<Vec<_>>();
+        for opener in openers {
+            opener.join().expect("thread").expect("open");
+        }
+        // The ALTER a racing daemon repeats after the column exists is
+        // no error.
+        let connection = Connection::open(Outbox::path(&root)).expect("open");
+        alter_plain_column(&connection).expect("duplicate column counts as done");
     }
 
     #[test]

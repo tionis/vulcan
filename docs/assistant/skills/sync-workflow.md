@@ -523,7 +523,8 @@ it with the repository. Never hand-edit a pointer to name a directory outside th
   shows every checkout's state and when each device was last heard; a device silent past its
   limit (3 days, or `[notifications.devices.<name>] stale_after` in the collector vault) is
   reported once and reminded weekly. Before downgrading the collector past the release that added
-  forwarding, revoke the tokens with `vulcan vault token revoke --scope forward`.
+  forwarding, revoke the tokens with `vulcan vault token revoke --scope forward` and let the
+  outbox drain (`vulcan notify status` shows nothing pending).
 - Provision a companion only from a running daemon. `vulcan daemon companion --output json` is
   non-secret; `--reveal-token` transfers bearer authority and must never be copied into a note,
   synchronized plugin settings, logs, or source control.

@@ -329,7 +329,10 @@ answers "one view" until then.
    `silent`.
 4. Monitoring: Citadel's `/health` and `/metrics` already cover the outbox; slice 1 adds
    `vulcan_notify_devices_stale` and `vulcan_notify_devices_last_heard_seconds`.
-5. Rollback of Citadel below the release: revoke `forward` tokens first (§4).
+5. Rollback of Citadel below the release: revoke `forward` tokens first (§4), then let the
+   outbox drain (`vulcan notify status` shows nothing pending) before installing the older
+   binary. The outbox's `plain` column is added without a version bump, so an older binary
+   still reads it, but it would render a waiting forwarded record's body as Markdown.
 
 No new host, port, proxy rule or public endpoint while the collector is Grimoire.
 

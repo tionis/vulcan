@@ -321,8 +321,10 @@ normandy    never       -        -                            token made 3d ago
 
 `vulcan notify devices forget <name>` removes a device's state after its token is revoked for good.
 Before downgrading the collector past the release that added forwarding, revoke the device tokens
-with `vulcan vault token revoke --scope forward`; this release keeps tokens of scopes it does not
-know, but older ones refuse the whole token store.
+with `vulcan vault token revoke --scope forward` (this release keeps tokens of scopes it does not
+know, but older ones refuse the whole token store), then let the outbox drain: wait until `vulcan
+notify status` shows nothing pending, so the older binary never sends a waiting forwarded
+notification, whose body it would read as Markdown.
 
 ## Monitoring the outbox
 
