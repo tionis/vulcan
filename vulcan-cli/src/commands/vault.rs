@@ -1915,6 +1915,7 @@ fn remote_opt_in(
     })?;
     Ok(Some(Some(vulcan_daemon::vault_remotes::VaultRemoteOptIn {
         bind: bind.to_string(),
+        trusted_proxies: Vec::new(),
     })))
 }
 

@@ -4,7 +4,7 @@
 //! rebuilding transport-specific authority from CLI options.
 
 use std::collections::BTreeMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use ulid::Ulid;
@@ -17,6 +17,7 @@ use vulcan_core::VaultPaths;
 #[cfg(feature = "oauth")]
 use crate::mcp_http_auth::McpOAuthMode;
 use crate::mcp_http_auth::{authenticate_mcp_http_request, McpHttpAuthError, McpHttpAuthOptions};
+use crate::mcp_http_codec::McpHttpRequest;
 use crate::mcp_session::{McpSessionAuthority, McpSessionRegistry};
 #[cfg(feature = "oauth")]
 use crate::{
@@ -37,6 +38,9 @@ pub struct McpHttpHost<C> {
     pub endpoint: String,
     pub auth_token: Option<String>,
     pub bind_addr: SocketAddr,
+    /// Reverse proxies whose `X-Forwarded-For` names the client
+    /// (`McpRemoteDefinition::trusted_proxies`).
+    pub trusted_proxies: Vec<IpAddr>,
     pub instance_id: Ulid,
     pub sessions: Arc<McpSessionRegistry<C>>,
     /// Records of tool calls not kept in the hosted ledger, for `operation_get`.
@@ -167,6 +171,13 @@ impl<C> McpHttpHost<C> {
         }
     }
 
+    /// Where `request` came from, reading a forwarded address only from a
+    /// trusted proxy; `None` for requests made in process.
+    #[must_use]
+    pub fn client_address(&self, request: &McpHttpRequest) -> Option<IpAddr> {
+        request.client_address(&self.trusted_proxies)
+    }
+
     pub fn authenticate(
         &self,
         headers: &BTreeMap<String, String>,
@@ -265,6 +276,7 @@ mod tests {
             endpoint: "/mcp".into(),
             auth_token: None,
             bind_addr: "127.0.0.1:4321".parse().unwrap(),
+            trusted_proxies: Vec::new(),
             instance_id: Ulid::new(),
             sessions: Arc::new(McpSessionRegistry::new()),
             operations: Arc::default(),
@@ -448,6 +460,7 @@ mod tests {
         assert!(std::ptr::eq(local.authorize.clients, local.token.clients));
         let response = routes.handle(
             &McpHttpRequest {
+                peer: None,
                 cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
                 method: "GET".into(),
                 path: "/.well-known/oauth-authorization-server".into(),

@@ -712,6 +712,44 @@ fn write_vault_remote(notes: &Path, identity: &str) {
 
 /// A vault `notes` whose shared config describes a remote, opted in on
 /// this device at 127.0.0.1:18765.
+#[test]
+fn trusted_proxies_of_a_vault_opt_in_reach_the_remote_and_survive_a_new_address() {
+    let device = Device::new();
+    let notes = device.vault_dir("notes");
+    write_vault_remote(&notes, "https://me.example.invalid/");
+    device.write_config(&format!(
+        "[[vault]]\nid = \"notes\"\npath = '{}'\n\
+         mcp_remote = {{ bind = \"127.0.0.1:18765\", trusted_proxies = [\"127.0.0.1\"] }}\n",
+        notes.display()
+    ));
+    assert_eq!(device.apply(&[]).code, 0);
+    let shown = device.run(&["--output", "json", "mcp", "remote", "show", "notes"]);
+    assert_eq!(shown.code, 0, "{}{}", shown.stdout, shown.stderr);
+    assert!(
+        shown.stdout.contains("\"trusted_proxies\"") && shown.stdout.contains("127.0.0.1\""),
+        "{}",
+        shown.stdout
+    );
+
+    let served = device.run(&["vault", "set", "notes", "--serve-remote", "127.0.0.1:18766"]);
+    assert_eq!(served.code, 0, "{}{}", served.stdout, served.stderr);
+    let written = fs::read_to_string(device.daemon_toml()).unwrap();
+    assert!(
+        written.contains(
+            "mcp_remote = { bind = \"127.0.0.1:18766\", trusted_proxies = [\"127.0.0.1\"] }"
+        ),
+        "{written}"
+    );
+
+    // A proxy is an address, never a host name.
+    device.write_config(&format!(
+        "[[vault]]\nid = \"notes\"\npath = '{}'\n\
+         mcp_remote = {{ bind = \"127.0.0.1:18765\", trusted_proxies = [\"proxy.example\"] }}\n",
+        notes.display()
+    ));
+    assert_ne!(device.plan(&[]).code, 0);
+}
+
 fn opted_in_vault(device: &Device) -> PathBuf {
     let notes = device.vault_dir("notes");
     write_vault_remote(&notes, "https://me.example.invalid/");

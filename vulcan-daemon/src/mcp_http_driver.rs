@@ -1214,6 +1214,7 @@ mod tests {
             endpoint: "/mcp".into(),
             auth_token: None,
             bind_addr: "127.0.0.1:4321".parse().unwrap(),
+            trusted_proxies: Vec::new(),
             instance_id: Ulid::new(),
             sessions: Arc::new(McpSessionRegistry::new()),
             operations: Arc::default(),
@@ -1251,6 +1252,7 @@ mod tests {
 
     fn request(session: Option<&str>) -> McpHttpRequest {
         McpHttpRequest {
+            peer: None,
             cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
             method: "POST".into(),
             path: "/mcp".into(),
@@ -1750,6 +1752,7 @@ mod tests {
     fn sign_in(driver: &McpHttpDriver<'_, McpProtocolCore>, login_query: &str) -> (String, String) {
         use crate::mcp_http_routes::{McpHttpRoute, McpHttpRouteHandler};
         let get = |path: &str, query: &str| McpHttpRequest {
+            peer: None,
             cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
             method: "GET".into(),
             path: path.into(),
@@ -1820,6 +1823,7 @@ mod tests {
         body: &str,
     ) -> (u16, Value) {
         let request = McpHttpRequest {
+            peer: None,
             cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
             method: method.into(),
             path: format!("/mcp/hub/api/{path}"),
@@ -1902,6 +1906,7 @@ mod tests {
                 headers.insert("last-event-id".into(), last.to_string());
             }
             McpHttpRequest {
+                peer: None,
                 cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
                 method: "GET".into(),
                 path: "/mcp/app/live".into(),
@@ -2027,6 +2032,7 @@ data: {"paths":[{"path":"Public/Open.md","change":"modified"}],"generation":1}"#
         };
         let cookie = web_session(&driver);
         let request = McpHttpRequest {
+            peer: None,
             cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
             method: "GET".into(),
             path: "/mcp/app/live".into(),
@@ -2104,6 +2110,7 @@ data: {"paths":[{"path":"Public/Open.md","change":"modified"}],"generation":1}"#
     ) -> (u16, Value) {
         let (path, query) = path.split_once('?').unwrap_or((path, ""));
         let request = McpHttpRequest {
+            peer: None,
             cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
             method: "GET".into(),
             path: format!("/mcp/app/api/{path}"),
@@ -2133,6 +2140,7 @@ data: {"paths":[{"path":"Public/Open.md","change":"modified"}],"generation":1}"#
             all.insert((*name).to_string(), (*value).to_string());
         }
         let request = McpHttpRequest {
+            peer: None,
             cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
             method: "POST".into(),
             path: format!("/mcp/app/api/{path}"),
@@ -2539,6 +2547,7 @@ data: {"paths":[{"path":"Public/Open.md","change":"modified"}],"generation":1}"#
             keepalive: Duration::from_secs(3600),
         };
         let live = |query: &str| McpHttpRequest {
+            peer: None,
             cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
             method: "GET".into(),
             path: "/mcp/app/live".into(),
@@ -2732,6 +2741,7 @@ data: {"paths":[{"path":"Public/Inner/Deep.md","change":"modified"}],"outside":[
         path: &str,
     ) -> (u16, Value) {
         let request = McpHttpRequest {
+            peer: None,
             cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
             method: "GET".into(),
             path: format!("/mcp/hub/api/{path}"),
@@ -3047,6 +3057,7 @@ data: {"paths":[{"path":"Public/Inner/Deep.md","change":"modified"}],"outside":[
             indieauth_exchange: web_exchange,
         };
         let request = |method: &str, path: &str, body: &[u8]| McpHttpRequest {
+            peer: None,
             cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
             method: method.into(),
             path: path.into(),
@@ -3127,6 +3138,7 @@ data: {"paths":[{"path":"Public/Inner/Deep.md","change":"modified"}],"outside":[
         assert_eq!(me["signed_in"], true, "{me}");
         // The app's `me` renews the browser's cookie for another 30 days.
         let request = McpHttpRequest {
+            peer: None,
             cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
             method: "GET".into(),
             path: "/mcp/app/api/me".into(),
@@ -3255,6 +3267,7 @@ data: {"paths":[{"path":"Public/Inner/Deep.md","change":"modified"}],"outside":[
             indieauth_exchange: web_exchange,
         };
         let get = |path: &str, query: &str, cookie: Option<&str>| McpHttpRequest {
+            peer: None,
             cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
             method: "GET".into(),
             path: path.into(),

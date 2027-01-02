@@ -1560,6 +1560,7 @@ mod tests {
                         default_profile: "readonly".to_string(),
                     }],
                     redirect_hosts: Vec::new(),
+                    trusted_proxies: Vec::new(),
                 });
         }
         let links = AppLinks::for_vault(&config, "notes");

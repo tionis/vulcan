@@ -338,6 +338,7 @@ mod tests {
             endpoint: "/mcp".into(),
             auth_token: Some("listener-secret".into()),
             bind_addr: "127.0.0.1:4321".parse().unwrap(),
+            trusted_proxies: Vec::new(),
             instance_id: Ulid::new(),
             sessions: Arc::new(McpSessionRegistry::new()),
             operations: Arc::default(),
@@ -404,6 +405,7 @@ mod tests {
                 headers.insert("authorization".to_string(), format!("Bearer {token}"));
             }
             let request = McpHttpRequest {
+                peer: None,
                 cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
                 method: "POST".into(),
                 path: path.into(),

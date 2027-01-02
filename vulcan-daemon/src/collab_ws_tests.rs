@@ -101,6 +101,7 @@ fn host(
         endpoint: "/mcp".into(),
         auth_token: None,
         bind_addr: address,
+        trusted_proxies: Vec::new(),
         instance_id: Ulid::new(),
         sessions: Arc::new(McpSessionRegistry::new()),
         operations: Arc::default(),
@@ -519,6 +520,7 @@ impl vulcan_app::collab::service::Sink for Nowhere {
 fn live_events(paths: &VaultPaths, profile: &str, collab: &Arc<CollabService>) -> String {
     let host = host(paths, profile, "127.0.0.1:4321".parse().unwrap(), collab);
     let request = crate::mcp_http_codec::McpHttpRequest {
+        peer: None,
         cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
         method: "GET".into(),
         path: "/mcp/app/live".into(),

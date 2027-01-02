@@ -5567,6 +5567,7 @@ fn dispatch(cli: &Cli) -> Result<(), CliError> {
                     oauth_indieauth_token_endpoint: None,
                     oauth_indieauth_me: None,
                     instance_id: None,
+                    trusted_proxies: Vec::new(),
                     oauth_storage_dir: None,
                     oauth_credentials: None,
                     request_timeout,

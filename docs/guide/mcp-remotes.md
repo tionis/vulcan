@@ -84,6 +84,17 @@ vulcan mcp remote set personal-agent --any-redirect                    # back to
 In `daemon.toml` the list is `redirect_hosts = ["claude.ai"]` on the `[[mcp_remote]]` entry, and a
 vault's `[mcp_remote]` takes the same key.
 
+### The client's address behind a proxy
+
+The listener sees the reverse proxy as the client. Features that look at where a request came from
+(the rate limits and the request card of hub pairing) read `X-Forwarded-For` only when the request
+arrives from an address in `trusted_proxies`; the client is then the rightmost forwarded address that
+is not itself a trusted proxy. The list names exact addresses and lives on the device only: on the
+`[[mcp_remote]]` entry in `daemon.toml` (`trusted_proxies = ["127.0.0.1"]`), or on a vault's
+opt-in (`mcp_remote = { bind = "0.0.0.0:8765", trusted_proxies = ["10.0.0.2"] }`), never in the
+vault's shared settings. `vault set --serve-remote` keeps the list when it changes the address.
+Without it the forwarded header is ignored and every request counts as coming from the proxy.
+
 ## A remote described by its vault
 
 Instead of `mcp remote init` on every device, a vault can carry its remote's settings in

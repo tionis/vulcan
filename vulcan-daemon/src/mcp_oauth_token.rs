@@ -279,6 +279,7 @@ mod tests {
 
     fn request() -> McpHttpRequest {
         McpHttpRequest {
+            peer: None,
             cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
             method: "POST".to_string(),
             path: "/oauth/token".to_string(),

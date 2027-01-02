@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::fmt::{Display, Formatter};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use ulid::Ulid;
 
 use crate::registry::WikiId;
@@ -85,6 +85,11 @@ pub struct McpRemoteDefinition {
     /// consent page shows where the authorization goes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub redirect_hosts: Vec<String>,
+    /// Reverse proxies on this device's network whose `X-Forwarded-For`
+    /// names the client (exact addresses). Empty, the default, takes the
+    /// TCP peer as the client. Device-local: set in `daemon.toml` only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trusted_proxies: Vec<IpAddr>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,6 +122,7 @@ impl AddMcpRemoteRequest {
             authentication: self.authentication,
             vaults: self.vaults,
             redirect_hosts: self.redirect_hosts,
+            trusted_proxies: Vec::new(),
         };
         normalize_definition(&mut definition)?;
         Ok(definition)
@@ -244,6 +250,8 @@ fn normalize_definition(
     }
     definition.redirect_hosts.sort();
     definition.redirect_hosts.dedup();
+    definition.trusted_proxies.sort();
+    definition.trusted_proxies.dedup();
     definition
         .vaults
         .sort_by(|left, right| left.wiki_id.cmp(&right.wiki_id));
@@ -348,6 +356,34 @@ mod tests {
         }
         .into_definition()
         .expect("definition")
+    }
+
+    #[test]
+    fn trusted_proxies_are_read_from_daemon_toml_and_kept_by_updates() {
+        let mut definition = definition();
+        definition.instance_id = Ulid::nil();
+        let text = toml::to_string(&definition).expect("serialize");
+        assert!(!text.contains("trusted_proxies"), "{text}");
+        // Top-level keys come before the tables `toml` writes.
+        let text = format!("trusted_proxies = [\"::1\", \"127.0.0.1\", \"::1\"]\n{text}");
+        let mut parsed: McpRemoteDefinition = toml::from_str(&text).expect("parse");
+        normalize_definition(&mut parsed).expect("normalize");
+        assert_eq!(
+            parsed.trusted_proxies,
+            vec![
+                "127.0.0.1".parse::<IpAddr>().unwrap(),
+                "::1".parse::<IpAddr>().unwrap()
+            ]
+        );
+        let updated = UpdateMcpRemoteRequest {
+            public_url: Some("https://mcp.example.test/other".to_string()),
+            ..UpdateMcpRemoteRequest::default()
+        }
+        .apply(parsed.clone())
+        .expect("update");
+        assert_eq!(updated.trusted_proxies, parsed.trusted_proxies);
+        let text = text.replace("\"::1\", \"127.0.0.1\"", "\"proxy.example\"");
+        assert!(toml::from_str::<McpRemoteDefinition>(&text).is_err());
     }
 
     #[test]

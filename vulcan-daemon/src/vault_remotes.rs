@@ -6,7 +6,7 @@
 //! [[vault]]
 //! id = "notes"
 //! path = "~/notes"
-//! mcp_remote = { bind = "0.0.0.0:8765" }
+//! mcp_remote = { bind = "0.0.0.0:8765", trusted_proxies = ["127.0.0.1"] }
 //! ```
 //!
 //! The registry builds these definitions each time it loads `daemon.toml`
@@ -33,6 +33,10 @@ use crate::registry::{DaemonConfig, WikiRegistration};
 pub struct VaultRemoteOptIn {
     /// Listener address on this device, such as `0.0.0.0:8765`.
     pub bind: String,
+    /// Reverse proxies whose `X-Forwarded-For` names the client, as on a
+    /// `[[mcp_remote]]`. Device-local, never in the vault's settings.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trusted_proxies: Vec<std::net::IpAddr>,
 }
 
 /// How an opted-in vault's remote resolved on this load.
@@ -171,6 +175,11 @@ fn build(
         .map_err(|error| format!("the vault's [mcp_remote]: {error}"))?;
     // The registry fills the stored identity, as for any declaration.
     definition.instance_id = ulid::Ulid::nil();
+    definition
+        .trusted_proxies
+        .clone_from(&opt_in.trusted_proxies);
+    definition.trusted_proxies.sort();
+    definition.trusted_proxies.dedup();
     let McpRemoteAuthentication::IndieAuth { identity: asked } = &definition.authentication;
     let asked = asked.clone();
     let accepted = identities

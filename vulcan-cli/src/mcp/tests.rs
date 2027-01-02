@@ -238,6 +238,7 @@ fn oauth_options() -> McpHttpOptions {
         oauth_indieauth_token_endpoint: None,
         oauth_indieauth_me: None,
         instance_id: None,
+        trusted_proxies: Vec::new(),
         oauth_storage_dir: None,
         oauth_credentials: None,
         request_timeout: DEFAULT_MCP_REQUEST_TIMEOUT,
@@ -2710,6 +2711,7 @@ fn dynamic_registration_rejects_invalid_metadata_before_persisting_clients() {
         "https://user@client.example.test/callback",
     ] {
         let request = McpHttpRequest {
+            peer: None,
             cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
             method: "POST".to_string(),
             path: "/oauth/register".to_string(),
@@ -2741,6 +2743,7 @@ fn dynamic_registration_rejects_invalid_metadata_before_persisting_clients() {
         ),
     ] {
         let request = McpHttpRequest {
+            peer: None,
             cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
             method: "POST".to_string(),
             path: "/oauth/register".to_string(),
@@ -2847,6 +2850,7 @@ fn separate_http_contexts_use_fresh_durable_client_registration() {
 #[cfg(feature = "oauth")]
 fn dcr_test_request(client_name: &str) -> McpHttpRequest {
     McpHttpRequest {
+        peer: None,
         cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
         method: "POST".to_string(),
         path: "/oauth/register".to_string(),
@@ -2900,6 +2904,7 @@ fn token_endpoint_enforces_registered_client_authentication_method() {
     let post_basic = format!("Basic {}", BASE64_STANDARD.encode("client-post:secret"));
     let post = |authorization: Option<&str>, body: &str| {
         let request = McpHttpRequest {
+            peer: None,
             cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
             method: "POST".to_string(),
             path: "/oauth/token".to_string(),
@@ -3188,6 +3193,7 @@ fn consent_test_context(paths: &VaultPaths, issuer: Arc<LocalOAuthIssuer>) -> Mc
             auth_token: None,
             oauth: Some(issuer),
             bind_addr: "127.0.0.1:8765".parse().expect("bind"),
+            trusted_proxies: Vec::new(),
             instance_id: Ulid::new(),
             sessions: Arc::new(McpSessionRegistry::new()),
             operations: Arc::default(),
@@ -3265,6 +3271,7 @@ fn shutting_down_http_sessions_closes_live_sse_streams() {
     let server = thread::spawn(move || {
         listener.serve(Some(&server_stop), move |_inbound, stream| {
             let request = McpHttpRequest {
+                peer: None,
                 cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
                 method: "GET".to_string(),
                 path: "/mcp".to_string(),
@@ -3485,6 +3492,7 @@ fn malformed_initialize_requests_do_not_admit_http_sessions() {
     let paths = VaultPaths::new(temporary.path());
     let context = dcr_test_context(&paths);
     let request = McpHttpRequest {
+        peer: None,
         cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
         method: "POST".to_string(),
         path: "/mcp".to_string(),
@@ -3626,6 +3634,7 @@ fn cancellation_notification_authenticates_and_bypasses_busy_session_core() {
     let cancellation = ExecutionCancellationToken::default();
     assert!(session.register_request(&serde_json::json!(17), cancellation.clone()));
     let request = |params: serde_json::Value| McpHttpRequest {
+        peer: None,
         cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
         method: "POST".to_string(),
         path: "/mcp".to_string(),
@@ -3746,6 +3755,7 @@ fn indieauth_consent_requires_csrf_and_preserves_state_and_pkce() {
         .any(|(name, value)| name == "Content-Security-Policy" && value.contains("form-action")));
 
     let invalid = McpHttpRequest {
+        peer: None,
         cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
         method: "POST".to_string(),
         path: "/oauth/consent".to_string(),
@@ -3764,6 +3774,7 @@ fn indieauth_consent_requires_csrf_and_preserves_state_and_pkce() {
         .contains_key(transaction));
 
     let approve = McpHttpRequest {
+        peer: None,
         cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
         method: "POST".to_string(),
         path: "/oauth/consent".to_string(),
@@ -3813,6 +3824,7 @@ fn indieauth_consent_requires_csrf_and_preserves_state_and_pkce() {
             },
         );
     let deny = McpHttpRequest {
+        peer: None,
         cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
         method: "POST".to_string(),
         path: "/oauth/consent".to_string(),
@@ -3905,6 +3917,7 @@ fn named_consent_persists_and_enforces_a_revocable_grant() {
         .expect("consent lock")
         .insert("named-transaction".to_string(), pending_consent.clone());
     let approval = McpHttpRequest {
+        peer: None,
         cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
         method: "POST".to_string(),
         path: "/oauth/consent".to_string(),
@@ -3962,6 +3975,7 @@ fn named_consent_persists_and_enforces_a_revocable_grant() {
         .expect("code")
         .clone();
     let token_request = McpHttpRequest {
+        peer: None,
         cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
         method: "POST".to_string(),
         path: "/oauth/token".to_string(),
@@ -4010,6 +4024,7 @@ fn named_consent_persists_and_enforces_a_revocable_grant() {
         .to_string();
     let access_token = tokens["access_token"].as_str().expect("access token");
     let request = McpHttpRequest {
+        peer: None,
         cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
         method: "POST".to_string(),
         path: "/mcp".to_string(),
@@ -4056,6 +4071,7 @@ fn named_consent_persists_and_enforces_a_revocable_grant() {
 
     let refresh = |token: &str| {
         McpHttpRequest {
+        peer: None,
         cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
         method: "POST".to_string(),
         path: "/oauth/token".to_string(),
@@ -4208,6 +4224,7 @@ fn named_consent_routes_each_grant_to_its_selected_vault() {
         )
         .expect("access token");
     let request = McpHttpRequest {
+        peer: None,
         cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
         method: "POST".to_string(),
         path: "/mcp".to_string(),
@@ -4332,6 +4349,7 @@ fn named_runtime_locks_conflict_per_remote_but_not_across_remotes() {
             default_profile: "readonly".to_string(),
         }],
         redirect_hosts: Vec::new(),
+        trusted_proxies: Vec::new(),
     };
     let first = definition("first", Ulid::new());
     let second = definition("second", Ulid::new());
@@ -4450,6 +4468,7 @@ fn resident_mcp_service_groups_instances_and_accepts_multi_vault_definitions() {
             default_profile: "readonly".to_string(),
         }],
         redirect_hosts: Vec::new(),
+        trusted_proxies: Vec::new(),
     };
     assert!(resident_service(&[]).expect("empty registry").is_none());
     let first = definition("first");
@@ -4604,6 +4623,7 @@ fn hosted_mcp_cancelled_while_queued_never_dispatches_a_write() {
     http.oauth = None;
     http.requested_profile = Some("unrestricted".to_string());
     let inbound = McpHttpRequest {
+        peer: None,
         cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
         method: "POST".to_string(),
         path: "/mcp".to_string(),
@@ -4768,6 +4788,7 @@ fn hosted_mcp_http_cancellation_stops_a_queued_write_before_dispatch() {
     let ledger = hosted.executor.ledger();
     http.hosted = Some(hosted);
     let authority_request = McpHttpRequest {
+        peer: None,
         cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
         method: "POST".to_string(),
         path: "/mcp".to_string(),
@@ -4783,6 +4804,7 @@ fn hosted_mcp_http_cancellation_stops_a_queued_write_before_dispatch() {
         .admit(session_id.clone(), session)
         .expect("register direct session");
     let request = |payload: serde_json::Value| McpHttpRequest {
+        peer: None,
         cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
         method: "POST".to_string(),
         path: "/mcp".to_string(),
@@ -4976,6 +4998,7 @@ fn named_mcp_operation_status_is_bound_to_grant_subject_and_audience() {
         200
     );
     let request = McpHttpRequest {
+        peer: None,
         cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
         method: "GET".to_string(),
         path: format!("/mcp/operations/{operation_id}"),

@@ -181,6 +181,8 @@ pub(crate) struct McpHttpOptions {
     #[cfg_attr(not(feature = "oauth"), allow(dead_code))]
     pub oauth_indieauth_me: Option<String>,
     pub instance_id: Option<Ulid>,
+    /// Reverse proxies whose `X-Forwarded-For` names the client.
+    pub trusted_proxies: Vec<std::net::IpAddr>,
     #[cfg_attr(not(feature = "oauth"), allow(dead_code))]
     pub oauth_storage_dir: Option<PathBuf>,
     #[cfg_attr(not(feature = "oauth"), allow(dead_code))]
@@ -418,6 +420,7 @@ fn run_named_mcp_remote_with_endpoints(
         oauth_indieauth_token_endpoint: indieauth_endpoints.map(|item| item.1.clone()),
         oauth_indieauth_me: Some(identity.clone()),
         instance_id: Some(remote.instance_id),
+        trusted_proxies: remote.trusted_proxies.clone(),
         oauth_storage_dir: Some(storage_dir),
         oauth_credentials: Some(vulcan_daemon::mcp_credentials::McpRemoteCredentials::at(
             &process.state_root,
@@ -908,6 +911,7 @@ fn run_mcp_http_server_inner(
             #[cfg(feature = "oauth")]
             oauth,
             bind_addr: addr,
+            trusted_proxies: options.trusted_proxies.clone(),
             instance_id: match options.instance_id {
                 Some(instance_id) => instance_id,
                 None => Ulid::new(),
@@ -1518,6 +1522,7 @@ fn oauth_authorization_server_metadata(
     _oauth: &McpOAuthMode,
 ) -> Value {
     let request = McpHttpRequest {
+        peer: None,
         cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
         method: "GET".to_string(),
         path: "/.well-known/oauth-authorization-server".to_string(),

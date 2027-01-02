@@ -213,7 +213,7 @@ async fn accept_loop(
     };
     tokio::pin!(stopped);
     loop {
-        let (stream, _) = tokio::select! {
+        let (stream, peer) = tokio::select! {
             () = &mut stopped => {
                 drop(listener);
                 if let Some(drain) = drain {
@@ -241,7 +241,7 @@ async fn accept_loop(
             let service = hyper::service::service_fn(move |request| {
                 let shared = Arc::clone(&shared);
                 let slot = Arc::clone(&slot);
-                async move { Ok::<_, Infallible>(handle(shared, slot, request).await) }
+                async move { Ok::<_, Infallible>(handle(shared, slot, peer, request).await) }
             });
             let _ = hyper::server::conn::http1::Builder::new()
                 .timer(TokioTimer::new())
@@ -273,6 +273,7 @@ fn is_transient_accept_error(error: &io::Error) -> bool {
 async fn handle(
     shared: Arc<Shared>,
     slot: SharedSlot,
+    peer: SocketAddr,
     request: Request<hyper::body::Incoming>,
 ) -> Response<Body> {
     let Ok(permit) = Arc::clone(&shared.requests).try_acquire_owned() else {
@@ -295,7 +296,7 @@ async fn handle(
     } else {
         None
     };
-    let request = match read_request(parts, body).await {
+    let request = match read_request(parts, body, peer).await {
         Ok(request) => request,
         Err(error) => {
             let mut response = to_response((shared.malformed)(&error));
@@ -383,8 +384,9 @@ fn is_websocket_upgrade(headers: &axum::http::HeaderMap) -> bool {
 async fn read_request(
     parts: axum::http::request::Parts,
     body: hyper::body::Incoming,
+    peer: SocketAddr,
 ) -> Result<McpHttpRequest, McpHttpReadError> {
-    let mut headers = BTreeMap::new();
+    let mut headers = BTreeMap::<String, String>::new();
     for (name, value) in &parts.headers {
         let name = name.as_str().to_string();
         let value = value
@@ -396,6 +398,15 @@ async fn read_request(
             return Err(McpHttpReadError::bad_request(format!(
                 "duplicate HTTP request header: {name}"
             )));
+        }
+        // Repeated forwarding headers form one list (RFC 9110 §5.3), so a
+        // proxy's own line cannot be hidden behind the client's.
+        if name == "x-forwarded-for" {
+            if let Some(earlier) = headers.get_mut(&name) {
+                earlier.push_str(", ");
+                earlier.push_str(&value);
+                continue;
+            }
         }
         headers.insert(name, value);
     }
@@ -427,6 +438,7 @@ async fn read_request(
         query: parts.uri.query().unwrap_or_default().to_string(),
         headers,
         body: body.to_vec(),
+        peer: Some(peer),
         cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
     })
 }
@@ -756,6 +768,42 @@ mod tests {
         stop.cancel();
         runner.join().unwrap().unwrap();
         assert!(TcpStream::connect(address).is_err() || exchange_fails(address));
+    }
+
+    #[test]
+    fn the_handler_sees_the_peer_and_every_forwarded_line() {
+        let listener = McpHttpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let (sender, receiver) = std_mpsc::channel();
+        let sender = Mutex::new(sender);
+        let (address, stop, runner) = start(listener, move |request, connection| {
+            sender
+                .lock()
+                .unwrap()
+                .send((
+                    request.peer,
+                    request.headers.get("x-forwarded-for").cloned(),
+                ))
+                .unwrap();
+            connection.respond(ok("R")).unwrap();
+        });
+        let mut client = TcpStream::connect(address).unwrap();
+        let local = client.local_addr().unwrap();
+        client
+            .write_all(
+                b"GET /mcp HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-For: 6.6.6.6\r\n\
+                  X-Forwarded-For: 198.51.100.1\r\nConnection: close\r\n\r\n",
+            )
+            .unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+        let (peer, forwarded) = receiver
+            .recv_timeout(vulcan_test_support::patient(Duration::from_secs(2)))
+            .unwrap();
+        assert_eq!(peer, Some(local));
+        assert_eq!(forwarded.as_deref(), Some("6.6.6.6, 198.51.100.1"));
+        stop.cancel();
+        runner.join().unwrap().unwrap();
     }
 
     /// [`exchange`], retried while the server answers 503 (busy), for at

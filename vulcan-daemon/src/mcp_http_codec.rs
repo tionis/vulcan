@@ -5,6 +5,7 @@
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::io::{self, Write};
+use std::net::{IpAddr, SocketAddr};
 use ulid::Ulid;
 
 pub const MAX_MCP_HTTP_BODY_BYTES: usize = 4 * 1024 * 1024;
@@ -16,9 +17,76 @@ pub struct McpHttpRequest {
     pub query: String,
     pub headers: BTreeMap<String, String>,
     pub body: Vec<u8>,
+    /// The TCP peer the request came from: a reverse proxy when there is
+    /// one. `None` for requests made in process. Read the client through
+    /// [`McpHttpRequest::client_address`].
+    pub peer: Option<SocketAddr>,
     /// Cancelled when the client goes away before its response is
     /// delivered, so work done for it can stop.
     pub cancellation: vulcan_app::execution::ExecutionCancellationToken,
+}
+
+impl McpHttpRequest {
+    /// The address the request came from. `X-Forwarded-For` counts only
+    /// when the peer is one of `trusted_proxies`: the client is then the
+    /// rightmost forwarded address that is not itself a trusted proxy,
+    /// since entries left of it were written by the client. Without a
+    /// trusted peer a forwarded header is ignored and the peer is the
+    /// client.
+    #[must_use]
+    pub fn client_address(&self, trusted_proxies: &[IpAddr]) -> Option<IpAddr> {
+        let peer = canonical_ip(self.peer?.ip());
+        let trusted = |address: IpAddr| {
+            trusted_proxies
+                .iter()
+                .any(|proxy| canonical_ip(*proxy) == address)
+        };
+        if !trusted(peer) {
+            return Some(peer);
+        }
+        let Some(forwarded) = self.headers.get("x-forwarded-for") else {
+            return Some(peer);
+        };
+        let mut client = peer;
+        for entry in forwarded.rsplit(',') {
+            // A malformed entry ends the trusted chain: the proxy that
+            // wrote it cannot be told from the client.
+            let Some(address) = parse_forwarded_address(entry) else {
+                break;
+            };
+            client = address;
+            if !trusted(address) {
+                break;
+            }
+        }
+        Some(client)
+    }
+}
+
+/// One `X-Forwarded-For` entry: an IP address, optionally bracketed (IPv6)
+/// or with a port, as some proxies write them.
+fn parse_forwarded_address(entry: &str) -> Option<IpAddr> {
+    let entry = entry.trim();
+    entry
+        .parse::<IpAddr>()
+        .ok()
+        .or_else(|| entry.parse::<SocketAddr>().ok().map(|address| address.ip()))
+        .or_else(|| {
+            entry
+                .strip_prefix('[')
+                .and_then(|rest| rest.strip_suffix(']'))
+                .and_then(|inner| inner.parse::<IpAddr>().ok())
+        })
+        .map(canonical_ip)
+}
+
+/// An IPv4 address mapped into IPv6 (a dual-stack listener's view of an
+/// IPv4 peer) compares as the IPv4 address.
+fn canonical_ip(address: IpAddr) -> IpAddr {
+    match address {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
+        IpAddr::V4(_) => address,
+    }
 }
 
 #[derive(Debug)]
@@ -118,6 +186,7 @@ mod tests {
             query: String::new(),
             headers: BTreeMap::new(),
             body: br#"{"method":"tools/list"}"#.to_vec(),
+            peer: None,
         };
         let error = parse_mcp_http_post(&request).unwrap_err();
         assert_eq!(error.status, 400);
@@ -153,6 +222,69 @@ mod tests {
             .headers
             .insert("accept".into(), "text/event-stream".into());
         assert!(validate_mcp_sse_accept(&request).is_ok());
+    }
+
+    #[test]
+    fn client_address_reads_forwarded_for_only_from_trusted_proxies() {
+        let request = |peer: &str, forwarded: Option<&str>| McpHttpRequest {
+            cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
+            method: "POST".to_string(),
+            path: "/pair".to_string(),
+            query: String::new(),
+            headers: forwarded.map_or_else(BTreeMap::new, |value| {
+                BTreeMap::from([("x-forwarded-for".to_string(), value.to_string())])
+            }),
+            body: Vec::new(),
+            peer: Some(peer.parse().expect("peer")),
+        };
+        let ip = |value: &str| value.parse::<IpAddr>().expect("ip");
+        let proxies = [ip("127.0.0.1"), ip("10.0.0.2")];
+
+        // In process: no address at all.
+        let mut local = request("127.0.0.1:1", None);
+        local.peer = None;
+        assert_eq!(local.client_address(&proxies), None);
+        // An untrusted peer is the client, whatever it forwards.
+        assert_eq!(
+            request("203.0.113.9:4000", Some("198.51.100.1")).client_address(&proxies),
+            Some(ip("203.0.113.9"))
+        );
+        // Without trusted proxies the forwarded header never counts.
+        assert_eq!(
+            request("127.0.0.1:4000", Some("198.51.100.1")).client_address(&[]),
+            Some(ip("127.0.0.1"))
+        );
+        // A trusted peer without a header is the client.
+        assert_eq!(
+            request("127.0.0.1:4000", None).client_address(&proxies),
+            Some(ip("127.0.0.1"))
+        );
+        // The rightmost untrusted entry wins; entries left of it are the
+        // client's own and may be forged.
+        assert_eq!(
+            request("127.0.0.1:4000", Some("6.6.6.6, 198.51.100.1, 10.0.0.2"))
+                .client_address(&proxies),
+            Some(ip("198.51.100.1"))
+        );
+        // Ports, brackets and IPv4-mapped peers.
+        assert_eq!(
+            request("[::ffff:127.0.0.1]:4000", Some("198.51.100.1:5555")).client_address(&proxies),
+            Some(ip("198.51.100.1"))
+        );
+        assert_eq!(
+            request("127.0.0.1:4000", Some("[2001:db8::1]")).client_address(&proxies),
+            Some(ip("2001:db8::1"))
+        );
+        // A malformed entry stops at the last proxy that wrote a valid one.
+        assert_eq!(
+            request("127.0.0.1:4000", Some("198.51.100.1, garbage")).client_address(&proxies),
+            Some(ip("127.0.0.1"))
+        );
+        // Every entry trusted: the leftmost one is the best known.
+        assert_eq!(
+            request("127.0.0.1:4000", Some("10.0.0.2")).client_address(&proxies),
+            Some(ip("10.0.0.2"))
+        );
     }
 
     #[test]
