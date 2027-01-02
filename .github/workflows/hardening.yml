@@ -134,7 +134,7 @@ jobs:
       # contains unsafe code: without ASan this job finds panics and failed
       # assertions but can miss memory errors inside yrs.
       - name: Fuzz co-editing updates
-        run: cargo +nightly fuzz run --dev --sanitizer none collab_update --features collab -- -max_total_time=20
+        run: cargo +nightly fuzz run --dev collab_update --features collab -- -max_total_time=20
 
       - name: Keep crash artifacts
         if: failure()
