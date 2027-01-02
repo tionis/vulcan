@@ -12,6 +12,13 @@
   Pairing is off until a remote turns it on in `daemon.toml`, and it never hands out profiles with
   urgent posts, the admin tools, `address = "all"` or host execution. See
   `docs/guide/mcp-remotes.md`.
+- Central sync notifications: every device that runs the daemon can forward its sync notices and a
+  regular heartbeat to one vault, whose notification routes then deliver them by email or Home
+  Assistant. `vulcan notify devices` there shows the health of every checkout, and a device that
+  has not reported for 3 days is pointed out. A device holds only a token made with `vulcan vault
+  token create VAULT --forward --device NAME --person PERSON`, which can send its own notices and
+  read nothing. `[notifications.forward]` in `daemon.toml` turns it on, and `vulcan notify forward
+  test` checks it. See `docs/guide/notifications.md`.
 
 ### Changed
 
@@ -20,6 +27,13 @@
 - MCP remotes take `trusted_proxies`, the reverse proxies whose `X-Forwarded-For` names the client,
   in `daemon.toml`. Pairing uses it for its limits and for the address the Pair page shows, and
   `vulcan doctor` reports pairing on a remote that seems to need it.
+- Sync and route notices that cannot be delivered are given up on instead of being retried forever:
+  at once when a webhook answers with a 4xx other than 408, 425 and 429, and otherwise after a week.
+  `vulcan daemon alert-status` lists them and `vulcan doctor` reports them for two weeks. Webhooks
+  that answer 429 are retried no sooner than their `Retry-After` asks.
+- Fixed sync notices carry `closes`, the keys of the problems that are now closed. When one outage
+  hits several wikis, its notification stays open until the last of them syncs again.
+- `vulcan vault token revoke --scope SCOPE` revokes every token of one scope.
 
 ### Fixes
 
@@ -35,6 +49,14 @@
 
 - Vulcan 0.7.2 and older refuse a `[hub.remote]` that sets `token_file`, and a vault's `mcp_remote`
   opt-in that sets `trusted_proxies` or `pairing`. Remove them before downgrading.
+- Vulcan 0.7.2 and older refuse the whole API token store while it holds a `forward` token. Before
+  downgrading the device that collects notices, run `vulcan vault token revoke --scope forward` and
+  wait until `vulcan notify status` shows nothing pending.
+
+### Fixes
+
+- Notification subjects and texts lose terminal escape sequences and invisible characters, so a
+  sender with a `notify` token can no longer write them to the terminal of `vulcan notify status`.
 
 ## 0.7.2 — 2027-01-02
 
