@@ -710,79 +710,15 @@ struct ServiceTokenArgs<'a> {
     dry_run: bool,
 }
 
-/// The connection `--replace` names, and the hub that binds its successor.
+/// The connection `--replace` names.
 fn replaced_connection(
     context: &DaemonProcessContext,
     old: &str,
-) -> Result<(ConnectionGrantReport, Option<vulcan_app::hub::Hub>), CliError> {
+) -> Result<ConnectionGrantReport, CliError> {
     let old = parse_ulid(old.strip_prefix("grant:").unwrap_or(old), "connection")?;
-    let report = McpAuthorizationStore::at(&context.state_root)
+    McpAuthorizationStore::at(&context.state_root)
         .show_grant(old)
-        .map_err(CliError::operation)?;
-    let hub = local_hub(context, &report)?;
-    Ok((report, hub))
-}
-
-/// The connection's vault hub on this device; `None` when the vault has
-/// no hub or uses one on another device, where there is nothing to bind.
-fn local_hub(
-    context: &DaemonProcessContext,
-    report: &ConnectionGrantReport,
-) -> Result<Option<vulcan_app::hub::Hub>, CliError> {
-    let registration = context
-        .registry
-        .show(&report.wiki_id)
-        .map_err(CliError::operation)?;
-    let paths = VaultPaths::new(&registration.registration.path);
-    let config = vulcan_core::load_vault_config(&paths).config.hub;
-    if !config.enabled || config.remote.is_some() {
-        return Ok(None);
-    }
-    vulcan_app::hub::Hub::open(&paths, &config)
-        .map(Some)
-        .map_err(|error| CliError::operation(format!("agent hub: {error}")))
-}
-
-/// Binds the replacing token's id `new` to the principal of the connection
-/// it replaces, before the store revokes the old one: the hub drops a
-/// revoked grant's read positions, which binding carries over. Returns the
-/// principal (the one it would bind to, on a dry run).
-fn bind_replacement(
-    hub: &vulcan_app::hub::Hub,
-    old: &ConnectionGrantReport,
-    new: Ulid,
-    name: &str,
-    dry_run: bool,
-) -> Result<String, CliError> {
-    let now = jiff::Timestamp::now();
-    let old_key = old.id.to_string();
-    let bound = if dry_run {
-        hub.principal(&old_key, now)
-    } else {
-        let new_key = new.to_string();
-        hub.note_grant_name(&new_key, name, now).and_then(|()| {
-            hub.bind_principal(
-                &new_key,
-                &old_key,
-                &vulcan_app::hub::fixed_grant_name("cli"),
-                now,
-            )
-        })
-    };
-    bound.map_err(|error| CliError::operation(format!("agent hub: {error}; nothing was changed")))
-}
-
-/// Takes back a binding whose token was then not created: the grant is
-/// unbound and recorded revoked, so it holds nothing of the old one's.
-fn undo_binding(hub: &vulcan_app::hub::Hub, new: Ulid) {
-    let now = jiff::Timestamp::now();
-    let key = new.to_string();
-    if let Err(error) = hub
-        .unbind_principal(&key, &vulcan_app::hub::fixed_grant_name("cli"), now)
-        .and_then(|()| hub.note_grant_revoked(&key, now))
-    {
-        eprintln!("warning: agent hub: could not take back the binding of {key}: {error}");
-    }
+        .map_err(CliError::operation)
 }
 
 /// The named remote a service token is for: `name`, or the device's only
@@ -813,24 +749,23 @@ fn create_service_token(
     args: &ServiceTokenArgs<'_>,
 ) -> Result<(), CliError> {
     // A replacement keeps the old connection's remote, wiki, profile and
-    // name unless the command names others, and needs the hub to bind it.
-    let replaced = args
+    // name unless the command names others.
+    let old = args
         .replace
         .map(|old| replaced_connection(context, old))
         .transpose()?;
-    let old = replaced.as_ref().map(|(report, _)| report);
-    let old_name = old.and_then(|report| report.name.clone());
+    let old_name = old.as_ref().and_then(|report| report.name.clone());
     let Some(name) = args.name.or(old_name.as_deref()) else {
         return Err(CliError::operation(
             "the connection to replace has no name: give the new token one",
         ));
     };
-    let old_wiki = old.map(|report| report.wiki_id.to_string());
-    let old_profile = old.map(|report| report.permission_profile.clone());
+    let old_wiki = old.as_ref().map(|report| report.wiki_id.to_string());
+    let old_profile = old.as_ref().map(|report| report.permission_profile.clone());
     let remote_name = args
         .remote
         .map(str::to_string)
-        .or_else(|| old.map(|report| report.remote_id.to_string()));
+        .or_else(|| old.as_ref().map(|report| report.remote_id.to_string()));
     let remote = token_remote(context, remote_name.as_deref())?;
     let runtime = remote_runtime(context, &remote)?;
     let wiki = args
@@ -840,51 +775,39 @@ fn create_service_token(
         .transpose()
         .map_err(CliError::operation)?;
     let McpRemoteAuthentication::IndieAuth { identity } = &remote.authentication;
-    // A replacement is bound in the hub first, under an id allocated here,
-    // and the old token revoked after.
-    let new_id = replaced.as_ref().map(|_| Ulid::new());
-    let bound_hub = match (&replaced, new_id) {
-        (Some((old, Some(hub))), Some(new)) => {
-            Some((hub, bind_replacement(hub, old, new, name, args.dry_run)?))
-        }
-        _ => None,
+    let request = NamedServiceTokenCreation {
+        remote_instance_id: remote.instance_id,
+        subject: identity,
+        audience: &remote.public_url,
+        wiki_id: wiki.as_ref(),
+        name,
+        permission_profile: args.profile.or(old_profile.as_deref()),
+        expires: args.expires,
+        now: unix_timestamp()?,
+        replaces: old.as_ref().map(|report| report.id),
+        id: None,
     };
-    let created = runtime.create_service_token(
-        &NamedServiceTokenCreation {
-            remote_instance_id: remote.instance_id,
-            subject: identity,
-            audience: &remote.public_url,
-            wiki_id: wiki.as_ref(),
-            name,
-            permission_profile: args.profile.or(old_profile.as_deref()),
-            expires: args.expires,
-            now: unix_timestamp()?,
-            replaces: replaced.as_ref().map(|(old, _)| old.id),
-            id: new_id,
-        },
-        args.dry_run,
-    );
-    let (report, token) = match created {
-        Ok(created) => created,
-        Err(error) => {
-            if let (Some((hub, _)), Some(new), false) = (&bound_hub, new_id, args.dry_run) {
-                undo_binding(hub, new);
-            }
-            return Err(CliError::operation(error));
-        }
+    let (report, token, principal) = if old.is_some() {
+        let replacement = runtime
+            .replace_service_token(
+                &request,
+                &vulcan_app::hub::fixed_grant_name("cli"),
+                args.dry_run,
+            )
+            .map_err(CliError::operation)?;
+        (replacement.report, replacement.token, replacement.principal)
+    } else {
+        let (report, token) = runtime
+            .create_service_token(&request, args.dry_run)
+            .map_err(CliError::operation)?;
+        (report, token, None)
     };
-    if !args.dry_run {
-        if let Some((old, Some(_))) = &replaced {
-            note_revoked_in_hub(context, old);
-        }
-    }
-    let principal = bound_hub.map(|(_, principal)| principal);
     let created = CreatedServiceToken {
         dry_run: args.dry_run,
         name,
         report,
         token,
-        replaced: replaced.as_ref().map(|(old, _)| old.id),
+        replaced: old.as_ref().map(|report| report.id),
         principal,
     };
     print_service_token(cli, created)

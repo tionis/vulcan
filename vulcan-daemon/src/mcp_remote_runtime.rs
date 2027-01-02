@@ -144,6 +144,7 @@ pub struct NamedServiceTokenRequest<'a> {
 }
 
 /// What `vulcan mcp connections create-token` asks for.
+#[derive(Clone, Copy)]
 pub struct NamedServiceTokenCreation<'a> {
     pub remote_instance_id: Ulid,
     /// The remote's owner, who creates the token.
@@ -160,6 +161,17 @@ pub struct NamedServiceTokenCreation<'a> {
     pub replaces: Option<Ulid>,
     /// The new connection's id, allocated by the caller; else a new one.
     pub id: Option<Ulid>,
+}
+
+/// A service token that replaced another connection.
+#[derive(Debug)]
+pub struct ServiceTokenReplacement {
+    pub report: ConnectionGrantReport,
+    /// `None` on a dry run.
+    pub token: Option<ServiceTokenSecret>,
+    /// The hub principal the new token acts as (would act as, on a dry
+    /// run); `None` when the vault has no hub on this device.
+    pub principal: Option<String>,
 }
 
 /// The consent form field naming the connection for the agent hub.
@@ -684,6 +696,83 @@ impl NamedMcpRuntime {
             .map_err(|error| error.to_string())
     }
 
+    /// Create a service token that replaces connection `request.replaces`
+    /// (hub-attention §3.1): the new token takes over the old one's hub
+    /// principal (read state, subscriptions, pending asks) and the old one
+    /// is revoked. The hub records the binding as made `by` (`cli@<device>`
+    /// for `create-token --replace`, the approving human for a pairing
+    /// renewal). The binding comes first, under an id allocated here, since
+    /// the hub drops a revoked grant's read positions; a token that is then
+    /// not created takes it back.
+    pub fn replace_service_token(
+        &self,
+        request: &NamedServiceTokenCreation<'_>,
+        by: &str,
+        dry_run: bool,
+    ) -> Result<ServiceTokenReplacement, String> {
+        let old_id = request
+            .replaces
+            .ok_or("a replacement names the connection it replaces")?;
+        let old = self
+            .authorization_store
+            .show_grant(old_id)
+            .map_err(|error| error.to_string())?;
+        let hub = self.local_hub(&old.wiki_id)?;
+        // Not `unwrap_or_default`: a default ULID is the nil one.
+        let new_id = match request.id {
+            Some(id) => id,
+            None => Ulid::new(),
+        };
+        let principal = hub
+            .as_ref()
+            .map(|hub| bind_replacement(hub, old_id, new_id, request.name, by, dry_run))
+            .transpose()?;
+        let created = self.create_service_token(
+            &NamedServiceTokenCreation {
+                id: Some(new_id),
+                ..*request
+            },
+            dry_run,
+        );
+        let (report, token) = match created {
+            Ok(created) => created,
+            Err(error) => {
+                if let (Some(hub), false) = (&hub, dry_run) {
+                    undo_binding(hub, new_id, by);
+                }
+                return Err(error);
+            }
+        };
+        if let (Some(hub), false) = (&hub, dry_run) {
+            if let Err(error) = hub.note_grant_revoked(&old_id.to_string(), jiff::Timestamp::now())
+            {
+                eprintln!("warning: could not tell the agent hub about the revocation: {error}");
+            }
+        }
+        Ok(ServiceTokenReplacement {
+            report,
+            token,
+            principal,
+        })
+    }
+
+    /// The hub of exposed vault `wiki_id` on this device; `None` when the
+    /// vault has no hub or uses one on another device, where there is
+    /// nothing to bind.
+    fn local_hub(&self, wiki_id: &WikiId) -> Result<Option<vulcan_app::hub::Hub>, String> {
+        let vault = self
+            .vaults
+            .get(wiki_id)
+            .ok_or_else(|| format!("vault `{wiki_id}` is not exposed by this remote"))?;
+        let config = vulcan_core::load_vault_config(&vault.paths).config.hub;
+        if !config.enabled || config.remote.is_some() {
+            return Ok(None);
+        }
+        vulcan_app::hub::Hub::open(&vault.paths, &config)
+            .map(Some)
+            .map_err(|error| format!("agent hub: {error}"))
+    }
+
     pub fn create_connection_grant(
         &self,
         request: &NamedConsentRequest<'_>,
@@ -752,6 +841,43 @@ impl NamedMcpRuntime {
                 error => NamedConsentError::internal(error.to_string()),
             })?;
         Ok(report.id)
+    }
+}
+
+/// Binds grant `new` to the principal of grant `old` before the store
+/// revokes `old`, naming `new` first so the hub knows it as active and
+/// keeps `old`'s pending asks. Returns the principal (the one it would bind
+/// to, on a dry run).
+fn bind_replacement(
+    hub: &vulcan_app::hub::Hub,
+    old: Ulid,
+    new: Ulid,
+    name: &str,
+    by: &str,
+    dry_run: bool,
+) -> Result<String, String> {
+    let now = jiff::Timestamp::now();
+    let old_key = old.to_string();
+    let bound = if dry_run {
+        hub.principal(&old_key, now)
+    } else {
+        let new_key = new.to_string();
+        hub.note_grant_name(&new_key, name, now)
+            .and_then(|()| hub.bind_principal(&new_key, &old_key, by, now))
+    };
+    bound.map_err(|error| format!("agent hub: {error}; nothing was changed"))
+}
+
+/// Takes back a binding whose token was then not created: the grant is
+/// unbound and recorded revoked, so it holds nothing of the old one's.
+fn undo_binding(hub: &vulcan_app::hub::Hub, new: Ulid, by: &str) {
+    let now = jiff::Timestamp::now();
+    let key = new.to_string();
+    if let Err(error) = hub
+        .unbind_principal(&key, by, now)
+        .and_then(|()| hub.note_grant_revoked(&key, now))
+    {
+        eprintln!("warning: agent hub: could not take back the binding of {key}: {error}");
     }
 }
 
@@ -1581,5 +1707,142 @@ mod tests {
             )
             .expect("durable team grant");
         assert_eq!(grant.wiki_id.as_str(), "team");
+    }
+
+    /// The kinds and `by` of the hub's principal records for `grant_key`.
+    fn principal_records(hub: &vulcan_app::hub::Hub, grant_key: &str) -> Vec<(String, String)> {
+        hub.store()
+            .read(0, 10_000)
+            .expect("hub records")
+            .records
+            .into_iter()
+            .filter(|(_, record)| {
+                record.kind.contains(".principal.") && record.data["grant_key"] == grant_key
+            })
+            .map(|(_, record)| {
+                let kind = record
+                    .kind
+                    .rsplit('.')
+                    .nth(1)
+                    .unwrap_or_default()
+                    .to_string();
+                (
+                    kind,
+                    record.data["by"].as_str().unwrap_or_default().to_string(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_replacement_takes_over_the_principal_as_made_by_the_caller() {
+        let (_temporary, runtime) = runtime();
+        let wiki = WikiId::parse("personal").expect("wiki ID");
+        let paths = runtime.vaults[&wiki].paths.clone();
+        let instance_id = Ulid::new();
+        let (old, _) = runtime
+            .create_service_token(&creation(instance_id, "rotating", "30d"), false)
+            .expect("old token");
+
+        // Without a hub there is nothing to bind, and the old token is revoked.
+        let replaced = runtime
+            .replace_service_token(
+                &NamedServiceTokenCreation {
+                    replaces: Some(old.id),
+                    ..creation(instance_id, "rotating", "30d")
+                },
+                "human:eric",
+                false,
+            )
+            .expect("replaced without a hub");
+        assert!(replaced.principal.is_none());
+        assert!(replaced.token.is_some());
+        let first = replaced.report.id;
+        assert!(runtime
+            .authorization_store
+            .show_grant(old.id)
+            .expect("old grant")
+            .revoked_at
+            .is_some());
+
+        fs::write(
+            paths.vulcan_dir().join("config.toml"),
+            "[hub]\nenabled = true\n\n[hub.humans.eric]\ndelivery = [\"web\"]\n",
+        )
+        .expect("hub config");
+        let config = vulcan_core::load_vault_config(&paths).config.hub;
+        let hub = vulcan_app::hub::Hub::open(&paths, &config).expect("hub");
+        hub.note_grant_name(&first.to_string(), "rotating", jiff::Timestamp::now())
+            .expect("named");
+        let replacing = NamedServiceTokenCreation {
+            replaces: Some(first),
+            ..creation(instance_id, "rotating", "30d")
+        };
+
+        // A dry run reports the principal and changes nothing.
+        let plan = runtime
+            .replace_service_token(&replacing, "human:eric", true)
+            .expect("dry run");
+        assert_eq!(plan.principal, Some(format!("grant:{first}")));
+        assert!(plan.token.is_none());
+        assert!(runtime
+            .authorization_store
+            .show_grant(first)
+            .expect("grant")
+            .revoked_at
+            .is_none());
+
+        // A token that cannot be created takes its binding back.
+        let refused = runtime.replace_service_token(
+            &NamedServiceTokenCreation {
+                permission_profile: Some("no-such-profile"),
+                id: Some(Ulid::new()),
+                ..replacing
+            },
+            "human:eric",
+            false,
+        );
+        assert!(refused.is_err());
+        assert!(runtime
+            .authorization_store
+            .show_grant(first)
+            .expect("grant")
+            .revoked_at
+            .is_none());
+
+        let done = runtime
+            .replace_service_token(&replacing, "human:eric", false)
+            .expect("replaced");
+        let successor = done.report.id.to_string();
+        assert_eq!(done.principal, Some(format!("grant:{first}")));
+        assert_eq!(
+            hub.principal(&successor, jiff::Timestamp::now())
+                .expect("principal"),
+            format!("grant:{first}")
+        );
+        assert_eq!(
+            principal_records(&hub, &successor),
+            vec![("bound".to_string(), "human:eric".to_string())]
+        );
+        assert!(runtime
+            .authorization_store
+            .show_grant(first)
+            .expect("grant")
+            .revoked_at
+            .is_some());
+        assert!(!hub
+            .grant_known_active(&first.to_string(), jiff::Timestamp::now())
+            .expect("known"));
+        // The refused attempt's grant was bound and unbound by the caller.
+        let undone = hub
+            .store()
+            .read(0, 10_000)
+            .expect("records")
+            .records
+            .into_iter()
+            .filter(|(_, record)| record.kind.contains(".principal.unbound."))
+            .map(|(_, record)| record.data["by"].as_str().unwrap_or_default().to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(undone, vec!["human:eric".to_string()]);
     }
 }
