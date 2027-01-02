@@ -80,8 +80,12 @@ cargo +nightly fuzz run dql -- -max_total_time=30
 cargo +nightly fuzz run expression -- -max_total_time=30
 cargo +nightly fuzz run tasks -- -max_total_time=30
 cargo +nightly fuzz run config -- -max_total_time=30
-cargo +nightly fuzz run collab_update -- -max_total_time=30
+cargo +nightly fuzz run collab_update --features collab -- -max_total_time=30
 ```
+
+The core targets build against `vulcan-core` without its default features. `collab_update` needs
+`vulcan-app`, whose sanitizer build takes far longer, so it is behind the fuzz crate's `collab`
+feature, and `cargo +nightly fuzz build` without `--features collab` skips it.
 
 `cargo-fuzz` relies on nightly-only sanitizer flags, so plain `cargo fuzz ...` from the stable repo root will fail. If you want to avoid `+nightly`, `cd fuzz` first; that subtree pins nightly in `fuzz/rust-toolchain.toml`.
 
@@ -135,4 +139,4 @@ If a new parser or user-authored text surface is added, either:
 ## CI Layout
 
 - `.github/workflows/ci.yml`: required on push and pull request. Runs fmt, clippy, and the full workspace test suite.
-- `.github/workflows/hardening.yml`: manual (`workflow_dispatch`). Runs the heavier integration hardening cases, ignored synthetic regression tests, and short fuzz harness smoke passes. Use it before releases or after risky parser, permission, refactoring, vector, or sync changes; use a persistent external runner for scheduled fuzzing.
+- `.github/workflows/hardening.yml`: manual (`workflow_dispatch`). Runs the heavier integration hardening cases, ignored synthetic regression tests, and short fuzz harness smoke passes: the core targets in the `fuzz` job, and the targets that need `vulcan-app` in the `fuzz-app` job. It has no schedule on purpose (made opt-in on 2026-09-22), so it doesn't run on `main` by itself; dispatch it with `gh workflow run hardening.yml --ref <branch>`. Use it before releases or after risky parser, permission, refactoring, vector, or sync changes; use a persistent external runner for scheduled fuzzing.

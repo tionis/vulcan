@@ -7,13 +7,20 @@ edition = "2021"
 [package.metadata]
 cargo-fuzz = true
 
+# The core targets build against vulcan-core and vulcan-app-package;
+# `collab_update` needs vulcan-app, whose build under the sanitizer is far
+# larger, so it sits behind the `collab` feature and CI fuzzes it in a job of
+# its own.
+[features]
+collab = ["dep:ulid", "dep:vulcan-app"]
+
 [dependencies]
 libfuzzer-sys = "0.4"
 serde_json = "1"
-ulid = "1.2.1"
-vulcan-app = { path = "../vulcan-app", default-features = false }
+ulid = { version = "1.2.1", optional = true }
+vulcan-app = { path = "../vulcan-app", default-features = false, optional = true }
 vulcan-app-package = { path = "../vulcan-app-package" }
-vulcan-core = { path = "../vulcan-core" }
+vulcan-core = { path = "../vulcan-core", default-features = false }
 
 [[bin]]
 name = "parser"
@@ -74,6 +81,7 @@ bench = false
 [[bin]]
 name = "collab_update"
 path = "fuzz_targets/collab_update.rs"
+required-features = ["collab"]
 test = false
 doc = false
 bench = false

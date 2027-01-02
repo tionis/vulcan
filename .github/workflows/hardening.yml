@@ -37,9 +37,11 @@ jobs:
       - name: Run real-Git 10,000-conflict scale acceptance
         run: cargo test -p vulcan-app conflict_storm_10000_lifecycle -- --ignored --nocapture --test-threads=1
 
+  # The core targets build against vulcan-core and vulcan-app-package (see
+  # fuzz/Cargo.toml), so this job never compiles vulcan-app under the sanitizer.
   fuzz:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
 
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
@@ -49,11 +51,17 @@ jobs:
         with:
           toolchain: nightly
 
-      - name: Cache cargo registry
+      # cargo-fuzz builds in the fuzz workspace (`fuzz/target`), not the root one.
+      - name: Cache cargo registry and fuzz builds
         uses: Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae # v2
+        with:
+          workspaces: fuzz
 
       - name: Install cargo-fuzz
         run: cargo +nightly install cargo-fuzz --locked --version 0.13.2
+
+      - name: Build fuzz targets
+        run: cargo +nightly fuzz build
 
       - name: Fuzz parser
         run: cargo +nightly fuzz run parser -- -max_total_time=20
@@ -79,11 +87,37 @@ jobs:
       - name: Fuzz config ingestion
         run: cargo +nightly fuzz run config -- -max_total_time=20
 
-      - name: Fuzz co-editing updates
-        run: cargo +nightly fuzz run collab_update -- -max_total_time=20
-
       - name: Fuzz Vulcan App packages
         run: mkdir -p fuzz/corpus/app_package && cargo +nightly fuzz run app_package fuzz/corpus/app_package docs/specs/vulcan-app/v1/examples/zip-profile -- -max_total_time=20
 
       - name: Fuzz Vulcan App manifests
         run: cargo +nightly fuzz run app_manifest -- -max_total_time=20
+
+  # Targets that need vulcan-app, behind the fuzz crate's `collab` feature.
+  fuzz-app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+
+      # A sanitizer build of vulcan-app and its dependencies outgrows the
+      # runner's free disk; drop preinstalled toolchains Vulcan doesn't use.
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30
+        with:
+          toolchain: nightly
+
+      - name: Cache cargo registry and fuzz builds
+        uses: Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae # v2
+        with:
+          workspaces: fuzz
+
+      - name: Install cargo-fuzz
+        run: cargo +nightly install cargo-fuzz --locked --version 0.13.2
+
+      - name: Fuzz co-editing updates
+        run: cargo +nightly fuzz run collab_update --features collab -- -max_total_time=20

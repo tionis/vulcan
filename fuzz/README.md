@@ -13,7 +13,7 @@ cargo +nightly fuzz run dql
 cargo +nightly fuzz run expression
 cargo +nightly fuzz run tasks
 cargo +nightly fuzz run config
-cargo +nightly fuzz run collab_update
+cargo +nightly fuzz run collab_update --features collab
 mkdir -p fuzz/corpus/app_package && cargo +nightly fuzz run app_package fuzz/corpus/app_package docs/specs/vulcan-app/v1/examples/zip-profile
 cargo +nightly fuzz run app_manifest
 ```
@@ -36,7 +36,7 @@ Each target exercises a user-authored text surface through the public API:
 - `config`: `.vulcan/config.toml` validation
 - `app_package`: raw Vulcan App `.vapp` bytes through the complete package validation boundary (strict ZIP profile, manifest, bijection, streamed digests, packaged schemas, signatures); accepted packages must read every payload back. Seed it with the strict ZIP reader vectors in `docs/specs/vulcan-app/v1/examples/zip-profile/`
 - `app_manifest`: `manifest.json` bytes through strict canonical JSON, schema, and semantic validation; accepted manifests must round-trip to their exact bytes
-- `collab_update`: untrusted co-editing (Yjs v1) updates through the pre-parser and identity checks, then `yrs`; an admitted update must apply without leaving pending items
+- `collab_update`: untrusted co-editing (Yjs v1) updates through the pre-parser and identity checks, then `yrs`; an admitted update must apply without leaving pending items. It needs `vulcan-app`, so it is behind the `collab` feature; the other targets build against `vulcan-core` and `vulcan-app-package`
 
 When a target finds a crash or panic:
 
