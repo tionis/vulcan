@@ -393,9 +393,115 @@ pub(super) fn render_note(
     note
 }
 
+/// The top-level `kind` of a note's frontmatter when it is a plain value on
+/// one line: the line's byte range, without its line ending, and the value.
+fn kind_line(note: &str) -> Option<(std::ops::Range<usize>, String)> {
+    let mut lines = note.split_inclusive('\n');
+    let mut offset = lines
+        .next()
+        .filter(|line| line.trim_end() == "---")
+        .map(str::len)?;
+    let mut found = None;
+    for line in lines {
+        let text = line.trim_end_matches(['\r', '\n']);
+        if text.trim_end() == "---" {
+            return found;
+        }
+        if text.starts_with("kind:") {
+            let value = yaml_serde::from_str::<BTreeMap<String, String>>(text)
+                .ok()
+                .and_then(|mut map| map.remove("kind"))?;
+            found = Some((offset..offset + text.len(), value));
+        }
+        offset += line.len();
+    }
+    None
+}
+
+/// Takes a changed page type into both sides of a merge, so it is set on its
+/// own and never overlaps local edits on the lines beside it. `base` and
+/// `rendered` are the note as last pulled and as it is now. Returns the local
+/// note and the base to merge, or `None` when the type is the same or the
+/// local note changed or dropped `kind` itself, which the merge settles.
+pub(super) fn take_page_type(local: &str, base: &str, rendered: &str) -> Option<(String, String)> {
+    let retyped_base = retyped(base, rendered)?;
+    let (_, old) = kind_line(base)?;
+    let (_, new) = kind_line(rendered)?;
+    let (range, held) = kind_line(local)?;
+    if held == new {
+        return Some((local.to_string(), retyped_base));
+    }
+    if held != old {
+        return None;
+    }
+    // Keeps the line's own quoting and comment where that reads back right.
+    let line = &local[range.clone()];
+    let (key, value) = line.split_at("kind:".len());
+    let mut replaced = format!("{key}{}", value.replacen(&old, &new, 1));
+    if kind_line(&format!("---\n{replaced}\n---\n")).map(|(_, kind)| kind) != Some(new) {
+        replaced = rendered[kind_line(rendered)?.0].to_string();
+    }
+    let mut local = local.to_string();
+    local.replace_range(range, &replaced);
+    Some((local, retyped_base))
+}
+
+/// Whether the page's type is all that changed between two renderings.
+pub(super) fn only_page_type_changed(base: &str, rendered: &str) -> bool {
+    retyped(base, rendered).is_some_and(|base| base == rendered)
+}
+
+/// `base` with the `kind` line of `rendered`, where the types differ.
+fn retyped(base: &str, rendered: &str) -> Option<String> {
+    let (old, before) = kind_line(base)?;
+    let (new, now) = kind_line(rendered)?;
+    if before == now {
+        return None;
+    }
+    let mut changed = base.to_string();
+    changed.replace_range(old, &rendered[new]);
+    Some(changed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_type_is_taken_alone_unless_the_note_changed_it() {
+        let note = |kind: &str| format!("---\nkind: {kind}\ntags:\n- audience/gm\n---\n\nText.\n");
+        let (base, rendered) = (note("article"), note("links"));
+        assert!(only_page_type_changed(&base, &rendered));
+        assert!(!only_page_type_changed(&base, &base));
+        assert!(!only_page_type_changed(
+            &base,
+            &rendered.replace("Text", "Other")
+        ));
+        for (local, expected) in [
+            ("article\nmine: 1", "links\nmine: 1"),
+            ("\"article\" # mine", "\"links\" # mine"),
+            ("'links'", "'links'"),
+        ] {
+            assert_eq!(
+                take_page_type(&note(local), &base, &rendered),
+                Some((note(expected), rendered.clone())),
+                "{local}"
+            );
+        }
+        // Changed or dropped here, or nothing to take.
+        assert_eq!(take_page_type(&note("place"), &base, &rendered), None);
+        assert_eq!(take_page_type("Text.\n", &base, &rendered), None);
+        assert_eq!(
+            take_page_type("---\nkind: article\n", &base, &rendered),
+            None
+        );
+        assert_eq!(take_page_type(&note("article"), &base, &base), None);
+        // A `kind:` in the body is text.
+        assert_eq!(
+            take_page_type("---\na: 1\n---\nkind: article\n", &base, &rendered),
+            None
+        );
+    }
 
     #[test]
     fn file_embeds_point_at_the_pulled_files_outside_code() {

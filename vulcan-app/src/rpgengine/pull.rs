@@ -21,7 +21,8 @@ use super::state::{
     RouteState,
 };
 use super::transform::{
-    embeds_to_paths, headings_by_slug, links_to_wikilinks, path_segment, render_note, LinkTarget,
+    embeds_to_paths, headings_by_slug, links_to_wikilinks, only_page_type_changed, path_segment,
+    render_note, take_page_type, LinkTarget,
 };
 use super::{
     check_capabilities, file_hash, FeedEvent, FeedResult, PageFile, PageResult, RpgDiagnostic,
@@ -958,18 +959,19 @@ fn plan_pull(
             Some(mapping) => load_text(paths, request.route, &mapping.base)?,
             None => None,
         };
+        let refresh = || Planned::Refresh {
+            id: id.clone(),
+            rev: remote.rev.clone(),
+            hash: remote.hash.clone(),
+            props: props.clone(),
+            props_hash: remote.props_hash.clone(),
+            withheld: withheld.clone(),
+        };
         if mapping.is_some_and(|mapping| mapping.local_path == target_path)
             && base_text.as_deref() == Some(rendered.as_str())
         {
             report.unchanged += 1;
-            changes.push(Planned::Refresh {
-                id: id.clone(),
-                rev: remote.rev.clone(),
-                hash: remote.hash.clone(),
-                props: props.clone(),
-                props_hash: remote.props_hash.clone(),
-                withheld: withheld.clone(),
-            });
+            changes.push(refresh());
             continue;
         }
         let action =
@@ -1016,6 +1018,19 @@ fn plan_pull(
                     continue;
                 }
             }
+        }
+        // A new type alone brings nothing back to a note deleted here: it
+        // stays deleted, as it does while the page is unchanged.
+        if local.is_none()
+            && props.is_none()
+            && mapping.is_some_and(|mapping| mapping.local_path == target_path)
+            && base_text
+                .as_deref()
+                .is_some_and(|base| only_page_type_changed(base, &rendered))
+        {
+            report.unchanged += 1;
+            changes.push(refresh());
+            continue;
         }
         let local_digest = local.as_deref().map(local_hash);
         let write = |bytes: Vec<u8>| Planned::Write {
@@ -1067,6 +1082,16 @@ fn plan_pull(
                 (Some(_), Some(local_bytes)) => {
                     match (&base_text, std::str::from_utf8(local_bytes)) {
                         (Some(base), Ok(local_text)) => {
+                            // A page's props carry their own `kind`.
+                            let retyped = props
+                                .is_none()
+                                .then(|| take_page_type(local_text, base, &rendered))
+                                .flatten();
+                            let (local_text, base) = retyped
+                                .as_ref()
+                                .map_or((local_text, base.as_str()), |(local, base)| {
+                                    (local.as_str(), base.as_str())
+                                });
                             let merge = crate::text_merge::three_way_merge(
                                 local_text,
                                 base,
@@ -2028,6 +2053,53 @@ pub(crate) mod tests {
         // The cursor did not move, so the next run sees the change again.
         let state = load_state(&paths, "wiki").expect("state").expect("saved");
         assert_eq!(state.cursor.as_deref(), Some("c1"));
+    }
+
+    #[test]
+    fn a_new_page_type_is_set_alone_in_an_edited_note() {
+        let (_dir, paths) = vault();
+        let engine = engine();
+        pull(&paths, &engine);
+        let path = "Review/GMs only/Secret.md";
+        let edited = read(&paths, path)
+            .replace("kind: article\n", "mine: 1\nkind: article\nstatus: open\n")
+            .replace("Hidden.", "Hidden, locally.");
+        std::fs::write(paths.vault_root().join(path), &edited).expect("edit");
+        engine.retype("p3", "links");
+        let report = pull(&paths, &engine);
+        assert_eq!((report.merged, report.conflicts), (1, 0));
+        let taken = edited.replace("kind: article", "kind: links");
+        assert_eq!(read(&paths, path), taken);
+        assert_eq!(pull(&paths, &engine).changes(), 0);
+
+        // Only a `kind` changed on both sides is a conflict.
+        let mine = taken.replace("kind: links", "kind: place");
+        std::fs::write(paths.vault_root().join(path), &mine).expect("edit");
+        engine.retype("p3", "article");
+        let report = pull(&paths, &engine);
+        assert_eq!((report.conflicts, report.applied), (1, false));
+        assert_eq!(read(&paths, path), mine);
+    }
+
+    #[test]
+    fn a_new_page_type_does_not_conflict_with_a_deleted_note() {
+        let (_dir, paths) = vault();
+        let engine = engine();
+        pull(&paths, &engine);
+        let path = paths.vault_root().join("Review/GMs only/Secret.md");
+        std::fs::remove_file(&path).expect("delete");
+        engine.retype("p3", "links");
+        for _ in 0..2 {
+            let report = pull(&paths, &engine);
+            assert!(report.applied && report.conflicts == 0 && report.changes() == 0);
+            assert!(!path.exists());
+        }
+        // A change to its text still asks.
+        update(
+            &engine,
+            page("p3", "s-gm", "Secret", "restricted", "New.\n"),
+        );
+        assert_eq!(pull(&paths, &engine).conflicts, 1);
     }
 
     #[test]

@@ -27,6 +27,9 @@
   rpg-engine, SilverBullet and Git wiki pull routes, and Outline pulls that merge with conflict
   markers, took a merged note for an unedited one, so the next change replaced the whole note, and
   a `missing_policy` of `archive` moved it. Notes merged by an earlier version are protected too.
+- rpg-engine pulls set a page's new type as the note's `kind` on its own, so it no longer conflicts
+  with local edits beside it, and a new type alone no longer conflicts with a note deleted in the
+  vault. A `kind` changed on both sides is still a conflict.
 
 ### Upgrade notes
 

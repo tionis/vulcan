@@ -411,6 +411,12 @@ a merge still holds local edits, so the next remote change merges again.
 | unmanaged file at the target path     | `conflict` (or `overwrite`)                                  |
 | page renamed or moved                 | `move` with link rewriting; `conflict` if the target exists  |
 
+A new page type is taken apart from the text, whoever set it (RFC 0003 addendum A2 retypes pages on
+the server): before a merge, `kind` is set in both the local note and the base, so it never overlaps
+local edits beside it. It is a conflict only when the note's own `kind` changed or was dropped. A
+note deleted locally stays deleted, without a conflict, when the page's type is all that changed.
+Notes written from `props` are merged as they are, because `kind` is their own there.
+
 Under review authority any conflict stops the run before anything is written. Remote deletes,
 `removed` events, exclusions, and loss of access follow `missing_policy`: `retain` keeps the
 note and forgets the mapping, `archive` moves an **unedited** note under `missing_archive` and
