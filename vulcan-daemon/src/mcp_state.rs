@@ -30,6 +30,9 @@ const LEGACY_STATE_FILE: &str = "mcp-authorizations.json";
 const MAX_LEGACY_STATE_BYTES: u64 = 8 * 1024 * 1024;
 const GRANTS: &str = "grants";
 const TOKEN_FAMILIES: &str = "token-families";
+/// Names of grants [`prune_inactive`] dropped, which pairing never hands
+/// out again (hub-pairing §4).
+const RETIRED_NAMES: &str = "retired-names";
 /// How long an expired or revoked grant or token family stays listed before
 /// it is dropped.
 pub const INACTIVE_RETENTION_SECONDS: u64 = 30 * 24 * 60 * 60;
@@ -333,6 +336,16 @@ pub struct TokenFamilyReport {
 struct AuthorizationState {
     grants: TrackedMap<ConnectionGrant>,
     token_families: TrackedMap<TokenFamily>,
+    /// Keyed by name. Empty in stores written before names were retired.
+    retired_names: TrackedMap<RetiredName>,
+}
+
+/// A name a dropped grant had, kept so that a later pairing request cannot
+/// take over the roles and addresses that followed it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct RetiredName {
+    /// When the last grant of that name was dropped.
+    retired_at: u64,
 }
 
 /// The JSON layout used before the `SQLite` store.
@@ -498,6 +511,13 @@ impl McpAuthorizationStore {
         let token = (!dry_run)
             .then(|| ServiceTokenSecret(format!("{SERVICE_TOKEN_PREFIX}{id}_{}", secret.expose())));
         Ok((report, token))
+    }
+
+    /// Whether a pairing request may not take `name`: a grant in the store
+    /// has or had it, or it was retired (hub-pairing §4). Redemption checks
+    /// again inside its own store mutation.
+    pub fn name_ever_used(&self, name: &str) -> Result<bool, McpStateError> {
+        Ok(ensure_name_never_used(&self.load()?, name).is_err())
     }
 
     /// The active grant a presented service token proves. The secret is
@@ -913,6 +933,7 @@ impl McpAuthorizationStore {
             Some(store) => AuthorizationState {
                 grants: store.load_map(GRANTS)?,
                 token_families: store.load_map(TOKEN_FAMILIES)?,
+                retired_names: store.load_map(RETIRED_NAMES)?,
             },
             None => load_legacy_state(&self.legacy_path())?.unwrap_or_default(),
         };
@@ -938,6 +959,12 @@ impl McpAuthorizationStore {
                     &state.token_families,
                     |_| Vec::new(),
                     "duplicate token family",
+                )?;
+                writer.write_dirty(
+                    RETIRED_NAMES,
+                    &state.retired_names,
+                    |_| Vec::new(),
+                    "duplicate retired name",
                 )
             })?;
         }
@@ -1069,7 +1096,8 @@ fn revoke_families(state: &mut AuthorizationState, grant_ids: &BTreeSet<Ulid>, r
 /// Drops grants and token families that ended (expired or were revoked) more
 /// than [`INACTIVE_RETENTION_SECONDS`] before `now`, along with the families
 /// of dropped grants. They can never authorize again; keeping them only grew
-/// the state with every connection ever made.
+/// the state with every connection ever made. A dropped grant's name is
+/// retired in the same step, so pairing still refuses it.
 fn prune_inactive(state: &mut AuthorizationState, now: u64) {
     let cutoff = now.saturating_sub(INACTIVE_RETENTION_SECONDS);
     let ended = |revoked_at: Option<u64>, expires_at: u64| {
@@ -1082,7 +1110,11 @@ fn prune_inactive(state: &mut AuthorizationState, now: u64) {
         .map(|(key, _)| key.clone())
         .collect::<Vec<_>>();
     for key in grants {
-        state.grants.remove(&key);
+        if let Some(name) = state.grants.remove(&key).and_then(|grant| grant.name) {
+            state
+                .retired_names
+                .insert(name, RetiredName { retired_at: now });
+        }
     }
     let families = state
         .token_families
@@ -1233,13 +1265,14 @@ fn check_replaced(
 }
 
 /// Refuses `name` when any grant in the store has it, active, expired or
-/// revoked, of any wiki: a paired grant must not inherit the roles and
-/// addresses an earlier grant of that name had.
+/// revoked, of any wiki, or had it before being dropped: a paired grant must
+/// not inherit the roles and addresses an earlier grant of that name had.
 fn ensure_name_never_used(state: &AuthorizationState, name: &str) -> Result<(), McpStateError> {
-    if state
-        .grants
-        .values()
-        .any(|grant| grant.name.as_deref() == Some(name))
+    if state.retired_names.contains_key(name)
+        || state
+            .grants
+            .values()
+            .any(|grant| grant.name.as_deref() == Some(name))
     {
         return Err(McpStateError::Invalid(format!(
             "a connection was already named `{name}`; choose a name never used before"
@@ -1413,6 +1446,7 @@ fn load_legacy_state(path: &Path) -> Result<Option<AuthorizationState>, McpState
             .into_iter()
             .map(|family| (family.id.to_string(), family))
             .collect(),
+        retired_names: TrackedMap::default(),
     };
     validate_state(&state)?;
     Ok(Some(state))
@@ -1882,6 +1916,38 @@ mod tests {
             approver: String::new(),
         };
         assert!(store.create_service_token(nobody, false).is_err());
+    }
+
+    #[test]
+    fn a_pruned_grants_name_is_retired_and_never_paired_again() {
+        let temporary = tempdir().expect("temporary");
+        let store = McpAuthorizationStore::at(temporary.path());
+        let (old, _) = store
+            .create_service_token(service_token_request("personal", "sprite-old"), false)
+            .expect("token");
+        store.revoke_grant(old.id, 2_000, false).expect("revoke");
+        assert!(store.name_ever_used("sprite-old").expect("check"));
+        assert!(!store.name_ever_used("sprite-new").expect("check"));
+        // A later write prunes the revoked grant, past the retention.
+        let later = 2_000 + INACTIVE_RETENTION_SECONDS + 1;
+        let mut other = service_token_request("personal", "other");
+        other.created_at = later;
+        other.expires_at = later + 10_000;
+        store.create_service_token(other, false).expect("token");
+        assert!(matches!(
+            store.show_grant(old.id),
+            Err(McpStateError::UnknownGrant(_))
+        ));
+        assert!(store.name_ever_used("sprite-old").expect("check"));
+        let mut refused = paired("personal", "sprite-old");
+        refused.created_at = later;
+        refused.expires_at = later + 10_000;
+        assert!(store.create_service_token(refused, false).is_err());
+        // An operator's create-token keeps its documented rules.
+        let mut operator = service_token_request("personal", "sprite-old");
+        operator.created_at = later;
+        operator.expires_at = later + 10_000;
+        assert!(store.create_service_token(operator, false).is_ok());
     }
 
     #[test]
