@@ -249,6 +249,13 @@ pub fn record_forwarded(
         return Ok(outcome);
     }
     if notice.kind == ForwardedKind::Fixed {
+        // Each fix leaves a 90-day row, so fixes count against the hourly
+        // limit too; the device retries a refused one later. A fix that
+        // arrives before its opening is remembered all the same.
+        if outbox.forward_settled_since(&source.device, now_ms - HOUR_MS)? >= FORWARD_PER_HOUR {
+            outcome.rate_limited += 1;
+            return Ok(outcome);
+        }
         outcome.settled += outbox.settle(&settles, now_ms)?;
         outbox.put_forward_settled(&source.device, &notice.problem, now_ms)?;
     }
@@ -490,6 +497,65 @@ mod tests {
             .unwrap();
         assert_eq!(sample.level, NotificationLevel::Silent);
         assert!(sample.settles.is_none());
+    }
+
+    #[test]
+    fn fixes_are_limited_per_hour_and_remembered_before_their_opening() {
+        let (_temporary, mut outbox) = outbox();
+        // A fix that arrives before its opening still blocks the opening.
+        record(
+            &mut outbox,
+            &source(true),
+            &payload("sync_recovered", "01EARLY:fixed", "network"),
+            1_000,
+        );
+        let late = record(
+            &mut outbox,
+            &source(true),
+            &payload("sync_failed", "01EARLY:opened", "network"),
+            2_000,
+        );
+        assert!(late.recorded.is_empty());
+        // A flood of fixes (a stolen token) stops at the hourly limit.
+        for index in 1..FORWARD_PER_HOUR {
+            record(
+                &mut outbox,
+                &source(true),
+                &payload("sync_recovered", &format!("01F{index}:fixed"), "network"),
+                3_000,
+            );
+        }
+        let refused = record(
+            &mut outbox,
+            &source(true),
+            &payload("sync_recovered", "01FLOOD:fixed", "network"),
+            4_000,
+        );
+        assert_eq!(refused.rate_limited, 1);
+        assert!(!outbox.forward_settled("mako", "01FLOOD").unwrap());
+        assert_eq!(
+            outbox.forward_settled_since("mako", 0).unwrap(),
+            FORWARD_PER_HOUR
+        );
+    }
+
+    #[test]
+    fn settled_problems_are_capped_per_device() {
+        let (_temporary, outbox) = outbox();
+        let cap = usize::try_from(super::super::outbox::MAX_FORWARD_SETTLED_PER_DEVICE).unwrap();
+        for index in 0..cap + 5 {
+            outbox
+                .put_forward_settled("mako", &format!("p{index}"), i64::try_from(index).unwrap())
+                .unwrap();
+        }
+        assert_eq!(outbox.forward_settled_since("mako", -1).unwrap(), cap);
+        assert!(
+            !outbox.forward_settled("mako", "p0").unwrap(),
+            "the oldest go"
+        );
+        assert!(outbox
+            .forward_settled("mako", &format!("p{}", cap + 4))
+            .unwrap());
     }
 
     #[test]

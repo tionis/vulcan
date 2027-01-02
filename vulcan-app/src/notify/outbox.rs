@@ -33,6 +33,8 @@ pub const ROW_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
 /// A forwarded problem's settlement is remembered this long, so a replayed
 /// or reordered notice for it is dropped.
 pub const FORWARD_SETTLED_RETENTION_MS: i64 = 90 * 24 * 60 * 60 * 1_000;
+/// The most settled problems kept per forwarding device.
+pub const MAX_FORWARD_SETTLED_PER_DEVICE: i64 = 2_000;
 
 const SCHEMA: &str = "PRAGMA journal_mode = WAL;
     PRAGMA foreign_keys = ON;
@@ -1282,7 +1284,9 @@ impl Outbox {
             .map_err(AppError::operation)
     }
 
-    /// Remembers that a device's fixed notice settled `problem`.
+    /// Remembers that a device's fixed notice settled `problem`, keeping at
+    /// most [`MAX_FORWARD_SETTLED_PER_DEVICE`] rows per device (the oldest
+    /// go first).
     pub fn put_forward_settled(
         &self,
         device: &str,
@@ -1295,7 +1299,28 @@ impl Outbox {
                  ON CONFLICT (device, problem) DO UPDATE SET settled_ms = excluded.settled_ms",
                 params![device, problem, now_ms],
             )
+            .map_err(AppError::operation)?;
+        self.connection
+            .execute(
+                "DELETE FROM forward_settled WHERE device = ?1 AND rowid NOT IN (
+                     SELECT rowid FROM forward_settled WHERE device = ?1
+                     ORDER BY settled_ms DESC, rowid DESC LIMIT ?2
+                 )",
+                params![device, MAX_FORWARD_SETTLED_PER_DEVICE],
+            )
             .map(|_| ())
+            .map_err(AppError::operation)
+    }
+
+    /// How many problems a device's fixed notices settled since `since_ms`.
+    pub fn forward_settled_since(&self, device: &str, since_ms: i64) -> Result<usize, AppError> {
+        self.connection
+            .query_row(
+                "SELECT COUNT(*) FROM forward_settled WHERE device = ?1 AND settled_ms > ?2",
+                params![device, since_ms],
+                |row| row.get::<_, i64>(0),
+            )
+            .map(|count| usize::try_from(count).unwrap_or_default())
             .map_err(AppError::operation)
     }
 
