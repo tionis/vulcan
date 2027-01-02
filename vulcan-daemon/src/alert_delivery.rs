@@ -1963,13 +1963,16 @@ fn valid_record(record: &DeliveryRecord) -> bool {
             .job_id
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
-    let valid_notice = alert.notice.notice_id.as_ref().is_none_or(|id| {
+    let valid_id = |id: &String| {
         !id.is_empty()
             && id.len() <= 64
             && id
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b':' || byte == b'-')
-    });
+    };
+    let valid_notice = alert.notice.notice_id.as_ref().is_none_or(valid_id)
+        && alert.notice.opened_by.len() <= MAX_SETTLED_WIKIS
+        && alert.notice.opened_by.iter().all(valid_id);
     let valid_event = matches!(
         (alert.event.as_str(), alert.state, alert.severity),
         (

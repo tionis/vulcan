@@ -91,6 +91,12 @@ pub struct SyncNoticeFields {
     /// `rejected` (it has commits or a tag of its own) or `failed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mirror_outcome: Option<vulcan_sync::GitMirrorOutcome>,
+    /// On a fixed notice, the ids of the notices that opened its problems.
+    /// A member of a grouped opening (one network outage of several wikis)
+    /// names the group's notice, whose id is another member's, so the
+    /// group's records can be found when its members are fixed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opened_by: Vec<String>,
 }
 
 /// A secret-free reason code; delivery turns it into guidance.

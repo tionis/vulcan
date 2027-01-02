@@ -485,9 +485,11 @@ pub(crate) fn produce_sync(
     let problem_key = format!("sync:{problem}");
     let fixed = alert.event == SYNC_RECOVERED;
     if fixed {
-        outbox
-            .settle(&problem_key, now)
-            .map_err(|_| "outbox_write")?;
+        for key in fixed_keys(state_root, alert, &problem) {
+            outbox
+                .settle(&format!("sync:{key}"), now)
+                .map_err(|_| "outbox_write")?;
+        }
     }
     let level = if fixed {
         NotificationLevel::Silent
@@ -536,6 +538,35 @@ pub(crate) fn produce_sync(
         .map_err(|_| "outbox_write")?;
     }
     Ok(())
+}
+
+/// The problem keys a fixed notice settles: its own, and the problem part
+/// of each notice that opened its problems. A member of a grouped opening
+/// names the group's notice, whose id is the first member's, so the
+/// group's records settle too, but only once no problem still open was
+/// told of by that notice: a group stays open while any member is.
+fn fixed_keys(state_root: &Path, alert: &SyncAlert, own: &str) -> Vec<String> {
+    let open = crate::problems::stored_problems(state_root).unwrap_or_default();
+    let still_open = |key: &str| {
+        open.iter().any(|problem| {
+            problem
+                .notified
+                .as_deref()
+                .and_then(|notice| notice.rsplit_once(':'))
+                .is_some_and(|(opened, _)| opened == key)
+        })
+    };
+    let mut keys = std::iter::once(own.to_string())
+        .chain(alert.notice.opened_by.iter().filter_map(|notice| {
+            notice
+                .rsplit_once(':')
+                .map(|(problem, _)| problem.to_string())
+        }))
+        .collect::<Vec<_>>();
+    keys.sort();
+    keys.dedup();
+    keys.retain(|key| !still_open(key));
+    keys
 }
 
 /// The route producer: a failed or interrupted run is a record for every

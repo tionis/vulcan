@@ -477,8 +477,9 @@ and `body` (the same text desktop and ntfy alerts show) beside the codes, which 
 email service or another notification system. Besides `event`, `wiki_id`, and the latest
 `job_id`, a sync notice carries `notice_id`, `class` (`needs-you` or `persisting`), `cause`,
 `machine`, `opened_unix_seconds`, `failing_cycles`, `duration_seconds`, on a reminder
-(`sync_reminder`) its number in `reminder`, and on a mirror notice `mirror_outcome` (`rejected`
-when the mirror has commits of its own). URLs must use HTTPS (or loopback HTTP), may not embed
+(`sync_reminder`) its number in `reminder`, on a mirror notice `mirror_outcome` (`rejected`
+when the mirror has commits of its own), and on a fixed notice `opened_by`, the ids of the
+notices that opened its problems (for a member of a grouped opening, the group's notice). URLs must use HTTPS (or loopback HTTP), may not embed
 credentials/query/fragment data, and redirects are not followed. The affected wiki's permission
 profile must allow network access to the endpoint.
 

@@ -352,7 +352,15 @@ impl PendingNotice {
             .flat_map(|notice| notice.members.clone())
             .collect::<Vec<_>>();
         let kind = notices[0].kind;
-        let alert = SyncAlert::combine(notices.into_iter().map(|notice| notice.alert).collect());
+        let mut opened_by = notices
+            .iter()
+            .flat_map(|notice| notice.alert.notice.opened_by.clone())
+            .collect::<Vec<_>>();
+        opened_by.sort();
+        opened_by.dedup();
+        let mut alert =
+            SyncAlert::combine(notices.into_iter().map(|notice| notice.alert).collect());
+        alert.notice.opened_by = opened_by;
         Self {
             alert,
             kind,
@@ -1075,6 +1083,11 @@ impl ProblemTracker {
                     _ => None,
                 },
                 mirror_outcome: if fixed { None } else { problem.mirror_outcome },
+                opened_by: if fixed {
+                    problem.notified.iter().cloned().collect()
+                } else {
+                    Vec::new()
+                },
             },
         };
         PendingNotice {
@@ -2499,6 +2512,39 @@ mod tests {
         tracker.observe_job(&network("alpha", "1"), None, false, None, 0);
         tracker.observe_job(&succeeded("2"), None, false, None, 5_000);
         assert!(tracker.due(10 * MIN).is_empty());
+    }
+
+    #[test]
+    fn a_group_members_fix_names_the_groups_opening() {
+        let immediate = NoticePolicy {
+            network_mode: NetworkNotificationMode::Immediate,
+            ..NoticePolicy::default()
+        };
+        let mut tracker = ProblemTracker::in_memory(immediate, "m");
+        tracker.observe_job(&network("alpha", "1"), None, false, None, 0);
+        tracker.observe_job(&network("beta", "2"), None, false, None, 0);
+        let group = tracker.due(NETWORK_GROUP_WINDOW_MS + 1);
+        assert_eq!(group.len(), 1);
+        assert_eq!(group[0].members.len(), 2);
+        assert!(group[0].alert.notice.opened_by.is_empty());
+        tracker.commit(&group[0], NETWORK_GROUP_WINDOW_MS + 1);
+        let mut fixes = tracker.observe_job(
+            &job("beta", "3", SyncJobState::Succeeded, None),
+            None,
+            false,
+            None,
+            MIN,
+        );
+        // Network fixes wait in the group batch too.
+        fixes.extend(tracker.due(MIN + NETWORK_GROUP_WINDOW_MS + 1));
+        assert_eq!(fixes.len(), 1);
+        assert_eq!(fixes[0].kind, NoticeKind::Fixed);
+        assert_eq!(fixes[0].alert.notice.opened_by, [group[0].id().to_string()]);
+        // The member's fix carries its own id, not the group's.
+        assert_ne!(
+            fixes[0].id().rsplit_once(':').map(|(id, _)| id),
+            group[0].id().rsplit_once(':').map(|(id, _)| id)
+        );
     }
 
     #[test]

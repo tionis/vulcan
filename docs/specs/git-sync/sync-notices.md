@@ -212,7 +212,11 @@ its `notified`. Every other notice is about one wiki.
   - `notice_id`, `class`, `cause`, `machine`, `opened_unix_seconds`, `failing_cycles`;
   - `duration_seconds` on fixed notices;
   - `reminder` (N);
-  - `mirror_outcome` (`rejected` or `failed`) on mirror notices.
+  - `mirror_outcome` (`rejected` or `failed`) on mirror notices;
+  - `opened_by` on fixed notices: the ids of the notices that opened their problems. A member of
+    a grouped opening names the group's notice, whose id is another member's, so a receiver can
+    settle the group's records; Vulcan's own notification pipeline settles them once no open
+    problem was told of by that notice.
 
   Event names: `sync_failed`, `sync_conflicted`, `sync_paused`, `sync_branch_paused`, the
   mirror, deferral and identity events, and `sync_recovered` for fixed. The one new name is
