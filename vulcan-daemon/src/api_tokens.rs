@@ -15,7 +15,14 @@
 //! exposing anything else. A `notify` token only sends notifications to the
 //! vault's notification ingress (`POST <endpoint>/notify/<vault>` on the MCP
 //! listener, `docs/design/notifications.md` §3.5) as one person, and is
-//! refused by every REST route.
+//! refused by every REST route. A `forward` token is a device token
+//! (`docs/design/central-sync-notifications.md` §4): it sends only one
+//! device's sync notices and heartbeats to the same ingress, and is refused
+//! everywhere else.
+//!
+//! A token of a scope this binary does not know, written by a newer one, is
+//! kept as an opaque entry: it authenticates nothing, but survives when the
+//! store is rewritten, so a downgrade never loses it.
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -32,10 +39,12 @@ use ulid::Ulid;
 /// The store version written while every token has the `vault` scope, which
 /// older daemons understand.
 pub const API_TOKEN_STORE_VERSION: u32 = 1;
-/// The store version written once a `feed`, `read` or `notify` token exists,
+/// The store version written once a `feed`, `read`, `notify` or `forward`
+/// token (or one of a scope this binary does not know) exists,
 /// so a daemon that predates scopes refuses the store instead of treating
-/// any as a full vault token. (A daemon that knows only some scopes refuses
-/// a token of an unknown scope the same way.)
+/// any as a full vault token. (A daemon older than the `forward` scope
+/// refuses a token of an unknown scope the same way; later ones keep it as
+/// an opaque entry.)
 pub const SCOPED_API_TOKEN_STORE_VERSION: u32 = 2;
 pub const API_TOKEN_PREFIX: &str = "vat_";
 const STORE_FILE: &str = "api-tokens.json";
@@ -49,12 +58,28 @@ pub const DEFAULT_NOTIFY_PER_HOUR: u32 = 30;
 /// The highest ingress rate limit a `notify` token may name.
 pub const MAX_NOTIFY_PER_HOUR: u32 = 3_600;
 const MAX_PERSON_CHARS: usize = 64;
+const MAX_DEVICE_CHARS: usize = 63;
+/// Records a `forward` token's device may send per rolling hour.
+pub const FORWARD_PER_HOUR: u32 = 60;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// The store as written: tokens stay raw JSON until sorted into known
+/// records and opaque entries.
+#[derive(Serialize, Deserialize)]
 struct StoreFile {
     version: u32,
-    tokens: Vec<ApiTokenRecord>,
+    tokens: Vec<serde_json::Value>,
 }
+
+/// The store as read.
+struct Store {
+    tokens: Vec<ApiTokenRecord>,
+    /// Tokens of scopes this binary does not know, kept as written.
+    opaque: Vec<serde_json::Value>,
+}
+
+/// Whether the opaque-token warning was logged in this process; the store
+/// is read on every request.
+static OPAQUE_WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// What a token may do.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,7 +97,14 @@ pub enum ApiTokenScope {
     /// Only the vault's notification ingress on the MCP listener, as the
     /// person its [`NotifyTokenSettings`] name; refused by the REST API.
     Notify,
+    /// Only one device's sync notices and heartbeats to the vault's
+    /// notification ingress, as its [`ForwardTokenSettings`] say; refused by
+    /// the REST API, MCP and the `notify` formats.
+    Forward,
 }
+
+/// The scopes this binary knows, as stored.
+const KNOWN_SCOPES: [&str; 5] = ["vault", "read", "feed", "notify", "forward"];
 
 impl ApiTokenScope {
     #[must_use]
@@ -82,6 +114,7 @@ impl ApiTokenScope {
             Self::Read => "read",
             Self::Feed => "feed",
             Self::Notify => "notify",
+            Self::Forward => "forward",
         }
     }
 }
@@ -119,6 +152,54 @@ impl NotifyTokenSettings {
     }
 }
 
+/// What a `forward` token is for (design §4): one device, the one person
+/// its records go to, and whether they may alert.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForwardTokenSettings {
+    /// The device's name: its identity in every key, whatever token it
+    /// holds.
+    pub device: String,
+    /// A `[notifications.people]` name of the vault.
+    pub person: String,
+    /// Records may be `alert`; otherwise they are capped at `notify`.
+    #[serde(default)]
+    pub may_alert: bool,
+}
+
+impl ForwardTokenSettings {
+    fn validate(self) -> Result<Self, ApiTokenError> {
+        validate_device_name(&self.device)?;
+        let person = self.person.trim().to_string();
+        if person.is_empty()
+            || person.chars().count() > MAX_PERSON_CHARS
+            || person.chars().any(char::is_control)
+        {
+            return Err(ApiTokenError::Invalid(format!(
+                "a forward token's person is 1 to {MAX_PERSON_CHARS} characters without control characters"
+            )));
+        }
+        Ok(Self { person, ..self })
+    }
+}
+
+/// A device name: 1 to 63 ASCII letters, digits, `.`, `-` or `_`, starting
+/// with a letter or digit, so it is safe in record keys and TOML tables.
+pub fn validate_device_name(device: &str) -> Result<(), ApiTokenError> {
+    let valid = !device.is_empty()
+        && device.len() <= MAX_DEVICE_CHARS
+        && device.starts_with(|character: char| character.is_ascii_alphanumeric())
+        && device
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'));
+    if valid {
+        Ok(())
+    } else {
+        Err(ApiTokenError::Invalid(format!(
+            "a device name is 1 to {MAX_DEVICE_CHARS} ASCII letters, digits, `.`, `-` or `_`, starting with a letter or digit"
+        )))
+    }
+}
+
 /// One stored token. The hash never leaves the store: listings use
 /// [`ApiTokenSummary`].
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,6 +215,9 @@ pub struct ApiTokenRecord {
     /// Set exactly on `notify` tokens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify: Option<NotifyTokenSettings>,
+    /// Set exactly on `forward` tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forward: Option<ForwardTokenSettings>,
     pub created_unix_ms: u64,
     secret_blake3: String,
 }
@@ -153,6 +237,7 @@ impl std::fmt::Debug for ApiTokenRecord {
             .field("label", &self.label)
             .field("scope", &self.scope)
             .field("notify", &self.notify)
+            .field("forward", &self.forward)
             .finish_non_exhaustive()
     }
 }
@@ -167,6 +252,8 @@ pub struct ApiTokenSummary {
     pub scope: ApiTokenScope,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notify: Option<NotifyTokenSettings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forward: Option<ForwardTokenSettings>,
     pub created_unix_ms: u64,
 }
 
@@ -179,6 +266,7 @@ impl From<&ApiTokenRecord> for ApiTokenSummary {
             label: record.label.clone(),
             scope: record.scope,
             notify: record.notify.clone(),
+            forward: record.forward.clone(),
             created_unix_ms: record.created_unix_ms,
         }
     }
@@ -193,6 +281,16 @@ pub struct CreatedApiToken {
     pub dry_run: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
+}
+
+/// A `forward` token made by [`ApiTokenStore::create_forward`], with the
+/// device's earlier tokens it replaced.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CreatedForwardToken {
+    #[serde(flatten)]
+    pub created: CreatedApiToken,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub replaced: Vec<ApiTokenSummary>,
 }
 
 impl std::fmt::Debug for CreatedApiToken {
@@ -242,12 +340,19 @@ impl ApiTokenStore {
         scope: ApiTokenScope,
         dry_run: bool,
     ) -> Result<CreatedApiToken, ApiTokenError> {
-        if scope == ApiTokenScope::Notify {
-            return Err(ApiTokenError::Invalid(
+        match scope {
+            ApiTokenScope::Notify => Err(ApiTokenError::Invalid(
                 "a notify token needs its person and limits".to_string(),
-            ));
+            )),
+            ApiTokenScope::Forward => Err(ApiTokenError::Invalid(
+                "a forward token needs its device and person".to_string(),
+            )),
+            _ => {
+                let (created, _) =
+                    self.create_record(registration_id, wiki_id, label, scope, None, dry_run)?;
+                Ok(created)
+            }
         }
-        self.create_record(registration_id, wiki_id, label, scope, None, dry_run)
     }
 
     /// Creates a `notify` token, which needs a label: the label is the
@@ -261,14 +366,41 @@ impl ApiTokenStore {
         dry_run: bool,
     ) -> Result<CreatedApiToken, ApiTokenError> {
         let settings = settings.validate()?;
-        self.create_record(
+        let (created, _) = self.create_record(
             registration_id,
             wiki_id,
             Some(label),
             ApiTokenScope::Notify,
-            Some(settings),
+            Some(TokenSettings::Notify(settings)),
             dry_run,
-        )
+        )?;
+        Ok(created)
+    }
+
+    /// Creates a device's `forward` token. A device has one live token per
+    /// vault: a second is refused unless `replace`, which revokes the old
+    /// ones in the same write, so the device keeps its identity (its name)
+    /// while the secret changes.
+    pub fn create_forward(
+        &self,
+        registration_id: Ulid,
+        wiki_id: &str,
+        label: Option<&str>,
+        settings: ForwardTokenSettings,
+        replace: bool,
+        dry_run: bool,
+    ) -> Result<CreatedForwardToken, ApiTokenError> {
+        let settings = settings.validate()?;
+        let label = label.map_or_else(|| format!("device {}", settings.device), str::to_string);
+        let (created, replaced) = self.create_record(
+            registration_id,
+            wiki_id,
+            Some(&label),
+            ApiTokenScope::Forward,
+            Some(TokenSettings::Forward { settings, replace }),
+            dry_run,
+        )?;
+        Ok(CreatedForwardToken { created, replaced })
     }
 
     fn create_record(
@@ -277,10 +409,15 @@ impl ApiTokenStore {
         wiki_id: &str,
         label: Option<&str>,
         scope: ApiTokenScope,
-        notify: Option<NotifyTokenSettings>,
+        settings: Option<TokenSettings>,
         dry_run: bool,
-    ) -> Result<CreatedApiToken, ApiTokenError> {
+    ) -> Result<(CreatedApiToken, Vec<ApiTokenSummary>), ApiTokenError> {
         let label = label.map(validate_label).transpose()?;
+        let (notify, forward, replace) = match settings {
+            Some(TokenSettings::Notify(settings)) => (Some(settings), None, false),
+            Some(TokenSettings::Forward { settings, replace }) => (None, Some(settings), replace),
+            None => (None, None, false),
+        };
         let mut secret = [0_u8; SECRET_BYTES];
         getrandom::fill(&mut secret).map_err(|error| ApiTokenError::Random(error.to_string()))?;
         let secret = URL_SAFE_NO_PAD.encode(secret);
@@ -291,32 +428,89 @@ impl ApiTokenStore {
             label,
             scope,
             notify,
+            forward,
             created_unix_ms: unix_time_ms(),
             secret_blake3: blake3::hash(secret.as_bytes()).to_hex().to_string(),
         };
         let summary = ApiTokenSummary::from(&record);
         let token = format!("{API_TOKEN_PREFIX}{}_{secret}", record.id);
-        if dry_run {
-            return Ok(CreatedApiToken {
-                summary,
-                dry_run,
-                token: None,
-            });
-        }
-        self.mutate(|tokens| {
+        let mut replaced = Vec::new();
+        let mut change = |tokens: &mut Vec<ApiTokenRecord>| {
+            if let Some(device) = record.forward.as_ref().map(|forward| &forward.device) {
+                let same_device = |token: &ApiTokenRecord| {
+                    token.registration_id == record.registration_id
+                        && token
+                            .forward
+                            .as_ref()
+                            .is_some_and(|forward| &forward.device == device)
+                };
+                if tokens.iter().any(same_device) && !replace {
+                    return Err(ApiTokenError::Invalid(format!(
+                        "device `{device}` already has a forward token for `{wiki_id}`; pass `--replace` to revoke it in the same step"
+                    )));
+                }
+                replaced = tokens
+                    .iter()
+                    .filter(|token| same_device(token))
+                    .map(ApiTokenSummary::from)
+                    .collect();
+                tokens.retain(|token| !same_device(token));
+            }
             if tokens.len() >= MAX_TOKENS {
                 return Err(ApiTokenError::Invalid(format!(
                     "at most {MAX_TOKENS} API tokens may exist"
                 )));
             }
-            tokens.push(record);
+            tokens.push(record.clone());
+            Ok(())
+        };
+        if dry_run {
+            let Store { mut tokens, .. } = self.read()?;
+            change(&mut tokens)?;
+            return Ok((
+                CreatedApiToken {
+                    summary,
+                    dry_run,
+                    token: None,
+                },
+                replaced,
+            ));
+        }
+        self.mutate(change)?;
+        Ok((
+            CreatedApiToken {
+                summary,
+                dry_run,
+                token: Some(token),
+            },
+            replaced,
+        ))
+    }
+
+    /// Revokes every token of `scope`, in every vault: before a downgrade
+    /// past the release that introduced it, say.
+    pub fn revoke_scope(
+        &self,
+        scope: ApiTokenScope,
+        dry_run: bool,
+    ) -> Result<Vec<ApiTokenSummary>, ApiTokenError> {
+        let matching = |tokens: &[ApiTokenRecord]| {
+            tokens
+                .iter()
+                .filter(|token| token.scope == scope)
+                .map(ApiTokenSummary::from)
+                .collect::<Vec<_>>()
+        };
+        if dry_run {
+            return Ok(matching(&self.read()?.tokens));
+        }
+        let mut revoked = Vec::new();
+        self.mutate(|tokens| {
+            revoked = matching(tokens);
+            tokens.retain(|token| token.scope != scope);
             Ok(())
         })?;
-        Ok(CreatedApiToken {
-            summary,
-            dry_run,
-            token: Some(token),
-        })
+        Ok(revoked)
     }
 
     /// Deletes one token. Its holder is refused from the next request on.
@@ -354,13 +548,13 @@ impl ApiTokenStore {
         }))
     }
 
-    fn read(&self) -> Result<StoreFile, ApiTokenError> {
+    fn read(&self) -> Result<Store, ApiTokenError> {
         let metadata = match fs::symlink_metadata(&self.path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(StoreFile {
-                    version: API_TOKEN_STORE_VERSION,
+                return Ok(Store {
                     tokens: Vec::new(),
+                    opaque: Vec::new(),
                 });
             }
             Err(error) => return Err(ApiTokenError::Io(error)),
@@ -387,17 +581,38 @@ impl ApiTokenStore {
                 store.version
             )));
         }
-        if store.tokens.len() > MAX_TOKENS
-            || store.tokens.iter().any(|token| {
-                token.secret_blake3.len() != 64
-                    || (token.scope == ApiTokenScope::Notify) != token.notify.is_some()
-            })
-        {
-            return Err(ApiTokenError::Invalid(
-                "API token store holds an invalid token record".to_string(),
-            ));
+        if store.tokens.len() > MAX_TOKENS {
+            return Err(invalid_record());
         }
-        Ok(store)
+        let mut tokens = Vec::new();
+        let mut opaque = Vec::new();
+        for value in store.tokens {
+            let unknown_scope = value
+                .get("scope")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|scope| !KNOWN_SCOPES.contains(&scope));
+            if unknown_scope {
+                opaque.push(value);
+                continue;
+            }
+            let token: ApiTokenRecord =
+                serde_json::from_value(value).map_err(|_| invalid_record())?;
+            if token.secret_blake3.len() != 64
+                || (token.scope == ApiTokenScope::Notify) != token.notify.is_some()
+                || (token.scope == ApiTokenScope::Forward) != token.forward.is_some()
+            {
+                return Err(invalid_record());
+            }
+            tokens.push(token);
+        }
+        if !opaque.is_empty() && !OPAQUE_WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            eprintln!(
+                "level=warning event=api_tokens_unknown_scope path={} count={}; tokens of scopes this version does not know are kept but authenticate nothing",
+                self.path.display(),
+                opaque.len()
+            );
+        }
+        Ok(Store { tokens, opaque })
     }
 
     fn mutate(
@@ -415,16 +630,24 @@ impl ApiTokenStore {
         lock.lock_exclusive()?;
         let mut store = self.read()?;
         change(&mut store.tokens)?;
-        store.version = if store
-            .tokens
-            .iter()
-            .any(|token| token.scope != ApiTokenScope::Vault)
+        let version = if !store.opaque.is_empty()
+            || store
+                .tokens
+                .iter()
+                .any(|token| token.scope != ApiTokenScope::Vault)
         {
             SCOPED_API_TOKEN_STORE_VERSION
         } else {
             API_TOKEN_STORE_VERSION
         };
-        let mut bytes = serde_json::to_vec_pretty(&store)
+        let mut tokens = store
+            .tokens
+            .iter()
+            .map(serde_json::to_value)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| ApiTokenError::Invalid(error.to_string()))?;
+        tokens.extend(store.opaque);
+        let mut bytes = serde_json::to_vec_pretty(&StoreFile { version, tokens })
             .map_err(|error| ApiTokenError::Invalid(error.to_string()))?;
         bytes.push(b'\n');
         // Unix files are created owner-only; on Windows the file inherits the
@@ -432,6 +655,19 @@ impl ApiTokenStore {
         vulcan_core::durable::replace(&self.path, &bytes, vulcan_core::durable::Durability::Full)?;
         Ok(())
     }
+}
+
+/// The settings a scoped token is created with.
+enum TokenSettings {
+    Notify(NotifyTokenSettings),
+    Forward {
+        settings: ForwardTokenSettings,
+        replace: bool,
+    },
+}
+
+fn invalid_record() -> ApiTokenError {
+    ApiTokenError::Invalid("API token store holds an invalid token record".to_string())
 }
 
 /// Splits `vat_<ulid>_<secret>` into its ID and secret.
@@ -570,6 +806,202 @@ mod tests {
             store.revoke(created.summary.id, false),
             Err(ApiTokenError::UnknownToken(_))
         ));
+    }
+
+    fn forward(device: &str) -> ForwardTokenSettings {
+        ForwardTokenSettings {
+            device: device.to_string(),
+            person: " eric ".to_string(),
+            may_alert: true,
+        }
+    }
+
+    #[test]
+    fn a_device_has_one_forward_token_unless_replaced() {
+        let temporary = tempfile::tempdir().unwrap();
+        let store = ApiTokenStore::at(temporary.path());
+        let registration = Ulid::new();
+        let first = store
+            .create_forward(
+                registration,
+                "grimoire",
+                None,
+                forward("mako"),
+                false,
+                false,
+            )
+            .unwrap();
+        let record = store
+            .authenticate(first.created.token.as_deref().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.scope, ApiTokenScope::Forward);
+        assert_eq!(record.label.as_deref(), Some("device mako"));
+        let settings = record.forward.unwrap();
+        assert_eq!(
+            (settings.device.as_str(), settings.person.as_str()),
+            ("mako", "eric")
+        );
+        assert!(settings.may_alert);
+
+        let refused = store
+            .create_forward(
+                registration,
+                "grimoire",
+                None,
+                forward("mako"),
+                false,
+                false,
+            )
+            .unwrap_err();
+        assert!(refused.to_string().contains("--replace"), "{refused}");
+        // Another vault or another device is independent.
+        store
+            .create_forward(Ulid::new(), "saga", None, forward("mako"), false, false)
+            .unwrap();
+        store
+            .create_forward(
+                registration,
+                "grimoire",
+                None,
+                forward("normandy"),
+                false,
+                false,
+            )
+            .unwrap();
+
+        let dry = store
+            .create_forward(registration, "grimoire", None, forward("mako"), true, true)
+            .unwrap();
+        assert_eq!(dry.replaced.len(), 1);
+        assert!(dry.created.token.is_none());
+        assert!(store
+            .authenticate(first.created.token.as_deref().unwrap())
+            .unwrap()
+            .is_some());
+
+        let second = store
+            .create_forward(registration, "grimoire", None, forward("mako"), true, false)
+            .unwrap();
+        assert_eq!(
+            second
+                .replaced
+                .iter()
+                .map(|token| token.id)
+                .collect::<Vec<_>>(),
+            [first.created.summary.id]
+        );
+        assert!(store
+            .authenticate(first.created.token.as_deref().unwrap())
+            .unwrap()
+            .is_none());
+        assert!(store
+            .authenticate(second.created.token.as_deref().unwrap())
+            .unwrap()
+            .is_some());
+    }
+
+    #[test]
+    fn forward_tokens_need_a_valid_device_and_person() {
+        let temporary = tempfile::tempdir().unwrap();
+        let store = ApiTokenStore::at(temporary.path());
+        for device in ["", "-lead", "has space", "ümlaut", &"x".repeat(64)] {
+            assert!(
+                store
+                    .create_forward(Ulid::new(), "grimoire", None, forward(device), false, true)
+                    .is_err(),
+                "{device:?}"
+            );
+        }
+        let mut nobody = forward("mako");
+        nobody.person = " ".to_string();
+        assert!(store
+            .create_forward(Ulid::new(), "grimoire", None, nobody, false, true)
+            .is_err());
+        assert!(store
+            .create(Ulid::new(), "grimoire", None, ApiTokenScope::Forward, true)
+            .is_err());
+    }
+
+    #[test]
+    fn revoking_a_scope_removes_its_tokens_in_every_vault() {
+        let temporary = tempfile::tempdir().unwrap();
+        let store = ApiTokenStore::at(temporary.path());
+        let vault = store
+            .create(Ulid::new(), "grimoire", None, ApiTokenScope::Vault, false)
+            .unwrap();
+        for (wiki, device) in [("grimoire", "mako"), ("saga", "normandy")] {
+            store
+                .create_forward(Ulid::new(), wiki, None, forward(device), false, false)
+                .unwrap();
+        }
+        assert_eq!(
+            store
+                .revoke_scope(ApiTokenScope::Forward, true)
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(store.list().unwrap().len(), 3, "a dry run revokes nothing");
+        let revoked = store.revoke_scope(ApiTokenScope::Forward, false).unwrap();
+        assert_eq!(revoked.len(), 2);
+        let left = store.list().unwrap();
+        assert_eq!(
+            left.iter().map(|token| token.id).collect::<Vec<_>>(),
+            [vault.summary.id]
+        );
+        let stored: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(store.path()).unwrap()).unwrap();
+        assert_eq!(stored["version"], API_TOKEN_STORE_VERSION);
+    }
+
+    #[test]
+    fn a_token_of_an_unknown_scope_is_kept_through_a_rewrite() {
+        let temporary = tempfile::tempdir().unwrap();
+        let store = ApiTokenStore::at(temporary.path());
+        let vault = store
+            .create(Ulid::new(), "grimoire", None, ApiTokenScope::Vault, false)
+            .unwrap();
+        let mut stored: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(store.path()).unwrap()).unwrap();
+        let mut future = stored["tokens"][0].clone();
+        future["id"] = serde_json::json!(Ulid::new().to_string());
+        future["scope"] = serde_json::json!("teleport");
+        future["teleport"] = serde_json::json!({ "to": "mars" });
+        stored["tokens"]
+            .as_array_mut()
+            .unwrap()
+            .push(future.clone());
+        vulcan_core::durable::replace(
+            store.path(),
+            &serde_json::to_vec(&stored).unwrap(),
+            vulcan_core::durable::Durability::Full,
+        )
+        .unwrap();
+
+        assert_eq!(
+            store.list().unwrap().len(),
+            1,
+            "the unknown token is not listed"
+        );
+        assert!(store
+            .authenticate(vault.token.as_deref().unwrap())
+            .unwrap()
+            .is_some());
+        store
+            .create(Ulid::new(), "saga", None, ApiTokenScope::Vault, false)
+            .unwrap();
+        let rewritten: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(store.path()).unwrap()).unwrap();
+        assert!(rewritten["tokens"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|token| token == &future));
+        assert_eq!(
+            rewritten["version"], SCOPED_API_TOKEN_STORE_VERSION,
+            "an older daemon refuses the store instead of taking the token for a vault token"
+        );
     }
 
     #[test]

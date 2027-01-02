@@ -441,8 +441,10 @@ async fn resolve_principal(
                     registration_id: wiki.registration_id,
                     token_id: record.id,
                 }),
-                // A notify token reaches only the MCP listener's ingress.
-                crate::api_tokens::ApiTokenScope::Notify => None,
+                // Notify and forward tokens reach only the MCP listener's
+                // ingress.
+                crate::api_tokens::ApiTokenScope::Notify
+                | crate::api_tokens::ApiTokenScope::Forward => None,
                 // A vault token never rides in a URL.
                 crate::api_tokens::ApiTokenScope::Vault
                 | crate::api_tokens::ApiTokenScope::Read
@@ -1238,17 +1240,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn notify_tokens_reach_no_rest_route() {
+    async fn notify_and_forward_tokens_reach_no_rest_route() {
         let (_temporary, state) = fixture();
         let notes = state
             .registry
             .show(&WikiId::parse("notes").unwrap())
             .unwrap()
             .registration;
-        let token = state
-            .api_tokens
-            .clone()
-            .unwrap()
+        let store = state.api_tokens.clone().unwrap();
+        let notify = store
             .create_notify(
                 notes.registration_id,
                 "notes",
@@ -1263,35 +1263,55 @@ mod tests {
             .unwrap()
             .token
             .unwrap();
+        let forward = store
+            .create_forward(
+                notes.registration_id,
+                "notes",
+                None,
+                crate::api_tokens::ForwardTokenSettings {
+                    device: "mako".to_string(),
+                    person: "eric".to_string(),
+                    may_alert: true,
+                },
+                false,
+                false,
+            )
+            .unwrap()
+            .created
+            .token
+            .unwrap();
         let router = companion_router(state);
-        for (method, uri) in [
-            (Method::GET, "/health"),
-            (Method::GET, "/vaults"),
-            (Method::GET, "/notes/health"),
-            (Method::GET, "/notes/search"),
-            (Method::GET, "/notes/tasks.ics"),
-        ] {
+        for token in [notify, forward] {
+            for (method, uri) in [
+                (Method::GET, "/health"),
+                (Method::GET, "/vaults"),
+                (Method::GET, "/notes/health"),
+                (Method::GET, "/notes/search"),
+                (Method::GET, "/notes/tasks.ics"),
+            ] {
+                let response = router
+                    .clone()
+                    .oneshot(token_request(&token, method.clone(), uri))
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    response.status(),
+                    StatusCode::UNAUTHORIZED,
+                    "{method} {uri}"
+                );
+            }
             let response = router
                 .clone()
-                .oneshot(token_request(&token, method.clone(), uri))
+                .oneshot(
+                    HttpRequest::builder()
+                        .uri(format!("/notes/tasks.ics?token={token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
                 .await
                 .unwrap();
-            assert_eq!(
-                response.status(),
-                StatusCode::UNAUTHORIZED,
-                "{method} {uri}"
-            );
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         }
-        let response = router
-            .oneshot(
-                HttpRequest::builder()
-                    .uri(format!("/notes/tasks.ics?token={token}"))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
 
     async fn body_json(response: Response) -> Value {

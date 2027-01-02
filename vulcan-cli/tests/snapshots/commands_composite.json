@@ -17988,7 +17988,46 @@
                     ]
                   },
                   {
-                    "help": "The `[notifications.people]` name a notify token's notifications go to",
+                    "help": "Create a device token, which can only forward one device's sync notices and heartbeats to `POST <endpoint>/notify/<id>` on the MCP listener (`[notifications.forward]` in the device's daemon.toml)",
+                    "id": "forward",
+                    "long": "forward",
+                    "possible_values": [
+                      "true",
+                      "false"
+                    ],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "FORWARD"
+                    ]
+                  },
+                  {
+                    "help": "The device a forward token is for: its identity in every record and in `vulcan notify devices`",
+                    "id": "device",
+                    "long": "device",
+                    "possible_values": [],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "NAME"
+                    ]
+                  },
+                  {
+                    "help": "Revoke the device's current forward token in the same step, keeping its records and state",
+                    "id": "replace",
+                    "long": "replace",
+                    "possible_values": [
+                      "true",
+                      "false"
+                    ],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "REPLACE"
+                    ]
+                  },
+                  {
+                    "help": "The `[notifications.people]` name a notify or forward token's notifications go to",
                     "id": "person",
                     "long": "person",
                     "possible_values": [],
@@ -17999,7 +18038,7 @@
                     ]
                   },
                   {
-                    "help": "Let a notify token send `alert` notifications; without it they are capped at `notify`",
+                    "help": "Let a notify or forward token send `alert` notifications; without it they are capped at `notify`",
                     "id": "may_alert",
                     "long": "may-alert",
                     "possible_values": [
@@ -18059,7 +18098,7 @@
                 "subcommands": []
               },
               {
-                "about": "Revoke one API token by its ID",
+                "about": "Revoke one API token by its ID, or every token of a scope",
                 "name": "revoke",
                 "options": [
                   {
@@ -18067,14 +18106,31 @@
                     "id": "token_id",
                     "long": null,
                     "possible_values": [],
-                    "required": true,
+                    "required": false,
                     "short": null,
                     "value_names": [
                       "TOKEN_ID"
                     ]
                   },
                   {
-                    "help": "Report the token without revoking it",
+                    "help": "Revoke every token of this scope in every vault, such as `forward` before downgrading past the release that added it",
+                    "id": "scope",
+                    "long": "scope",
+                    "possible_values": [
+                      "vault",
+                      "read",
+                      "feed",
+                      "notify",
+                      "forward"
+                    ],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "SCOPE"
+                    ]
+                  },
+                  {
+                    "help": "Report the tokens without revoking them",
                     "id": "dry_run",
                     "long": "dry-run",
                     "possible_values": [

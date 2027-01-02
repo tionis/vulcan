@@ -385,23 +385,37 @@ fn handle_token_command(
             feed,
             read_only,
             notify,
+            forward,
+            device,
+            replace,
             person,
             may_alert,
             per_hour,
             dry_run,
         } => {
             let wiki = registry.show(&parse_id(id)?).map_err(CliError::operation)?;
-            let kind = match (*notify, person.as_deref()) {
-                (true, Some(person)) => TokenKind::Notify {
+            if (person.is_some() || *may_alert) && !*notify && !*forward {
+                return Err(CliError::operation(
+                    "`--person` and `--may-alert` apply to `--notify` and `--forward` tokens",
+                ));
+            }
+            let kind = match (*notify, *forward, person.as_deref(), device.as_deref()) {
+                (true, _, Some(person), _) => TokenKind::Notify {
                     person,
                     may_alert: *may_alert,
                     per_hour: *per_hour,
+                },
+                (_, true, Some(person), Some(device)) => TokenKind::Forward {
+                    device,
+                    person,
+                    may_alert: *may_alert,
+                    replace: *replace,
                 },
                 _ if *feed => TokenKind::Plain(ApiTokenScope::Feed),
                 _ if *read_only => TokenKind::Plain(ApiTokenScope::Read),
                 _ => TokenKind::Plain(ApiTokenScope::Vault),
             };
-            let (scope, created) = issue_token(
+            let (scope, created, replaced) = issue_token(
                 &store,
                 &wiki.registration,
                 label.as_deref(),
@@ -409,13 +423,26 @@ fn handle_token_command(
                 *dry_run,
             )?;
             if cli.output == OutputFormat::Json {
-                return print_json(&created);
+                return print_json(&vulcan_daemon::api_tokens::CreatedForwardToken {
+                    created,
+                    replaced,
+                });
             }
             print_created_token(scope, &created, wiki.registration.id.as_str());
+            print_replaced_tokens(&replaced, *dry_run);
             Ok(())
         }
         VaultTokenCommand::List { id } => list_tokens(cli, registry, &store, id.as_deref()),
-        VaultTokenCommand::Revoke { token_id, dry_run } => {
+        VaultTokenCommand::Revoke {
+            scope: Some(scope),
+            dry_run,
+            ..
+        } => revoke_token_scope(cli, &store, *scope, *dry_run),
+        VaultTokenCommand::Revoke {
+            token_id: Some(token_id),
+            dry_run,
+            ..
+        } => {
             let id = ulid::Ulid::from_string(token_id).map_err(|error| {
                 CliError::operation(format!("invalid API token ID `{token_id}`: {error}"))
             })?;
@@ -437,8 +464,73 @@ fn handle_token_command(
                     revoked.id, revoked.wiki_id
                 );
             }
+            print_forget_hint(std::slice::from_ref(&revoked));
             Ok(())
         }
+        VaultTokenCommand::Revoke { .. } => {
+            Err(CliError::operation("give a token ID or `--scope`"))
+        }
+    }
+}
+
+/// `vault token revoke --scope`: every token of one scope, in every vault.
+fn revoke_token_scope(
+    cli: &Cli,
+    store: &vulcan_daemon::api_tokens::ApiTokenStore,
+    scope: crate::cli::ApiTokenScopeArg,
+    dry_run: bool,
+) -> Result<(), CliError> {
+    use crate::cli::ApiTokenScopeArg;
+    use vulcan_daemon::api_tokens::ApiTokenScope;
+    let scope = match scope {
+        ApiTokenScopeArg::Vault => ApiTokenScope::Vault,
+        ApiTokenScopeArg::Read => ApiTokenScope::Read,
+        ApiTokenScopeArg::Feed => ApiTokenScope::Feed,
+        ApiTokenScopeArg::Notify => ApiTokenScope::Notify,
+        ApiTokenScopeArg::Forward => ApiTokenScope::Forward,
+    };
+    let revoked = store
+        .revoke_scope(scope, dry_run)
+        .map_err(CliError::operation)?;
+    if cli.output == OutputFormat::Json {
+        return print_json(&serde_json::json!({
+            "revoked": revoked,
+            "dry_run": dry_run,
+        }));
+    }
+    let verb = if dry_run { "Would revoke" } else { "Revoked" };
+    println!(
+        "{verb} {} {} token{}.",
+        revoked.len(),
+        scope.as_str(),
+        if revoked.len() == 1 { "" } else { "s" }
+    );
+    for token in &revoked {
+        println!("  {} for `{}`", token.id, token.wiki_id);
+    }
+    print_forget_hint(&revoked);
+    Ok(())
+}
+
+/// After revoking device tokens for good: the devices' state stays on this
+/// device until forgotten.
+fn print_forget_hint(revoked: &[vulcan_daemon::api_tokens::ApiTokenSummary]) {
+    for forward in revoked.iter().filter_map(|token| token.forward.as_ref()) {
+        println!(
+            "Device `{0}` keeps its state here; `vulcan notify devices forget {0}` removes it.",
+            forward.device
+        );
+    }
+}
+
+/// The device tokens a `--replace` revoked, or would revoke.
+fn print_replaced_tokens(replaced: &[vulcan_daemon::api_tokens::ApiTokenSummary], dry_run: bool) {
+    for token in replaced {
+        println!(
+            "{} the device's previous token {}.",
+            if dry_run { "Would revoke" } else { "Revoked" },
+            token.id
+        );
     }
 }
 
@@ -469,12 +561,18 @@ fn print_created_token(
                     "Send notifications to POST <endpoint>/notify/{wiki_id} on the MCP listener with `Authorization: Bearer <token>`."
                 );
             }
+            if scope == ApiTokenScope::Forward {
+                println!(
+                    "On the device, put the token in daemon.env and name it in `[notifications.forward]` of daemon.toml (vault = \"{wiki_id}\")."
+                );
+            }
         }
         None => println!(
             "Would create {} token for `{}`.",
             match scope {
                 ApiTokenScope::Feed => "a feed",
                 ApiTokenScope::Notify => "a notify",
+                ApiTokenScope::Forward => "a device",
                 ApiTokenScope::Read => "a read-only",
                 ApiTokenScope::Vault => "an API",
             },
@@ -492,7 +590,20 @@ enum TokenKind<'a> {
         may_alert: bool,
         per_hour: Option<u32>,
     },
+    Forward {
+        device: &'a str,
+        person: &'a str,
+        may_alert: bool,
+        replace: bool,
+    },
 }
+
+/// A token `issue_token` made, with the device tokens it replaced.
+type IssuedToken = (
+    vulcan_daemon::api_tokens::ApiTokenScope,
+    vulcan_daemon::api_tokens::CreatedApiToken,
+    Vec<vulcan_daemon::api_tokens::ApiTokenSummary>,
+);
 
 fn issue_token(
     store: &vulcan_daemon::api_tokens::ApiTokenStore,
@@ -500,15 +611,34 @@ fn issue_token(
     label: Option<&str>,
     kind: &TokenKind<'_>,
     dry_run: bool,
-) -> Result<
-    (
-        vulcan_daemon::api_tokens::ApiTokenScope,
-        vulcan_daemon::api_tokens::CreatedApiToken,
-    ),
-    CliError,
-> {
-    use vulcan_daemon::api_tokens::{ApiTokenScope, NotifyTokenSettings, DEFAULT_NOTIFY_PER_HOUR};
+) -> Result<IssuedToken, CliError> {
+    use vulcan_daemon::api_tokens::{
+        ApiTokenScope, ForwardTokenSettings, NotifyTokenSettings, DEFAULT_NOTIFY_PER_HOUR,
+    };
     match kind {
+        TokenKind::Forward {
+            device,
+            person,
+            may_alert,
+            replace,
+        } => {
+            check_notify_person(&registration.path, person)?;
+            store
+                .create_forward(
+                    registration.registration_id,
+                    registration.id.as_str(),
+                    label,
+                    ForwardTokenSettings {
+                        device: (*device).to_string(),
+                        person: (*person).to_string(),
+                        may_alert: *may_alert,
+                    },
+                    *replace,
+                    dry_run,
+                )
+                .map(|created| (ApiTokenScope::Forward, created.created, created.replaced))
+                .map_err(CliError::operation)
+        }
         TokenKind::Notify {
             person,
             may_alert,
@@ -529,7 +659,7 @@ fn issue_token(
                     },
                     dry_run,
                 )
-                .map(|created| (ApiTokenScope::Notify, created))
+                .map(|created| (ApiTokenScope::Notify, created, Vec::new()))
                 .map_err(CliError::operation)
         }
         TokenKind::Plain(scope) => store
@@ -540,7 +670,7 @@ fn issue_token(
                 *scope,
                 dry_run,
             )
-            .map(|created| (*scope, created))
+            .map(|created| (*scope, created, Vec::new()))
             .map_err(CliError::operation),
     }
 }
@@ -616,6 +746,7 @@ fn list_tokens(
                     vulcan_daemon::api_tokens::ApiTokenScope::Read => "read",
                     vulcan_daemon::api_tokens::ApiTokenScope::Feed => "feed",
                     vulcan_daemon::api_tokens::ApiTokenScope::Notify => "notify",
+                    vulcan_daemon::api_tokens::ApiTokenScope::Forward => "forward",
                 }),
                 Cell::plain(crate::commands::daemon::format_age(
                     listing.token.created_unix_ms,
@@ -653,10 +784,11 @@ fn scope_noun(scope: vulcan_daemon::api_tokens::ApiTokenScope) -> &'static str {
         vulcan_daemon::api_tokens::ApiTokenScope::Read => "read-only API",
         vulcan_daemon::api_tokens::ApiTokenScope::Feed => "feed",
         vulcan_daemon::api_tokens::ApiTokenScope::Notify => "notify",
+        vulcan_daemon::api_tokens::ApiTokenScope::Forward => "device",
     }
 }
 
-/// A notify token's person must be declared in the vault's
+/// A notify or forward token's person must be declared in the vault's
 /// `[notifications.people]`, or nothing it sends would reach anyone.
 fn check_notify_person(vault: &std::path::Path, person: &str) -> Result<(), CliError> {
     let people = vulcan_core::load_vault_config(&vulcan_core::VaultPaths::new(vault))

@@ -43002,6 +43002,80 @@ fn vault_tokens_are_created_once_listed_without_secrets_and_revoked() {
     let notify_id = notify["id"].as_str().expect("notify token id").to_string();
     assert_eq!(json(&["list", "notes"])[1]["scope"], "notify");
     json(&["revoke", &notify_id]);
+    // A device token: one per device unless replaced, and revocable by scope.
+    let device = json(&[
+        "create",
+        "notes",
+        "--forward",
+        "--device",
+        "mako",
+        "--person",
+        "eric",
+        "--may-alert",
+    ]);
+    assert_eq!(device["scope"], "forward");
+    assert_eq!(
+        device["forward"],
+        serde_json::json!({"device": "mako", "person": "eric", "may_alert": true})
+    );
+    assert_eq!(device["label"], "device mako");
+    let device_id = device["id"].as_str().expect("device token id").to_string();
+    for args in [
+        &[
+            "create",
+            "notes",
+            "--forward",
+            "--device",
+            "mako",
+            "--person",
+            "eric",
+        ][..],
+        &[
+            "create",
+            "notes",
+            "--forward",
+            "--device",
+            "mako",
+            "--person",
+            "nobody",
+        ],
+        &["create", "notes", "--forward", "--person", "eric"],
+        &["create", "notes", "--device", "mako", "--person", "eric"],
+        &[
+            "create",
+            "notes",
+            "--forward",
+            "--device",
+            "mako",
+            "--person",
+            "eric",
+            "--notify",
+        ],
+    ] {
+        cargo_vulcan_with_xdg_config(&config_home)
+            .args(["vault", "token"])
+            .args(args)
+            .assert()
+            .failure();
+    }
+    let replacement = json(&[
+        "create",
+        "notes",
+        "--forward",
+        "--device",
+        "mako",
+        "--person",
+        "eric",
+        "--replace",
+    ]);
+    assert_eq!(replacement["replaced"][0]["id"], device_id.as_str());
+    assert_eq!(replacement["forward"]["may_alert"], false);
+    let by_scope = json(&["revoke", "--scope", "forward", "--dry-run"]);
+    assert_eq!(by_scope["revoked"].as_array().map(Vec::len), Some(1));
+    assert_eq!(json(&["list", "notes"]).as_array().map(Vec::len), Some(2));
+    let by_scope = json(&["revoke", "--scope", "forward"]);
+    assert_eq!(by_scope["revoked"][0]["id"], replacement["id"]);
+    assert_eq!(json(&["list", "notes"]).as_array().map(Vec::len), Some(1));
     let listed = json(&["list"]);
     let listing_text = listed.to_string();
     // `vat_<ulid>_<secret>`: the secret is URL-safe base64 and may itself

@@ -7657,14 +7657,32 @@ pub enum VaultTokenCommand {
         notify: bool,
         #[arg(
             long,
-            requires = "notify",
-            help = "The `[notifications.people]` name a notify token's notifications go to"
+            conflicts_with_all = ["feed", "read_only", "notify", "per_hour"],
+            requires_all = ["person", "device"],
+            help = "Create a device token, which can only forward one device's sync notices and heartbeats to `POST <endpoint>/notify/<id>` on the MCP listener (`[notifications.forward]` in the device's daemon.toml)"
+        )]
+        forward: bool,
+        #[arg(
+            long,
+            requires = "forward",
+            value_name = "NAME",
+            help = "The device a forward token is for: its identity in every record and in `vulcan notify devices`"
+        )]
+        device: Option<String>,
+        #[arg(
+            long,
+            requires = "forward",
+            help = "Revoke the device's current forward token in the same step, keeping its records and state"
+        )]
+        replace: bool,
+        #[arg(
+            long,
+            help = "The `[notifications.people]` name a notify or forward token's notifications go to"
         )]
         person: Option<String>,
         #[arg(
             long,
-            requires = "notify",
-            help = "Let a notify token send `alert` notifications; without it they are capped at `notify`"
+            help = "Let a notify or forward token send `alert` notifications; without it they are capped at `notify`"
         )]
         may_alert: bool,
         #[arg(
@@ -7682,13 +7700,33 @@ pub enum VaultTokenCommand {
         #[arg(help = "Only tokens of this registered vault")]
         id: Option<String>,
     },
-    #[command(about = "Revoke one API token by its ID")]
+    #[command(about = "Revoke one API token by its ID, or every token of a scope")]
     Revoke {
-        #[arg(help = "Token ID from `vault token list`")]
-        token_id: String,
-        #[arg(long, help = "Report the token without revoking it")]
+        #[arg(
+            required_unless_present = "scope",
+            help = "Token ID from `vault token list`"
+        )]
+        token_id: Option<String>,
+        #[arg(
+            long,
+            value_enum,
+            conflicts_with = "token_id",
+            help = "Revoke every token of this scope in every vault, such as `forward` before downgrading past the release that added it"
+        )]
+        scope: Option<ApiTokenScopeArg>,
+        #[arg(long, help = "Report the tokens without revoking them")]
         dry_run: bool,
     },
+}
+
+/// An API token scope, for `vault token revoke --scope`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ApiTokenScopeArg {
+    Vault,
+    Read,
+    Feed,
+    Notify,
+    Forward,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
