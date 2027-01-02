@@ -128,9 +128,11 @@ jobs:
         run: cargo +nightly install cargo-fuzz --locked --version 0.13.2
 
       # An optimized address-sanitizer build of vulcan-app didn't finish in an
-      # hour (rustc needs over 7 GB for vulcan-core alone in that mode). The
-      # targets here are safe Rust hunting panics, so build them unoptimized
-      # and without the sanitizer; debug assertions stay on.
+      # hour (rustc needs over 7 GB for vulcan-core alone in that mode), so
+      # build these targets unoptimized and without the sanitizer; debug
+      # assertions stay on. collab_update feeds untrusted updates to yrs, which
+      # contains unsafe code: without ASan this job finds panics and failed
+      # assertions but can miss memory errors inside yrs.
       - name: Fuzz co-editing updates
         run: cargo +nightly fuzz run --dev --sanitizer none collab_update --features collab -- -max_total_time=20
 

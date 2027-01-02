@@ -237,9 +237,9 @@ pub struct GateAEvidence {
     pub status: EvidenceStatus,
 }
 
-/// The Gate A evidence behind this ledger. The fuzz targets stay
-/// `CompiledNotRun` until the hardening fuzz job runs `app_package` and
-/// `app_manifest` for real.
+/// The Gate A evidence behind this ledger. The fuzz targets `app_package` and
+/// `app_manifest` passed in Hardening run 53263870619 (2027-01-02, 20 seconds
+/// per target).
 pub const GATE_A_EVIDENCE: &[GateAEvidence] = &[
     GateAEvidence {
         artifact: "Package format and validator unit tests (`vulcan-app-package`)",
@@ -251,7 +251,7 @@ pub const GATE_A_EVIDENCE: &[GateAEvidence] = &[
     },
     GateAEvidence {
         artifact: "Fuzz targets `app_package` and `app_manifest`",
-        status: EvidenceStatus::CompiledNotRun,
+        status: EvidenceStatus::Passing,
     },
     GateAEvidence {
         artifact: "Method registry checked against the `SPEC.md` §7 table",

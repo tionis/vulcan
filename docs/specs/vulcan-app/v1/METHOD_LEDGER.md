@@ -89,10 +89,10 @@ Every method additionally validates the caller or session, installation, instanc
 | --- | --- |
 | Package format and validator unit tests (`vulcan-app-package`) | passing |
 | Strict ZIP reader vectors (`examples/zip-profile/`) | passing |
-| Fuzz targets `app_package` and `app_manifest` | compiled, not yet run |
+| Fuzz targets `app_package` and `app_manifest` | passing |
 | Method registry checked against the `SPEC.md` §7 table | passing |
 
-The fuzz targets compile but have not run: the hardening workflow's fuzz job fails at an earlier target before reaching them. Their row changes to passing once that job runs them for real.
+The fuzz targets ran without a finding in the hardening workflow's fuzz job, Hardening run 53263870619 (2027-01-02), for 20 seconds each, `app_package` seeded with the strict ZIP reader vectors. That job is a smoke pass on dispatch, not sustained fuzzing; `docs/hardening.md` covers longer runs.
 
 ## Typed operation discriminators
 
