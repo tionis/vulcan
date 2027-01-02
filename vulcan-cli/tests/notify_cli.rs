@@ -449,3 +449,25 @@ fn notify_devices_lists_forwarding_devices_and_forgets_them() {
     let again = setup.json(&["--output", "json", "notify", "devices", "forget", "mako"]);
     assert_eq!(again["known"], false);
 }
+
+#[test]
+fn notify_forward_test_needs_the_section_and_dry_runs_without_sending() {
+    let setup = Setup::new(1);
+    setup
+        .run(&["notify", "forward", "test"])
+        .failure()
+        .stderr(predicates::str::contains("[notifications.forward]"));
+    let daemon = setup.root().join("config/vulcan/daemon.toml");
+    let mut config = fs::read_to_string(&daemon).expect("daemon.toml");
+    config.push_str(
+        "\n[notifications.forward]\nendpoint = \"https://collector.example.test\"\n\
+         vault = \"grimoire\"\ntoken_env = \"VULCAN_TEST_FORWARD_CLI\"\n",
+    );
+    fs::write(&daemon, config).expect("daemon.toml");
+    let dry = setup.json(&["--output", "json", "notify", "forward", "test", "--dry-run"]);
+    assert_eq!(dry["dry_run"], true);
+    assert_eq!(dry["url"], "https://collector.example.test/notify/grimoire");
+    assert_eq!(dry["heartbeat"]["type"], "heartbeat");
+    assert_eq!(dry["heartbeat"]["heartbeat_minutes"], 15);
+    assert!(dry.get("heartbeat_status").is_none());
+}

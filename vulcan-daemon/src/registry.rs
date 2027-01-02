@@ -472,6 +472,61 @@ pub struct DaemonNotificationConfig {
     /// the environment only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home_assistant: Option<vulcan_app::notify::home_assistant::HomeAssistantChannelConfig>,
+    /// Forwarding to a collector (`docs/design/central-sync-notifications.md`
+    /// §4): this device's sync notices go, through the reserved `forward`
+    /// sink, to another device's notification ingress, with heartbeats.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forward: Option<DaemonForwardConfig>,
+}
+
+/// `[notifications.forward]`: where this device forwards its sync notices
+/// and heartbeats, and with which device token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DaemonForwardConfig {
+    /// The collector's public MCP (ingress) endpoint, such as
+    /// `https://vulcan.example.org`; requests go to
+    /// `<endpoint>/notify/<vault>`.
+    pub endpoint: String,
+    /// The collector vault the token belongs to.
+    pub vault: String,
+    /// The environment variable holding the `forward` token (from
+    /// `daemon.env`).
+    pub token_env: String,
+    /// Minutes between heartbeats; 0 turns them off.
+    #[serde(default = "default_heartbeat_minutes")]
+    pub heartbeat_minutes: u32,
+}
+
+const fn default_heartbeat_minutes() -> u32 {
+    15
+}
+
+impl DaemonForwardConfig {
+    /// The ingress URL: `<endpoint>/notify/<vault>`.
+    #[must_use]
+    pub fn url(&self) -> String {
+        format!(
+            "{}/notify/{}",
+            self.endpoint.trim_end_matches('/'),
+            self.vault
+        )
+    }
+
+    /// The `Webhook` sink forwarding expands to: JSON sync events with the
+    /// device token, under the reserved id `forward`.
+    #[must_use]
+    pub fn webhook(&self) -> DaemonWebhookNotificationConfig {
+        DaemonWebhookNotificationConfig {
+            name: "forward".to_string(),
+            url: self.url(),
+            format: DaemonWebhookFormat::Json,
+            token_env: Some(self.token_env.clone()),
+            secret_env: None,
+            events: vec![NotificationEvent::Sync],
+            hub_human: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -536,6 +591,7 @@ impl Default for DaemonNotificationConfig {
             commands: Vec::new(),
             email: None,
             home_assistant: None,
+            forward: None,
         }
     }
 }
@@ -570,6 +626,7 @@ impl DaemonNotificationConfig {
             && self.commands.is_empty()
             && self.email.is_none()
             && self.home_assistant.is_none()
+            && self.forward.is_none()
     }
 }
 
@@ -2364,7 +2421,31 @@ fn validate_notification_config(config: &DaemonNotificationConfig) -> Result<(),
             RegistryError::InvalidDaemonSetting(format!("[notifications.home_assistant]: {error}"))
         })?;
     }
+    if let Some(forward) = &config.forward {
+        validate_forward(forward)?;
+    }
     Ok(())
+}
+
+fn validate_forward(forward: &DaemonForwardConfig) -> Result<(), RegistryError> {
+    let invalid = |message: &str| {
+        Err(RegistryError::InvalidDaemonSetting(format!(
+            "[notifications.forward]: {message}"
+        )))
+    };
+    if WikiId::parse(forward.vault.clone()).is_err() {
+        return invalid("`vault` must be the collector vault's ID");
+    }
+    if forward.heartbeat_minutes > vulcan_app::notify::devices::MAX_HEARTBEAT_MINUTES {
+        return invalid("`heartbeat_minutes` is at most 1440 (0 turns heartbeats off)");
+    }
+    validate_environment_name(&forward.token_env, "forward token")?;
+    // The endpoint must pass the rules of a webhook URL.
+    validate_webhook(&forward.webhook()).map_err(|error| {
+        RegistryError::InvalidDaemonSetting(format!(
+            "[notifications.forward]: `endpoint` is not usable: {error}"
+        ))
+    })
 }
 
 fn validate_notification_name(name: &str) -> Result<(), RegistryError> {
@@ -4255,6 +4336,55 @@ from = "Vulcan <vulcan@tionis.dev>"
             ),
             Err(RegistryError::InvalidDaemonSetting(_))
         ));
+    }
+
+    #[test]
+    fn forwarding_reads_and_checks_its_section() {
+        let temporary = tempdir().expect("temporary directory");
+        let path = temporary.path().join("daemon.toml");
+        let registry = WikiRegistry::at(path.clone());
+        fs::write(
+            &path,
+            "[notifications.forward]\nendpoint = \"https://vulcan.example.org/\"\n\
+             vault = \"grimoire\"\ntoken_env = \"VULCAN_FORWARD_TOKEN\"\n",
+        )
+        .expect("daemon.toml");
+        let forward = registry
+            .load()
+            .expect("forward config")
+            .notifications
+            .forward
+            .expect("forward section");
+        assert_eq!(forward.heartbeat_minutes, 15);
+        assert_eq!(forward.url(), "https://vulcan.example.org/notify/grimoire");
+        let webhook = forward.webhook();
+        assert_eq!(webhook.token_env.as_deref(), Some("VULCAN_FORWARD_TOKEN"));
+        assert_eq!(webhook.events, [NotificationEvent::Sync]);
+        for bad in [
+            "endpoint = \"http://vulcan.example.org\"\nvault = \"grimoire\"\ntoken_env = \"T\"\n",
+            "endpoint = \"https://vulcan.example.org\"\nvault = \"no vault\"\ntoken_env = \"T\"\n",
+            "endpoint = \"https://vulcan.example.org\"\nvault = \"grimoire\"\ntoken_env = \"not a name\"\n",
+            "endpoint = \"https://vulcan.example.org\"\nvault = \"grimoire\"\ntoken_env = \"T\"\nheartbeat_minutes = 1441\n",
+            "endpoint = \"https://vulcan.example.org\"\nvault = \"grimoire\"\ntoken_env = \"T\"\nsecret = \"x\"\n",
+        ] {
+            fs::write(&path, format!("[notifications.forward]\n{bad}")).expect("daemon.toml");
+            assert!(registry.load().is_err(), "{bad}");
+        }
+        fs::write(
+            &path,
+            "[notifications.forward]\nendpoint = \"http://127.0.0.1:8080\"\n\
+             vault = \"grimoire\"\ntoken_env = \"T\"\nheartbeat_minutes = 0\n",
+        )
+        .expect("daemon.toml");
+        assert_eq!(
+            registry
+                .load()
+                .expect("loopback HTTP and no heartbeats")
+                .notifications
+                .forward
+                .map(|forward| forward.heartbeat_minutes),
+            Some(0)
+        );
     }
 
     #[test]

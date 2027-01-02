@@ -32,6 +32,8 @@ const MAX_BODY_CHARS: usize = 16 * 1024;
 const MAX_NOTICE_ID_CHARS: usize = 64;
 const HOUR_MS: i64 = 60 * 60 * 1_000;
 const SYNC_RECOVERED: &str = "sync_recovered";
+/// The event of `vulcan notify forward test`'s sample notice.
+pub const SYNC_FORWARD_TEST: &str = "sync_forward_test";
 const SYNC_REMINDER: &str = "sync_reminder";
 
 /// Who forwards: a `forward` token and its settings.
@@ -57,6 +59,9 @@ pub enum ForwardedKind {
     Opened,
     Reminder,
     Fixed,
+    /// A sample from `vulcan notify forward test`: a `silent` record that
+    /// settles nothing and is settled by nothing.
+    Test,
 }
 
 /// One sync notice a device forwarded.
@@ -129,6 +134,7 @@ pub fn parse_forward_notice(body: &[u8]) -> Result<ForwardedNotice, IngressError
         .map_err(|error| invalid(format!("not a forwarded sync notice: {error}")))?;
     let kind = match payload.event.as_str() {
         SYNC_RECOVERED => ForwardedKind::Fixed,
+        SYNC_FORWARD_TEST => ForwardedKind::Test,
         SYNC_REMINDER => ForwardedKind::Reminder,
         event if event.starts_with("sync_") => ForwardedKind::Opened,
         event => return Err(invalid(format!("`{event}` is not a sync notice event"))),
@@ -207,7 +213,7 @@ fn invalid(message: String) -> IngressError {
 /// reminder; `silent` for a fixed notice; `notify` otherwise.
 fn level(source: &ForwardSource, notice: &ForwardedNotice) -> NotificationLevel {
     match notice.kind {
-        ForwardedKind::Fixed => NotificationLevel::Silent,
+        ForwardedKind::Fixed | ForwardedKind::Test => NotificationLevel::Silent,
         ForwardedKind::Opened
             if source.may_alert
                 && matches!(
@@ -283,7 +289,7 @@ pub fn record_forwarded(
     )
     .plain()
     .threaded(settles.clone());
-    if notice.kind != ForwardedKind::Fixed {
+    if !matches!(notice.kind, ForwardedKind::Fixed | ForwardedKind::Test) {
         record = record.settling(settles);
     }
     record.created_ms = now_ms;
@@ -459,6 +465,31 @@ mod tests {
             record(&mut outbox, &other, &opened, 4_000).recorded.len(),
             1
         );
+    }
+
+    #[test]
+    fn a_test_notice_is_a_silent_record_that_settles_nothing() {
+        let (_temporary, mut outbox) = outbox();
+        let opened = payload("sync_failed", "01PROB:opened", "network");
+        record(&mut outbox, &source(true), &opened, 1_000);
+        let test = serde_json::to_vec(&serde_json::json!({
+            "event": SYNC_FORWARD_TEST,
+            "wiki_id": "grimoire",
+            "notice_id": "test-01TEST:test",
+            "title": "grimoire on mako: forwarding works",
+            "body": "A test notice from `vulcan notify forward test`.",
+        }))
+        .unwrap();
+        let outcome = record(&mut outbox, &source(true), &test, 2_000);
+        assert_eq!((outcome.recorded.len(), outcome.settled), (1, 0));
+        let records = rows(&outbox);
+        assert_eq!(records.len(), 2);
+        let sample = records
+            .iter()
+            .find(|record| record.subject.ends_with("forwarding works"))
+            .unwrap();
+        assert_eq!(sample.level, NotificationLevel::Silent);
+        assert!(sample.settles.is_none());
     }
 
     #[test]

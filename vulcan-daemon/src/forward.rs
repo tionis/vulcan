@@ -1,16 +1,21 @@
 //! Central sync notifications, the device side
 //! (`docs/design/central-sync-notifications.md`): what this device's
 //! checkouts look like to a collector, for its heartbeats and for
-//! `vulcan notify devices`.
+//! `vulcan notify devices`, and the heartbeats themselves. Sync notices
+//! reach the collector through the alert ledger's `forward` sink; a
+//! heartbeat bypasses the ledger, so a missed one is missed and a device
+//! back after a day sends one, not 96.
 
 use crate::problems::{Problem, ProblemClass};
 use crate::registry::DaemonConfig;
+use crate::registry::DaemonForwardConfig;
 use crate::supervisor::SupervisedSyncJob;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::{Duration, Instant, SystemTime};
 use vulcan_app::notify::devices::{
-    load_devices, load_stale, CheckoutState, HeartbeatCheckout, MAX_HEARTBEAT_CHECKOUTS,
+    load_devices, load_stale, CheckoutState, Heartbeat, HeartbeatCheckout, MAX_HEARTBEAT_CHECKOUTS,
 };
 use vulcan_app::notify::outbox::Outbox;
 use vulcan_sync::SyncJobState;
@@ -46,6 +51,205 @@ pub fn local_checkouts(config: &DaemonConfig, state_root: &Path) -> Vec<Heartbea
             checkout(wiki, registration.sync_paused, &own, jobs)
         })
         .collect()
+}
+
+/// When a heartbeat is due (design §6.1): at daemon start, every interval,
+/// and when the wall clock jumps ahead of the monotonic clock by more than
+/// two intervals, which is a resume from sleep (the daemon has no sleep
+/// event of its own; the monotonic clock stops while the machine sleeps).
+#[derive(Debug, Clone)]
+pub struct HeartbeatTimer {
+    interval: Duration,
+    last_sent: Option<Instant>,
+    last_check: Option<(Instant, SystemTime)>,
+}
+
+impl HeartbeatTimer {
+    #[must_use]
+    pub fn new(minutes: u32) -> Self {
+        Self {
+            interval: Duration::from_secs(u64::from(minutes) * 60),
+            last_sent: None,
+            last_check: None,
+        }
+    }
+
+    /// Whether a heartbeat is due at `(mono, wall)`; call [`Self::sent`]
+    /// after sending one.
+    pub fn due(&mut self, mono: Instant, wall: SystemTime) -> bool {
+        let resumed = self.last_check.is_some_and(|(then_mono, then_wall)| {
+            let wall_elapsed = wall.duration_since(then_wall).unwrap_or_default();
+            let mono_elapsed = mono.saturating_duration_since(then_mono);
+            wall_elapsed.saturating_sub(mono_elapsed) > 2 * self.interval
+        });
+        self.last_check = Some((mono, wall));
+        resumed
+            || self
+                .last_sent
+                .is_none_or(|sent| mono.saturating_duration_since(sent) >= self.interval)
+    }
+
+    pub fn sent(&mut self, mono: Instant) {
+        self.last_sent = Some(mono);
+    }
+}
+
+/// This device's heartbeat: its version, interval and checkouts.
+#[must_use]
+pub fn heartbeat(config: &DaemonConfig, state_root: &Path, minutes: u32) -> Heartbeat {
+    Heartbeat::new(
+        env!("CARGO_PKG_VERSION"),
+        minutes,
+        local_checkouts(config, state_root),
+    )
+}
+
+/// Posts `body` to the collector with the device token; the HTTP status,
+/// or why nothing was sent.
+pub fn post_forward(
+    forward: &DaemonForwardConfig,
+    client: &reqwest::blocking::Client,
+    body: &[u8],
+    idempotency_key: Option<&str>,
+) -> Result<u16, String> {
+    let token = std::env::var(&forward.token_env).map_err(|_| {
+        format!(
+            "`{}` is not set (put the token in daemon.env)",
+            forward.token_env
+        )
+    })?;
+    let mut request = client
+        .post(forward.url())
+        .header("User-Agent", "vulcan-daemon/1")
+        .header("Content-Type", "application/json")
+        .bearer_auth(token)
+        .body(body.to_vec());
+    if let Some(key) = idempotency_key {
+        request = request.header("Idempotency-Key", key);
+    }
+    request
+        .send()
+        .map(|response| response.status().as_u16())
+        .map_err(|error| format!("cannot reach {}: {error}", forward.url()))
+}
+
+/// Sends this device's heartbeat, logging what went wrong; a 429 (one was
+/// taken within the last minute) is fine.
+pub fn send_heartbeat(
+    forward: &DaemonForwardConfig,
+    client: &reqwest::blocking::Client,
+    config: &DaemonConfig,
+    state_root: &Path,
+) {
+    let beat = heartbeat(config, state_root, forward.heartbeat_minutes);
+    let outcome = serde_json::to_vec(&beat)
+        .map_err(|error| error.to_string())
+        .and_then(|body| post_forward(forward, client, &body, None));
+    match outcome {
+        Ok(status) if (200..300).contains(&status) || status == 429 => {}
+        Ok(status) => eprintln!(
+            "level=warning event=notify_heartbeat_failed status={status}; the collector refused the heartbeat"
+        ),
+        Err(error) => eprintln!("level=warning event=notify_heartbeat_failed; {error}"),
+    }
+}
+
+/// What `vulcan notify forward test` did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ForwardTestReport {
+    pub url: String,
+    pub vault: String,
+    pub device: String,
+    /// The heartbeat sent (or, with `dry_run`, that would be sent).
+    pub heartbeat: Heartbeat,
+    /// The collector's answers, absent on a dry run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub heartbeat_status: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notice_status: Option<u16>,
+    pub dry_run: bool,
+    /// Whether both were taken: the heartbeat (a 429 means the daemon sent
+    /// one within the last minute, which is as good) and the notice.
+    pub ok: bool,
+    /// What a refusal most likely means.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+}
+
+/// Sends a heartbeat and a test notice, which the collector records as a
+/// `silent` record, to check `[notifications.forward]` end to end.
+pub fn forward_test(
+    forward: &DaemonForwardConfig,
+    config: &DaemonConfig,
+    state_root: &Path,
+    dry_run: bool,
+) -> Result<ForwardTestReport, String> {
+    let device = vulcan_app::hub::local_device_name();
+    let beat = heartbeat(config, state_root, forward.heartbeat_minutes.max(1));
+    let mut report = ForwardTestReport {
+        url: forward.url(),
+        vault: forward.vault.clone(),
+        device: device.clone(),
+        heartbeat: beat,
+        heartbeat_status: None,
+        notice_status: None,
+        dry_run,
+        ok: false,
+        hint: None,
+    };
+    if dry_run {
+        return Ok(report);
+    }
+    let client = reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|error| error.to_string())?;
+    let body = serde_json::to_vec(&report.heartbeat).map_err(|error| error.to_string())?;
+    let heartbeat_status = post_forward(forward, &client, &body, None)?;
+    let notice_id = format!("test-{}:test", ulid::Ulid::new());
+    let notice = serde_json::json!({
+        "version": 1,
+        "event": vulcan_app::notify::forward::SYNC_FORWARD_TEST,
+        "wiki_id": forward.vault,
+        "notice_id": notice_id,
+        "machine": device,
+        "title": format!("{} on {device}: forwarding works", forward.vault),
+        "body": "A test notice from `vulcan notify forward test`; nothing to do.",
+    });
+    let body = serde_json::to_vec(&notice).map_err(|error| error.to_string())?;
+    let notice_status = post_forward(
+        forward,
+        &client,
+        &body,
+        Some(&format!("vulcan-sync-notice-{notice_id}")),
+    )?;
+    let taken = |status: u16| (200..300).contains(&status);
+    report.ok = (taken(heartbeat_status) || heartbeat_status == 429) && taken(notice_status);
+    report.hint = [heartbeat_status, notice_status]
+        .into_iter()
+        .find(|status| !taken(*status) && *status != 429)
+        .map(|status| refusal_hint(status).to_string());
+    report.heartbeat_status = Some(heartbeat_status);
+    report.notice_status = Some(notice_status);
+    Ok(report)
+}
+
+/// What the collector's refusal most likely means.
+fn refusal_hint(status: u16) -> &'static str {
+    match status {
+        401 => "the token is unknown or revoked on the collector; check `token_env` and daemon.env",
+        403 => "the token is not a `forward` token of this vault; check `vault`",
+        404 => {
+            "the collector does not serve this vault on that endpoint; check `endpoint` and `vault`"
+        }
+        409 => "the token's person is not in the collector vault's `[notifications.people]`",
+        413 | 400 => {
+            "the collector refused the request body; are both devices on releases with forwarding?"
+        }
+        _ => "the collector or its proxy refused the request; see its logs",
+    }
 }
 
 /// What `vulcan notify devices` shows (design §6.2): this device's own
@@ -383,5 +587,142 @@ mod tests {
             Some(vulcan_core::config::DEFAULT_STALE_AFTER_MS)
         );
         assert!(!forget_device(temporary.path(), "normandy", false).unwrap());
+    }
+
+    #[test]
+    fn heartbeats_are_due_at_start_every_interval_and_after_a_resume() {
+        let mut timer = HeartbeatTimer::new(15);
+        let mono = Instant::now();
+        let wall = SystemTime::now();
+        assert!(timer.due(mono, wall), "at start");
+        timer.sent(mono);
+        let minute = Duration::from_secs(60);
+        assert!(!timer.due(mono + 5 * minute, wall + 5 * minute));
+        assert!(timer.due(mono + 15 * minute, wall + 15 * minute));
+        timer.sent(mono + 15 * minute);
+        // The machine slept for two hours: the wall clock moved, the
+        // monotonic one barely.
+        assert!(timer.due(
+            mono + 16 * minute,
+            wall + 16 * minute + Duration::from_hours(2)
+        ));
+        timer.sent(mono + 16 * minute);
+        // A small clock adjustment is no resume.
+        assert!(!timer.due(
+            mono + 17 * minute,
+            wall + 17 * minute + Duration::from_hours(2) + 10 * minute
+        ));
+    }
+
+    /// Answers each request with the next status, returning what came in.
+    fn collector(statuses: Vec<u16>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for status in statuses {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut bytes = Vec::new();
+                let mut buffer = [0_u8; 8192];
+                loop {
+                    let read = stream.read(&mut buffer).unwrap();
+                    bytes.extend_from_slice(&buffer[..read]);
+                    let text = String::from_utf8_lossy(&bytes).to_string();
+                    let Some(end) = text.find("\r\n\r\n") else {
+                        continue;
+                    };
+                    let length = text[..end]
+                        .lines()
+                        .find_map(|line| {
+                            line.to_ascii_lowercase()
+                                .strip_prefix("content-length: ")
+                                .and_then(|value| value.parse::<usize>().ok())
+                        })
+                        .unwrap_or(0);
+                    if bytes.len() >= end + 4 + length {
+                        break;
+                    }
+                }
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} X\r\nConnection: close\r\nContent-Length: 2\r\nContent-Type: application/json\r\n\r\n{{}}"
+                )
+                .unwrap();
+                requests.push(String::from_utf8_lossy(&bytes).to_string());
+            }
+            requests
+        });
+        (format!("http://{address}"), handle)
+    }
+
+    fn forward_config(endpoint: String, token_env: &str) -> DaemonForwardConfig {
+        DaemonForwardConfig {
+            endpoint,
+            vault: "grimoire".to_string(),
+            token_env: token_env.to_string(),
+            heartbeat_minutes: 15,
+        }
+    }
+
+    #[test]
+    fn forward_test_sends_a_heartbeat_and_a_test_notice() {
+        let temporary = tempfile::tempdir().unwrap();
+        let token_env = "VULCAN_TEST_FORWARD_TOKEN_OK";
+        std::env::set_var(token_env, "vat_test");
+        let (endpoint, collector) = collector(vec![200, 200]);
+        let forward = forward_config(endpoint, token_env);
+        let dry = forward_test(&forward, &DaemonConfig::default(), temporary.path(), true).unwrap();
+        assert!(dry.dry_run && dry.heartbeat_status.is_none());
+        let report =
+            forward_test(&forward, &DaemonConfig::default(), temporary.path(), false).unwrap();
+        assert!(report.ok, "{report:?}");
+        let requests = collector.join().unwrap();
+        assert!(
+            requests[0].starts_with("POST /notify/grimoire "),
+            "{}",
+            requests[0]
+        );
+        assert!(requests[0].contains("\"type\":\"heartbeat\""));
+        assert!(requests[0]
+            .to_ascii_lowercase()
+            .contains("authorization: bearer vat_test"));
+        assert!(requests[1].contains("sync_forward_test"));
+        assert!(requests[1]
+            .to_ascii_lowercase()
+            .contains("idempotency-key: vulcan-sync-notice-test-"));
+    }
+
+    #[test]
+    fn forward_test_explains_a_refusal() {
+        let temporary = tempfile::tempdir().unwrap();
+        let token_env = "VULCAN_TEST_FORWARD_TOKEN_REFUSED";
+        std::env::set_var(token_env, "vat_revoked");
+        let (endpoint, collector) = collector(vec![429, 401]);
+        let report = forward_test(
+            &forward_config(endpoint, token_env),
+            &DaemonConfig::default(),
+            temporary.path(),
+            false,
+        )
+        .unwrap();
+        collector.join().unwrap();
+        assert!(!report.ok);
+        assert_eq!(report.heartbeat_status, Some(429));
+        assert!(report.hint.unwrap().contains("revoked"));
+        let missing = forward_test(
+            &forward_config(
+                "http://127.0.0.1:9".to_string(),
+                "VULCAN_TEST_FORWARD_UNSET",
+            ),
+            &DaemonConfig::default(),
+            temporary.path(),
+            false,
+        )
+        .unwrap_err();
+        assert!(missing.contains("daemon.env"), "{missing}");
     }
 }

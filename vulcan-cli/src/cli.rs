@@ -9046,6 +9046,13 @@ pub enum NotifyCommand {
         command: Option<NotifyDevicesCommand>,
     },
     #[command(
+        about = "Check `[notifications.forward]`: where this device forwards its sync notices and heartbeats"
+    )]
+    Forward {
+        #[command(subcommand)]
+        command: NotifyForwardCommand,
+    },
+    #[command(
         about = "End hub mutes set from notification buttons (Mute thread, Mute sender) in this vault"
     )]
     Unmute {
@@ -9062,6 +9069,17 @@ pub enum NotifyCommand {
         #[arg(long, help = "End every mute of the person in this vault")]
         all: bool,
         #[arg(long, help = "Report the mutes that would end without ending them")]
+        dry_run: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum NotifyForwardCommand {
+    #[command(
+        about = "Send a heartbeat and a test notice to the collector, which records the notice as silent"
+    )]
+    Test {
+        #[arg(long, help = "Show the heartbeat and the URL without sending anything")]
         dry_run: bool,
     },
 }

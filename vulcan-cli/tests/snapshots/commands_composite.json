@@ -4895,6 +4895,34 @@
             ]
           },
           {
+            "about": "Check `[notifications.forward]`: where this device forwards its sync notices and heartbeats",
+            "name": "forward",
+            "options": [],
+            "subcommands": [
+              {
+                "about": "Send a heartbeat and a test notice to the collector, which records the notice as silent",
+                "name": "test",
+                "options": [
+                  {
+                    "help": "Show the heartbeat and the URL without sending anything",
+                    "id": "dry_run",
+                    "long": "dry-run",
+                    "possible_values": [
+                      "true",
+                      "false"
+                    ],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "DRY_RUN"
+                    ]
+                  }
+                ],
+                "subcommands": []
+              }
+            ]
+          },
+          {
             "about": "End hub mutes set from notification buttons (Mute thread, Mute sender) in this vault",
             "name": "unmute",
             "options": [

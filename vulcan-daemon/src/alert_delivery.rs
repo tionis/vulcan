@@ -661,6 +661,17 @@ pub fn spawn_alert_delivery(
     let worker_legacy = legacy.clone();
     let worker_notices = notices.clone();
     let due_sink_ids = sink_ids.clone();
+    // Heartbeats ride on the delivery worker's wake-ups (every 30 seconds
+    // at most) but bypass the ledger.
+    let mut heartbeats = config
+        .forward
+        .clone()
+        .filter(|forward| forward.heartbeat_minutes > 0)
+        .map(|forward| {
+            let timer = crate::forward::HeartbeatTimer::new(forward.heartbeat_minutes);
+            (forward, timer)
+        });
+    let heartbeat_root = state_root.to_path_buf();
     let handle = thread::spawn(move || {
         let client = reqwest::blocking::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -677,6 +688,12 @@ pub fn spawn_alert_delivery(
                 &stop,
             );
         }
+        send_due_heartbeat(
+            heartbeats.as_mut(),
+            client.as_ref().ok(),
+            &registry,
+            &heartbeat_root,
+        );
         loop {
             if matches!(
                 receiver.recv_timeout(WORKER_POLL),
@@ -695,6 +712,12 @@ pub fn spawn_alert_delivery(
                     &stop,
                 );
             }
+            send_due_heartbeat(
+                heartbeats.as_mut(),
+                client.as_ref().ok(),
+                &registry,
+                &heartbeat_root,
+            );
         }
     });
     Ok(Some((
@@ -705,6 +728,31 @@ pub fn spawn_alert_delivery(
         },
         AlertDeliveryWorker { handle },
     )))
+}
+
+/// Sends a heartbeat to the collector when one is due.
+fn send_due_heartbeat(
+    heartbeats: Option<&mut (
+        crate::registry::DaemonForwardConfig,
+        crate::forward::HeartbeatTimer,
+    )>,
+    client: Option<&reqwest::blocking::Client>,
+    registry: &WikiRegistry,
+    state_root: &Path,
+) {
+    let (Some((forward, timer)), Some(client)) = (heartbeats, client) else {
+        return;
+    };
+    let mono = Instant::now();
+    if !timer.due(mono, SystemTime::now()) {
+        return;
+    }
+    // A missed heartbeat is missed: the next is an interval later.
+    timer.sent(mono);
+    match registry.load() {
+        Ok(config) => crate::forward::send_heartbeat(forward, client, &config, state_root),
+        Err(error) => eprintln!("level=warning event=notify_heartbeat_failed; {error}"),
+    }
 }
 
 /// Records the notices whose time came without a job (network durations,
@@ -803,6 +851,11 @@ enum DeliverySink {
     /// (`docs/design/notifications.md`): sync notices and route results
     /// become records for the people who route them.
     Notify(PathBuf),
+    /// `[notifications.forward]`: sync notices go to a collector's ingress
+    /// (`docs/design/central-sync-notifications.md` §4), under the reserved
+    /// id `forward`. Its destination is device configuration, not vault
+    /// content, so no vault's permission profile gates it.
+    Forward(DaemonWebhookNotificationConfig),
 }
 
 /// The Telegram bot configuration when some bot user receives alerts.
@@ -823,6 +876,7 @@ impl DeliverySink {
             Self::Command(config) => format!("command:{}", config.name),
             Self::Telegram(_) => "telegram".to_string(),
             Self::Notify(_) => "notify".to_string(),
+            Self::Forward(_) => "forward".to_string(),
         }
     }
 
@@ -852,6 +906,12 @@ impl DeliverySink {
                 events: vec![NotificationEvent::Sync],
                 signed: false,
             }),
+            Self::Forward(_) => Some(AlertSinkStatus {
+                name: "forward".to_string(),
+                kind: "forward",
+                events: vec![NotificationEvent::Sync],
+                signed: false,
+            }),
             Self::Notify(_) => Some(AlertSinkStatus {
                 name: "notify".to_string(),
                 kind: "notify",
@@ -872,6 +932,7 @@ impl DeliverySink {
             Self::Command(config) => &config.name,
             Self::Telegram(_) => "telegram",
             Self::Notify(_) => "notify",
+            Self::Forward(_) => "forward",
         }
     }
 
@@ -886,7 +947,9 @@ impl DeliverySink {
                     | NotificationEvent::IntegrationRouteCompleted
                     | NotificationEvent::IntegrationRouteFailed
             ),
-            Self::Desktop | Self::Telegram(_) => event == NotificationEvent::Sync,
+            Self::Desktop | Self::Telegram(_) | Self::Forward(_) => {
+                event == NotificationEvent::Sync
+            }
             Self::Webhook(config) => config.events.contains(&event),
             Self::Command(config) => config.events.contains(&event),
         }
@@ -992,6 +1055,12 @@ fn configured_sinks(
                 .has_channel()
                 .then(|| DeliverySink::Notify(state_root.to_path_buf())),
         )
+        .chain(
+            config
+                .forward
+                .as_ref()
+                .map(|forward| DeliverySink::Forward(forward.webhook())),
+        )
         .collect()
 }
 
@@ -1070,6 +1139,12 @@ fn authorize_sink(
     wiki_id: &str,
     sink: &DeliverySink,
 ) -> Result<(), &'static str> {
+    // The forward sink's destination is the device's own configuration: no
+    // vault profile, not even an unreadable one, may silence the device's
+    // health reports.
+    if matches!(sink, DeliverySink::Forward(_)) {
+        return Ok(());
+    }
     let config = registry.load().map_err(|_| "registry_unavailable")?;
     let registration = config
         .vaults
@@ -1084,7 +1159,10 @@ fn authorize_sink(
     match sink {
         // Recipients are filtered by vault at delivery, like the bot's own
         // replies, which no network permission gates either.
-        DeliverySink::Desktop | DeliverySink::Telegram(_) | DeliverySink::Notify(_) => Ok(()),
+        DeliverySink::Desktop
+        | DeliverySink::Telegram(_)
+        | DeliverySink::Notify(_)
+        | DeliverySink::Forward(_) => Ok(()),
         DeliverySink::Webhook(config) => guard
             .check_network(&config.url)
             .map_err(|_| "network_permission_denied"),
@@ -1103,7 +1181,8 @@ fn deliver_sink(
         (DeliverySink::Desktop, DeliveryEvent::Sync(alert)) => {
             Ok(deliver_desktop(alert).map_err(|error| delivery_io_reason(&error))?)
         }
-        (DeliverySink::Webhook(config), _) => {
+        (DeliverySink::Webhook(config), _)
+        | (DeliverySink::Forward(config), DeliveryEvent::Sync(_)) => {
             deliver_webhook(config, event, client.ok_or("http_client_unavailable")?)
         }
         (DeliverySink::Command(config), _) => Ok(deliver_command(config, event)?),
@@ -1111,9 +1190,10 @@ fn deliver_sink(
             Err("telegram_requires_registry".into())
         }
         (DeliverySink::Notify(_), _) => Err("notify_requires_registry".into()),
-        (DeliverySink::Desktop | DeliverySink::Telegram(_), DeliveryEvent::Route(_)) => {
-            Err("unsupported_event".into())
-        }
+        (
+            DeliverySink::Desktop | DeliverySink::Telegram(_) | DeliverySink::Forward(_),
+            DeliveryEvent::Route(_),
+        ) => Err("unsupported_event".into()),
     }
 }
 
@@ -3063,6 +3143,19 @@ mod tests {
             authorize_sink(&registry, "alpha", &command),
             Err("execute_permission_denied")
         );
+        // The forward sink is device configuration: a profile without
+        // network access does not block it, nor does an unknown wiki.
+        let forward = DeliverySink::Forward(
+            crate::registry::DaemonForwardConfig {
+                endpoint: "https://collector.example.test".to_string(),
+                vault: "grimoire".to_string(),
+                token_env: "VULCAN_FORWARD_TOKEN".to_string(),
+                heartbeat_minutes: 15,
+            }
+            .webhook(),
+        );
+        assert_eq!(authorize_sink(&registry, "alpha", &forward), Ok(()));
+        assert_eq!(authorize_sink(&registry, "gone", &forward), Ok(()));
     }
 
     #[test]
@@ -3127,6 +3220,33 @@ mod tests {
             assert_eq!(sink_ids_for(&sinks, event), ["notify"]);
         }
         assert!(sink_ids_for(&sinks, NotificationEvent::Hub).is_empty());
+    }
+
+    #[test]
+    fn forwarding_adds_the_reserved_forward_sink_for_sync_events() {
+        let temporary = tempdir().expect("temporary directory");
+        let config = DaemonNotificationConfig {
+            forward: Some(crate::registry::DaemonForwardConfig {
+                endpoint: "https://collector.example.test".to_string(),
+                vault: "grimoire".to_string(),
+                token_env: "VULCAN_FORWARD_TOKEN".to_string(),
+                heartbeat_minutes: 15,
+            }),
+            ..DaemonNotificationConfig::default()
+        };
+        let sinks = configured_sinks(&config, None, temporary.path());
+        assert_eq!(
+            sinks.iter().map(DeliverySink::id).collect::<Vec<_>>(),
+            ["forward"]
+        );
+        assert_eq!(sink_ids_for(&sinks, NotificationEvent::Sync), ["forward"]);
+        assert!(sink_ids_for(&sinks, NotificationEvent::IntegrationRouteFailed).is_empty());
+        let status = sinks[0].status().expect("status");
+        assert_eq!((status.name.as_str(), status.kind), ("forward", "forward"));
+        assert!(
+            !config.has_channel(),
+            "forwarding runs no pipeline of its own"
+        );
     }
 
     #[test]

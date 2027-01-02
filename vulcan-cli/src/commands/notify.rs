@@ -1,4 +1,4 @@
-//! `vulcan notify test|status|devices|unmute`: the notification pipeline's
+//! `vulcan notify test|status|devices|forward|unmute`: the notification pipeline's
 //! operations (`docs/design/notifications.md` §3.6,
 //! `docs/design/central-sync-notifications.md` §6.2).
 
@@ -182,6 +182,9 @@ pub(crate) fn handle_notify_command(
             print_status(&report);
             Ok(())
         }
+        NotifyCommand::Forward {
+            command: crate::cli::NotifyForwardCommand::Test { dry_run },
+        } => notify_forward_test(cli, &context, &config, *dry_run),
         NotifyCommand::Devices { command } => {
             notify_devices(cli, &context, &config, command.as_ref())
         }
@@ -940,5 +943,51 @@ fn duration_label(ms: i64) -> String {
         format!("{}h", ms / HOUR)
     } else {
         format!("{}m", ms / MINUTE)
+    }
+}
+
+/// `vulcan notify forward test`.
+fn notify_forward_test(
+    cli: &Cli,
+    context: &DaemonProcessContext,
+    config: &DaemonConfig,
+    dry_run: bool,
+) -> Result<(), CliError> {
+    let forward = config.notifications.forward.as_ref().ok_or_else(|| {
+        CliError::operation(
+            "this device forwards nothing: add `[notifications.forward]` to daemon.toml",
+        )
+    })?;
+    let report =
+        vulcan_daemon::forward::forward_test(forward, config, &context.state_root, dry_run)
+            .map_err(CliError::operation)?;
+    if cli.output == OutputFormat::Json {
+        print_json(&report)?;
+    } else if dry_run {
+        println!(
+            "Would send a heartbeat ({} checkouts) and a test notice as `{}` to {}.",
+            report.heartbeat.checkouts.len(),
+            report.device,
+            report.url
+        );
+    } else if report.ok {
+        println!(
+            "The collector took the heartbeat and the test notice from `{}`; it shows in `vulcan notify devices` there and the notice reaches the digest.",
+            report.device
+        );
+    } else {
+        println!(
+            "The collector answered {} to the heartbeat and {} to the test notice.",
+            report.heartbeat_status.unwrap_or_default(),
+            report.notice_status.unwrap_or_default()
+        );
+    }
+    if report.ok || dry_run {
+        Ok(())
+    } else {
+        Err(CliError::operation(format!(
+            "forwarding failed: {}",
+            report.hint.as_deref().unwrap_or("the collector refused it")
+        )))
     }
 }
