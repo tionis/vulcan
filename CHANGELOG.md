@@ -38,6 +38,9 @@
 
 ### Fixes
 
+- A note with a non-ASCII character right before a bare URL's scheme, such as `→https://…` or
+  `éhttp://…`, no longer crashes the parser, which stopped `vulcan scan` and indexing of the whole
+  vault.
 - A wikilink with display text in a table cell, written `[[Note\|Shown]]` so the pipe does not end
   the cell, resolves to `Note`. The index used to keep the backslash and record the unresolvable
   target `Note\`.
