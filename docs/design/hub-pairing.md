@@ -194,3 +194,7 @@ Changed after the decision, by the review: the approver **types the code** on th
 page (the only path; Telegram was removed) instead of tapping a pushed ask; pairing is enabled per
 device in `daemon.toml`, not in the vault config; renewal in the last 30 days only; sponsored
 pairing for relayed codes.
+
+Eric confirmed the pull model on 2027-01-02: the web Pair page now, and later a `pair` command on
+a chat platform once one carries hub delivery again (the same claim step, from a chat mapped to an
+operator human).
