@@ -29,6 +29,7 @@
   import HistoryView from "./views/HistoryView.svelte";
   import ChangesView from "./views/ChangesView.svelte";
   import AdminView from "./views/AdminView.svelte";
+  import PairView from "./views/PairView.svelte";
   import { folderOf } from "./lib/manage";
 
   let theme = $state<Theme>(storedTheme());
@@ -121,6 +122,7 @@
     new: "new.title",
     changes: "changes.title",
     admin: "admin.title",
+    pair: "pair.title",
   };
   $effect(() => {
     void router.visits;
@@ -458,6 +460,8 @@
         <ChangesView {vaultId} />
       {:else if route.view === "admin"}
         <AdminView {vaultId} section={route.section} />
+      {:else if route.view === "pair"}
+        <PairView />
       {:else if route.view === "properties"}
         <PropertiesView {vaultId} key={route.key} />
       {:else if route.view === "graph"}

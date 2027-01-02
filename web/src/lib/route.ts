@@ -30,6 +30,12 @@ export type Route =
   | { view: "changes"; vault: string }
   /** The operator views: vault status and daemon health (roadmap 13.2). */
   | { view: "admin"; vault: string; section: string }
+  /**
+   * Hub pairing's Pair page, where an operator enters an agent's code. Its
+   * address is `pair` with no vault (`vulcan hub pair` prints it), or
+   * `<vault>/pair`; a vault named `pair` keeps its other pages.
+   */
+  | { view: "pair"; vault: string | null }
   | { view: "missing"; path: string };
 
 const decode = (segments: string[]): string =>
@@ -40,6 +46,7 @@ export function parseRoute(path: string, search = ""): Route {
   const segments = path.split("/").filter((segment) => segment !== "");
   const [vaultSegment, view, ...rest] = segments;
   if (vaultSegment === undefined) return { view: "home", vault: null };
+  if (vaultSegment === "pair" && view === undefined) return { view: "pair", vault: null };
   const vault = decodeURIComponent(vaultSegment);
   const query = new URLSearchParams(search);
   switch (view) {
@@ -97,6 +104,8 @@ export function parseRoute(path: string, search = ""): Route {
       return { view: "changes", vault };
     case "admin":
       return { view: "admin", vault, section: rest[0] ?? "vaults" };
+    case "pair":
+      return { view: "pair", vault };
     default:
       return { view: "missing", path };
   }
@@ -127,6 +136,7 @@ export function routePath(route: Route, site: string | null = null): string {
     route.view === "hub" ||
     route.view === "work" ||
     route.view === "admin" ||
+    route.view === "pair" ||
     route.view === "missing" ||
     route.vault === null
   ) {
@@ -179,6 +189,8 @@ function basePath(route: Route): string {
       return `${encodeURIComponent(route.vault)}/changes`;
     case "admin":
       return `${encodeURIComponent(route.vault)}/admin/${encodeURIComponent(route.section)}`;
+    case "pair":
+      return route.vault === null ? "pair" : `${encodeURIComponent(route.vault)}/pair`;
     case "missing":
       return route.path;
   }

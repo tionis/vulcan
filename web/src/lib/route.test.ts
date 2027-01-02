@@ -85,6 +85,10 @@ describe("routes", () => {
     expect(parseRoute("grimoire/admin")).toEqual({ view: "admin", vault: "grimoire", section: "vaults" });
     expect(parseRoute("grimoire/admin/health")).toEqual({ view: "admin", vault: "grimoire", section: "health" });
     expect(parseRoute("grimoire/bogus")).toEqual({ view: "missing", path: "grimoire/bogus" });
+    // The Pair page `vulcan hub pair` prints names no vault.
+    expect(parseRoute("pair")).toEqual({ view: "pair", vault: null });
+    expect(parseRoute("grimoire/pair")).toEqual({ view: "pair", vault: "grimoire" });
+    expect(parseRoute("pair/n/a.md")).toEqual({ view: "note", vault: "pair", path: "a.md" });
   });
 
   it("round-trips paths with spaces, slashes and reserved characters", () => {
@@ -113,6 +117,8 @@ describe("routes", () => {
       { view: "edit", vault: "v", path: "a b/c#d?.md" },
       { view: "changes", vault: "v" },
       { view: "admin", vault: "v", section: "health" },
+      { view: "pair", vault: null },
+      { view: "pair", vault: "v" },
     ];
     for (const route of routes) {
       const [path, search] = routePath(route).split("?");
