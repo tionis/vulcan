@@ -116,6 +116,10 @@ const SCHEMA: &str = "PRAGMA journal_mode = WAL;
         until_ms INTEGER NOT NULL,
         PRIMARY KEY (person, vault, kind, value)
     );
+    CREATE TABLE IF NOT EXISTS forward_devices (
+        device TEXT PRIMARY KEY,
+        state TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS forward_settled (
         device TEXT NOT NULL,
         problem TEXT NOT NULL,
@@ -1151,6 +1155,81 @@ impl Outbox {
 
     /// How many records whose dedupe key starts with `prefix` were made
     /// after `since_ms`: an ingress source's records for its rate limit.
+    /// The stored state of a forwarding device, as its module writes it.
+    pub fn forward_device(&self, device: &str) -> Result<Option<String>, AppError> {
+        self.connection
+            .query_row(
+                "SELECT state FROM forward_devices WHERE device = ?1",
+                params![device],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(AppError::operation)
+    }
+
+    /// Every forwarding device's stored state, by name.
+    pub fn forward_devices(&self) -> Result<Vec<(String, String)>, AppError> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT device, state FROM forward_devices ORDER BY device")
+            .map_err(AppError::operation)?;
+        let rows = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(AppError::operation)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(AppError::operation);
+        rows
+    }
+
+    pub fn put_forward_device(&self, device: &str, state: &str) -> Result<(), AppError> {
+        self.connection
+            .execute(
+                "INSERT INTO forward_devices (device, state) VALUES (?1, ?2)
+                 ON CONFLICT (device) DO UPDATE SET state = excluded.state",
+                params![device, state],
+            )
+            .map(|_| ())
+            .map_err(AppError::operation)
+    }
+
+    /// Removes a device's state and settled problems; `Ok(false)` when it
+    /// had no state.
+    pub fn forget_forward_device(&self, device: &str) -> Result<bool, AppError> {
+        self.connection
+            .execute(
+                "DELETE FROM forward_settled WHERE device = ?1",
+                params![device],
+            )
+            .map_err(AppError::operation)?;
+        self.connection
+            .execute(
+                "DELETE FROM forward_devices WHERE device = ?1",
+                params![device],
+            )
+            .map(|deleted| deleted > 0)
+            .map_err(AppError::operation)
+    }
+
+    /// The unsettled `settles` keys starting with `prefix`, each with the
+    /// creation time of its newest open record.
+    pub fn open_settles_newest(&self, prefix: &str) -> Result<Vec<(String, i64)>, AppError> {
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT settles, MAX(created_ms) FROM notifications
+                 WHERE settled_ms IS NULL AND settles IS NOT NULL
+                   AND substr(settles, 1, length(?1)) = ?1
+                 GROUP BY settles ORDER BY settles",
+            )
+            .map_err(AppError::operation)?;
+        let rows = statement
+            .query_map(params![prefix], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(AppError::operation)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(AppError::operation);
+        rows
+    }
+
     /// Whether a device's forwarded problem was settled by its fixed notice
     /// in the last [`FORWARD_SETTLED_RETENTION_MS`].
     pub fn forward_settled(&self, device: &str, problem: &str) -> Result<bool, AppError> {

@@ -13,12 +13,12 @@
 //! from.
 
 use serde_json::json;
+use vulcan_app::notify::devices::record_heartbeat;
 use vulcan_app::notify::forward::{
-    parse_forward_notice, record_forwarded, ForwardSource, MAX_FORWARD_BODY_BYTES,
+    parse_forward, record_forwarded, ForwardRequest, ForwardSource, MAX_FORWARD_BODY_BYTES,
 };
 use vulcan_app::notify::ingress::{
-    parse_ingress, record_ingress, IngressError, IngressOutcome, IngressSource,
-    MAX_INGRESS_BODY_BYTES,
+    parse_ingress, record_ingress, IngressError, IngressSource, MAX_INGRESS_BODY_BYTES,
 };
 use vulcan_app::notify::outbox::Outbox;
 use vulcan_core::{load_vault_config, VaultPaths};
@@ -194,26 +194,20 @@ fn authorize<C: McpRequestCore>(
 
 /// Records an authorized request's notifications.
 fn record(request: &McpHttpRequest, vault: &str, sender: &Sender) -> McpHttpResponse {
-    let Sender {
-        state_root,
-        config,
-        paths,
-        record,
-        settings,
-    } = sender;
-    let person = load_vault_config(paths)
+    let person = load_vault_config(&sender.paths)
         .config
         .notifications
         .people
-        .get(settings.person())
+        .get(sender.settings.person())
         .cloned();
     let now = vulcan_core::current_utc_timestamp_ms();
-    let (outcome, per_hour) = match settings {
+    match &sender.settings {
         Settings::Notify(settings) => {
             let items = match parse_ingress(&request.body) {
                 Ok(items) => items,
                 Err(error) => return ingress_error(&error),
             };
+            let record = &sender.record;
             let source = IngressSource {
                 token: record.id.to_string(),
                 name: record
@@ -224,8 +218,8 @@ fn record(request: &McpHttpRequest, vault: &str, sender: &Sender) -> McpHttpResp
                 may_alert: settings.may_alert,
                 per_hour: settings.per_hour,
             };
-            let link = crate::notify_worker::vault_link(config, vault);
-            let outcome = Outbox::open(state_root)
+            let link = crate::notify_worker::vault_link(&sender.config, vault);
+            let outcome = Outbox::open(&sender.state_root)
                 .map_err(IngressError::from)
                 .and_then(|mut outbox| {
                     record_ingress(
@@ -238,13 +232,46 @@ fn record(request: &McpHttpRequest, vault: &str, sender: &Sender) -> McpHttpResp
                         now,
                     )
                 });
-            (outcome, settings.per_hour as usize)
+            outcome_response(outcome, settings.per_hour as usize)
         }
-        Settings::Forward(settings) => (
-            record_forward(request, state_root, vault, settings, person.as_ref(), now),
-            vulcan_app::notify::forward::FORWARD_PER_HOUR,
-        ),
-    };
+        Settings::Forward(settings) => {
+            let source = ForwardSource {
+                device: settings.device.clone(),
+                person: settings.person.clone(),
+                may_alert: settings.may_alert,
+            };
+            let forwarded = match parse_forward(&request.body) {
+                Ok(forwarded) => forwarded,
+                Err(error) => return ingress_error(&error),
+            };
+            let mut outbox = match Outbox::open(&sender.state_root) {
+                Ok(outbox) => outbox,
+                Err(error) => return ingress_error(&IngressError::from(error)),
+            };
+            match forwarded {
+                ForwardRequest::Heartbeat(heartbeat) => heartbeat_response(record_heartbeat(
+                    &mut outbox,
+                    person.as_ref(),
+                    vault,
+                    &source,
+                    &heartbeat,
+                    now,
+                )),
+                ForwardRequest::Notice(notice) => outcome_response(
+                    record_forwarded(&mut outbox, person.as_ref(), vault, &source, &notice, now),
+                    vulcan_app::notify::forward::FORWARD_PER_HOUR,
+                ),
+            }
+        }
+    }
+}
+
+/// The answer to recorded notifications: 429 when the source's hourly
+/// limit refused everything.
+fn outcome_response(
+    outcome: Result<vulcan_app::notify::ingress::IngressOutcome, IngressError>,
+    per_hour: usize,
+) -> McpHttpResponse {
     match outcome {
         Ok(outcome)
             if outcome.rate_limited > 0 && outcome.recorded.is_empty() && outcome.settled == 0 =>
@@ -269,23 +296,26 @@ fn record(request: &McpHttpRequest, vault: &str, sender: &Sender) -> McpHttpResp
     }
 }
 
-/// Records a device's forwarded sync notice.
-fn record_forward(
-    request: &McpHttpRequest,
-    state_root: &std::path::Path,
-    vault: &str,
-    settings: &crate::api_tokens::ForwardTokenSettings,
-    person: Option<&vulcan_app::notify::NotificationPersonConfig>,
-    now: i64,
-) -> Result<IngressOutcome, IngressError> {
-    let notice = parse_forward_notice(&request.body)?;
-    let source = ForwardSource {
-        device: settings.device.clone(),
-        person: settings.person.clone(),
-        may_alert: settings.may_alert,
-    };
-    let mut outbox = Outbox::open(state_root)?;
-    record_forwarded(&mut outbox, person, vault, &source, &notice, now)
+/// The answer to a heartbeat: 429 when the device sent one within the
+/// last minute.
+fn heartbeat_response(
+    outcome: Result<vulcan_app::notify::devices::HeartbeatOutcome, IngressError>,
+) -> McpHttpResponse {
+    match outcome {
+        Ok(outcome) if outcome.rate_limited => {
+            let mut response = json_error(
+                429,
+                "rate_limited",
+                "a device sends at most one heartbeat a minute",
+            );
+            response
+                .extra_headers
+                .push(("Retry-After".to_string(), "60".to_string()));
+            response
+        }
+        Ok(outcome) => json_response(200, &json!(outcome)),
+        Err(error) => ingress_error(&error),
+    }
 }
 
 fn unauthorized() -> McpHttpResponse {
@@ -740,5 +770,35 @@ mod tests {
         );
         let due = fixture.outbox().due(i64::MAX, 10).unwrap();
         assert_eq!(due[0].notification.level.as_str(), "notify");
+    }
+
+    #[test]
+    fn a_forward_token_sends_heartbeats() {
+        let fixture = fixture();
+        let token = fixture.forward_token("mako", true);
+        let heartbeat = serde_json::to_vec(&serde_json::json!({
+            "type": "heartbeat",
+            "daemon_version": "0.7.2",
+            "heartbeat_minutes": 15,
+            "checkouts": [{"wiki": "grimoire", "state": "ok", "open_problems": []}],
+        }))
+        .unwrap();
+        let (status, body) = fixture.post("/mcp/notify/notes", Some(&token), &heartbeat);
+        assert_eq!(status, 200, "{body}");
+        let (status, _) = fixture.post("/mcp/notify/notes", Some(&token), &heartbeat);
+        assert_eq!(status, 429, "one a minute");
+        let state = vulcan_app::notify::devices::load_device(&fixture.outbox(), "mako")
+            .unwrap()
+            .unwrap();
+        assert_eq!(state.vault, "notes");
+        assert_eq!(state.heartbeat_minutes, 15);
+        assert!(fixture.outbox().due(i64::MAX, 10).unwrap().is_empty());
+        let notify = fixture.notify_token(30);
+        assert_eq!(
+            fixture
+                .post("/mcp/notify/notes", Some(&notify), &heartbeat)
+                .0,
+            400
+        );
     }
 }

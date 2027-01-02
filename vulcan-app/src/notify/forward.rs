@@ -92,6 +92,32 @@ struct NoticePayload {
     body: String,
 }
 
+/// What a `forward` token may send.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ForwardRequest {
+    Notice(ForwardedNotice),
+    Heartbeat(super::devices::Heartbeat),
+}
+
+/// Parses a forwarded request: a heartbeat when it has `"type":
+/// "heartbeat"`, otherwise a sync notice.
+pub fn parse_forward(body: &[u8]) -> Result<ForwardRequest, IngressError> {
+    if body.len() > MAX_FORWARD_BODY_BYTES {
+        return Err(invalid(format!(
+            "a forwarded request is at most {MAX_FORWARD_BODY_BYTES} bytes"
+        )));
+    }
+    let value: serde_json::Value = serde_json::from_slice(body)
+        .map_err(|error| invalid(format!("the body is not JSON: {error}")))?;
+    if value.get("type").and_then(serde_json::Value::as_str) == Some("heartbeat") {
+        let heartbeat: super::devices::Heartbeat = serde_json::from_value(value)
+            .map_err(|error| invalid(format!("not a heartbeat: {error}")))?;
+        heartbeat.validate()?;
+        return Ok(ForwardRequest::Heartbeat(heartbeat));
+    }
+    parse_forward_notice(body).map(ForwardRequest::Notice)
+}
+
 /// Parses a forwarded notice.
 pub fn parse_forward_notice(body: &[u8]) -> Result<ForwardedNotice, IngressError> {
     if body.len() > MAX_FORWARD_BODY_BYTES {
