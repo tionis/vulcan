@@ -917,6 +917,62 @@ mod tests {
     }
 
     #[test]
+    fn a_gap_of_more_than_two_minutes_between_marks_is_downtime() {
+        let (_temporary, outbox) = outbox();
+        // Marks every minute, as the listener writes them.
+        let mark = |at: i64| outbox.mark_listener_alive(at, ALIVE_GAP_MS).unwrap();
+        for minute in 0..=10 {
+            mark(minute * MINUTE);
+        }
+        // A two-minute gap (a quick restart) is still the listener running.
+        for minute in 12..=20 {
+            mark(minute * MINUTE);
+        }
+        assert_eq!(downtime_ms(&outbox, 0, 20 * MINUTE).unwrap(), 0);
+        // Three minutes without a mark are three minutes of downtime.
+        for minute in 23..=30 {
+            mark(minute * MINUTE);
+        }
+        assert_eq!(downtime_ms(&outbox, 0, 30 * MINUTE).unwrap(), 3 * MINUTE);
+        assert_eq!(outbox.listener_spans(0).unwrap().len(), 2);
+        // Only the part inside the window counts.
+        assert_eq!(
+            downtime_ms(&outbox, 21 * MINUTE, 30 * MINUTE).unwrap(),
+            2 * MINUTE
+        );
+    }
+
+    #[test]
+    fn a_restart_does_not_reset_staleness() {
+        let (_temporary, mut outbox) = outbox();
+        heartbeat_from(&mut outbox, "mako", 0);
+        alive(&outbox, 0, LIMIT - HOUR);
+        // The listener restarts after five minutes down: a new span begins.
+        let restarted = LIMIT - HOUR + 5 * MINUTE;
+        outbox.mark_listener_alive(restarted, ALIVE_GAP_MS).unwrap();
+        alive(&outbox, restarted, LIMIT + 10 * MINUTE);
+        assert_eq!(outbox.listener_spans(0).unwrap().len(), 2);
+        assert_eq!(
+            downtime_ms(&outbox, 0, LIMIT + 10 * MINUTE).unwrap(),
+            5 * MINUTE
+        );
+        // Unheard time still runs from the last heartbeat, less the five
+        // minutes down, not from the restart.
+        assert_eq!(
+            produce_staleness(&mut outbox, &routes, LIMIT + 5 * MINUTE)
+                .unwrap()
+                .stale_records,
+            0
+        );
+        assert_eq!(
+            produce_staleness(&mut outbox, &routes, LIMIT + 10 * MINUTE)
+                .unwrap()
+                .stale_records,
+            1
+        );
+    }
+
+    #[test]
     fn a_proxy_outage_is_one_record_and_no_device_goes_stale() {
         let (_temporary, mut outbox) = outbox();
         heartbeat_from(&mut outbox, "mako", 0);

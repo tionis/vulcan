@@ -995,9 +995,10 @@ fn serve_mcp_http(
         }
     });
     let collab = Arc::clone(&context.collab);
-    // The daemon's listener marks itself alive, so forwarding devices are
-    // not reported stale for time it was down (central sync notifications
-    // §6.3).
+    // The listener that serves `/notify/<vault>` marks itself alive from
+    // here, after it bound and until its accept loop ends, so forwarding
+    // devices are not reported stale for time it was down (central sync
+    // notifications §6.3).
     let alive_root = stop
         .is_some()
         .then(|| context.admin.process.as_ref())

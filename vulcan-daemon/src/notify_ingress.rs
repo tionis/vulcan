@@ -35,16 +35,34 @@ use crate::web_app_api::web_vaults;
 pub const ALIVE_MARK_INTERVAL: std::time::Duration = std::time::Duration::from_mins(1);
 
 /// Marks the ingress listener alive every minute in the outbox under
-/// `state_root` (when one exists: only a device with a notification channel
-/// keeps one), until `stop` or `done`. Downtime between marks is not counted
-/// against forwarding devices.
+/// `state_root`, until `stop` or `done`. The server that answers
+/// `/notify/<vault>` runs it beside its accept loop once it has bound, and
+/// sets `done` when that loop ends, so the marks mean that server is up;
+/// downtime between marks is not counted against forwarding devices. Only
+/// a device with a notification channel keeps an outbox; the loop looks for
+/// one every minute, so an outbox made after startup is marked from then
+/// on, and keeps it open (with its busy timeout) once found.
 pub fn run_alive_marks(
     state_root: &std::path::Path,
     stop: &crate::shutdown::ShutdownSignal,
     done: &std::sync::atomic::AtomicBool,
 ) {
+    run_alive_marks_every(state_root, stop, done, ALIVE_MARK_INTERVAL);
+}
+
+fn run_alive_marks_every(
+    state_root: &std::path::Path,
+    stop: &crate::shutdown::ShutdownSignal,
+    done: &std::sync::atomic::AtomicBool,
+    interval: std::time::Duration,
+) {
+    let poll = interval.min(std::time::Duration::from_secs(1));
+    let mut outbox = None;
     loop {
-        if let Ok(Some(outbox)) = Outbox::open_existing(state_root) {
+        if outbox.is_none() {
+            outbox = Outbox::open_existing(state_root).ok().flatten();
+        }
+        if let Some(outbox) = &outbox {
             let now = vulcan_core::current_utc_timestamp_ms();
             if let Err(error) =
                 outbox.mark_listener_alive(now, vulcan_app::notify::devices::ALIVE_GAP_MS)
@@ -52,11 +70,10 @@ pub fn run_alive_marks(
                 eprintln!("level=warning event=notify_alive_mark_failed; {error}");
             }
         }
-        // Wake every second so a listener that stops is not held up.
-        for _ in 0..ALIVE_MARK_INTERVAL.as_secs() {
-            if stop.wait_timeout(std::time::Duration::from_secs(1))
-                || done.load(std::sync::atomic::Ordering::SeqCst)
-            {
+        // Wake often so a listener that stops is not held up.
+        let started = std::time::Instant::now();
+        while started.elapsed() < interval {
+            if stop.wait_timeout(poll) || done.load(std::sync::atomic::Ordering::SeqCst) {
                 return;
             }
         }
@@ -836,17 +853,34 @@ mod tests {
     }
 
     #[test]
-    fn the_listener_marks_itself_alive_where_an_outbox_exists() {
+    fn the_listener_marks_itself_alive_once_an_outbox_exists_and_stops_with_it() {
         let temporary = tempfile::tempdir().unwrap();
         let stop = crate::shutdown::ShutdownSignal::default();
-        let done = std::sync::atomic::AtomicBool::new(true);
-        run_alive_marks(temporary.path(), &stop, &done);
-        assert!(
-            Outbox::open_existing(temporary.path()).unwrap().is_none(),
-            "no outbox is made for it"
-        );
-        let outbox = Outbox::open(temporary.path()).unwrap();
-        run_alive_marks(temporary.path(), &stop, &done);
-        assert_eq!(outbox.listener_spans(0).unwrap().len(), 1);
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let root = temporary.path().to_path_buf();
+        std::thread::scope(|scope| {
+            let marks = scope.spawn(|| {
+                run_alive_marks_every(&root, &stop, &done, std::time::Duration::from_millis(20));
+            });
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            assert!(
+                Outbox::open_existing(&root).unwrap().is_none(),
+                "no outbox is made for the marks"
+            );
+            // An outbox made after the listener started is marked from then on.
+            let outbox = Outbox::open(&root).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while outbox.listener_spans(0).unwrap().is_empty() {
+                assert!(std::time::Instant::now() < deadline, "no mark arrived");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            // The server's loop ends: so do the marks.
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            marks.join().unwrap();
+            let (_, end) = *outbox.listener_spans(0).unwrap().last().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let (_, after) = *outbox.listener_spans(0).unwrap().last().unwrap();
+            assert_eq!(end, after, "no mark after the listener stopped");
+        });
     }
 }

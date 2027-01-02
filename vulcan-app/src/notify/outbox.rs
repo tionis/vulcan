@@ -1365,10 +1365,11 @@ impl Outbox {
         Ok(())
     }
 
-    /// The spans the listener ran in that end at or after `since_ms`,
-    /// oldest first.
+    /// The spans the listener ran in that end at or after `since_ms`, and
+    /// the last one that ended before it, oldest first: a gap that began
+    /// before `since_ms` lies between that span and the next.
     pub fn listener_spans(&self, since_ms: i64) -> Result<Vec<(i64, i64)>, AppError> {
-        self.spans("listener_alive", since_ms)
+        self.spans_with_previous("listener_alive", since_ms, true)
     }
 
     /// Records a time nobody reported, counted as downtime for staleness.
@@ -1388,10 +1389,27 @@ impl Outbox {
     }
 
     fn spans(&self, table: &str, since_ms: i64) -> Result<Vec<(i64, i64)>, AppError> {
+        self.spans_with_previous(table, since_ms, false)
+    }
+
+    fn spans_with_previous(
+        &self,
+        table: &str,
+        since_ms: i64,
+        previous: bool,
+    ) -> Result<Vec<(i64, i64)>, AppError> {
+        let before = if previous {
+            format!(
+                " OR rowid = (SELECT rowid FROM {table} WHERE end_ms < ?1 \
+                 ORDER BY end_ms DESC LIMIT 1)"
+            )
+        } else {
+            String::new()
+        };
         let mut statement = self
             .connection
             .prepare(&format!(
-                "SELECT start_ms, end_ms FROM {table} WHERE end_ms >= ?1 ORDER BY start_ms"
+                "SELECT start_ms, end_ms FROM {table} WHERE end_ms >= ?1{before} ORDER BY start_ms"
             ))
             .map_err(AppError::operation)?;
         let rows = statement
