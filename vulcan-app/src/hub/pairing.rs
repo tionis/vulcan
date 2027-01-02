@@ -51,11 +51,22 @@ impl std::fmt::Debug for PairingCode {
     }
 }
 
+/// How long past a request's expiry an approved request stays redeemable
+/// and a redeemed token stays for one re-fetch (the remote's
+/// `REDEMPTION_SECONDS`): a poll whose answer was lost is retried that long.
+pub const REDEMPTION_WINDOW: Duration = Duration::from_mins(2);
+/// The longest wait between polls, whatever the remote says.
+pub const MAX_INTERVAL_SECONDS: u64 = 60;
+
 /// How a poll went.
 #[derive(Debug, PartialEq, Eq)]
 pub enum PollAnswer {
     Pending,
     SlowDown,
+    /// No usable answer (the remote unreachable, a 5xx or a 429, or an
+    /// answer lost on the way): poll again. The redemption may have
+    /// happened, and a poll within the redemption window fetches its token.
+    Retry(String),
     /// The token, which the caller writes and never shows.
     Token(PairedToken),
 }
@@ -123,44 +134,76 @@ impl PairingClient {
     }
 
     /// Polls once for `code`'s decision.
+    /// Polls once for `code`'s decision. Only `access_denied`,
+    /// `expired_token` and `invalid_request` end the wait; anything else
+    /// that is not a token is [`PollAnswer::Retry`].
     pub fn poll(&self, code: &PairingCode) -> Result<PollAnswer, HubError> {
         let body = serde_json::json!({ "device_code": code.device_code });
-        let (status, answer) = self.post(&format!("{}/token", self.pair), &body)?;
+        let (status, answer) = match self.post(&format!("{}/token", self.pair), &body) {
+            Ok(answered) => answered,
+            Err(error) => return Ok(PollAnswer::Retry(error.to_string())),
+        };
         if status == 200 {
-            return answer
+            return Ok(answer
                 .get("access_token")
                 .and_then(Value::as_str)
-                .map(|token| PollAnswer::Token(PairedToken(token.to_string())))
-                .ok_or_else(|| HubError::Internal("the remote sent no token".to_string()));
+                .map_or_else(
+                    || PollAnswer::Retry("the remote sent no token".to_string()),
+                    |token| PollAnswer::Token(PairedToken(token.to_string())),
+                ));
         }
+        let told = description(&answer).map_or_else(String::new, |text| format!(": {text}"));
         match answer.get("error").and_then(Value::as_str) {
             Some("authorization_pending") => Ok(PollAnswer::Pending),
             Some("slow_down") => Ok(PollAnswer::SlowDown),
             Some("access_denied") => Err(HubError::PermissionDenied(format!(
-                "the request was rejected{}",
-                description(&answer).map_or_else(String::new, |text| format!(": {text}"))
+                "the request was rejected{told}"
             ))),
             Some("expired_token") => Err(HubError::Conflict(
                 "the request expired before it was approved; ask again".to_string(),
             )),
-            _ => Err(refusal(status, &answer)),
+            Some("invalid_request") => Err(HubError::Invalid(format!(
+                "the remote refused the poll{told}"
+            ))),
+            _ => Ok(PollAnswer::Retry(format!(
+                "the remote answered {status}{told}"
+            ))),
         }
     }
 
-    /// Polls every `code.interval` seconds (longer after `slow_down`) until
-    /// the request is decided, calling `sleep` between polls.
+    /// Polls every `code.interval` seconds (longer after `slow_down`, at
+    /// most [`MAX_INTERVAL_SECONDS`]) until the request is decided, calling
+    /// `sleep` between polls. Unusable answers are retried until the
+    /// request's expiry plus [`REDEMPTION_WINDOW`] has passed, counted here
+    /// whatever the remote says.
     pub fn wait(
         &self,
         code: &PairingCode,
         mut sleep: impl FnMut(Duration),
     ) -> Result<PairedToken, HubError> {
-        let mut interval = code.interval.max(1);
+        let deadline = Duration::from_secs(code.expires_in.min(60 * 60)) + REDEMPTION_WINDOW;
+        let started = std::time::Instant::now();
+        let mut slept = Duration::ZERO;
+        let mut interval = code.interval.clamp(1, MAX_INTERVAL_SECONDS);
         loop {
             sleep(Duration::from_secs(interval));
-            match self.poll(code)? {
-                PollAnswer::Pending => {}
-                PollAnswer::SlowDown => interval += 5,
+            slept += Duration::from_secs(interval);
+            let last_retry = match self.poll(code)? {
+                PollAnswer::Pending => None,
+                PollAnswer::SlowDown => {
+                    interval = (interval + 5).min(MAX_INTERVAL_SECONDS);
+                    None
+                }
+                PollAnswer::Retry(reason) => Some(reason),
                 PollAnswer::Token(token) => return Ok(token),
+            };
+            if slept.max(started.elapsed()) >= deadline {
+                return Err(HubError::Conflict(match last_retry {
+                    Some(reason) => format!(
+                        "gave up waiting for the remote ({reason}); if the request was approved, its grant exists without a token here: ask an operator to revoke it"
+                    ),
+                    None => "the request expired before it was approved; ask again".to_string(),
+                }));
             }
         }
     }
@@ -186,14 +229,26 @@ impl PairingClient {
     }
 }
 
-fn description(answer: &Value) -> Option<&str> {
-    answer.get("error_description").and_then(Value::as_str)
+/// The remote's explanation, without control characters.
+fn description(answer: &Value) -> Option<String> {
+    answer
+        .get("error_description")
+        .and_then(Value::as_str)
+        .map(printable)
+}
+
+/// `text` from a remote without control characters (terminal escapes,
+/// line breaks), for printing.
+#[must_use]
+pub fn printable(text: &str) -> String {
+    text.chars()
+        .filter(|character| !character.is_control())
+        .collect()
 }
 
 fn refusal(status: u16, answer: &Value) -> HubError {
     let code = answer.get("error").and_then(Value::as_str).unwrap_or("");
-    let text =
-        description(answer).map_or_else(|| format!("the remote answered {status}"), str::to_string);
+    let text = description(answer).unwrap_or_else(|| format!("the remote answered {status}"));
     match (status, code) {
         (404, "pairing_unavailable") => HubError::NotFound(text),
         (404, _) => HubError::NotFound(format!(
@@ -215,8 +270,33 @@ pub fn check_token_file(path: &Path) -> Result<(), HubError> {
             path.display()
         ))),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(HubError::Internal(format!("{}: {error}", path.display()))),
+        Err(error) => Err(HubError::Config(format!(
+            "cannot write the token file {}: {error}",
+            path.display()
+        ))),
     }
+}
+
+/// Checks before asking that the token can be written at `path`: it does
+/// not exist, and its directory exists (created if need be) and takes a
+/// temporary file. A path found unwritable only after approval would lose
+/// the token and use up the name.
+pub fn prepare_token_file(path: &Path) -> Result<(), HubError> {
+    check_token_file(path)?;
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let unwritable = |error: std::io::Error| {
+        HubError::Config(format!(
+            "cannot write the token file {}: {error}",
+            path.display()
+        ))
+    };
+    std::fs::create_dir_all(parent).map_err(unwritable)?;
+    tempfile::NamedTempFile::new_in(parent)
+        .map(drop)
+        .map_err(unwritable)
 }
 
 /// Writes `token` to `path`: a temporary file renamed into place, owner-only
@@ -313,27 +393,22 @@ mod tests {
         assert_eq!(expand_token_file("/a/b"), PathBuf::from("/a/b"));
     }
 
+    /// A stand-in remote answering one request per connection, in order:
+    /// `None` reads the request and drops the connection unanswered, as a
+    /// lost answer. Returns its address and the paths and bodies it read.
     #[cfg(feature = "web")]
-    #[test]
-    fn the_client_asks_polls_slows_down_and_receives_the_token() {
+    fn stand_in(
+        answers: Vec<Option<(u16, Value)>>,
+    ) -> (
+        std::net::SocketAddr,
+        std::thread::JoinHandle<Vec<(String, String)>>,
+    ) {
         use std::io::{BufRead, BufReader, Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
-        let answers = vec![
-            (
-                200,
-                serde_json::json!({ "device_code": "dc", "user_code": "WDJB-MJHT", "verification_uri": "https://x/app/pair", "expires_in": 600, "interval": 5 }),
-            ),
-            (400, serde_json::json!({ "error": "authorization_pending" })),
-            (400, serde_json::json!({ "error": "slow_down" })),
-            (
-                200,
-                serde_json::json!({ "access_token": "vst_x_y", "token_type": "Bearer" }),
-            ),
-        ];
         let server = std::thread::spawn(move || {
             let mut bodies = Vec::new();
-            for (status, answer) in answers {
+            for answer in answers {
                 let (stream, _) = listener.accept().unwrap();
                 let mut reader = BufReader::new(stream);
                 let mut length = 0;
@@ -358,6 +433,9 @@ mod tests {
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body).unwrap();
                 bodies.push((path, String::from_utf8(body).unwrap()));
+                let Some((status, answer)) = answer else {
+                    continue;
+                };
                 let text = answer.to_string();
                 write!(
                     reader.get_mut(),
@@ -368,16 +446,53 @@ mod tests {
             }
             bodies
         });
+        (address, server)
+    }
+
+    #[cfg(feature = "web")]
+    #[allow(clippy::unnecessary_wraps)] // an answer of the stand-in's list
+    fn issued(expires_in: u64, interval: u64) -> Option<(u16, Value)> {
+        Some((
+            200,
+            serde_json::json!({ "device_code": "dc", "user_code": "WDJB-MJHT", "verification_uri": "https://x/app/pair", "expires_in": expires_in, "interval": interval }),
+        ))
+    }
+
+    #[cfg(feature = "web")]
+    #[allow(clippy::unnecessary_wraps)] // an answer of the stand-in's list
+    fn error(status: u16, code: &str) -> Option<(u16, Value)> {
+        Some((
+            status,
+            serde_json::json!({ "error": code, "error_description": format!("\u{1b}[31m{code}\n") }),
+        ))
+    }
+
+    #[cfg(feature = "web")]
+    fn request() -> PairingRequest {
+        PairingRequest {
+            name: "sprite-a".into(),
+            profile: "agent".into(),
+            vault: None,
+            expiry: None,
+            host_label: None,
+        }
+    }
+
+    #[cfg(feature = "web")]
+    #[test]
+    fn the_client_asks_polls_slows_down_and_receives_the_token() {
+        let token = Some((
+            200,
+            serde_json::json!({ "access_token": "vst_x_y", "token_type": "Bearer" }),
+        ));
+        let (address, server) = stand_in(vec![
+            issued(600, 5),
+            error(400, "authorization_pending"),
+            error(400, "slow_down"),
+            token,
+        ]);
         let client = PairingClient::new(&format!("http://{address}/mcp")).unwrap();
-        let code = client
-            .request(&PairingRequest {
-                name: "sprite-a".into(),
-                profile: "agent".into(),
-                vault: None,
-                expiry: None,
-                host_label: None,
-            })
-            .unwrap();
+        let code = client.request(&request()).unwrap();
         assert_eq!(code.user_code, "WDJB-MJHT");
         assert!(!format!("{code:?}").contains("dc"));
         let mut sleeps = Vec::new();
@@ -395,5 +510,87 @@ mod tests {
                 "{\"device_code\":\"dc\"}".to_string()
             )
         );
+    }
+
+    #[cfg(feature = "web")]
+    #[test]
+    fn a_lost_redemption_answer_is_fetched_again_through_errors() {
+        // The poll that redeemed the grant loses its answer; the remote then
+        // fails twice before the re-fetch returns the token it kept.
+        let token = Some((
+            200,
+            serde_json::json!({ "access_token": "vst_kept", "token_type": "Bearer" }),
+        ));
+        let (address, server) = stand_in(vec![
+            issued(600, 5),
+            error(400, "authorization_pending"),
+            None,
+            Some((503, Value::Null)),
+            error(429, "too_many_requests"),
+            Some((502, serde_json::json!({ "error": "bad_gateway" }))),
+            token,
+        ]);
+        let client = PairingClient::new(&format!("http://{address}/mcp")).unwrap();
+        let code = client.request(&request()).unwrap();
+        let token = client.wait(&code, |_| {}).unwrap();
+        assert_eq!(token.expose(), "vst_kept");
+        assert_eq!(server.join().unwrap().len(), 7);
+    }
+
+    #[cfg(feature = "web")]
+    #[test]
+    fn rejection_expiry_and_refusals_end_the_wait_and_the_deadline_holds() {
+        for (code, expected) in [
+            ("access_denied", "rejected"),
+            ("expired_token", "expired"),
+            ("invalid_request", "refused"),
+        ] {
+            let (address, server) = stand_in(vec![issued(600, 5), error(400, code)]);
+            let client = PairingClient::new(&format!("http://{address}/mcp")).unwrap();
+            let pairing = client.request(&request()).unwrap();
+            let failure = client.wait(&pairing, |_| {}).unwrap_err().to_string();
+            assert!(failure.contains(expected), "{failure}");
+            // Server text is printed without control characters.
+            assert!(
+                !failure.contains('\u{1b}') && !failure.contains('\n'),
+                "{failure:?}"
+            );
+            server.join().unwrap();
+        }
+        // A remote that never decides: given up after the expiry and the
+        // redemption window, counted locally; a huge interval is capped.
+        let polls = (10 + 120) / 60 + 1;
+        let mut answers = vec![issued(10, 500)];
+        answers.extend((0..polls).map(|_| error(400, "authorization_pending")));
+        let (address, server) = stand_in(answers);
+        let client = PairingClient::new(&format!("http://{address}/mcp")).unwrap();
+        let pairing = client.request(&request()).unwrap();
+        let mut sleeps = Vec::new();
+        let failure = client
+            .wait(&pairing, |duration| sleeps.push(duration.as_secs()))
+            .unwrap_err()
+            .to_string();
+        assert!(failure.contains("expired"), "{failure}");
+        assert!(sleeps
+            .iter()
+            .all(|seconds| *seconds == MAX_INTERVAL_SECONDS));
+        assert_eq!(sleeps.len(), polls);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn an_unwritable_token_path_is_found_before_asking() {
+        let temporary = tempfile::tempdir().unwrap();
+        let fresh = temporary.path().join("new/dir/hub.token");
+        prepare_token_file(&fresh).unwrap();
+        assert!(fresh.parent().unwrap().is_dir());
+        assert_eq!(
+            std::fs::read_dir(fresh.parent().unwrap()).unwrap().count(),
+            0
+        );
+        let blocked = temporary.path().join("file");
+        std::fs::write(&blocked, "x").unwrap();
+        assert!(prepare_token_file(&blocked.join("hub.token")).is_err());
+        assert_eq!(printable("a\u{1b}[2Jb\r\n"), "a[2Jb");
     }
 }

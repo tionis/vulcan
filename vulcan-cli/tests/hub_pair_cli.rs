@@ -112,3 +112,73 @@ fn hub_commands_read_the_token_from_token_file() {
     let stderr = String::from_utf8_lossy(&output);
     assert!(stderr.contains("vulcan hub pair"), "{stderr}");
 }
+
+#[test]
+fn another_remote_takes_nothing_from_the_vaults_hub_remote() {
+    let temp = vault(
+        "[hub.remote]\nurl = \"https://vault.example.invalid/mcp\"\n\
+         token_file = \"/tmp/never-written.token\"\nvault = \"grimoire\"\n",
+    );
+    let output = vulcan_command()
+        .current_dir(temp.path().join("vault"))
+        .args([
+            "--output",
+            "json",
+            "hub",
+            "pair",
+            "--remote",
+            "https://other.example.invalid/mcp",
+        ])
+        .args([
+            "--name",
+            "sprite-a",
+            "--profile",
+            "agent",
+            "--token-file",
+            "/tmp/other.token",
+            "--dry-run",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let plan: serde_json::Value = serde_json::from_slice(&output).expect("json");
+    assert!(plan["request"].get("vault").is_none(), "{plan}");
+    // Without --token-file, the other hub's file is not the vault's.
+    let output = vulcan_command()
+        .current_dir(temp.path().join("vault"))
+        .args([
+            "hub",
+            "pair",
+            "--remote",
+            "https://other.example.invalid/mcp",
+        ])
+        .args(["--name", "sprite-a", "--profile", "agent", "--dry-run"])
+        .assert()
+        .failure()
+        .get_output()
+        .stderr
+        .clone();
+    assert!(String::from_utf8_lossy(&output).contains("--token-file"));
+}
+
+#[test]
+fn an_unwritable_token_path_is_refused_before_anything_is_asked() {
+    let temp = TempDir::new().expect("temp dir");
+    let blocker = temp.path().join("not-a-dir");
+    fs::write(&blocker, "x").expect("file");
+    // The remote is unreachable: the command must fail on the path first.
+    let output = vulcan_command()
+        .current_dir(temp.path())
+        .args(["hub", "pair", "--remote", "https://127.0.0.1:9/mcp"])
+        .args(["--name", "sprite-a", "--profile", "agent", "--token-file"])
+        .arg(blocker.join("hub.token"))
+        .assert()
+        .failure()
+        .get_output()
+        .stderr
+        .clone();
+    let stderr = String::from_utf8_lossy(&output);
+    assert!(stderr.contains("cannot write the token file"), "{stderr}");
+}

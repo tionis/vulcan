@@ -257,7 +257,8 @@ pub(crate) fn handle_hub_command(
 /// an operator enters on the Pair page, wait, and write the token file.
 pub(crate) fn run_pair(cli: &Cli, args: &HubPairArgs) -> Result<(), CliError> {
     use vulcan_app::hub::pairing::{
-        check_token_file, expand_token_file, write_token_file, PairingClient, PairingRequest,
+        expand_token_file, prepare_token_file, printable, write_token_file, PairingClient,
+        PairingRequest,
     };
     // `[hub.remote]` of the vault, when there is one, fills what is not given.
     let configured = cli
@@ -277,20 +278,36 @@ pub(crate) fn run_pair(cli: &Cli, args: &HubPairArgs) -> Result<(), CliError> {
         .ok_or_else(|| {
             CliError::operation("name the remote with --remote, or set [hub.remote] url")
         })?;
+    // `[hub.remote]`'s vault and token file belong to its hub, not to
+    // another one `--remote` names.
+    let same_hub = remote.trim_end_matches('/') == configured.url.trim_end_matches('/');
     let token_file = args
         .token_file
         .clone()
-        .or_else(|| configured.token_file.as_deref().map(expand_token_file))
+        .or_else(|| {
+            same_hub
+                .then(|| configured.token_file.as_deref().map(expand_token_file))
+                .flatten()
+        })
         .ok_or_else(|| {
             CliError::operation(
                 "name the token file with --token-file, or set [hub.remote] token_file",
             )
         })?;
-    check_token_file(&token_file).map_err(hub_error)?;
+    // Before asking: a path found unwritable after approval would lose the
+    // token and use up the name.
+    if args.dry_run {
+        vulcan_app::hub::pairing::check_token_file(&token_file).map_err(hub_error)?;
+    } else {
+        prepare_token_file(&token_file).map_err(hub_error)?;
+    }
     let request = PairingRequest {
         name: args.name.trim().to_string(),
         profile: args.profile.trim().to_string(),
-        vault: args.remote_vault.clone().or(configured.vault),
+        vault: args
+            .remote_vault
+            .clone()
+            .or_else(|| configured.vault.filter(|_| same_hub)),
         expiry: args.expires.clone(),
         host_label: args.host.clone().or_else(host_label),
     };
@@ -314,32 +331,19 @@ pub(crate) fn run_pair(cli: &Cli, args: &HubPairArgs) -> Result<(), CliError> {
     }
     let client = PairingClient::new(&remote).map_err(hub_error)?;
     let code = client.request(&request).map_err(hub_error)?;
-    let page = code
-        .verification_uri
-        .clone()
-        .unwrap_or_else(|| format!("{}/app/pair", remote.trim_end_matches('/')));
-    if cli.output == OutputFormat::Json {
-        // Line-delimited: the code first, the outcome when decided.
-        println!(
-            "{}",
-            serde_json::json!({
-                "event": "code",
-                "user_code": code.user_code,
-                "verification_uri": page,
-                "expires_in": code.expires_in,
-            })
-        );
-    } else {
-        println!("Enter this code on the Pair page: {}", code.user_code);
-        println!("  {page}");
-        println!(
-            "An operator of the vault approves it there; it expires in {} minutes. Waiting…",
-            code.expires_in / 60
-        );
-    }
-    std::io::Write::flush(&mut std::io::stdout()).map_err(|error| CliError::io(&error))?;
+    let page = code.verification_uri.as_deref().map_or_else(
+        || format!("{}/app/pair", remote.trim_end_matches('/')),
+        printable,
+    );
+    let user_code = printable(&code.user_code);
+    announce_code(cli, &user_code, &page, code.expires_in)?;
     let token = client.wait(&code, std::thread::sleep).map_err(hub_error)?;
-    write_token_file(&token_file, &token).map_err(hub_error)?;
+    write_token_file(&token_file, &token).map_err(|error| {
+        CliError::operation(format!(
+            "the grant `{}` was created, but its token could not be written ({error}); it is lost: ask an operator to revoke `{}` (the web app's Connections, or `vulcan mcp connections revoke` on the serving device) and pair again under a new name",
+            request.name, request.name
+        ))
+    })?;
     if cli.output == OutputFormat::Json {
         println!(
             "{}",
@@ -357,6 +361,31 @@ pub(crate) fn run_pair(cli: &Cli, args: &HubPairArgs) -> Result<(), CliError> {
         );
     }
     Ok(())
+}
+
+/// Shows the code to enter and where: with `--output json` the first of
+/// two line-delimited events.
+fn announce_code(cli: &Cli, user_code: &str, page: &str, expires_in: u64) -> Result<(), CliError> {
+    if cli.output == OutputFormat::Json {
+        // Line-delimited: the code first, the outcome when decided.
+        println!(
+            "{}",
+            serde_json::json!({
+                "event": "code",
+                "user_code": user_code,
+                "verification_uri": page,
+                "expires_in": expires_in,
+            })
+        );
+    } else {
+        println!("Enter this code on the Pair page: {user_code}");
+        println!("  {page}");
+        println!(
+            "An operator of the vault approves it there; it expires in {} minutes. Waiting…",
+            expires_in / 60
+        );
+    }
+    std::io::Write::flush(&mut std::io::stdout()).map_err(|error| CliError::io(&error))
 }
 
 /// This host's name as a host label, when it is one.
