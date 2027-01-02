@@ -132,8 +132,13 @@ fn call(driver: &McpHttpDriver<'_, McpProtocolCore>, request: &McpHttpRequest) -
     )
 }
 
+/// A request from an address of its own, so the per-address limit stays
+/// out of tests about other things.
 fn ask(driver: &McpHttpDriver<'_, McpProtocolCore>, body: &Value) -> (u16, Value) {
-    call(driver, &pair_request("", body, Some("198.51.100.7"), None))
+    use std::sync::atomic::{AtomicU8, Ordering};
+    static NEXT: AtomicU8 = AtomicU8::new(1);
+    let peer = format!("198.51.100.{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    call(driver, &pair_request("", body, Some(&peer), None))
 }
 
 fn poll(driver: &McpHttpDriver<'_, McpProtocolCore>, device_code: &str) -> (u16, Value) {
@@ -161,6 +166,7 @@ fn issued(driver: &McpHttpDriver<'_, McpProtocolCore>, name: &str) -> (String, S
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // One request through every step.
 fn a_request_is_claimed_narrowed_approved_and_redeemed_once_with_one_refetch() {
     let fixture = fixture();
     let driver = driver(&fixture.listener);
@@ -200,7 +206,14 @@ fn a_request_is_claimed_narrowed_approved_and_redeemed_once_with_one_refetch() {
     assert_eq!(request["vault"], "personal");
     assert_eq!(request["expiry"], "90d");
     assert_eq!(request["host_label"], "sprite-7");
-    assert_eq!(request["source"], "198.51.100.7");
+    assert!(
+        request["source"]
+            .as_str()
+            .unwrap()
+            .starts_with("198.51.100."),
+        "{request}"
+    );
+    assert_eq!(request["behind_proxy"], false);
     assert!(request["sponsor"].is_null());
     // Narrowing offers what is no wider: `loud` is never handed out.
     assert_eq!(claimed["profiles"], serde_json::json!(["agent", "reader"]));
@@ -522,4 +535,192 @@ fn a_foreign_origin_or_a_form_cannot_start_a_request() {
         "application/x-www-form-urlencoded".into(),
     );
     assert_eq!(call(&driver, &request).0, 400);
+}
+
+#[test]
+fn refusals_to_strangers_say_nothing_about_the_configuration() {
+    let fixture = fixture();
+    let driver = driver(&fixture.listener);
+    let text = |body: &Value| {
+        body["error_description"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    // A profile pairing does not hand out, a wrong vault and too long a
+    // lifetime read alike and name no profile.
+    let (_, wrong_profile) = ask(
+        &driver,
+        &serde_json::json!({ "name": "s1", "profile": "loud" }),
+    );
+    let (_, wrong_vault) = ask(
+        &driver,
+        &serde_json::json!({ "name": "s1", "profile": "agent", "vault": "other" }),
+    );
+    fixture
+        .settings
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .max_expiry = Some("30d".into());
+    let (_, too_long) = ask(
+        &driver,
+        &serde_json::json!({ "name": "s1", "profile": "agent", "expires": "90d" }),
+    );
+    assert_eq!(text(&wrong_profile), text(&wrong_vault));
+    assert_eq!(text(&wrong_profile), text(&too_long));
+    assert!(!text(&wrong_profile).contains("reader"), "{wrong_profile}");
+    // Off: a right and a wrong vault answer alike.
+    fixture.settings.lock().unwrap().as_mut().unwrap().enabled = false;
+    let (status, off_right) = ask(
+        &driver,
+        &serde_json::json!({ "name": "s1", "profile": "agent", "vault": "personal" }),
+    );
+    let (_, off_wrong) = ask(
+        &driver,
+        &serde_json::json!({ "name": "s1", "profile": "agent", "vault": "other" }),
+    );
+    assert_eq!(status, 404);
+    assert_eq!(off_right, off_wrong);
+    // No one to approve reads as off, not as a missing operator.
+    fixture.settings.lock().unwrap().as_mut().unwrap().enabled = true;
+    std::fs::write(
+        fixture.temporary.path().join("vault/.vulcan/config.toml"),
+        VAULT.replace("operator = [\"human:eric\"]", "operator = []"),
+    )
+    .unwrap();
+    let (status, nobody) = ask(
+        &driver,
+        &serde_json::json!({ "name": "s1", "profile": "agent" }),
+    );
+    assert_eq!(status, 404);
+    assert_eq!(nobody, off_right);
+    assert!(!text(&nobody).contains("operator"));
+}
+
+#[test]
+fn a_request_through_an_untrusted_proxy_shows_no_address() {
+    let fixture = fixture();
+    let driver = driver(&fixture.listener);
+    let cookie = web_session(&driver);
+    let (status, body) = call(
+        &driver,
+        &pair_request(
+            "",
+            &serde_json::json!({ "name": "proxied", "profile": "agent" }),
+            Some("10.0.0.9"),
+            Some("203.0.113.5"),
+        ),
+    );
+    assert_eq!(status, 200, "{body}");
+    let code = body["user_code"].as_str().unwrap();
+    let (_, claimed) = web_call(
+        &driver,
+        &cookie,
+        "POST",
+        "pair/claim",
+        &serde_json::json!({ "code": code }).to_string(),
+    );
+    assert!(claimed["request"]["source"].is_null(), "{claimed}");
+    assert_eq!(claimed["request"]["behind_proxy"], true);
+    // Two waiting requests per address: the proxy's clients share them.
+    let second = pair_request(
+        "",
+        &serde_json::json!({ "name": "proxied-2", "profile": "agent" }),
+        Some("10.0.0.9"),
+        Some("203.0.113.6"),
+    );
+    assert_eq!(call(&driver, &second).0, 200);
+    let third = pair_request(
+        "",
+        &serde_json::json!({ "name": "proxied-3", "profile": "agent" }),
+        Some("10.0.0.9"),
+        Some("203.0.113.7"),
+    );
+    assert_eq!(call(&driver, &third).0, 429);
+}
+
+#[test]
+fn redemption_refuses_a_profile_widened_or_an_approver_demoted_since_approval() {
+    let fixture = fixture();
+    let driver = driver(&fixture.listener);
+    let cookie = web_session(&driver);
+    let approve = |code: &str| {
+        web_call(
+            &driver,
+            &cookie,
+            "POST",
+            "pair/approve",
+            &serde_json::json!({ "code": code, "profile": "reader" }).to_string(),
+        )
+    };
+    let config = fixture.temporary.path().join("vault/.vulcan/config.toml");
+
+    let (device_code, user_code) = issued(&driver, "widened");
+    assert_eq!(approve(&user_code).0, 200);
+    // A commit widens `reader` before the agent polls.
+    std::fs::write(
+        &config,
+        VAULT.replace(
+            "[permissions.profiles.reader]\nread = \"all\"\n",
+            "[permissions.profiles.reader]\nread = \"all\"\nwrite = \"all\"\n",
+        ),
+    )
+    .unwrap();
+    let (_, body) = poll(&driver, &device_code);
+    assert_eq!(body["error"], "access_denied", "{body}");
+    assert!(body["error_description"]
+        .as_str()
+        .unwrap()
+        .contains("allows more"));
+
+    std::fs::write(&config, VAULT).unwrap();
+    let (device_code, user_code) = issued(&driver, "demoted");
+    assert_eq!(approve(&user_code).0, 200);
+    std::fs::write(
+        &config,
+        VAULT.replace("operator = [\"human:eric\"]", "operator = [\"human:ana\"]"),
+    )
+    .unwrap();
+    let (_, body) = poll(&driver, &device_code);
+    assert_eq!(body["error"], "access_denied", "{body}");
+
+    // Both failures after approval are in the request log.
+    let methods = fixture
+        .log
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|record| record.method.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        methods,
+        [
+            "pair.approved",
+            "pair.failed",
+            "pair.approved",
+            "pair.failed"
+        ]
+    );
+    // Neither grant exists.
+    let named = fixture.listener.named_runtime.as_ref().unwrap();
+    assert!(named
+        .authorization_store
+        .list_grants(None)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn a_large_body_is_refused() {
+    let fixture = fixture();
+    let driver = driver(&fixture.listener);
+    let padding = "x".repeat(5_000);
+    let (status, _) = ask(
+        &driver,
+        &serde_json::json!({ "name": "big", "profile": "agent", "host": padding }),
+    );
+    assert_eq!(status, 400);
 }

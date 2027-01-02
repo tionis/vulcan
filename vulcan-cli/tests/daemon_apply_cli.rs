@@ -795,7 +795,11 @@ fn pairing_of_a_vault_opt_in_reaches_the_remote_and_doctor_checks_it() {
         .collect::<Vec<_>>();
     assert_eq!(
         codes,
-        ["pairing-profile-excluded", "pairing-no-approver"],
+        [
+            "pairing-profile-excluded",
+            "pairing-no-trusted-proxies",
+            "pairing-no-approver"
+        ],
         "{report}"
     );
 }

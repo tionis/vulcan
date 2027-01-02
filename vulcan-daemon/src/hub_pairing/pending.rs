@@ -21,8 +21,14 @@ pub const POLL_INTERVAL_SECONDS: u64 = 5;
 /// How long an approved request stays redeemable, and how long a redeemed
 /// token stays for one re-fetch.
 pub const REDEMPTION_SECONDS: u64 = 2 * 60;
-/// Requests waiting at once on one remote.
+/// Requests waiting at once on one remote (rejected and redeemed ones do
+/// not count).
 pub const MAX_PENDING: usize = 5;
+/// Requests waiting at once from one source address key.
+pub const MAX_PENDING_PER_ADDRESS: usize = 2;
+/// Source address keys counted apart; beyond them all share one count, so
+/// the table stays small whatever addresses ask.
+pub const MAX_ADDRESS_KEYS: usize = 4_096;
 /// Requests an hour from one source address (an IPv6 /64).
 pub const MAX_REQUESTS_PER_ADDRESS: usize = 10;
 /// Wrong codes an hour one approver may enter before the form locks.
@@ -53,14 +59,41 @@ pub struct Approval {
     pub approver: String,
     pub profile: String,
     pub expiry: String,
+    /// What `profile` allowed when it was approved: redemption refuses a
+    /// profile a commit has widened since.
+    pub permissions: Box<vulcan_core::PermissionGrant>,
+}
+
+/// Where the hub saw a request come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// The client: the TCP peer, or the forwarded address a trusted proxy
+    /// named.
+    Client(IpAddr),
+    /// A peer not in `trusted_proxies` that sent `X-Forwarded-For`: a proxy
+    /// whose clients cannot be told apart. Limits count the proxy.
+    UntrustedProxy(IpAddr),
+    /// A request made in process.
+    Unknown,
+}
+
+impl Source {
+    /// The key limits count this source under.
+    #[must_use]
+    pub fn key(&self) -> String {
+        match self {
+            Self::Client(address) | Self::UntrustedProxy(address) => address_key(Some(*address)),
+            Self::Unknown => address_key(None),
+        }
+    }
 }
 
 /// A request as the Pair page shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaimedRequest {
     pub ask: PairingAsk,
-    /// Where the hub saw it come from, when known.
-    pub source: Option<IpAddr>,
+    /// Where the hub saw it come from.
+    pub source: Source,
     pub requested_at: u64,
     pub expires_at: u64,
 }
@@ -97,6 +130,8 @@ pub struct Issued {
 pub enum Refusal {
     /// [`MAX_PENDING`] requests wait already.
     TooManyPending,
+    /// [`MAX_PENDING_PER_ADDRESS`] requests from this address wait already.
+    TooManyFromAddress,
     /// A waiting request has that name.
     NamePending,
 }
@@ -141,7 +176,7 @@ struct Entry {
     device_code_hash: String,
     user_code: String,
     ask: PairingAsk,
-    source: Option<IpAddr>,
+    source: Source,
     requested_at: u64,
     expires_at: u64,
     interval: u64,
@@ -156,23 +191,33 @@ struct Inner {
     attempts: BTreeMap<String, VecDeque<u64>>,
     /// Wrong-code times in the last hour, by approver.
     wrong_codes: BTreeMap<String, VecDeque<u64>>,
+    /// Codes each approver reached, until an hour after their request
+    /// ended: entering one again (a second click on an expired card) is
+    /// not a wrong code.
+    claimed: BTreeMap<String, Vec<(String, u64)>>,
+}
+
+impl Entry {
+    /// Whether the entry holds one of the remote's waiting slots.
+    fn waiting(&self) -> bool {
+        matches!(
+            self.state,
+            State::Pending | State::Approved(_) | State::Redeeming
+        )
+    }
+}
+
+fn drop_older(times: &mut VecDeque<u64>, hour_ago: u64) {
+    while times.front().is_some_and(|time| *time <= hour_ago) {
+        times.pop_front();
+    }
 }
 
 impl Inner {
+    /// Drops ended requests. The counters are purged where they are used:
+    /// request counts in `admit`, approvers' in `claim`.
     fn purge(&mut self, now: u64) {
         self.entries.retain(|entry| now < entry.expires_at);
-        let hour_ago = now.saturating_sub(HOUR);
-        for times in self
-            .attempts
-            .values_mut()
-            .chain(self.wrong_codes.values_mut())
-        {
-            while times.front().is_some_and(|time| *time <= hour_ago) {
-                times.pop_front();
-            }
-        }
-        self.attempts.retain(|_, times| !times.is_empty());
-        self.wrong_codes.retain(|_, times| !times.is_empty());
     }
 
     fn by_device_code(&mut self, device_code: &str) -> Option<usize> {
@@ -184,18 +229,45 @@ impl Inner {
 
     /// The waiting request with `code`, counting a miss against `approver`.
     fn claim(&mut self, code: &str, approver: &str, now: u64) -> Result<usize, ClaimError> {
-        let wrong = self.wrong_codes.entry(approver.to_string()).or_default();
-        if wrong.len() >= MAX_WRONG_CODES {
+        let hour_ago = now.saturating_sub(HOUR);
+        self.wrong_codes.retain(|_, times| {
+            drop_older(times, hour_ago);
+            !times.is_empty()
+        });
+        self.claimed.retain(|_, codes| {
+            codes.retain(|(_, until)| now < *until);
+            !codes.is_empty()
+        });
+        if self
+            .wrong_codes
+            .get(approver)
+            .is_some_and(|times| times.len() >= MAX_WRONG_CODES)
+        {
             return Err(ClaimError::Locked);
         }
         let code = normalize_code(code);
         let found = self.entries.iter().position(|entry| {
             matches!(entry.state, State::Pending) && !code.is_empty() && entry.user_code == code
         });
-        found.ok_or_else(|| {
-            wrong.push_back(now);
-            ClaimError::NoSuchRequest
-        })
+        if let Some(index) = found {
+            let until = self.entries[index].expires_at + HOUR;
+            let codes = self.claimed.entry(approver.to_string()).or_default();
+            if !codes.iter().any(|(known, _)| known == &code) {
+                codes.push((code, until));
+            }
+            return Ok(index);
+        }
+        let known = self
+            .claimed
+            .get(approver)
+            .is_some_and(|codes| codes.iter().any(|(known, _)| known == &code));
+        if !known {
+            self.wrong_codes
+                .entry(approver.to_string())
+                .or_default()
+                .push_back(now);
+        }
+        Err(ClaimError::NoSuchRequest)
     }
 }
 
@@ -221,10 +293,18 @@ impl PendingPairings {
     /// Counts a request from `source` and says whether it is within
     /// [`MAX_REQUESTS_PER_ADDRESS`]. Every request counts, refused or not;
     /// requests from an unknown source share one count.
-    pub fn admit(&self, source: Option<IpAddr>, now: u64) -> bool {
+    pub fn admit(&self, source: Source, now: u64) -> bool {
         let mut inner = self.lock();
-        inner.purge(now);
-        let times = inner.attempts.entry(address_key(source)).or_default();
+        let hour_ago = now.saturating_sub(HOUR);
+        inner.attempts.retain(|_, times| {
+            drop_older(times, hour_ago);
+            !times.is_empty()
+        });
+        let mut key = source.key();
+        if !inner.attempts.contains_key(&key) && inner.attempts.len() >= MAX_ADDRESS_KEYS {
+            key = "overflow".to_string();
+        }
+        let times = inner.attempts.entry(key).or_default();
         if times.len() >= MAX_REQUESTS_PER_ADDRESS {
             return false;
         }
@@ -243,16 +323,20 @@ impl PendingPairings {
     }
 
     /// Takes a checked request.
-    pub fn insert(
-        &self,
-        ask: PairingAsk,
-        source: Option<IpAddr>,
-        now: u64,
-    ) -> Result<Issued, Refusal> {
+    pub fn insert(&self, ask: PairingAsk, source: Source, now: u64) -> Result<Issued, Refusal> {
         let mut inner = self.lock();
         inner.purge(now);
-        if inner.entries.len() >= MAX_PENDING {
+        if inner.entries.iter().filter(|entry| entry.waiting()).count() >= MAX_PENDING {
             return Err(Refusal::TooManyPending);
+        }
+        let key = source.key();
+        let from_here = inner
+            .entries
+            .iter()
+            .filter(|entry| entry.waiting() && entry.source.key() == key)
+            .count();
+        if from_here >= MAX_PENDING_PER_ADDRESS {
+            return Err(Refusal::TooManyFromAddress);
         }
         if inner
             .entries
@@ -367,6 +451,7 @@ impl PendingPairings {
     /// Records a miss against `approver`, for a right code whose request
     /// the approver may not decide.
     pub fn count_wrong_code(&self, approver: &str, now: u64) {
+        // Not purged here: `claim` purges before it reads the count.
         self.lock()
             .wrong_codes
             .entry(approver.to_string())
@@ -479,7 +564,27 @@ mod tests {
             approver: "https://eric.example.test/".to_string(),
             profile: profile.to_string(),
             expiry: "30d".to_string(),
+            permissions: vulcan_core::resolve_permission_profile(
+                &vulcan_core::VaultPaths::new("/nonexistent"),
+                Some("readonly"),
+            )
+            .expect("built-in profile")
+            .grant
+            .into(),
         }
+    }
+
+    /// A new client address for each request, so the per-address limit
+    /// stays out of tests about other things.
+    fn src() -> Source {
+        use std::sync::atomic::{AtomicU8, Ordering};
+        static NEXT: AtomicU8 = AtomicU8::new(1);
+        Source::Client(IpAddr::from([
+            192,
+            0,
+            2,
+            NEXT.fetch_add(1, Ordering::Relaxed),
+        ]))
     }
 
     const EVE: &str = "https://eve.example.test/";
@@ -488,7 +593,7 @@ mod tests {
     fn a_request_waits_is_approved_redeemed_and_fetched_once_more() {
         let pending = PendingPairings::default();
         let issued = pending
-            .insert(ask("sprite-a"), None, 1_000)
+            .insert(ask("sprite-a"), src(), 1_000)
             .expect("issued");
         assert_eq!(issued.user_code.len(), 9);
         assert_eq!(issued.user_code.as_bytes()[4], b'-');
@@ -548,7 +653,7 @@ mod tests {
     fn a_redeemed_token_is_gone_after_the_window() {
         let pending = PendingPairings::default();
         let issued = pending
-            .insert(ask("sprite-a"), None, 1_000)
+            .insert(ask("sprite-a"), src(), 1_000)
             .expect("issued");
         let code = issued.device_code.expose().to_string();
         let claimed = pending.claim(&issued.user_code, EVE, 1_001).unwrap();
@@ -566,13 +671,13 @@ mod tests {
     #[test]
     fn rejected_expired_and_failed_requests_end() {
         let pending = PendingPairings::default();
-        let rejected = pending.insert(ask("a"), None, 1_000).unwrap();
+        let rejected = pending.insert(ask("a"), src(), 1_000).unwrap();
         pending.reject(&rejected.user_code, EVE, 1_001).unwrap();
         let code = rejected.device_code.expose().to_string();
         assert!(matches!(pending.poll(&code, 1_002), Poll::AccessDenied));
         assert!(matches!(pending.poll(&code, 1_010), Poll::ExpiredToken));
 
-        let expired = pending.insert(ask("b"), None, 1_000).unwrap();
+        let expired = pending.insert(ask("b"), src(), 1_000).unwrap();
         let code = expired.device_code.expose().to_string();
         assert!(matches!(pending.poll(&code, 1_600), Poll::ExpiredToken));
         assert_eq!(
@@ -580,7 +685,7 @@ mod tests {
             Err(ClaimError::NoSuchRequest)
         );
 
-        let failed = pending.insert(ask("c"), None, 1_000).unwrap();
+        let failed = pending.insert(ask("c"), src(), 1_000).unwrap();
         let code = failed.device_code.expose().to_string();
         let claimed = pending.claim(&failed.user_code, EVE, 1_001).unwrap();
         pending
@@ -600,14 +705,14 @@ mod tests {
     #[test]
     fn an_approval_late_in_the_ten_minutes_keeps_two_minutes_to_redeem() {
         let pending = PendingPairings::default();
-        let issued = pending.insert(ask("a"), None, 1_000).unwrap();
+        let issued = pending.insert(ask("a"), src(), 1_000).unwrap();
         let code = issued.device_code.expose().to_string();
         let claimed = pending.claim(&issued.user_code, EVE, 1_590).unwrap();
         pending
             .approve(&issued.user_code, &claimed.ask, approval("agent"), 1_590)
             .unwrap();
         assert!(matches!(pending.poll(&code, 1_700), Poll::Redeem { .. }));
-        let late = pending.insert(ask("b"), None, 1_000).unwrap();
+        let late = pending.insert(ask("b"), src(), 1_000).unwrap();
         let claimed = pending.claim(&late.user_code, EVE, 1_590).unwrap();
         pending
             .approve(&late.user_code, &claimed.ask, approval("agent"), 1_590)
@@ -622,7 +727,7 @@ mod tests {
     #[test]
     fn an_approval_of_a_changed_request_is_refused() {
         let pending = PendingPairings::default();
-        let issued = pending.insert(ask("a"), None, 1_000).unwrap();
+        let issued = pending.insert(ask("a"), src(), 1_000).unwrap();
         let mut other = ask("a");
         other.profile = "researcher".to_string();
         assert_eq!(
@@ -636,18 +741,18 @@ mod tests {
         let pending = PendingPairings::default();
         for index in 0..MAX_PENDING {
             pending
-                .insert(ask(&format!("agent-{index}")), None, 1_000)
+                .insert(ask(&format!("agent-{index}")), src(), 1_000)
                 .expect("room");
         }
         assert_eq!(
-            pending.insert(ask("one-more"), None, 1_000).unwrap_err(),
+            pending.insert(ask("one-more"), src(), 1_000).unwrap_err(),
             Refusal::TooManyPending
         );
         // Room again once they expire.
-        assert!(pending.insert(ask("one-more"), None, 1_600).is_ok());
+        assert!(pending.insert(ask("one-more"), src(), 1_600).is_ok());
         assert!(pending.name_pending("one-more", 1_600));
         assert_eq!(
-            pending.insert(ask("one-more"), None, 1_600).unwrap_err(),
+            pending.insert(ask("one-more"), src(), 1_600).unwrap_err(),
             Refusal::NamePending
         );
 
@@ -657,20 +762,20 @@ mod tests {
         let sibling: IpAddr = "2001:db8:1:2:ffff::9".parse().unwrap();
         let elsewhere: IpAddr = "2001:db8:1:3::1".parse().unwrap();
         for _ in 0..5 {
-            assert!(pending.admit(Some(first), 1_000));
-            assert!(pending.admit(Some(sibling), 1_000));
+            assert!(pending.admit(Source::Client(first), 1_000));
+            assert!(pending.admit(Source::Client(sibling), 1_000));
         }
-        assert!(!pending.admit(Some(first), 1_000));
-        assert!(!pending.admit(Some(sibling), 1_000));
-        assert!(pending.admit(Some(elsewhere), 1_000));
-        assert!(pending.admit(Some(first), 1_000 + HOUR));
+        assert!(!pending.admit(Source::Client(first), 1_000));
+        assert!(!pending.admit(Source::Client(sibling), 1_000));
+        assert!(pending.admit(Source::Client(elsewhere), 1_000));
+        assert!(pending.admit(Source::Client(first), 1_000 + HOUR));
         let mapped: IpAddr = "::ffff:192.0.2.7".parse().unwrap();
         assert_eq!(address_key(Some(mapped)), "192.0.2.7");
         assert_eq!(address_key(None), "unknown");
 
         // Five wrong codes an hour lock one approver's form.
         let pending = PendingPairings::default();
-        let issued = pending.insert(ask("a"), None, 1_000).unwrap();
+        let issued = pending.insert(ask("a"), src(), 1_000).unwrap();
         for _ in 0..MAX_WRONG_CODES {
             assert_eq!(
                 pending.claim("AAAA-AAAA", EVE, 1_000),
@@ -684,9 +789,87 @@ mod tests {
         assert!(pending
             .claim(&issued.user_code, "https://eric.example.test/", 1_001)
             .is_ok());
-        let later = pending.insert(ask("b"), None, 1_000 + HOUR).unwrap();
+        let later = pending.insert(ask("b"), src(), 1_000 + HOUR).unwrap();
         assert!(pending
             .claim(&later.user_code, EVE, 1_000 + HOUR + 1)
             .is_ok());
+    }
+
+    #[test]
+    fn one_address_holds_two_waiting_slots_and_decided_requests_free_theirs() {
+        let pending = PendingPairings::default();
+        let proxy = Source::UntrustedProxy("198.51.100.1".parse().unwrap());
+        let first = pending.insert(ask("a"), proxy, 1_000).unwrap();
+        pending.insert(ask("b"), proxy, 1_000).unwrap();
+        assert_eq!(
+            pending.insert(ask("c"), proxy, 1_000).unwrap_err(),
+            Refusal::TooManyFromAddress
+        );
+        // A rejected request frees its slot, as a redeemed one does; the
+        // remote's five are b, c, d, e and g.
+        pending.reject(&first.user_code, EVE, 1_001).unwrap();
+        pending.insert(ask("c"), proxy, 1_002).unwrap();
+        let mut others = Vec::new();
+        for name in ["d", "e", "g"] {
+            others.push(pending.insert(ask(name), src(), 1_002).unwrap());
+        }
+        assert_eq!(
+            pending.insert(ask("f"), src(), 1_002).unwrap_err(),
+            Refusal::TooManyPending
+        );
+        let claimed = pending.claim(&others[0].user_code, EVE, 1_003).unwrap();
+        let mut approved = approval("agent");
+        approved.approver = EVE.to_string();
+        pending
+            .approve(&others[0].user_code, &claimed.ask, approved, 1_003)
+            .unwrap();
+        let code = others[0].device_code.expose().to_string();
+        assert!(matches!(pending.poll(&code, 1_004), Poll::Redeem { .. }));
+        pending.redeemed(&code, "vst_t", 1_004);
+        pending.insert(ask("f"), src(), 1_005).unwrap();
+    }
+
+    #[test]
+    fn the_address_table_is_bounded() {
+        let pending = PendingPairings::default();
+        for index in 0..MAX_ADDRESS_KEYS {
+            let [_, high, middle, low] = u32::try_from(index).unwrap().to_be_bytes();
+            let address = IpAddr::from([10, high, middle, low]);
+            assert!(pending.admit(Source::Client(address), 1_000));
+        }
+        // Past the cap every new address shares one count.
+        for index in 0..MAX_REQUESTS_PER_ADDRESS {
+            let address = IpAddr::from([11, 0, 0, u8::try_from(index).unwrap()]);
+            assert!(pending.admit(Source::Client(address), 1_000));
+        }
+        assert!(!pending.admit(Source::Client(IpAddr::from([12, 0, 0, 1])), 1_000));
+        assert_eq!(pending.lock().attempts.len(), MAX_ADDRESS_KEYS + 1);
+        // An hour later the table empties at the next request.
+        assert!(pending.admit(Source::Unknown, 1_000 + HOUR));
+        assert_eq!(pending.lock().attempts.len(), 1);
+    }
+
+    #[test]
+    fn a_code_the_approver_already_reached_is_not_a_wrong_code() {
+        let pending = PendingPairings::default();
+        let issued = pending.insert(ask("a"), src(), 1_000).unwrap();
+        pending.claim(&issued.user_code, EVE, 1_001).unwrap();
+        // The card expires; the approver clicks again and again.
+        for _ in 0..(MAX_WRONG_CODES + 2) {
+            assert_eq!(
+                pending.claim(&issued.user_code, EVE, 1_700),
+                Err(ClaimError::NoSuchRequest)
+            );
+        }
+        let other = pending.insert(ask("b"), src(), 1_700).unwrap();
+        assert!(pending.claim(&other.user_code, EVE, 1_701).is_ok());
+        // Someone else typing that code is counted.
+        for _ in 0..MAX_WRONG_CODES {
+            let _ = pending.claim(&issued.user_code, "https://mallory.example.test/", 1_702);
+        }
+        assert_eq!(
+            pending.claim(&other.user_code, "https://mallory.example.test/", 1_703),
+            Err(ClaimError::Locked)
+        );
     }
 }

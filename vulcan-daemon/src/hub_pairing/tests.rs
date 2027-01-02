@@ -125,8 +125,18 @@ fn doctor_names_excluded_profiles_and_a_missing_approver() {
     let issues = doctor_issues(&config, &paths);
     assert_eq!(
         codes(&issues),
-        vec!["pairing-profile-excluded", "pairing-no-approver"]
+        vec![
+            "pairing-profile-excluded",
+            "pairing-no-trusted-proxies",
+            "pairing-no-approver"
+        ]
     );
+    // Listing the proxy, or serving the public host itself, silences it.
+    config.mcp_remotes[0].trusted_proxies = vec!["127.0.0.1".parse().unwrap()];
+    assert!(
+        !codes(&doctor_issues(&config, &paths)).contains(&"pairing-no-trusted-proxies".to_string())
+    );
+    config.mcp_remotes[0].trusted_proxies.clear();
     assert!(issues[0].message.contains("`loud`"), "{issues:?}");
     // Disabled pairing says nothing.
     config.mcp_remotes[0]

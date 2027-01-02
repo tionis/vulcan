@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use ulid::Ulid;
 
-use super::pending::{Approval, ClaimError, ClaimedRequest, PairingAsk, Poll, Refusal};
+use super::pending::{Approval, ClaimError, ClaimedRequest, PairingAsk, Poll, Refusal, Source};
 use super::{approvers, holds_role, pairing_profiles, valid_paired_name, Pairing};
 use crate::hub_web::{identity_matches, json_response, mutation_allowed, origin_of, public_url};
 use crate::mcp_execution::McpRequestCore;
@@ -25,6 +25,8 @@ fn name_refused(name: &str) -> String {
 }
 
 const NO_SUCH_REQUEST: &str = "no such request";
+/// The largest body `/pair` and `/pair/token` read.
+const MAX_BODY_BYTES: usize = 4 * 1024;
 
 fn unix_now() -> u64 {
     std::time::SystemTime::now()
@@ -46,17 +48,31 @@ fn web_error(status: u16, code: &str, message: &str) -> McpHttpResponse {
     crate::hub_web::json_error(status, code, message)
 }
 
-/// Why a pairing request or decision is refused.
+/// What an unauthenticated requester hears when pairing cannot be used:
+/// whether it is off, the vault has no approver or the store is unreadable
+/// is for `vulcan doctor` and the operator, not the caller.
+const UNAVAILABLE: &str = "pairing is not available on this remote";
+/// What it hears for a vault, profile or lifetime the remote does not pair:
+/// which vaults exist and which profiles are handed out stay unsaid.
+const NOT_PAIRED: &str = "this remote does not pair that vault, profile or lifetime";
+
+/// Why a pairing request or decision is refused. The detail goes only to
+/// a signed-in approver; the requester hears the fixed texts above.
 enum Refused {
     /// Pairing cannot be used on this remote now.
     Unavailable(String),
+    /// The remote does not pair what was asked.
+    NotPaired(String),
+    /// A malformed request, or a name it cannot have: the same text for
+    /// both audiences.
     Invalid(String),
 }
 
 impl Refused {
     fn oauth(self) -> McpHttpResponse {
         match self {
-            Self::Unavailable(message) => oauth_error(404, "pairing_unavailable", &message),
+            Self::Unavailable(_) => oauth_error(404, "pairing_unavailable", UNAVAILABLE),
+            Self::NotPaired(_) => oauth_error(400, "invalid_request", NOT_PAIRED),
             Self::Invalid(message) => oauth_error(400, "invalid_request", &message),
         }
     }
@@ -64,7 +80,17 @@ impl Refused {
     fn web(self) -> McpHttpResponse {
         match self {
             Self::Unavailable(message) => web_error(409, "unavailable", &message),
-            Self::Invalid(message) => web_error(400, "invalid_argument", &message),
+            Self::NotPaired(message) | Self::Invalid(message) => {
+                web_error(400, "invalid_argument", &message)
+            }
+        }
+    }
+
+    fn detail(self) -> String {
+        match self {
+            Self::Unavailable(message) | Self::NotPaired(message) | Self::Invalid(message) => {
+                message
+            }
         }
     }
 }
@@ -86,9 +112,9 @@ fn vault_of<'a>(
             .vaults
             .iter()
             .find(|(wiki, _)| wiki.as_str() == id)
-            .ok_or_else(|| Refused::Invalid(format!("vault `{id}` is not exposed here"))),
+            .ok_or_else(|| Refused::NotPaired(format!("vault `{id}` is not exposed here"))),
         None if runtime.vaults.len() == 1 => Ok(runtime.vaults.iter().next().expect("one vault")),
-        None => Err(Refused::Invalid(
+        None => Err(Refused::NotPaired(
             "this remote exposes several vaults; name one".to_string(),
         )),
     }
@@ -115,7 +141,7 @@ fn check_ask(
     }
     let (allowed, _) = pairing_profiles(&settings, &vault.paths, &vault.ceiling_profile);
     if !allowed.contains(&ask.profile) {
-        return Err(Refused::Invalid(if allowed.is_empty() {
+        return Err(Refused::NotPaired(if allowed.is_empty() {
             "pairing hands out no profile here".to_string()
         } else {
             format!(
@@ -130,7 +156,7 @@ fn check_ask(
     match pairing_expiry_seconds(&ask.expiry) {
         Some(seconds) if seconds <= longest => {}
         Some(_) => {
-            return Err(Refused::Invalid(format!(
+            return Err(Refused::NotPaired(format!(
                 "a paired token lasts at most {max} here"
             )))
         }
@@ -171,11 +197,7 @@ pub fn handle_pair<C: McpRequestCore>(
     rest: &str,
 ) -> McpHttpResponse {
     let Some((runtime, pairing)) = runtime_and_pairing(context) else {
-        return oauth_error(
-            404,
-            "pairing_unavailable",
-            "pairing is not enabled on this remote",
-        );
+        return oauth_error(404, "pairing_unavailable", UNAVAILABLE);
     };
     if !mutation_allowed(request, public_url(context).and_then(origin_of).as_deref()) {
         return oauth_error(
@@ -183,6 +205,9 @@ pub fn handle_pair<C: McpRequestCore>(
             "invalid_request",
             "a pairing request is a JSON POST without a foreign Origin",
         );
+    }
+    if request.body.len() > MAX_BODY_BYTES {
+        return oauth_error(400, "invalid_request", "the request body is too large");
     }
     match rest {
         "" => request_pairing(context, runtime, pairing, request),
@@ -210,7 +235,7 @@ fn request_pairing<C: McpRequestCore>(
         host: Option<String>,
     }
     let now = unix_now();
-    let source = context.client_address(request);
+    let source = source_of(context, request);
     if !pairing.pending.admit(source, now) {
         return oauth_error(
             429,
@@ -225,6 +250,10 @@ fn request_pairing<C: McpRequestCore>(
             "a pairing request takes {\"name\", \"profile\", \"vault\"?, \"expires\"?, \"host\"?}",
         );
     };
+    // Off answers alike whatever the request names.
+    if pairing.settings().is_none() {
+        return Refused::Unavailable(String::new()).oauth();
+    }
     let vault = match vault_of(runtime, body.vault.as_deref()) {
         Ok((wiki, _)) => wiki.clone(),
         Err(refused) => return refused.oauth(),
@@ -278,6 +307,32 @@ fn request_pairing<C: McpRequestCore>(
             "too_many_requests",
             "too many pairing requests are waiting on this remote; try again later",
         ),
+        Err(Refusal::TooManyFromAddress) => oauth_error(
+            429,
+            "too_many_requests",
+            "too many pairing requests from this address are waiting; try again later",
+        ),
+    }
+}
+
+/// Where a request came from: the client, or a proxy not in
+/// `trusted_proxies` that forwarded it (whose clients cannot be told
+/// apart), or nowhere for a request made in process.
+fn source_of<C: McpRequestCore>(
+    context: &McpHttpDriver<'_, C>,
+    request: &McpHttpRequest,
+) -> Source {
+    let Some(address) = context.client_address(request) else {
+        return Source::Unknown;
+    };
+    let untrusted_forward = request.headers.contains_key("x-forwarded-for")
+        && request.peer.is_some_and(|peer| {
+            peer.ip() == address && !context.trusted_proxies.contains(&peer.ip())
+        });
+    if untrusted_forward {
+        Source::UntrustedProxy(address)
+    } else {
+        Source::Client(address)
     }
 }
 
@@ -317,6 +372,14 @@ fn poll<C: McpRequestCore>(
                 }
                 Err(message) => {
                     pairing.pending.failed(&body.device_code);
+                    audit(
+                        runtime,
+                        pairing,
+                        "pair.failed",
+                        &ask,
+                        None,
+                        Some((&approval.approver, json!({ "reason": message }))),
+                    );
                     oauth_error(400, "access_denied", &message)
                 }
             }
@@ -346,9 +409,25 @@ fn redeem<C: McpRequestCore>(
         expiry: approval.expiry.clone(),
         ..ask.clone()
     };
-    check_ask(runtime, pairing, &approved).map_err(|refused| match refused {
-        Refused::Unavailable(message) | Refused::Invalid(message) => message,
-    })?;
+    check_ask(runtime, pairing, &approved).map_err(Refused::detail)?;
+    let vault = runtime
+        .vaults
+        .get(&ask.vault)
+        .ok_or("the vault is no longer exposed here")?;
+    // The approver must still be one, and the profile no wider than it
+    // was when approved: a commit in between cannot widen the grant.
+    if !approves(&vault.paths, &approval.approver) {
+        return Err("the approver is no longer an operator of the vault; ask again".to_string());
+    }
+    let now_allowed =
+        vulcan_core::resolve_permission_profile(&vault.paths, Some(&approval.profile))
+            .map_err(|error| error.to_string())?;
+    if !now_allowed.grant.is_subset_of(&approval.permissions) {
+        return Err(format!(
+            "profile `{}` allows more than when it was approved; ask again",
+            approval.profile
+        ));
+    }
     let audience = public_url(context).ok_or("this listener has no public URL")?;
     let (grant, token) = runtime
         .create_service_token(
@@ -627,7 +706,11 @@ fn claimed_view(
                 "vault": claimed.ask.vault.as_str(),
                 "expiry": claimed.ask.expiry,
                 "host_label": claimed.ask.host_label,
-                "source": claimed.source.map(|address| address.to_string()),
+                "source": match claimed.source {
+                    Source::Client(address) => Some(address.to_string()),
+                    Source::UntrustedProxy(_) | Source::Unknown => None,
+                },
+                "behind_proxy": matches!(claimed.source, Source::UntrustedProxy(_)),
                 "requested_at": claimed.requested_at,
                 "expires_at": claimed.expires_at,
                 "sponsor": null,
@@ -672,10 +755,18 @@ fn approve(
         ))
         .web();
     }
+    let Some(permissions) = runtime.vaults.get(&ask.vault).and_then(|vault| {
+        vulcan_core::resolve_permission_profile(&vault.paths, Some(&profile))
+            .ok()
+            .map(|resolved| Box::new(resolved.grant))
+    }) else {
+        return Refused::Invalid(format!("profile `{profile}` does not resolve")).web();
+    };
     let approval = Approval {
         approver: subject.to_string(),
         profile: profile.clone(),
         expiry: expiry.clone(),
+        permissions,
     };
     if let Err(error) = pairing.pending.approve(code, ask, approval, now) {
         return claim_error(error);

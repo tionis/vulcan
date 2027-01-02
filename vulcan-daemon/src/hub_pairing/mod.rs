@@ -204,6 +204,15 @@ pub fn doctor_issues(config: &DaemonConfig, paths: &VaultPaths) -> Vec<DoctorDia
                 ),
             ));
         }
+        if behind_untrusted_proxy(remote) {
+            issues.push(issue(
+                "pairing-no-trusted-proxies",
+                format!(
+                    "hub pairing is enabled on remote `{}`, whose public URL is not its bind address, but it lists no trusted_proxies: behind a reverse proxy the Pair page cannot show where requests came from, and every requester shares one address's limit",
+                    remote.id
+                ),
+            ));
+        }
         let hub = vulcan_core::load_vault_config(paths).config.hub;
         if approvers(&hub).is_empty() {
             issues.push(issue(
@@ -216,6 +225,25 @@ pub fn doctor_issues(config: &DaemonConfig, paths: &VaultPaths) -> Vec<DoctorDia
         }
     }
     issues
+}
+
+/// Whether the remote is likely reached through a proxy it does not trust:
+/// no `trusted_proxies`, and a public URL whose host is not the address it
+/// binds.
+fn behind_untrusted_proxy(remote: &McpRemoteDefinition) -> bool {
+    if !remote.trusted_proxies.is_empty() {
+        return false;
+    }
+    let bind_host = remote
+        .bind
+        .rsplit_once(':')
+        .map_or(remote.bind.as_str(), |(host, _)| host)
+        .trim_matches(['[', ']']);
+    let public_host = url::Url::parse(&remote.public_url).ok().and_then(|url| {
+        url.host_str()
+            .map(|host| host.trim_matches(['[', ']']).to_string())
+    });
+    public_host.is_none_or(|host| host != bind_host)
 }
 
 fn enabled_remotes(config: &DaemonConfig) -> impl Iterator<Item = &McpRemoteDefinition> {
