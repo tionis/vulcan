@@ -1,136 +1,197 @@
 # Hub pairing: a new agent gets a token Eric approves
 
-Status: proposal, 2027-01-02 (Grimoire task `vulcan-hub-pairing`). Nothing is built; Eric decides
-from this whether to build it. Extends the service tokens of [`mcp.md`](../specs/mcp.md) §12 and
-the principals of [`hub-attention.md`](../specs/hub-attention.md) §3.1.
+Status: accepted 2027-01-02 (Grimoire task `vulcan-hub-pairing`; Eric's answers in §11, relayed by
+the Grimoire agent). Revised the same day after an adversarial review: the approver now **enters
+the code** (the RFC 8628 pull model) instead of being pushed an ask, which removes ask spam, the
+three-code guess and quiet-hours expiry (§11 notes the change). Extends the service tokens of
+[`mcp.md`](../specs/mcp.md) §12 and the principals of
+[`hub-attention.md`](../specs/hub-attention.md) §3.1.
 
 ## 1. The problem
 
 An agent that cannot run OAuth (a sprite, a script, `[hub.remote]` of a local agent) reaches the
-hub with a service token. Today Eric runs `vulcan mcp connections create-token <name>` on Citadel,
-the token is vaulted in Gandalf's inventory and deployed, or copied by hand, and the agent reads
-it from a file. Every new agent and every yearly renewal needs Eric at a shell plus a deploy, and
-each copy is one more place a live token passes through a terminal, a chat or a clipboard.
+hub with a service token. An operator can make one with `vulcan mcp connections create-token` or
+the web app's *Create token* form (`hub_web.rs` `web_create_token`), but the token then has to
+reach the agent: vaulted and deployed by Gandalf, or pasted through a terminal, chat or
+clipboard. Renewal is worse: the web form cannot replace, so each yearly renewal is a shell
+command plus a deploy.
 
-Agents that can run OAuth (Claude Code, claude.ai) already pair well: the consent page signs Eric
-in with IndieAuth and he picks vault, profile and expiry. This proposal gives the same approval to
-programs that cannot open a browser.
+Agents that can run OAuth already pair well through the consent page. This gives programs that
+cannot open a browser the same approval, and the token never passes through a person.
 
 ## 2. The proposal in one paragraph
 
-Add the OAuth 2.0 device authorization grant (RFC 8628) to the named remote's authorization
-server, issuing a **service token** rather than OAuth tokens. `vulcan hub pair` asks for a grant
-and prints a short code; the hub asks Eric; he approves (possibly narrower) or rejects; the
-requester's poll receives the token once and writes it to its token file. The result is exactly
-the grant `create-token` makes today, so nothing downstream changes.
+An RFC 8628-shaped device flow on the named remote's issuer, issuing a **service token**.
+`vulcan hub pair` asks for a grant and prints a short code; Eric enters that code in the web app
+or sends it to the Telegram bot, sees what is asked, and approves (possibly narrower) or rejects;
+the requester's poll receives the token once and writes it to its token file. The result is the
+grant `create-token` makes, so nothing downstream changes. It is "RFC 8628-shaped", not RFC 8628:
+there is no `client_id` and no OAuth token, and the issuer does not advertise a
+`device_authorization_endpoint`, so generic OAuth clients never try it.
 
 ## 3. Flow
 
-1. **Request.** `vulcan hub pair --remote <url> --name <grant> --profile <p> [--expires 90d]
-   [--token-file <path>]` posts to `<issuer>/pair` with name, profile, expiry, and a
-   self-declared host label. The hub stores a pending request and returns a `device_code`
-   (256-bit, kept by the requester only in memory), a `user_code` (8 characters from an
-   unambiguous alphabet, `WDJB-MJHT`), an expiry (10 minutes) and a poll interval (5 s).
-   The requester prints the code and the approval URL and polls.
-2. **Ask.** The hub makes a **permission ask** (hub-attention §4.2) to the approvers (§5):
-   "Pair `sprite-knap` on vault grimoire, profile `agent`, 90 days, from 203.0.113.7
-   (self-declared host `sprite-knap`)". It is delivered like any permission ask (Telegram,
-   web). It never takes a default, so silence is a rejection.
-3. **Approve.** The approver confirms the code (§6), then Approve or Reject. The web page also
-   offers **narrowing**: a smaller profile, a shorter expiry, a different name. Nothing can be
-   widened past the request or the remote's ceiling.
-4. **Receive.** The next poll with the `device_code` returns the token once
-   (`vst_<grant id>_<secret>`) and the request is deleted; the grant keeps only the hash, as
-   today. `vulcan hub pair` writes it with mode 0600 to `--token-file` (default: the path the
-   remote's client config reads) and never prints it. A second poll gets `expired_token`.
-5. **Audit.** Each step is a hub event (`pair.requested`, `pair.approved` with the approver and
-   any narrowing, `pair.rejected`, `pair.expired`, `pair.redeemed`) and a request-log line.
+1. **Request.** `vulcan hub pair --remote <url> --name <grant> --profile <p> [--vault <v>]
+   [--expires 90d] --token-file <path>` posts JSON to `<issuer>/pair`: name, profile, vault
+   (required when the remote exposes more than one), expiry, and a host label. The daemon checks
+   them (§4) and keeps a pending request **in memory only**. It returns a `device_code` (256-bit,
+   held by the requester in memory), a `user_code` (8 characters from an unambiguous alphabet,
+   `WDJB-MJHT`, about 40 bits, unique among pending requests), a 10-minute expiry and a 5-second
+   interval. The requester prints the code and `<endpoint>/app/pair`, and polls
+   `<issuer>/pair/token`. Nothing is sent to anyone: an unclaimed request is invisible.
+2. **Claim.** An approver (§5) enters the code, either:
+   - on `<endpoint>/app/pair`, signed in through IndieAuth, or
+   - as `/pair WDJB-MJHT` to the daemon's Telegram bot, from a chat the bot maps to that human.
 
-Poll errors follow RFC 8628: `authorization_pending`, `slow_down`, `access_denied`,
-`expired_token`. A Rust client in `vulcan-app` serves the CLI and any other Vulcan program; a
-non-Vulcan client only needs two POSTs.
+   A wrong code is counted (5 wrong codes an hour per approver, then the form locks for the hour)
+   and says only "no such request". A right code shows the request (§6), with Approve and Reject
+   buttons of the bot's or the page's own, not a hub ask.
+3. **Approve.** The web page also offers narrowing: a smaller profile from the allowed list, an
+   earlier expiry. The name cannot be changed (§4). Approving rechecks everything in §4 against
+   the configuration of that moment.
+4. **Redeem.** The next poll creates the grant, in the grant store, and returns the token
+   (`vst_<grant id>_<secret>`) with `Cache-Control: no-store`. The secret stays in memory for two
+   minutes so a poll whose response was lost can fetch it again with the same `device_code`; after
+   that, or after a successful re-fetch, it is dropped and further polls get `expired_token`. An
+   approved request keeps a two-minute redemption window even if its ten minutes run out.
+   `vulcan hub pair` writes the token atomically (temporary file, rename, mode 0600) and never
+   prints it; it refuses to overwrite an existing file unless given `--replace`.
+5. **Audit.** Only claimed requests leave a durable trace: a request-log line (the MCP request-log
+   schema with `method = "pair.approved" | "pair.rejected" | "pair.redeemed"`, the approver, the
+   grant name, profile, vault, narrowing) and, for `pair.redeemed`, the grant store's own record.
+   No hub events. Unclaimed, refused and over-limit requests touch only in-memory counters, so the
+   endpoint cannot grow any stream or log. Codes, `device_code`, tokens and their hashes are never
+   logged.
+
+Poll errors: `authorization_pending`, `slow_down` (polling faster than the interval),
+`access_denied`, `expired_token`. A refused request gets 400 `invalid_request` or 429. `/pair`
+takes only `application/json` and applies the listener's Origin policy, so a web page in Eric's
+browser cannot start one. A daemon restart drops every pending request; the requester sees
+`expired_token` and asks again.
 
 ## 4. What may be requested
 
-- **A profile, a name and an expiry.** Expiry is at most the consent page's longest choice (a
-  year); the default is 90 days.
-- **No roles.** Hub roles are declared in the synced vault config (`[hub.roles]`), so holding a
-  role is a reviewed config change, not something a token request can carry. A paired grant that
-  should hold `@dispatcher` is added to `holders` by a commit, as today.
-- **A ceiling per remote:** `[mcp_remote.pairing] profiles = ["agent", "researcher"]` lists what
-  pairing may ask for; default is empty, which turns pairing off. `unrestricted` and any profile
-  with `urgent`, `choices` or `ask_default` cannot be listed (config validation refuses it), so
-  authority-carrying grants still need `create-token` at a shell.
-- **Rate limits:** at most 3 pending requests per remote and 10 requests an hour per source
-  address; further requests get `slow_down` and make no ask. Per-remote limits stop a flood of
-  asks to Eric even from many addresses.
+Pairing is **off unless the device turns it on**, in the remote's entry in `daemon.toml`
+(device-local, like `bind`), never in the synced vault config, so no clone's commit can open an
+endpoint on Citadel:
+
+```toml
+[remotes.grimoire.pairing]           # illustrative; follows the remote's existing table
+enabled = true
+profiles = ["agent", "researcher"]   # what pairing may hand out
+max_expiry = "1y"                    # default 90d when the request names none
+```
+
+- **Profiles:** one of `profiles`, within the remote's ceiling. A listed profile that allows
+  `urgent`, admin tools (`admin_tools = true`), `address = "all"` or host execution is dropped
+  from pairing with a `vulcan doctor` diagnostic, not a config error, so a later commit that widens
+  a profile switches pairing for it off instead of breaking the vault config. Authority beyond
+  that still takes `create-token` by an operator.
+- **Vault:** one the remote exposes.
+- **Name:** the grant-name alphabet and length (agent-hub §3). Refused when any grant in the store,
+  active or revoked, has or had that name, or when `grant:<name>` appears among `[hub.roles]`
+  holders: roles and addresses follow grant names (`caller_roles`, address resolution to the
+  newest active grant of a name), so a fresh request must never take over an expired grant's name
+  and its roles. Renewal (§7) keeps its own name.
+- **No roles.** Roles are in the synced vault config; a paired grant joins one by a commit.
+- **Limits:** at most 5 pending requests per remote and 10 requests an hour per source address,
+  both in memory. Behind a proxy, the source address is the forwarded one only from a configured
+  trusted proxy (§9); until then the per-address limit is effectively per remote.
 
 ## 5. Who approves
 
-The humans in the vault's `operator` role, who already read everything and rebind grants. The
-ask goes to each of them; the first answer settles it and the others' cards show the outcome.
-A per-vault `[mcp_remote.pairing] approvers = ["human:eric"]` may narrow this but not name
-agents: an agent approving another agent's token would let one grant mint others.
+A human in the vault's `operator` role: signed in on the web app with that human's IndieAuth `me`,
+or writing from the Telegram chat the bot maps to that human. The grant records the approving
+human as its approver, and its subject stays the remote's identity as today. When the role holds
+no human, pairing is unavailable and `vulcan doctor` says so. Agents cannot approve through
+pairing. (Someone with a shell on the hub's device can act as Eric anyway, as with `create-token`.)
 
 ## 6. Phishing resistance
 
-The known attack on device flows: someone starts a request and gets the victim to approve it.
-Here the approver is never sent a link by the requester; the hub asks him itself, so the attack
-is "approve a request you did not start". Three measures:
+The attack on device flows is getting someone to approve a request they did not start. With the
+pull model the approver only ever acts on a code he typed in, and the page then shows:
 
-- **Code matching.** The ask does not show the code. On Telegram it shows three codes, one real,
-  and Approve needs a tap on the one the requester printed; on the web it needs the code typed.
-  An unexpected request can then only be rejected: Eric has no code to match. This is number
-  matching from MFA push fatigue, and it binds the approval to the terminal Eric is looking at.
-- **Observed facts first.** The ask leads with what the hub saw: source address, time, vault.
-  Citadel sits behind a proxy and the daemon reads no forwarded-address header today, so this
-  needs a small `trusted_proxies` setting to be worth showing. The requester's host label comes
-  after, marked self-declared.
-- **Expiry and one use.** The code lives 10 minutes and redeems once; a rejection or expiry is
-  final.
+- **What the hub saw:** when the request came, its source address when known (§9), the vault.
+- **What is asked:** name, profile, expiry, in the page's own chrome.
+- **What the requester says:** its host label, limited to the grant-name alphabet and shown apart,
+  marked self-declared, so it cannot imitate the lines above.
 
-For sprites, the requester is the sprite's own `vulcan hub pair`, whose output the starting
-agent relays to Eric together with the code. The code match still holds: the relayed code has to
-match the pending request that came from the sprite's address.
+A code read off one's own terminal is safe. A **relayed** code (a sprite's code that its starting
+agent passes on) is only as trustworthy as the relayer: whoever supplies the code chooses which
+request Eric approves. Sponsored pairing closes that gap:
+
+- **Sponsor:** `vulcan hub pair --sponsor <grant>` names an agent grant. The request is not
+  claimable until the sponsor confirms it with an authenticated hub call (`pair_confirm`, giving
+  the code) within the ten minutes, and the page then shows "sponsored by grant:grimoire-agent
+  (confirmed)". A sprite started by an agent pairs with that agent as sponsor; an attacker's
+  request then needs the sponsor's token, not just Eric's typing.
+- Without a sponsor, the page says "not sponsored: approve only a code you read yourself".
 
 ## 7. Renewal
 
-`vulcan hub pair --replace <grant>` presents the current token with the request. The ask reads
-"Renew `gandalf-agent` (unchanged: profile `agent`, 1 year)" and approval performs the existing
-`create-token --replace` rebind (read state, subscriptions, asks carried over) and returns the
-new token to the same file. A renewal may not widen the old grant. This replaces the yearly
-"Eric approves, Gandalf vaults, Gandalf deploys" round for agents.
+`vulcan hub pair --replace` sends the request **authenticated with the current token** (Bearer).
+The grant to replace is exactly the grant that authenticated, and it must be a service token
+(never an OAuth grant). Renewal is possible only in the last 30 days before expiry, keeps the
+name, and cannot widen profile or vault. The page reads "Renew `gandalf-agent` (unchanged: profile
+`agent`, 1 year)" and shows where the old grant was last used next to where the request came
+from, so a thief renewing a stolen token from elsewhere stands out. Approving is one entry of the
+code, never automatic (§11). Redemption performs the existing `--replace` rebind (read state,
+subscriptions, asks carried over, hub-attention §3.1), recorded with the approving human as `by`,
+and revokes the old token; the two-minute re-fetch window of §3 covers a lost response.
 
 ## 8. Relation to other token paths
 
-- **Gandalf's vaulted tokens:** services deployed by Ansible (Citadel's own daemons, n8n) keep
-  `create-token` plus the vault: their token must survive a host rebuild without a human, and
-  the inventory is their source of truth. Pairing is for agents and sprites, whose tokens live
-  with them. A token that moves from pairing to the vault is just copied once by Gandalf.
-- **NTF.6 `token create --forward`:** separate and unchanged. Forward tokens are REST API tokens
-  on a vault's token store, not MCP grants, carry no profile and are made once per device by the
-  person setting the device up. A later slice could let `vulcan notify pair` use the same ask
-  and code matching for them; it is not part of this proposal.
+- **Gandalf's vaulted tokens:** services deployed by Ansible keep `create-token` plus the vault;
+  their token must survive a host rebuild without a person. Pairing is for agents and sprites.
+- **NTF.6 `token create --forward`:** separate and unchanged (REST tokens, no profile, made once
+  per device). A later slice could reuse the claim page for them; not part of this design.
 
-## 9. Changes, if built
+## 9. Changes
 
-- `vulcan-app`: the pending-request store (device state beside the grant store, not the cache;
-  requests are not secret but hold the `device_code` hash), the endpoints, the client.
-- `vulcan-daemon`: `/pair` and `/pair/token` on the named remote's issuer, rate limits, the ask.
-- `vulcan-cli`: `vulcan hub pair`, and `vulcan mcp connections pairing list|reject` for the
-  pending requests.
-- Hub: the permission ask with code choices (a new ask origin, `pairing`), the events.
-- Docs: `docs/guide/mcp*.md`, the hub skill in `docs/assistant/skills/`, the renewal runbook.
+- **Address plumbing** (real work, first): `McpHttpRequest` carries no peer address today. Pass
+  the peer address through the listener and codec, and add a device-local `trusted_proxies` list
+  so `X-Forwarded-For` is read only from those.
+- **Renewal orchestration:** the `--replace` rebind (`replaced_connection`, `bind_replacement`,
+  `undo_binding`) lives in `vulcan-cli/src/commands/mcp_remote.rs` and records `cli@<device>`.
+  Move it into daemon or app code with a `by` argument; the CLI and pairing both call it.
+- **Grant store** (`vulcan-daemon/src/mcp_state.rs`): `create_service_token` gains the
+  approver, the "name ever used" check, and a "replaces must be a service token" check.
+- **Daemon:** the pending store (memory), `/pair`, `/pair/token`, `/app/pair` claim and approve
+  routes, limits, the Telegram `/pair` command, `pair_confirm` for sponsors.
+- **Web app:** the Pair page (code entry, request card, narrowing).
+- **CLI:** `vulcan hub pair [--replace] [--sponsor]`; `[hub.remote] token_file` beside
+  `token_env` (the hub config denies unknown fields, so older readers of a vault that uses it
+  fail: note it in the upgrade notes).
+- **Docs:** `docs/guide/mcp*.md`, `docs/guide/agent-hub.md`, the agent-hub skill, the renewal
+  runbook in Grimoire.
+- **Unavailable** where the vault's hub is a `[hub.remote]` or disabled for sponsor confirmation,
+  and on a remote without pairing enabled; `vulcan hub pair` says which.
 
-Tests: the RFC 8628 state machine (pending, slow_down, denied, expired, redeemed once); narrowing
-never widens; code mismatch cannot approve; the per-remote and per-address limits make no ask;
-`--replace` needs the old token and carries the principal; the token file is 0600 and the token
-never appears in output, logs or hub events.
+## 10. Tests
 
-## 10. Questions for Eric
+- The state machine: pending, slow_down, denied, expired, approved-then-expired (redeemable for
+  two minutes), redeemed, re-fetch within and after the window, restart drops pending.
+- Approval rechecks configuration changes made while pending; narrowing never widens.
+- Names: a revoked grant's name, a role holder's name and a duplicate are refused.
+- Renewal: only with the replaced grant's own token, only service tokens, only in the window,
+  never wider; the rebind carries the principal and records the approver.
+- Limits: per remote, per address (with and without a trusted proxy), wrong-code lockout; none of
+  them writes anything durable.
+- Secrets: tokens and codes never appear in output, logs, request-log lines or hub streams; the
+  token file is written atomically with mode 0600.
+- Sponsors: an unconfirmed sponsored request cannot be claimed; a confirmation by another grant
+  does not count.
 
-1. Build it at all, or keep `create-token` plus Gandalf for the few agents there are?
-2. Approvers: the `operator` role (only you today), as proposed?
-3. Renewal: one tap as proposed, or automatic for an unchanged renewal presented with a valid
-   token?
-4. Which profiles may pairing request on Grimoire: `agent` and `researcher`?
+## 11. Decisions
+
+Eric, 2027-01-02, relayed by the Grimoire agent:
+
+1. **Build it.**
+2. **Approvers:** the `operator` role.
+3. **Renewal:** one approval, never automatic.
+4. **Profiles on Grimoire:** `agent` and `researcher`. If Citadel's `agent` profile carries one
+   of the capabilities §4 excludes, pairing refuses it and this needs a second look.
+
+Changed after the decision, by the review: the approver **types the code** (web or Telegram
+`/pair`) instead of tapping a pushed ask; pairing is enabled per device in `daemon.toml`, not in
+the vault config; renewal in the last 30 days only; sponsored pairing for relayed codes.
