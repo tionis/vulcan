@@ -552,6 +552,13 @@ pub fn builtin_help_topics() -> Vec<HelpTopicReport> {
             &["assets localize", "assets dedupe", "assets orphans", "config import local-images-plus"],
         ),
         static_help_topic(
+            "attachment-extraction",
+            HelpTopicKind::Guide,
+            "Attachment text extraction: the `[extraction]` command, what it claims, per-file outcomes and doctor codes, re-extraction, hostile files, and embeddings privacy.",
+            include_str!("../../docs/guide/attachment-extraction.md"),
+            &["scan", "doctor", "search", "artifact import"],
+        ),
+        static_help_topic(
             "web-archival",
             HelpTopicKind::Guide,
             "Web archival: Wayback Machine and archive.today snapshots for linked URLs, recording policies, profiles, and Wayback Archiver notes.",
@@ -843,6 +850,15 @@ mod tests {
             assert!(topic.body.starts_with(heading), "{name}");
             assert!(!topic.related.is_empty(), "{name}");
         }
+    }
+
+    #[test]
+    fn attachment_extraction_guide_is_a_help_topic() {
+        let topic = builtin_help_topic("attachment-extraction").expect("topic");
+        assert!(topic.body.starts_with("# Attachment text extraction"));
+        assert!(topic.body.contains("extraction-timed-out"));
+        assert!(topic.body.contains("cache_key"));
+        assert!(topic.related.contains(&"doctor".to_string()));
     }
 
     #[test]

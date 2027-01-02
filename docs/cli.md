@@ -760,7 +760,7 @@ The source note is replaced by default. `--keep-source` retains it as an archiva
 
 ## Importing evidence-preserving Markdown artifacts
 
-`vulcan artifact` consumes extractor- and source-format-neutral Markdown Artifact Format (MDAF) directories and `.mdaf` ZIP files. Sources may be PDFs, images, audiovisual media, web or office documents, structured data, text, compound media, or future formats; Markdown is the normalized output. The versioned format specification and schemas live in [`docs/specs/mdaf/v1/`](specs/mdaf/v1/). Vulcan validates hashes, archive safety, composable source selectors, aligned outline evidence, and tool/model provenance without interpreting extractor-native renditions or extensions.
+`vulcan artifact` consumes extractor- and source-format-neutral Markdown Artifact Format (MDAF) directories and `.mdaf` ZIP files. Sources may be PDFs, images, audiovisual media, web or office documents, structured data, text, compound media, or future formats; Markdown is the normalized output. The versioned format specification and schemas live in [`docs/specs/mdaf/v1/`](specs/mdaf/v1/). Vulcan validates hashes, archive safety, composable source selectors, aligned outline evidence, and tool/model provenance without interpreting extractor-native renditions or extensions. To make attachments searchable without converting them, configure `[extraction]` instead; the [attachment extraction guide](guide/attachment-extraction.md) compares the two paths and states what extraction does and does not claim.
 
 Fine-grained imports default to `--min-section-bytes 2048`: small descendant
 section subtrees stay inline with their nearest selected ancestor. The first
