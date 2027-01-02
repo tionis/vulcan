@@ -1377,7 +1377,7 @@ fn digests_include_readable_calendar_and_contact_sources() {
 #[test]
 fn meetings_list_todays_events_and_create_their_notes() {
     use crate::pim::replica::{replica_path, Replica, Resource};
-    let clock = Clock::now();
+    let clock = Clock::fixed();
     let compact = clock.day(0).strftime("%Y%m%d").to_string();
     let fixture = Fixture::new(
         "[tasks.reminders]\ntimezone = \"UTC\"\n\
@@ -1412,6 +1412,57 @@ fn meetings_list_todays_events_and_create_their_notes() {
     assert!(fixture.paths.vault_root().join(&path).is_file());
     assert_eq!(created.changed_paths, [path]);
     assert!(run_chat_action(&vault, &action).is_err(), "created once");
+}
+
+#[test]
+fn meetings_keep_to_their_clock_at_midnight() {
+    use crate::pim::replica::{replica_path, Replica, Resource};
+    let fixture = Fixture::new(
+        "[tasks.reminders]\ntimezone = \"UTC\"\n\
+         [integrations.routes.team]\nconnector = \"webcal\"\nprofile = \"team\"\ndirection = \"pull\"\nauthority = \"remote\"\n",
+        &[("Notes.md", "body\n")],
+    );
+    let event = |uid: &str, start: &str, end: &str, summary: &str| {
+        format!(
+            "BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTART:{start}\r\nDTEND:{end}\r\nSUMMARY:{summary}\r\nEND:VEVENT\r\n"
+        )
+    };
+    Replica::open(&replica_path(&fixture.paths, "team"))
+        .unwrap()
+        .replace_all(
+            &[Resource {
+                href: "feed".into(),
+                etag: None,
+                body: format!(
+                    "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{}{}END:VCALENDAR\r\n",
+                    event("late", "20261107T233000Z", "20261107T235500Z", "Late call"),
+                    event(
+                        "early",
+                        "20261108T000500Z",
+                        "20261108T003000Z",
+                        "Early call"
+                    ),
+                )
+                .into_bytes(),
+            }],
+            &[],
+        )
+        .unwrap();
+    let guard = fixture.guard("unrestricted");
+
+    // A tenth of a second before midnight only the 7th's call is today's.
+    let clock = Clock::at("2026-11-07T23:59:59.9Z");
+    let vault = clock.vault(&fixture, &guard, "unrestricted");
+    let reply = run_chat_command(&vault, &parse_chat_message("/meetings")).unwrap();
+    assert_eq!(reply.text, "Today's events:\n• 23:30 Late call");
+
+    // Just after midnight the 8th's call is, and its note is dated the 8th.
+    let clock = Clock::at("2026-11-08T00:00:00.1Z");
+    let vault = clock.vault(&fixture, &guard, "unrestricted");
+    let reply = run_chat_command(&vault, &parse_chat_message("/meetings")).unwrap();
+    assert_eq!(reply.text, "Today's events:\n• 00:05 Early call");
+    let created = run_chat_action(&vault, &reply.buttons[0].action).unwrap();
+    assert_eq!(created.changed_paths, ["Meetings/2026-11-08 Early call.md"]);
 }
 
 #[test]
