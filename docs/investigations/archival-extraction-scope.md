@@ -1,6 +1,6 @@
 # Archival extraction scope (Roadmap 9.37)
 
-Date: 2027-01-01. Status: a proposal for Eric; no roadmap boxes are ticked or cut by this document.
+Date: 2027-01-01. Status: accepted by Eric on 2027-01-01 ("narrow and fix"); implemented as the 7.3 extraction hardening item, and 9.37 is closed.
 
 ## Question
 
