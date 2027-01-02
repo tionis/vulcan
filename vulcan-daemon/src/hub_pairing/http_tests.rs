@@ -280,7 +280,9 @@ fn a_request_is_claimed_narrowed_approved_and_redeemed_once_with_one_refetch() {
         Some(grant.id.to_string().as_str())
     );
     let logged = serde_json::to_string(&records).unwrap();
-    let secret = token.rsplit('_').next().unwrap();
+    // `vst_<grant id>_<secret>`, whose base64url secret may hold `_` itself.
+    let secret = token.splitn(3, '_').nth(2).unwrap();
+    assert!(secret.len() > 20, "the whole secret");
     for hidden in [device_code.as_str(), user_code.as_str(), secret] {
         assert!(!logged.contains(hidden), "{logged}");
     }
