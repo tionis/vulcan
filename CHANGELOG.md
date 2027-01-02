@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+### Highlights
+
+- Hub pairing: an agent that cannot sign in with a browser asks for its own hub token with
+  `vulcan hub pair --remote URL --name NAME --profile PROFILE --token-file FILE`, and prints a
+  short code. An operator enters the code on the web app's new Pair page, sees what is asked and
+  where the request came from, and approves it, possibly with a smaller profile or a shorter
+  lifetime. The token goes straight into the agent's file and never passes through a person.
+  Pairing is off until a remote turns it on in `daemon.toml`, and it never hands out profiles with
+  urgent posts, the admin tools, `address = "all"` or host execution. See
+  `docs/guide/mcp-remotes.md`.
+
+### Changed
+
+- `[hub.remote] token_file` names a file that holds the bearer token, as `vulcan hub pair` writes
+  it, instead of `token_env`.
+- MCP remotes take `trusted_proxies`, the reverse proxies whose `X-Forwarded-For` names the client,
+  in `daemon.toml`. Pairing uses it for its limits and for the address the Pair page shows, and
+  `vulcan doctor` reports pairing on a remote that seems to need it.
+
+### Upgrade notes
+
+- Vulcan 0.7.2 and older refuse a `[hub.remote]` that sets `token_file`, and a vault's `mcp_remote`
+  opt-in that sets `trusted_proxies` or `pairing`. Remove them before downgrading.
+
 ## 0.7.2 — 2027-01-02
 
 Vulcan 0.7.2 adds data templates, which turn JSON data into notes with the Knap template language,
