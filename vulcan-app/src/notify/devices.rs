@@ -220,6 +220,12 @@ fn save_stale(outbox: &Outbox, device: &str, stale: StaleState) -> Result<(), Ap
 pub fn forget_device(outbox: &Outbox, device: &str) -> Result<bool, AppError> {
     let stale = outbox.state(&stale_state_key(device))?.is_some();
     outbox.remove_state(&stale_state_key(device))?;
+    // Its staleness record ends with it: left open, its dedupe key would
+    // swallow the record of a device later known by the same name.
+    outbox.settle(
+        &format!("forward:{device}:{STALE_KEY}"),
+        vulcan_core::current_utc_timestamp_ms(),
+    )?;
     Ok(outbox.forget_forward_device(device)? || stale)
 }
 
@@ -1259,6 +1265,32 @@ mod tests {
                 .unwrap()
                 .stale_records,
             0
+        );
+    }
+
+    #[test]
+    fn forgetting_a_stale_device_settles_its_record_so_the_next_comes_through() {
+        let (_temporary, mut outbox) = outbox();
+        heartbeat_from(&mut outbox, "mako", 0);
+        alive(&outbox, 0, LIMIT + MINUTE);
+        produce_staleness(&mut outbox, &routes, LIMIT + MINUTE).unwrap();
+        assert_eq!(
+            outbox.open_settles_newest("forward:mako:").unwrap().len(),
+            1
+        );
+        assert!(forget_device(&outbox, "mako").unwrap());
+        assert!(outbox
+            .open_settles_newest("forward:mako:")
+            .unwrap()
+            .is_empty());
+        // The device comes back and goes silent again: a new record.
+        heartbeat_from(&mut outbox, "mako", 2 * LIMIT);
+        alive(&outbox, LIMIT + MINUTE, 3 * LIMIT + MINUTE);
+        assert_eq!(
+            produce_staleness(&mut outbox, &routes, 3 * LIMIT + MINUTE)
+                .unwrap()
+                .stale_records,
+            1
         );
     }
 
