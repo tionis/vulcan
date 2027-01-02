@@ -436,6 +436,24 @@ fn run_named_mcp_remote_with_endpoints(
             remote_id: remote.id.clone(),
             vaults,
             authorization_store: McpAuthorizationStore::at(&process.state_root),
+            pairing: remote.pairing.as_ref().map(|_| {
+                // Read afresh at each check: disabling pairing in
+                // daemon.toml stops requests already waiting.
+                let registry = process.registry.clone();
+                let id = remote.id.clone();
+                Arc::new(vulcan_daemon::hub_pairing::Pairing::new(
+                    Arc::new(move || {
+                        registry
+                            .show_mcp_remote(&id)
+                            .ok()
+                            .and_then(|remote| remote.pairing)
+                    }),
+                    identity.clone(),
+                    vulcan_app::request_log::LocalRequestLog::for_device().map(|log| {
+                        Arc::new(log) as Arc<dyn vulcan_app::request_log::RequestLogSink>
+                    }),
+                ))
+            }),
         },
         McpHttpLifecycle {
             stop,

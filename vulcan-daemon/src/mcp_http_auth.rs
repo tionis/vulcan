@@ -309,6 +309,7 @@ mod tests {
                 },
             )]),
             authorization_store: McpAuthorizationStore::at(temporary.path().join("state")),
+            pairing: None,
         };
         let issuer: McpOAuthMode = Arc::new(
             LocalOAuthIssuer::from_config(vulcan_core::LocalOAuthIssuerConfig {

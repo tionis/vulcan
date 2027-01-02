@@ -8,11 +8,64 @@
 //! `vulcan doctor` findings about it.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use vulcan_core::{DoctorDiagnosticIssue, ResolvedPermissionProfile, VaultPaths};
 
 use crate::mcp_remote::{McpRemoteDefinition, McpRemotePairing};
 use crate::registry::DaemonConfig;
+
+#[cfg(feature = "oauth")]
+pub mod http;
+pub mod pending;
+
+/// Where a remote's pairing setting is read from, afresh at each check, so
+/// a change to `daemon.toml` applies to requests already waiting.
+pub type PairingSettings = Arc<dyn Fn() -> Option<McpRemotePairing> + Send + Sync>;
+
+/// Pairing on one named remote: its setting, its pending requests and
+/// where approvals and redemptions are recorded.
+pub struct Pairing {
+    settings: PairingSettings,
+    /// The remote's `IndieAuth` identity, the subject of paired grants (as
+    /// of tokens an operator creates).
+    pub subject: String,
+    pub pending: pending::PendingPairings,
+    /// The device's request log, for `pair.approved`, `pair.rejected` and
+    /// `pair.redeemed` lines; `None` records nothing.
+    pub request_log: Option<Arc<dyn vulcan_app::request_log::RequestLogSink>>,
+}
+
+impl Pairing {
+    #[must_use]
+    pub fn new(
+        settings: PairingSettings,
+        subject: String,
+        request_log: Option<Arc<dyn vulcan_app::request_log::RequestLogSink>>,
+    ) -> Self {
+        Self {
+            settings,
+            subject,
+            pending: pending::PendingPairings::default(),
+            request_log,
+        }
+    }
+
+    /// The setting now, when pairing is enabled.
+    #[must_use]
+    pub fn settings(&self) -> Option<McpRemotePairing> {
+        (self.settings)().filter(|settings| settings.enabled)
+    }
+}
+
+impl std::fmt::Debug for Pairing {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Pairing")
+            .field("subject", &self.subject)
+            .finish_non_exhaustive()
+    }
+}
 
 /// Why a profile is never handed out by pairing, whatever the device
 /// lists: authority beyond this takes an operator's `create-token`.

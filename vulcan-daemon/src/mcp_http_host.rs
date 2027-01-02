@@ -363,6 +363,7 @@ mod tests {
                 },
             )]),
             authorization_store: McpAuthorizationStore::at(temporary.path()),
+            pairing: None,
         });
         let authority = McpSessionAuthority::granted(
             remote_id,

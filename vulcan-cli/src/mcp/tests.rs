@@ -315,6 +315,7 @@ fn two_named_hosted_http_listeners_bind_and_stop_independently() {
                 },
             )]),
             authorization_store: McpAuthorizationStore::at(temporary.path().join("state")),
+            pairing: None,
         };
         let mut options = oauth_options();
         options.bind = "127.0.0.1:0".to_string();
@@ -580,6 +581,7 @@ fn named_remote_foreground_and_resident_launches_enforce_the_same_grant() {
             ),
         ]),
         authorization_store: McpAuthorizationStore::at(&process.state_root),
+        pairing: None,
     };
     let token = named_listener_test_token(
         &paths,
@@ -3898,6 +3900,7 @@ fn named_consent_persists_and_enforces_a_revocable_grant() {
             },
         )]),
         authorization_store: store.clone(),
+        pairing: None,
     });
     let verifier = "named-consent-pkce-verifier";
     let pending_consent = LocalOAuthPendingConsent {
@@ -4176,6 +4179,7 @@ fn named_consent_routes_each_grant_to_its_selected_vault() {
             ),
         ]),
         authorization_store: store.clone(),
+        pairing: None,
     });
     let pending = LocalOAuthPendingConsent {
         client_id: "static-client".to_string(),
@@ -4915,6 +4919,7 @@ fn named_mcp_operation_status_is_bound_to_grant_subject_and_audience() {
             },
         )]),
         authorization_store: McpAuthorizationStore::at(temporary.path().join("state")),
+        pairing: None,
     });
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

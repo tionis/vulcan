@@ -639,6 +639,7 @@ mod tests {
             remote_id: McpRemoteId::parse("personal-chatgpt").unwrap(),
             vaults,
             authorization_store: McpAuthorizationStore::at(temp.path().join("state")),
+            pairing: None,
         };
         let transaction = consent();
         let response = render_consent_page(&ConsentPage {

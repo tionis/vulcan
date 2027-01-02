@@ -369,6 +369,7 @@ mod tests {
                 },
             )]),
             authorization_store: McpAuthorizationStore::at(vault.path()),
+            pairing: None,
         };
         let authority = McpSessionAuthority::granted(
             remote,

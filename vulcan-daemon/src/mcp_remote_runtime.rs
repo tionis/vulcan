@@ -106,6 +106,8 @@ pub struct NamedMcpRuntime {
     pub remote_id: McpRemoteId,
     pub vaults: BTreeMap<WikiId, NamedMcpVaultRuntime>,
     pub authorization_store: McpAuthorizationStore,
+    /// Hub pairing, when the device enabled it for this remote.
+    pub pairing: Option<std::sync::Arc<crate::hub_pairing::Pairing>>,
 }
 
 #[derive(Debug, Clone)]
@@ -916,6 +918,7 @@ mod tests {
                 },
             )]),
             authorization_store: McpAuthorizationStore::at(temporary.path().join("state")),
+            pairing: None,
         };
         (temporary, runtime)
     }

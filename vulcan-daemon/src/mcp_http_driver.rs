@@ -225,6 +225,18 @@ impl<C: McpRequestCore> McpHttpRouteHandler for McpHttpDriver<'_, C> {
         crate::hub_web::handle_hub_web(self, request, rest)
     }
 
+    fn pair(&self, request: &McpHttpRequest, rest: &str) -> McpHttpResponse {
+        #[cfg(feature = "oauth")]
+        {
+            crate::hub_pairing::http::handle_pair(self, request, rest)
+        }
+        #[cfg(not(feature = "oauth"))]
+        {
+            let _ = (request, rest);
+            mcp_http_json_error_response(404, "Not Found", Value::Null)
+        }
+    }
+
     fn notify_ingress(&self, request: &McpHttpRequest, vault: &str) -> McpHttpResponse {
         crate::notify_ingress::handle_notify_ingress(self, request, vault)
     }
@@ -1176,7 +1188,7 @@ pub fn mcp_http_json_error_response(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::mcp_session::McpSessionRegistry;
     use serde_json::json;
@@ -1188,7 +1200,7 @@ mod tests {
 
     // The driver hands each factory its configuration by value.
     #[allow(clippy::needless_pass_by_value)]
-    fn factory(config: McpHttpProtocolConfig) -> Result<McpProtocolCore, String> {
+    pub(crate) fn factory(config: McpHttpProtocolConfig) -> Result<McpProtocolCore, String> {
         McpProtocolCore::new(
             &config.paths,
             config.permission_profile.as_deref(),
@@ -1678,7 +1690,7 @@ mod tests {
 
     #[cfg(feature = "oauth")]
     #[allow(clippy::unnecessary_wraps)]
-    fn web_exchange(
+    pub(crate) fn web_exchange(
         _token_endpoint: &str,
         code: &str,
         _redirect_uri: &str,
@@ -1694,7 +1706,7 @@ mod tests {
     /// A named listener on a hub whose operator is `eric`, signed in as
     /// `https://identity.example.test/me`, with a `writer` ceiling.
     #[cfg(feature = "oauth")]
-    fn operator_listener(root: &std::path::Path) -> McpHttpHost<McpProtocolCore> {
+    pub(crate) fn operator_listener(root: &std::path::Path) -> McpHttpHost<McpProtocolCore> {
         use crate::mcp_remote_runtime::{NamedMcpRuntime, NamedMcpVaultRuntime};
         let vault = root.join("vault");
         std::fs::create_dir_all(vault.join(".vulcan")).unwrap();
@@ -1736,13 +1748,14 @@ mod tests {
                 },
             )]),
             authorization_store: crate::mcp_state::McpAuthorizationStore::at(root.join("state")),
+            pairing: None,
         });
         listener
     }
 
     /// Signs in through the web UI and returns the session cookie's value.
     #[cfg(feature = "oauth")]
-    fn web_session(driver: &McpHttpDriver<'_, McpProtocolCore>) -> String {
+    pub(crate) fn web_session(driver: &McpHttpDriver<'_, McpProtocolCore>) -> String {
         sign_in(driver, "").0
     }
 
@@ -1815,7 +1828,7 @@ mod tests {
 
     /// A JSON request to the hub API with the web session `cookie`.
     #[cfg(feature = "oauth")]
-    fn web_call(
+    pub(crate) fn web_call(
         driver: &McpHttpDriver<'_, McpProtocolCore>,
         cookie: &str,
         method: &str,
@@ -3022,6 +3035,7 @@ data: {"paths":[{"path":"Public/Inner/Deep.md","change":"modified"}],"outside":[
             authorization_store: crate::mcp_state::McpAuthorizationStore::at(
                 temporary.path().join("state"),
             ),
+            pairing: None,
         };
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

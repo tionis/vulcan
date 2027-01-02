@@ -839,6 +839,7 @@ fn remote_runtime(
         remote_id: remote.id.clone(),
         vaults,
         authorization_store: McpAuthorizationStore::at(&context.state_root),
+        pairing: None,
     })
 }
 

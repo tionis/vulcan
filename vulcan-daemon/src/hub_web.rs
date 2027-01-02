@@ -804,6 +804,11 @@ fn hub_web_api<C: McpRequestCore>(
     request: &McpHttpRequest,
     path: &str,
 ) -> McpHttpResponse {
+    // Pairing decisions are about the remote, not one vault's hub.
+    #[cfg(feature = "oauth")]
+    if let Some(action) = path.strip_prefix("pair/") {
+        return crate::hub_pairing::http::web_pair(context, request, action);
+    }
     let (vault, paths) = match web_vault(context, request) {
         Ok(found) => found,
         Err(response) => return response,

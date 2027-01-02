@@ -31,6 +31,9 @@ pub enum McpHttpRoute<'a> {
     /// `<endpoint>/app…`: the web app's files, API and live stream, with
     /// the rest of the path.
     WebApp(&'a str),
+    /// `<endpoint>/pair…` on a named remote: hub pairing's request and poll
+    /// (`""` or `/token`).
+    Pair(&'a str),
     /// `<endpoint>/notify/<vault>`: the notification ingress for other
     /// services, with the vault ID.
     NotifyIngress(&'a str),
@@ -89,6 +92,11 @@ pub trait McpHttpRouteHandler {
     /// The hub's web UI and JSON API (`<endpoint>/hub…`), which
     /// authenticates on its own: a web session cookie or a bearer token.
     fn hub_web(&self, _request: &McpHttpRequest, _rest: &str) -> McpHttpResponse {
+        route_error(404, "Not Found")
+    }
+    /// Hub pairing (`POST <endpoint>/pair`, `POST <endpoint>/pair/token`),
+    /// unauthenticated by design.
+    fn pair(&self, _request: &McpHttpRequest, _rest: &str) -> McpHttpResponse {
         route_error(404, "Not Found")
     }
     /// The notification ingress (`POST <endpoint>/notify/<vault>`), which
@@ -178,6 +186,7 @@ pub fn dispatch_mcp_http_request<H: McpHttpRouteHandler>(
         },
         McpHttpRoute::NotFound => route_error(404, "Not Found"),
         McpHttpRoute::HubWeb(rest) => handler.hub_web(request, rest),
+        McpHttpRoute::Pair(rest) => handler.pair(request, rest),
         McpHttpRoute::NotifyIngress(vault) => handler.notify_ingress(request, vault),
         McpHttpRoute::WebApp(rest)
             if rest.starts_with("/api/") || rest == "/live" || rest == "/collab" =>
@@ -308,6 +317,12 @@ pub fn classify_mcp_http_route<'a>(
         let prefix = format!("{}/operations/", endpoint.trim_end_matches('/'));
         if let Some(operation_id) = request.path.strip_prefix(&prefix) {
             return McpHttpRoute::OperationStatus(operation_id);
+        }
+        let pair = format!("{}/pair", endpoint.trim_end_matches('/'));
+        if let Some(rest) = request.path.strip_prefix(pair.as_str()) {
+            if rest.is_empty() || rest == "/token" {
+                return McpHttpRoute::Pair(rest);
+            }
         }
     }
     if request.path == format!("{}/events", endpoint.trim_end_matches('/')) {
