@@ -486,13 +486,6 @@ fn regular_expressions_do_not_go_quadratic() {
     });
     assert!(result.errors.is_empty(), "{:?}", result.errors);
     assert_eq!(result.output, prose);
-    let result = timed("look-ahead", || {
-        roomy().render(
-            r#"{{ prose | replace:"/zebra(?=s)/g":"cat" | length }}"#,
-            &vars,
-        )
-    });
-    assert!(result.errors.is_empty(), "{:?}", result.errors);
     let result = timed("variable look-behind", || {
         render(r#"{{ a | replace:"/(?<=a+)b/":"x" }}"#, &vars)
     });
@@ -504,39 +497,152 @@ fn regular_expressions_do_not_go_quadratic() {
     );
 }
 
-/// A look-ahead of variable length can scan to the end of the text from
-/// every start position, which the backtracking limit does not count; each
-/// attempt is charged for the text after it, so the search stops at the
-/// operation budget instead of running quadratic. A smaller budget than the
-/// default keeps the debug-build regex engine's scanning short; the outcome
-/// is the same.
-fn look_ahead_stops(name: &str, template: &str, vars: &Map) {
+/// fancy-regex does work at every start position that its backtracking
+/// limit does not count, so a pattern that needs it (look-around of any
+/// kind, backreferences) searches at most 32 KiB of text and refuses
+/// anything larger.
+const QUADRATIC_PATTERNS: [&str; 4] = [
+    "(?<=x).*zebra",
+    "(x)\\1.*zebra",
+    "(?<=x)[^z]*zebra",
+    "(?=x).*zebra",
+];
+
+/// `replace` and `split` with `pattern` over `length` x's, the patterns
+/// passed in variables so no template escaping touches them.
+fn backtracking_search(pattern: &str, length: usize, split: bool) -> RenderResult {
+    let vars = vars(vec![
+        ("x", Value::from("x".repeat(length))),
+        ("pair", Value::from(format!("\"/{pattern}/g\":\"y\""))),
+        ("pattern", Value::from(pattern)),
+    ]);
+    let template = if split {
+        "{{ x | replace:pair | length }}|{{ x | split:pattern | length }}"
+    } else {
+        "{{ x | replace:pair | length }}"
+    };
+    timed(pattern, || render(template, &vars))
+}
+
+/// Small enough for an unoptimized build; the release-only test below runs
+/// them at the limit.
+#[test]
+fn backtracking_patterns_run_on_small_texts() {
+    for pattern in QUADRATIC_PATTERNS {
+        let result = backtracking_search(pattern, 2 * 1024, true);
+        assert!(result.errors.is_empty(), "{pattern}: {:?}", result.errors);
+        assert_eq!(result.output, format!("{}|1", 2 * 1024), "{pattern}");
+    }
+}
+
+/// A billion character visits each: about 0.7 s in a release build, but
+/// 11–16 s unoptimized, past the hang bound, so this runs in release only
+/// (`cargo test --release`).
+#[test]
+#[cfg_attr(debug_assertions, ignore = "quadratic by design; run with --release")]
+fn backtracking_patterns_finish_on_32_kib() {
+    for pattern in QUADRATIC_PATTERNS {
+        let result = backtracking_search(pattern, 32 * 1024, false);
+        assert!(result.errors.is_empty(), "{pattern}: {:?}", result.errors);
+        assert_eq!(result.output, (32 * 1024).to_string(), "{pattern}");
+    }
+}
+
+#[test]
+fn backtracking_patterns_refuse_more_than_32_kib() {
+    for pattern in QUADRATIC_PATTERNS {
+        let result = backtracking_search(pattern, 32 * 1024 + 1, true);
+        assert_eq!(
+            codes(&result),
+            [ErrorCode::FilterError, ErrorCode::FilterError],
+            "{pattern}"
+        );
+        for error in &result.errors {
+            assert!(
+                error.message.ends_with(
+                    "a pattern with look-around or backreferences runs on at most 32 KiB of text"
+                ),
+                "{pattern}: {}",
+                error.message
+            );
+        }
+    }
+}
+
+/// Each search is charged for the quadratic work it may do, so a loop of
+/// them stops at the operation budget (a small one here, to keep the
+/// unoptimized regex engine's scanning short).
+#[test]
+fn backtracking_searches_in_a_loop_run_out_of_operations() {
+    let vars = vars(vec![
+        ("x", Value::from("x".repeat(4 * 1024))),
+        ("pair", Value::from("\"/(?=x).*zebra/g\":\"y\"")),
+    ]);
     let engine = Engine::default().with_limits(Limits {
-        max_operations: 20_000,
+        max_operations: 5_000,
         ..Limits::default()
     });
-    let result = timed(name, || engine.render(template, vars));
-    assert_eq!(codes(&result), [ErrorCode::LimitExceeded], "{name}");
-    assert_eq!(result.errors[0].message, MAX_OPERATIONS, "{name}");
+    let template = "{% for i in items %}{{ x | replace:pair | length }}{% endfor %}";
+    let result = timed("loop", || engine.render(template, &vars));
+    assert_eq!(codes(&result), [ErrorCode::LimitExceeded]);
+    assert_eq!(result.errors[0].message, MAX_OPERATIONS);
 }
 
+/// Look-ahead on ordinary notes works within the limit.
 #[test]
-fn variable_look_ahead_runs_out_of_operations() {
-    let vars = vars(vec![("a", Value::from("a".repeat(100_000)))]);
-    look_ahead_stops(
-        "look-ahead to a missing b",
-        r#"{{ a | replace:"/(?=a*b)a/g":"x" }}"#,
-        &vars,
-    );
+fn look_ahead_on_ordinary_text_succeeds() {
+    for length in [8 * 1024, 30 * 1024] {
+        let prose: String = "The quick brown fox jumps over the lazy dog. "
+            .repeat(length / 45 + 1)
+            .chars()
+            .take(length)
+            .collect();
+        let vars = vars(vec![("prose", Value::from(prose))]);
+        let result = timed("look-ahead", || {
+            render(
+                r#"{{ prose | replace:"/ (?=\w*x)/g":"_" | length }}"#,
+                &vars,
+            )
+        });
+        assert!(result.errors.is_empty(), "{length}: {:?}", result.errors);
+    }
 }
 
+/// The look-aheads that scan to the end of the text from every position
+/// are refused on a large page.
 #[test]
-fn look_ahead_across_a_large_page_runs_out_of_operations() {
+fn look_ahead_across_a_large_page_is_refused() {
     let prose = "The quick brown fox jumps over the lazy dog. ".repeat(23_000);
-    let vars = vars(vec![("prose", Value::from(prose))]);
-    look_ahead_stops(
-        "look-ahead for zebra",
+    let vars = vars(vec![
+        ("prose", Value::from(prose)),
+        ("a", Value::from("a".repeat(1_000_000))),
+    ]);
+    for template in [
+        r#"{{ a | replace:"/(?=a*b)a/g":"x" }}"#,
         r#"{{ prose | replace:"/(?=.*zebra)the/g":"a" }}"#,
-        &vars,
-    );
+        r#"{{ prose | replace:"/zebra(?=s)/g":"a" }}"#,
+    ] {
+        let result = timed(template, || render(template, &vars));
+        assert_eq!(codes(&result), [ErrorCode::FilterError], "{template}");
+        assert!(
+            result.errors[0].message.contains("at most 32 KiB"),
+            "{template}"
+        );
+    }
+}
+
+/// The built-in patterns of `strip_md` and `hard_break` run on the linear
+/// engine, so large texts are fine.
+#[test]
+fn built_in_patterns_are_not_limited_to_32_kib() {
+    // 110 KB, well over the 32 KiB limit.
+    let text = "**bold** _it_ ~sub~ line  \nnext line\n".repeat(3_000);
+    let vars = vars(vec![("text", Value::from(text))]);
+    let result = timed("built-ins", || {
+        render(
+            "{{ text | strip_md | length }}|{{ text | hard_break | length }}",
+            &vars,
+        )
+    });
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
 }

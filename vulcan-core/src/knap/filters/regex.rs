@@ -8,10 +8,15 @@
 //!
 //! A pattern without look-around or backreferences runs on the `regex`
 //! crate, in time linear in the text. Only the others run on
-//! `fancy-regex`'s backtracking engine, with a backtracking limit so a
-//! catastrophic pattern fails the filter instead of hanging the render;
-//! look-behind there must have a fixed length, since fancy-regex does not
-//! count the work of a variable one against the limit.
+//! `fancy-regex`'s backtracking engine, and only on at most
+//! [`BACKTRACKING_TEXT_LIMIT`] bytes of text: fancy-regex does work at every
+//! start position that its backtracking limit does not count (a look-around
+//! body or a `.*` handed to the `regex` crate), so any unanchored search on
+//! it can be quadratic in the text. Its step limit still stops a
+//! catastrophic pattern within that size, look-behind must have a fixed
+//! length, and each search is charged for the quadratic work it may have
+//! done ([`JsRegex::charge_search`]), so a loop cannot repeat it for longer
+//! than the operation budget allows.
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -20,6 +25,13 @@ use super::{Builder, FilterContext, FilterFailure};
 
 /// Backtracking steps one search may take on the backtracking engine.
 const BACKTRACK_LIMIT: usize = 1_000_000;
+
+/// The most text a pattern that needs the backtracking engine searches.
+pub(crate) const BACKTRACKING_TEXT_LIMIT: usize = 32 * 1024;
+
+/// Why a pattern that needs the backtracking engine refuses a larger text.
+pub(crate) const BACKTRACKING_TEXT_MESSAGE: &str =
+    "a pattern with look-around or backreferences runs on at most 32 KiB of text";
 
 /// `\b` and `\B` as look-around, for the backtracking engine, which has no
 /// ASCII word boundary.
@@ -35,10 +47,6 @@ enum Engine {
 
 pub(crate) struct JsRegex {
     engine: Engine,
-    /// For a pattern with a look-ahead of variable length: the pattern
-    /// anchored at the search position (`\G`), tried one start position at
-    /// a time, each attempt charged for the text it may scan.
-    anchored: Option<fancy_regex::Regex>,
     names: Arc<[Option<String>]>,
     pub global: bool,
 }
@@ -137,41 +145,30 @@ impl JsRegex {
                 .collect();
             return Ok(Self {
                 engine: Engine::Linear(regex),
-                anchored: None,
                 names,
                 global,
             });
         }
-        let shape = look_around_shape(pattern);
-        if !shape.behind_fixed {
+        if !lookbehinds_are_fixed(pattern) {
             return Err(RegexError::Unsupported(
                 "look-behind of variable length is not supported".to_owned(),
             ));
         }
         let translated = translate(pattern, dot_all, ASCII_BOUNDARY, ASCII_NOT_BOUNDARY)?;
-        let build = |source: &str| {
-            fancy_regex::RegexBuilder::new(source)
-                .case_insensitive(case_insensitive)
-                .multi_line(multi_line)
-                .backtrack_limit(BACKTRACK_LIMIT)
-                .build()
-                .map_err(|error| {
-                    RegexError::Invalid(format!("Invalid regular expression: /{pattern}/: {error}"))
-                })
-        };
-        let regex = build(&translated)?;
-        let anchored = if shape.ahead_variable {
-            Some(build(&format!("\\G(?:{translated})"))?)
-        } else {
-            None
-        };
+        let regex = fancy_regex::RegexBuilder::new(&translated)
+            .case_insensitive(case_insensitive)
+            .multi_line(multi_line)
+            .backtrack_limit(BACKTRACK_LIMIT)
+            .build()
+            .map_err(|error| {
+                RegexError::Invalid(format!("Invalid regular expression: /{pattern}/: {error}"))
+            })?;
         let names = regex
             .capture_names()
             .map(|name| name.map(str::to_owned))
             .collect();
         Ok(Self {
             engine: Engine::Backtracking(regex),
-            anchored,
             names,
             global,
         })
@@ -200,6 +197,9 @@ impl JsRegex {
                     .collect()
             }
             Engine::Backtracking(regex) => {
+                if text.len() > BACKTRACKING_TEXT_LIMIT {
+                    return Err(BACKTRACKING_TEXT_MESSAGE.to_owned());
+                }
                 let Some(found) = regex
                     .captures_from_pos(text, position)
                     .map_err(|error| format!("regular expression failed: {error}"))?
@@ -218,42 +218,26 @@ impl JsRegex {
         }))
     }
 
-    /// [`JsRegex::captures_from`] for a user's pattern, charged to the
-    /// render's budget. A look-ahead of variable length can scan to the end
-    /// of the text from every start position, work the backtracking limit
-    /// does not see, so such a pattern is tried one position at a time and
-    /// each attempt is charged for the text after it: the search stops with
-    /// `maxOperations` instead of running quadratic.
-    pub(crate) fn search<'t>(
+    /// Charges a search on the backtracking engine that started at
+    /// `position` and stopped at `stop` (the match's start, or the end of the
+    /// text). Each start position it tried may have scanned the rest of the
+    /// text, so it is charged the positions tried times the bytes remaining,
+    /// at 1/64 of the rate of linear work: over a whole `replace` at most
+    /// n²/16384 operations, about 58,000 for 30 KB. A search on the linear
+    /// engine costs nothing here.
+    pub(crate) fn charge_search(
         &self,
-        text: &'t str,
+        text: &str,
         position: usize,
+        stop: usize,
         context: &mut FilterContext<'_>,
-    ) -> Result<Option<Captures<'t>>, FilterFailure> {
-        let Some(anchored) = &self.anchored else {
-            return self
-                .captures_from(text, position)
-                .map_err(FilterFailure::failed);
-        };
-        let mut start = position;
-        while start <= text.len() {
-            context.step()?;
-            context.charge(text.len() - start)?;
-            let found = anchored.captures_from_pos(text, start).map_err(|error| {
-                FilterFailure::failed(format!("regular expression failed: {error}"))
-            })?;
-            if let Some(found) = found {
-                return Ok(Some(Captures {
-                    text,
-                    groups: (0..found.len())
-                        .map(|index| found.get(index).map(|group| group.range()))
-                        .collect(),
-                    names: Arc::clone(&self.names),
-                }));
-            }
-            start = next_boundary(text, start);
+    ) -> Result<(), FilterFailure> {
+        if matches!(self.engine, Engine::Linear(_)) {
+            return Ok(());
         }
-        Ok(None)
+        let remaining = text.len().saturating_sub(position);
+        let tried = stop.saturating_sub(position) + 1;
+        context.charge(tried.saturating_mul(remaining) / 64)
     }
 
     pub(crate) fn capture_names(&self) -> Vec<Option<String>> {
@@ -266,35 +250,20 @@ impl JsRegex {
     }
 }
 
-/// What the look-arounds of a JavaScript pattern may cost.
-struct Shape {
-    /// Every look-behind matches a fixed number of characters.
-    behind_fixed: bool,
-    /// Some look-ahead matches a variable number of characters, so may scan
-    /// far past its position.
-    ahead_variable: bool,
-}
-
-fn look_around_shape(pattern: &str) -> Shape {
-    let chars: Vec<char> = pattern.chars().collect();
-    let mut shape = Shape {
-        behind_fixed: true,
-        ahead_variable: false,
-    };
-    let mut index = 0;
-    sequence_length(&chars, &mut index, &mut shape);
-    shape
-}
-
-#[cfg(test)]
+/// Whether every look-behind in a JavaScript pattern matches a fixed
+/// number of characters.
 fn lookbehinds_are_fixed(pattern: &str) -> bool {
-    look_around_shape(pattern).behind_fixed
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut fixed = true;
+    let mut index = 0;
+    sequence_length(&chars, &mut index, &mut fixed);
+    fixed
 }
 
 /// The length of the alternatives up to a closing parenthesis, `None` when
-/// it varies. Records variable look-arounds in `shape`.
+/// it varies. Clears `fixed` on a variable look-behind.
 #[allow(clippy::too_many_lines)]
-fn sequence_length(chars: &[char], index: &mut usize, shape: &mut Shape) -> Option<usize> {
+fn sequence_length(chars: &[char], index: &mut usize, fixed: &mut bool) -> Option<usize> {
     let mut alternatives: Vec<Option<usize>> = Vec::new();
     let mut current = Some(0usize);
     while *index < chars.len() {
@@ -381,14 +350,10 @@ fn sequence_length(chars: &[char], index: &mut usize, shape: &mut Shape) -> Opti
                 } else {
                     (false, false)
                 };
-                let inner = sequence_length(chars, index, shape);
+                let inner = sequence_length(chars, index, fixed);
                 *index += 1;
-                if lookaround && inner.is_none() {
-                    if behind {
-                        shape.behind_fixed = false;
-                    } else {
-                        shape.ahead_variable = true;
-                    }
+                if behind && inner.is_none() {
+                    *fixed = false;
                 }
                 if lookaround {
                     Some(0)
@@ -470,7 +435,15 @@ pub(crate) fn replace(
     let mut position = 0;
     let mut copied = 0;
     while position <= text.len() {
-        let Some(captures) = regex.search(text, position, context)? else {
+        let found = regex
+            .captures_from(text, position)
+            .map_err(FilterFailure::failed)?;
+        let stop = found
+            .as_ref()
+            .and_then(|captures| captures.get(0))
+            .map_or(text.len(), |whole| whole.start());
+        regex.charge_search(text, position, stop, context)?;
+        let Some(captures) = found else {
             break;
         };
         context.step()?;
@@ -745,22 +718,19 @@ mod tests {
     }
 
     #[test]
-    fn only_variable_look_aheads_are_charged_per_position() {
-        let variable = |pattern: &str| look_around_shape(pattern).ahead_variable;
-        for pattern in ["(?=a*b)a", "(?=.*zebra)the", "x(?!\\d+)", "(?=a|bc)"] {
-            assert!(variable(pattern), "{pattern}");
-            let regex = JsRegex::new(pattern, "g").ok().expect("compiles");
-            assert!(regex.anchored.is_some(), "{pattern}");
-        }
-        for pattern in [
-            "zebra(?=s)",
-            "(?<=\\$)\\d+",
-            "(\\w)\\1",
-            "a(?=[bc]{2})",
-            "\\bx\\b",
-        ] {
-            assert!(!variable(pattern), "{pattern}");
-        }
+    fn backtracking_patterns_refuse_large_texts() {
+        let regex = JsRegex::new("(?=x).*zebra", "g").ok().expect("compiles");
+        // A search at the limit runs (quadratic, so a short one here; the
+        // full size is a release-only hostile test).
+        assert!(regex.captures_from(&"x".repeat(1024), 0).is_ok());
+        let large = "x".repeat(BACKTRACKING_TEXT_LIMIT + 1);
+        assert_eq!(
+            regex.captures_from(&large, 0).err().as_deref(),
+            Some(BACKTRACKING_TEXT_MESSAGE)
+        );
+        // The linear engine has no such limit.
+        let linear = JsRegex::new("\\bzebra\\b", "g").ok().expect("compiles");
+        assert!(linear.captures_from(&large, 0).is_ok());
     }
 
     #[test]

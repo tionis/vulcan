@@ -231,11 +231,18 @@ terminator, `[]` and `[^]` keep their JavaScript meaning, and `\/` and `\0` are 
 An invalid pattern is upstream's `INVALID_FILTER_INPUT` warning; a valid one Vulcan cannot run
 (the sticky flag `y`, `\c` escapes, look-behind of variable length, whose work fancy-regex's limit
 does not count) fails with `FILTER_ERROR`, never a literal match. On the backtracking engine a
-limit turns a catastrophic pattern into `FILTER_ERROR` instead of a hung render. A look-ahead of
-variable length (`(?=.*x)`) may scan to the end of the text from every start position, which that
-limit does not see either, so such a pattern is tried one start position at a time, anchored with
-`\G`, and each attempt is charged for the text after it: on a large page the search ends with
-`maxOperations` instead of running quadratic, while small texts match as upstream's do. Replacement
+limit turns a catastrophic pattern into `FILTER_ERROR` instead of a hung render. fancy-regex also
+does work at every start position that this limit does not count (a look-around body or a `.*`
+handed to the `regex` crate), so any unanchored search on it can be quadratic in the text. A
+pattern that needs it (look-around of any kind, backreferences) therefore searches at most
+32 KiB of text, a constant; on a larger text the filter fails with `FILTER_ERROR`, "a pattern with
+look-around or backreferences runs on at most 32 KiB of text". This is a divergence from upstream,
+whose JavaScript engine searches any length. Within the limit each search is charged for the
+quadratic work it may have done (positions tried times bytes remaining, at 1/64 of the rate of
+linear work, at most n²/16384 operations over a whole `replace`), so a loop cannot repeat a
+search for longer than the operation budget allows. Patterns the `regex` crate runs, `\b`
+included, have neither limit. The built-in patterns are all written for the linear engine except
+`number_format`'s thousands separator, which only sees the digits of one number. Replacement
 patterns (`$1`, `$&`, `$<name>`, `` $` ``, `$'`) expand as JavaScript's `GetSubstitution`.
 Upstream's `allowRegex: false` (literal `split`, no regex `replace`) is the mode for untrusted
 templates.

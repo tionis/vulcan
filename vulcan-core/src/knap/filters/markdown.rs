@@ -12,7 +12,7 @@ use super::params::{
     unquoted_params, unwrap_param_list,
 };
 use super::regex::JsRegex;
-use super::text::{compiled, encode_uri_component, replace_pattern, strip_md};
+use super::text::{compiled, encode_uri_component, replace_pattern, replace_with, strip_md};
 use super::{
     filter, input_value, map_string_values, text_result, validated, Builder, FilterContext,
     FilterFailure, FilterInput, FilterRegistry,
@@ -207,10 +207,24 @@ fn hard_break(
     _: Option<&str>,
     context: &mut FilterContext<'_>,
 ) -> Result<Value> {
+    // Upstream's `/^([^\r\n]*\S)[\t ]*(\r?\n)(?=[^\r\n]*\S)/gm`, with the
+    // look-ahead (the next line has content) checked here, so the pattern
+    // runs on the linear engine.
     static BREAKS: LazyLock<JsRegex> =
-        LazyLock::new(|| compiled("^([^\\r\\n]*\\S)[\\t ]*(\\r?\\n)(?=[^\\r\\n]*\\S)", "gm"));
+        LazyLock::new(|| compiled("^([^\\r\\n]*\\S)[\\t ]*(\\r?\\n)", "gm"));
     each_string(input, context, &mut |value, context| {
-        replace_pattern(&BREAKS, value, "$1  $2", context)
+        replace_with(&BREAKS, value, context, |captures| {
+            let whole = captures.get(0).map_or("", |found| found.as_str());
+            let end = captures.get(0).map_or(0, |found| found.end());
+            let next_line = value[end..].split(['\r', '\n']).next().unwrap_or("");
+            if next_line.chars().any(|char| !char.is_whitespace()) {
+                let line = captures.get(1).map_or("", |found| found.as_str());
+                let newline = captures.get(2).map_or("", |found| found.as_str());
+                format!("{line}  {newline}")
+            } else {
+                whole.to_owned()
+            }
+        })
     })
 }
 
@@ -672,7 +686,6 @@ fn fragment_link(
     param: Option<&str>,
     context: &mut FilterContext<'_>,
 ) -> Result<Value> {
-    static QUOTED: LazyLock<JsRegex> = LazyLock::new(|| compiled("^(['\"])([\\s\\S]*)\\1$", ""));
     static SOURCE: LazyLock<JsRegex> =
         LazyLock::new(|| compiled("^(.*?):?((https?:\\/\\/|file:\\/\\/).*$)", ""));
     let unchanged = || Value::array(vec![input.text_value()]);
@@ -682,7 +695,15 @@ fn fragment_link(
     if js_trim(input.text).is_empty() {
         return Ok(unchanged());
     }
-    let param = replace_pattern(&QUOTED, param, "$2", context)?;
+    // `param.replace(/^(['"])([\s\S]*)\1$/, '$2')`.
+    let quoted = param.len() >= 2
+        && param.starts_with(['\'', '"'])
+        && param.as_bytes()[param.len() - 1] == param.as_bytes()[0];
+    let param = if quoted {
+        param[1..param.len() - 1].to_owned()
+    } else {
+        param.to_owned()
+    };
     let found = SOURCE
         .captures_from(&param, 0)
         .map_err(FilterFailure::failed)?;
