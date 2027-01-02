@@ -386,7 +386,9 @@ fn notify_devices_lists_forwarding_devices_and_forgets_them() {
         "0.7.1",
         15,
         vec![HeartbeatCheckout {
-            wiki: "grimoire".to_string(),
+            // A bidi control in a device-supplied name never reaches the
+            // terminal.
+            wiki: "grim\u{202E}oire".to_string(),
             state: CheckoutState::Failing,
             last_success_unix_seconds: Some(1_798_675_200),
             open_problems: vec!["01PROB".to_string()],
@@ -422,6 +424,7 @@ fn notify_devices_lists_forwarding_devices_and_forgets_them() {
         .find(|line| line.starts_with("mako"))
         .unwrap_or_else(|| panic!("{human}"));
     assert!(row.contains("grimoire failing"), "{row}");
+    assert!(!human.contains('\u{202E}'), "{human}");
     assert!(row.contains("no token"), "{row}");
 
     let dry = setup.json(&[

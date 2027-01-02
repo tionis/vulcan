@@ -122,7 +122,7 @@ impl Notification {
         subject: &str,
         body: impl Into<String>,
     ) -> Self {
-        let body = body.into();
+        let body = clean_body(&body.into());
         Self {
             id: ulid::Ulid::new().to_string(),
             dedupe: dedupe.into(),
@@ -131,7 +131,7 @@ impl Notification {
             vault: vault.to_string(),
             kind,
             level,
-            subject: cut(subject.trim(), SUBJECT_MAX),
+            subject: cut(clean_line(subject).trim(), SUBJECT_MAX),
             summary: summary_of(&body),
             body,
             link: None,
@@ -322,6 +322,36 @@ pub fn action_token(value: &str) -> Option<String> {
 }
 
 /// The first paragraph of `body`, cut at [`SUMMARY_MAX`] characters.
+/// `text` as one line safe to print: control characters (escape
+/// sequences, newlines) become spaces, and bidirectional controls and
+/// zero-width characters are dropped. Senders outside the device (ingress
+/// tokens, forwarding devices) choose subjects, and `vulcan notify status`
+/// prints them to a terminal.
+#[must_use]
+pub fn clean_line(text: &str) -> String {
+    text.chars()
+        .filter(|&character| !crate::hub::markdown::is_invisible(character))
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect()
+}
+
+/// A body without control characters other than line breaks and tabs, and
+/// without bidirectional controls and zero-width characters.
+fn clean_body(text: &str) -> String {
+    text.chars()
+        .filter(|&character| {
+            !crate::hub::markdown::is_invisible(character)
+                && (!character.is_control() || matches!(character, '\n' | '\t'))
+        })
+        .collect()
+}
+
 fn summary_of(body: &str) -> String {
     let first = body
         .trim()
@@ -479,6 +509,30 @@ pub trait NotifyChannel {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn records_carry_no_terminal_escapes_or_invisible_characters() {
+        let record = super::Notification::new(
+            super::NotificationKind::External,
+            super::NotificationLevel::Notify,
+            "eric",
+            "grimoire",
+            "k",
+            "Disk \u{1b}[31mfull\u{1b}[0m\r\nBcc: x \u{202E}evil\u{200B}",
+            "Line one\u{1b}]52;c;bad\u{7}\nLine \u{2066}two\r",
+        );
+        assert!(
+            !record.subject.chars().any(char::is_control),
+            "{:?}",
+            record.subject
+        );
+        assert!(!record.subject.contains('\u{202E}') && !record.subject.contains('\u{200B}'));
+        assert!(record.subject.starts_with("Disk  [31mfull"));
+        assert!(!record.body.contains('\u{1b}') && !record.body.contains('\u{7}'));
+        assert!(!record.body.contains('\u{2066}') && !record.body.contains('\r'));
+        assert!(record.body.contains('\n'), "line breaks stay");
+        assert!(!record.summary.chars().any(char::is_control));
+    }
+
     use super::*;
 
     fn person(toml: &str) -> NotificationPersonConfig {

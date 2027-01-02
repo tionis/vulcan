@@ -819,7 +819,9 @@ fn print_status(report: &NotifyStatusReport) {
             row.kind,
             row.person,
             row.channel,
-            row.subject,
+            // Rows stored before subjects were cleaned may still hold
+            // escapes.
+            vulcan_app::notify::clean_line(&row.subject),
             row.last_error
                 .as_deref()
                 .map_or_else(String::new, |error| format!(" ({error})"))
@@ -875,7 +877,15 @@ fn print_devices(cli: &Cli, report: &vulcan_daemon::forward::DevicesReport) {
         }
         checkouts
             .iter()
-            .map(|checkout| format!("{} {}", checkout.wiki, checkout.state.as_str()))
+            .map(|checkout| {
+                // Wiki names come from the devices: nothing invisible or
+                // bidirectional reaches the terminal.
+                format!(
+                    "{} {}",
+                    vulcan_app::notify::clean_line(&checkout.wiki),
+                    checkout.state.as_str()
+                )
+            })
             .collect::<Vec<_>>()
             .join(", ")
     };
