@@ -259,7 +259,8 @@ vulcan vault token create grimoire --forward --device mako --person eric --may-a
 ```
 
 The device name is the device's identity in every record, so a rotated token (`--replace` revokes
-the old one in the same step) keeps its open notices and state. The person must be in
+the old one in the same step) keeps its open notices and state. A name holds live tokens in one
+collector vault only. The person must be in
 `[notifications.people]` and route `sync`. Without `--may-alert` forwarded notices are capped at
 `notify`; with it, branch pauses and shared identities may alert, as Citadel's own do. A device
 takes 60 records an hour. A forward token works only on the ingress and only for this format: REST,

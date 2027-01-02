@@ -435,6 +435,21 @@ impl ApiTokenStore {
         let mut replaced = Vec::new();
         let mut change = |tokens: &mut Vec<ApiTokenRecord>| {
             if let Some(device) = record.forward.as_ref().map(|forward| &forward.device) {
+                // Keys and state on the collector are per device name, not
+                // per vault: one name holds live tokens in one vault only.
+                if let Some(other) = tokens.iter().find(|token| {
+                    token.registration_id != record.registration_id
+                        && token
+                            .forward
+                            .as_ref()
+                            .is_some_and(|forward| &forward.device == device)
+                }) {
+                    return Err(ApiTokenError::Invalid(format!(
+                        "device `{device}` already has a forward token for `{}`; a device \
+                         forwards to one vault (revoke that token first)",
+                        other.wiki_id
+                    )));
+                }
                 let same_device = |token: &ApiTokenRecord| {
                     token.registration_id == record.registration_id
                         && token
@@ -853,10 +868,15 @@ mod tests {
             )
             .unwrap_err();
         assert!(refused.to_string().contains("--replace"), "{refused}");
-        // Another vault or another device is independent.
-        store
-            .create_forward(Ulid::new(), "saga", None, forward("mako"), false, false)
-            .unwrap();
+        // The same name in another vault is refused, even with
+        // `--replace`: keys on the collector are per device name.
+        for replace in [false, true] {
+            let other = store
+                .create_forward(Ulid::new(), "saga", None, forward("mako"), replace, false)
+                .unwrap_err();
+            assert!(other.to_string().contains("grimoire"), "{other}");
+        }
+        // Another device is independent.
         store
             .create_forward(
                 registration,
