@@ -13,7 +13,8 @@
 //! fragment, or only a fragment), and rejects dynamic references
 //! (`$dynamicRef`, `$dynamicAnchor`, `$recursiveRef`, `$recursiveAnchor`)
 //! and embedded resources (`$id` below a document root, or a root `$id`
-//! naming another document). `$anchor` references are resolved. Every
+//! naming another document). `$anchor` references are resolved, and an
+//! anchor name declared twice in one document is rejected. Every
 //! string `$ref` member counts and must resolve, even inside `const` or
 //! `default`, so the measure errs towards rejecting.
 //!
@@ -249,7 +250,12 @@ impl Walker<'_> {
                         }
                     }
                     if let Some(Value::String(anchor)) = members.get("$anchor") {
-                        document.anchors.insert(anchor.clone(), index);
+                        if document.anchors.insert(anchor.clone(), index).is_some() {
+                            return Err(profile_error(
+                                path,
+                                format!("`$anchor` {anchor:?} is declared more than once"),
+                            ));
+                        }
                     }
                     if let Some(Value::String(reference)) = members.get("$ref") {
                         document.reference.insert(index, reference.clone());

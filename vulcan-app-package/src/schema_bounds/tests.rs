@@ -189,3 +189,15 @@ fn error_locations_name_the_node() {
     .unwrap_err();
     assert_eq!(error.location.as_deref(), Some("s.json#/properties/a~1b"));
 }
+
+#[test]
+fn duplicate_anchor_names_are_rejected() {
+    let schema = json!({"$defs": {"a": {"$anchor": "x"}, "b": {"$anchor": "x"}}, "$ref": "#x"});
+    let error = check(&[("s.json", schema)]).unwrap_err();
+    assert_eq!(error.code, AppPackageErrorCode::PayloadSchema);
+    assert!(error.message.contains("more than once"), "{error}");
+    // The same name in two documents is fine: anchors are per document.
+    let left = json!({"$anchor": "x", "$ref": "right.json#x"});
+    let right = json!({"$anchor": "x"});
+    check(&[("left.json", left), ("right.json", right)]).unwrap();
+}

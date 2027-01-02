@@ -547,6 +547,18 @@ fn hostile_cases() -> Vec<Case> {
             write_zip(&package_with_input_schema(minimal_manifest(), &minimal_html(), &deep_wide_key_schema(), &[])).0,
         ),
         case(
+            "schema-duplicate-anchor",
+            "an input schema declaring the `$anchor` name `x` twice",
+            PayloadSchema,
+            write_zip(&package_with_input_schema(
+                minimal_manifest(),
+                &minimal_html(),
+                br##"{"$defs":{"a":{"$anchor":"x"},"b":{"$anchor":"x"}},"$ref":"#x"}"##,
+                &[],
+            ))
+            .0,
+        ),
+        case(
             "signature-missing",
             "required signer without a record",
             SignatureMissing,

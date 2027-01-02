@@ -163,6 +163,10 @@
     "description": "an input schema of 120 nested objects with 1,800-byte keys around a 15,000-element array",
     "expect": "limit_exceeded"
   },
+  "schema-duplicate-anchor": {
+    "description": "an input schema declaring the `$anchor` name `x` twice",
+    "expect": "payload_schema"
+  },
   "schema-too-large": {
     "description": "a referenced 300 KiB JSON Schema payload of random hex, beyond the 256 KiB schema limit",
     "expect": "limit_exceeded"
