@@ -710,8 +710,6 @@ fn write_vault_remote(notes: &Path, identity: &str) {
     .unwrap();
 }
 
-/// A vault `notes` whose shared config describes a remote, opted in on
-/// this device at 127.0.0.1:18765.
 #[test]
 fn trusted_proxies_of_a_vault_opt_in_reach_the_remote_and_survive_a_new_address() {
     let device = Device::new();
@@ -750,6 +748,8 @@ fn trusted_proxies_of_a_vault_opt_in_reach_the_remote_and_survive_a_new_address(
     assert_ne!(device.plan(&[]).code, 0);
 }
 
+/// A vault `notes` whose shared config describes a remote, opted in on
+/// this device at 127.0.0.1:18765.
 fn opted_in_vault(device: &Device) -> PathBuf {
     let notes = device.vault_dir("notes");
     write_vault_remote(&notes, "https://me.example.invalid/");
