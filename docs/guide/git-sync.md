@@ -517,6 +517,14 @@ backoff across restarts, and identified by the notice ID (`<problem>:opened`, `:
 `Idempotency-Key` header (`vulcan-sync-notice-<id>`) or JSON `notice_id`; one job can open one
 problem and fix another, so `job_id` is not unique.
 
+A failed delivery is retried only when retrying can help: a 5xx answer, 408, 425, 429 (no sooner
+than its `Retry-After`, capped at an hour) or a network error. Every other 4xx (401, 403, 404, 409,
+410, 413, 422, …) is a configuration error, such as a revoked token or a mistyped URL, and the
+delivery is abandoned at once; 1xx and unfollowed 3xx answers keep retrying. Any delivery still
+failing a week after its first failure is abandoned too. `alert-status` lists abandoned deliveries
+with the last failure, and `vulcan doctor` reports them; an abandoned sink is not sent the notice
+that fixes the problem.
+
 Webhooks and commands receive sync alerts unless they list other events with repeated `--event`
 flags: `sync`, `integration_route_completed`, or `integration_route_failed` (see the information
 hub guide). `--secret-env <NAME>` on a webhook signs every delivery with a `Vulcan-Signature`

@@ -198,8 +198,11 @@ through. The grouped-notice mismatch also affects Citadel's own producer (`notif
   the rules below need.
 - 2xx is delivered; the ingress already answers a duplicate with 200 and a `duplicates` count
   (`notify/ingress.rs` 371–376).
-- 400, 401, 403 and 409 (unknown person) are configuration errors: not retried.
-- Network errors, 429 (honouring `Retry-After`) and 5xx are retried with the ledger's backoff.
+- Network errors, 5xx, 408, 425 and 429 (honouring `Retry-After`) are retried with the ledger's
+  backoff.
+- Every other 4xx (400, 401, 403, 404, 409 for an unknown person, 410, 413, 422, …) is a
+  configuration error: not retried (vulcan-grimoire's review, 2027-01-02).
+- 1xx and unfollowed 3xx keep the backoff until the 7-day limit.
 - **The ledger learns to give up**, for every sink, not only forwarding. Today `mark_failed`
   always reschedules (`alert_delivery.rs` 1626–1641), and once 512 records wait the ledger refuses
   new ones (1861–1870), stopping the desktop and every other sink. A target is now **abandoned**

@@ -1418,24 +1418,33 @@ impl From<&'static str> for DeliveryFailure {
     }
 }
 
-/// The failure for a non-2xx webhook response: 400, 401, 403 and 409 are
-/// configuration errors (a bad token, an unknown person) and are not
-/// retried; 429 honours `Retry-After`; everything else, 5xx among it, is
-/// retried with the backoff.
+/// The failure for a non-2xx webhook response. 5xx, 408 (timeout), 425
+/// (too early) and 429 (honouring `Retry-After`) are retried with the
+/// backoff. Every other 4xx is a configuration error (a bad token, an
+/// unknown person, a mistyped URL) and abandons the target at once, so it
+/// shows in `alert-status` right away. 1xx and unfollowed 3xx keep the
+/// backoff until the week's limit abandons them.
 fn http_failure(status: u16, retry_after: Option<&str>) -> DeliveryFailure {
-    let (reason, retry) = match status {
-        400 => ("http_bad_request", RetryPolicy::Never),
-        401 => ("http_unauthorized", RetryPolicy::Never),
-        403 => ("http_forbidden", RetryPolicy::Never),
-        409 => ("http_conflict", RetryPolicy::Never),
-        429 => (
-            "http_rate_limited",
-            retry_after
-                .and_then(parse_retry_after_ms)
-                .map_or(RetryPolicy::Backoff, RetryPolicy::After),
-        ),
-        500..=599 => ("http_server_error", RetryPolicy::Backoff),
-        _ => ("http_status", RetryPolicy::Backoff),
+    let retry = match status {
+        429 => retry_after
+            .and_then(parse_retry_after_ms)
+            .map_or(RetryPolicy::Backoff, RetryPolicy::After),
+        408 | 425 => RetryPolicy::Backoff,
+        400..=499 => RetryPolicy::Never,
+        _ => RetryPolicy::Backoff,
+    };
+    let reason = match status {
+        400 => "http_bad_request",
+        401 => "http_unauthorized",
+        403 => "http_forbidden",
+        404 => "http_not_found",
+        408 => "http_timeout",
+        409 => "http_conflict",
+        425 => "http_too_early",
+        429 => "http_rate_limited",
+        402..=499 => "http_client_error",
+        500..=599 => "http_server_error",
+        _ => "http_status",
     };
     DeliveryFailure { reason, retry }
 }
@@ -2281,10 +2290,39 @@ mod tests {
             .expect_err("503 fails");
         assert_eq!(server.reason, "http_server_error");
         assert_eq!(server.retry, RetryPolicy::Backoff);
+    }
+
+    #[test]
+    fn every_status_class_has_its_retry_rule() {
+        use RetryPolicy::{Backoff, Never};
+        for (status, reason, retry) in [
+            (100, "http_status", Backoff),
+            (301, "http_status", Backoff),
+            (304, "http_status", Backoff),
+            (400, "http_bad_request", Never),
+            (401, "http_unauthorized", Never),
+            (403, "http_forbidden", Never),
+            (404, "http_not_found", Never),
+            (405, "http_client_error", Never),
+            (408, "http_timeout", Backoff),
+            (409, "http_conflict", Never),
+            (410, "http_client_error", Never),
+            (413, "http_client_error", Never),
+            (422, "http_client_error", Never),
+            (425, "http_too_early", Backoff),
+            (429, "http_rate_limited", Backoff),
+            (451, "http_client_error", Never),
+            (500, "http_server_error", Backoff),
+            (502, "http_server_error", Backoff),
+            (503, "http_server_error", Backoff),
+            (599, "http_server_error", Backoff),
+        ] {
+            let failure = http_failure(status, None);
+            assert_eq!((failure.reason, failure.retry), (reason, retry), "{status}");
+        }
         assert_eq!(
-            http_failure(404, None).retry,
-            RetryPolicy::Backoff,
-            "other statuses keep the backoff"
+            http_failure(429, Some("30")).retry,
+            RetryPolicy::After(30_000)
         );
     }
 
