@@ -323,6 +323,7 @@ pub fn record_heartbeat(
                 human_duration(away)
             ),
         )
+        .plain()
         .threaded(stale_key.clone());
         record.created_ms = now_ms;
         let deliveries = plan_deliveries(&record, person_config, now_ms);
@@ -462,10 +463,12 @@ pub fn produce_staleness(
             format!(
                 "{device} last sent a heartbeat {} ago (daemon {}). It may be off, asleep or \
                  unable to reach this device; `vulcan notify devices` shows every device.",
-                human_duration(unheard),
+                human_duration(now_ms - state.last_heard_ms),
                 state.daemon_version
             ),
         )
+        // The version is the device's own text.
+        .plain()
         .settling(key);
         record.created_ms = now_ms;
         if let Some(person) = notifications.people.get(&state.person) {
@@ -946,6 +949,38 @@ mod tests {
         );
         assert_eq!(subjects(&outbox).len(), 2);
         assert_eq!(load_stale(&outbox, "mako").unwrap().unwrap().records, 2);
+    }
+
+    #[test]
+    fn staleness_records_carry_the_devices_text_as_plain_text() {
+        let (_temporary, mut outbox) = outbox();
+        let source = source();
+        let heartbeat = Heartbeat::new("[x](https://evil.example.org)", 15, Vec::new());
+        heartbeat.validate().unwrap();
+        record_heartbeat(
+            &mut outbox,
+            Some(&person()),
+            "grimoire",
+            &source,
+            &heartbeat,
+            0,
+        )
+        .unwrap();
+        // The listener was down for a day: the body says when the device
+        // was really last heard, not the time with downtime removed.
+        alive(&outbox, 0, HOUR);
+        alive(&outbox, DAY + HOUR, LIMIT + DAY + MINUTE);
+        produce_staleness(&mut outbox, &routes, LIMIT + DAY + MINUTE).unwrap();
+        let due = outbox.due(i64::MAX, 10).unwrap();
+        let record = &due[0].notification;
+        assert!(record.plain_text, "a device version cannot place a link");
+        assert!(record.body.contains("[x](https://evil.example.org)"));
+        assert!(
+            record.body.contains("heartbeat 4 days ago"),
+            "{}",
+            record.body
+        );
+        assert!(record.subject.contains("3 days"), "{}", record.subject);
     }
 
     #[test]
