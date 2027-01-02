@@ -834,17 +834,60 @@ fn file_names_are_sanitized() {
     assert_eq!(clean.rsplit_once('.').map(|(_, ext)| ext), Some("ogg"));
 }
 
-fn utc_day(offset: i64) -> jiff::civil::Date {
-    jiff::Timestamp::now()
-        .to_zoned(jiff::tz::TimeZone::UTC)
-        .date()
-        .checked_add(jiff::Span::new().days(offset))
-        .unwrap()
+/// One clock for a test: the dates it writes into notes, the vault's today,
+/// and the `now` the agenda reads all come from it, so a run that crosses
+/// midnight cannot put them on different days.
+#[derive(Clone, Copy)]
+struct Clock(jiff::Timestamp);
+
+impl Clock {
+    /// A fixed morning, for tests that need no real time.
+    fn fixed() -> Self {
+        Self::at("2026-11-07T10:00:00Z")
+    }
+
+    fn at(instant: &str) -> Self {
+        Self(instant.parse().unwrap())
+    }
+
+    /// The real time, read once: for tests whose fixtures carry real
+    /// timestamps, such as Git commits.
+    fn now() -> Self {
+        Self(jiff::Timestamp::now())
+    }
+
+    fn ms(self) -> i64 {
+        self.0.as_millisecond()
+    }
+
+    /// The UTC day `offset` days from this clock's.
+    fn day(self, offset: i64) -> jiff::civil::Date {
+        self.0
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .date()
+            .checked_add(jiff::Span::new().days(offset))
+            .unwrap()
+    }
+
+    /// [`vault_for`] on this clock's day.
+    fn vault<'a>(
+        self,
+        fixture: &'a Fixture,
+        guard: &'a ProfilePermissionGuard,
+        profile: &'a str,
+    ) -> ChatVault<'a> {
+        ChatVault {
+            today: self.day(0),
+            ..vault_for(fixture, guard, profile)
+        }
+    }
 }
 
 #[test]
 fn digests_report_the_whole_day_of_a_vault() {
-    let [long_ago, yesterday, today, soon, far] = [-10, -1, 0, 3, 30].map(utc_day);
+    let clock = Clock::fixed();
+    let [long_ago, yesterday, today, soon, far] =
+        [-10, -1, 0, 3, 30].map(|offset| clock.day(offset));
     let fixture = Fixture::new(
         "[tasks.reminders]\ntimezone = \"UTC\"\n\
          [periodic.daily]\nschedule_heading = \"Schedule\"\n\
@@ -870,8 +913,8 @@ fn digests_report_the_whole_day_of_a_vault() {
         ],
     );
     let guard = fixture.guard("unrestricted");
-    let vault = vault_for(&fixture, &guard, "unrestricted");
-    let now = jiff::Timestamp::now().as_millisecond();
+    let vault = clock.vault(&fixture, &guard, "unrestricted");
+    let now = clock.ms();
     let agenda = chat_vault_agenda(&vault, now).unwrap();
 
     let titles = |tasks: &[crate::agenda::AgendaTask]| {
@@ -929,8 +972,64 @@ fn digests_report_the_whole_day_of_a_vault() {
 }
 
 #[test]
+fn digests_keep_to_their_clock_at_midnight() {
+    let fixture = Fixture::new(
+        "[tasks.reminders]\ntimezone = \"UTC\"\n",
+        &[(
+            "Tasks.md",
+            "- [ ] Water plants 📅 2026-11-07\n\
+             - [ ] Dentist 📅 2026-11-08\n\
+             - [ ] Call the bank ⏰ 2026-11-07 23:59\n\
+             - [ ] Pack bags ⏰ 2026-11-08 00:00\n",
+        )],
+    );
+    let guard = fixture.guard("unrestricted");
+    let titles = |tasks: &[crate::agenda::AgendaTask]| {
+        tasks
+            .iter()
+            .map(|task| task.title.clone())
+            .collect::<Vec<_>>()
+    };
+
+    // A tenth of a second before midnight it is still the 7th: the minute
+    // left reaches past midnight, but tomorrow's reminder stays tomorrow's.
+    let clock = Clock::at("2026-11-07T23:59:59.9Z");
+    let vault = clock.vault(&fixture, &guard, "unrestricted");
+    let agenda = chat_vault_agenda(&vault, clock.ms()).unwrap();
+    assert_eq!(agenda.today, "2026-11-07");
+    assert!(agenda.overdue.is_empty());
+    assert_eq!(titles(&agenda.today_tasks), ["Water plants"]);
+    assert_eq!(titles(&agenda.this_week), ["Dentist"]);
+    assert!(agenda.reminders.is_empty(), "{:?}", agenda.reminders);
+    let text = render_chat_digest(&[("notes".to_string(), agenda)])
+        .expect("a digest")
+        .text;
+    assert!(text.starts_with("☀️ Today, Sat 7 Nov"), "{text}");
+    assert!(
+        text.contains("Due today (1):\n• Water plants · Today\n"),
+        "{text}"
+    );
+    assert!(text.contains("• Dentist · Tomorrow"), "{text}");
+
+    // Just after midnight the same tasks move on a day.
+    let clock = Clock::at("2026-11-08T00:00:00.1Z");
+    let vault = clock.vault(&fixture, &guard, "unrestricted");
+    let agenda = chat_vault_agenda(&vault, clock.ms()).unwrap();
+    assert_eq!(agenda.today, "2026-11-08");
+    assert_eq!(titles(&agenda.overdue), ["Water plants"]);
+    assert_eq!(titles(&agenda.today_tasks), ["Dentist"]);
+    let text = render_chat_digest(&[("notes".to_string(), agenda)])
+        .expect("a digest")
+        .text;
+    assert!(text.starts_with("☀️ Today, Sun 8 Nov"), "{text}");
+    assert!(text.contains("• Water plants · Yesterday"), "{text}");
+}
+
+#[test]
 fn agendas_cover_another_day() {
-    let [before, yesterday, today, tomorrow, later] = [-2, -1, 0, 1, 3].map(utc_day);
+    let clock = Clock::fixed();
+    let [before, yesterday, today, tomorrow, later] =
+        [-2, -1, 0, 1, 3].map(|offset| clock.day(offset));
     let fixture = Fixture::new(
         "[tasks.reminders]\ntimezone = \"UTC\"\n\
          [periodic.daily]\nschedule_heading = \"Schedule\"\n\
@@ -956,8 +1055,8 @@ fn agendas_cover_another_day() {
         ],
     );
     let guard = fixture.guard("unrestricted");
-    let vault = vault_for(&fixture, &guard, "unrestricted");
-    let now = jiff::Timestamp::now().as_millisecond();
+    let vault = clock.vault(&fixture, &guard, "unrestricted");
+    let now = clock.ms();
     let agenda = chat_vault_agenda_for(&vault, now, Some(tomorrow)).unwrap();
 
     let titles = |tasks: &[crate::agenda::AgendaTask]| {
@@ -997,13 +1096,14 @@ fn agendas_cover_another_day() {
     }
 
     // A day long past has no reminders still to come.
-    let past = chat_vault_agenda_for(&vault, now, Some(utc_day(-30))).unwrap();
+    let past = chat_vault_agenda_for(&vault, now, Some(clock.day(-30))).unwrap();
     assert!(past.reminders.is_empty());
 }
 
 #[test]
 fn agendas_list_what_was_captured_yesterday() {
-    let [before, yesterday] = [-2, -1].map(utc_day);
+    let clock = Clock::fixed();
+    let [before, yesterday] = [-2, -1].map(|offset| clock.day(offset));
     let fixture = Fixture::new(
         "[tasks.reminders]\ntimezone = \"UTC\"\n\
          [bot]\ndaily_heading = \"## Notes\"\n\
@@ -1024,8 +1124,8 @@ fn agendas_list_what_was_captured_yesterday() {
         ],
     );
     let guard = fixture.guard("unrestricted");
-    let vault = vault_for(&fixture, &guard, "unrestricted");
-    let now = jiff::Timestamp::now().as_millisecond();
+    let vault = clock.vault(&fixture, &guard, "unrestricted");
+    let now = clock.ms();
     let agenda = chat_vault_agenda(&vault, now).unwrap();
     assert_eq!(
         agenda.captured_yesterday,
@@ -1041,7 +1141,7 @@ fn agendas_list_what_was_captured_yesterday() {
 
     // Not on another day's agenda, and not through a profile that cannot
     // read the notes.
-    let tomorrow = chat_vault_agenda_for(&vault, now, Some(utc_day(1))).unwrap();
+    let tomorrow = chat_vault_agenda_for(&vault, now, Some(clock.day(1))).unwrap();
     assert!(tomorrow.captured_yesterday.is_empty());
     fs::write(
         fixture.paths.vulcan_dir().join("config.local.toml"),
@@ -1049,7 +1149,7 @@ fn agendas_list_what_was_captured_yesterday() {
     )
     .unwrap();
     let restricted = fixture.guard("work");
-    let vault = vault_for(&fixture, &restricted, "work");
+    let vault = clock.vault(&fixture, &restricted, "work");
     assert!(chat_vault_agenda(&vault, now)
         .unwrap()
         .captured_yesterday
@@ -1058,7 +1158,8 @@ fn agendas_list_what_was_captured_yesterday() {
 
 #[test]
 fn agendas_mark_tasks_postponed_again_and_again() {
-    let [today, d1, d2, d3] = [0, 1, 2, 3].map(utc_day);
+    let clock = Clock::now();
+    let [today, d1, d2, d3] = [0, 1, 2, 3].map(|offset| clock.day(offset));
     let tasks = |report: jiff::civil::Date, standup: jiff::civil::Date, mum: jiff::civil::Date| {
         format!(
             "- [ ] Write report 📅 {report}\n\
@@ -1094,8 +1195,8 @@ fn agendas_mark_tasks_postponed_again_and_again() {
     commit(&tasks(d3, d2, today));
 
     let guard = fixture.guard("unrestricted");
-    let vault = vault_for(&fixture, &guard, "unrestricted");
-    let agenda = chat_vault_agenda(&vault, jiff::Timestamp::now().as_millisecond()).unwrap();
+    let vault = clock.vault(&fixture, &guard, "unrestricted");
+    let agenda = chat_vault_agenda(&vault, clock.ms()).unwrap();
     let postponed = agenda
         .today_tasks
         .iter()
@@ -1116,10 +1217,11 @@ fn agendas_mark_tasks_postponed_again_and_again() {
 
 #[test]
 fn agenda_days_and_empty_agendas_read_naturally() {
+    let clock = Clock::fixed();
     let fixture = Fixture::new("[tasks.reminders]\ntimezone = \"UTC\"\n", &[]);
     let guard = fixture.guard("unrestricted");
-    let vault = vault_for(&fixture, &guard, "unrestricted");
-    let now = jiff::Timestamp::now().as_millisecond();
+    let vault = clock.vault(&fixture, &guard, "unrestricted");
+    let now = clock.ms();
     let today = vault.today;
     for (text, expected) in [
         ("", Some(today)),
@@ -1158,7 +1260,8 @@ fn agenda_days_and_empty_agendas_read_naturally() {
 
 #[test]
 fn digests_respect_the_permission_profile() {
-    let today = utc_day(0);
+    let clock = Clock::fixed();
+    let today = clock.day(0);
     let fixture = Fixture::new(
         "[tasks.reminders]\ntimezone = \"UTC\"\n",
         &[
@@ -1176,8 +1279,8 @@ fn digests_respect_the_permission_profile() {
     )
     .unwrap();
     let guard = fixture.guard("work");
-    let vault = vault_for(&fixture, &guard, "work");
-    let agenda = chat_vault_agenda(&vault, jiff::Timestamp::now().as_millisecond()).unwrap();
+    let vault = clock.vault(&fixture, &guard, "work");
+    let agenda = chat_vault_agenda(&vault, clock.ms()).unwrap();
     assert_eq!(agenda.today_tasks.len(), 1);
     assert_eq!(agenda.today_tasks[0].title, "Ship release");
     assert_eq!(agenda.inbox, None, "the inbox note is not readable");
@@ -1186,7 +1289,8 @@ fn digests_respect_the_permission_profile() {
 #[test]
 fn digests_include_readable_calendar_and_contact_sources() {
     use crate::pim::replica::{meta, replica_path, Replica, Resource};
-    let today = utc_day(0);
+    let clock = Clock::fixed();
+    let today = clock.day(0);
     let compact = today.strftime("%Y%m%d").to_string();
     let birthday = today.strftime("%m%d").to_string();
     let fixture = Fixture::new(
@@ -1224,10 +1328,10 @@ fn digests_include_readable_calendar_and_contact_sources() {
          [permissions.profiles.team-only]\nread = \"all\"\nwrite = \"none\"\nsources = { read = [\"team\"] }\n",
     )
     .unwrap();
-    let now = jiff::Timestamp::now().as_millisecond();
+    let now = clock.ms();
 
     let guard = fixture.guard("unrestricted");
-    let agenda = chat_vault_agenda(&vault_for(&fixture, &guard, "unrestricted"), now).unwrap();
+    let agenda = chat_vault_agenda(&clock.vault(&fixture, &guard, "unrestricted"), now).unwrap();
     assert_eq!(
         agenda
             .events
@@ -1257,12 +1361,12 @@ fn digests_include_readable_calendar_and_contact_sources() {
     );
 
     let guard = fixture.guard("notes-only");
-    let agenda = chat_vault_agenda(&vault_for(&fixture, &guard, "notes-only"), now).unwrap();
+    let agenda = chat_vault_agenda(&clock.vault(&fixture, &guard, "notes-only"), now).unwrap();
     assert!(agenda.events.is_empty() && agenda.birthdays.is_empty());
     assert!(agenda.source_tasks.is_empty());
 
     let guard = fixture.guard("team-only");
-    let agenda = chat_vault_agenda(&vault_for(&fixture, &guard, "team-only"), now).unwrap();
+    let agenda = chat_vault_agenda(&clock.vault(&fixture, &guard, "team-only"), now).unwrap();
     assert_eq!(agenda.events.len(), 1);
     assert!(
         agenda.birthdays.is_empty(),
@@ -1273,7 +1377,8 @@ fn digests_include_readable_calendar_and_contact_sources() {
 #[test]
 fn meetings_list_todays_events_and_create_their_notes() {
     use crate::pim::replica::{replica_path, Replica, Resource};
-    let compact = utc_day(0).strftime("%Y%m%d").to_string();
+    let clock = Clock::now();
+    let compact = clock.day(0).strftime("%Y%m%d").to_string();
     let fixture = Fixture::new(
         "[tasks.reminders]\ntimezone = \"UTC\"\n\
          [integrations.routes.team]\nconnector = \"webcal\"\nprofile = \"team\"\ndirection = \"pull\"\nauthority = \"remote\"\n",
@@ -1294,7 +1399,7 @@ fn meetings_list_todays_events_and_create_their_notes() {
         )
         .unwrap();
     let guard = fixture.guard("unrestricted");
-    let vault = vault_for(&fixture, &guard, "unrestricted");
+    let vault = clock.vault(&fixture, &guard, "unrestricted");
     let reply = run_chat_command(&vault, &parse_chat_message("/meetings")).unwrap();
     assert!(
         reply.text.contains("• 12:00 Design review"),
@@ -1303,7 +1408,7 @@ fn meetings_list_todays_events_and_create_their_notes() {
     );
     let action = reply.buttons[0].action.clone();
     let created = run_chat_action(&vault, &action).unwrap();
-    let path = format!("Meetings/{} Design review.md", utc_day(0));
+    let path = format!("Meetings/{} Design review.md", clock.day(0));
     assert!(fixture.paths.vault_root().join(&path).is_file());
     assert_eq!(created.changed_paths, [path]);
     assert!(run_chat_action(&vault, &action).is_err(), "created once");
@@ -1312,7 +1417,8 @@ fn meetings_list_todays_events_and_create_their_notes() {
 #[test]
 fn digests_merge_vaults_into_one_message() {
     use crate::agenda::{AgendaTask, VaultAgenda};
-    let today = utc_day(0).to_string();
+    let clock = Clock::fixed();
+    let today = clock.day(0).to_string();
     let task = |title: &str| AgendaTask {
         reference: format!("{title}.md"),
         title: title.to_string(),

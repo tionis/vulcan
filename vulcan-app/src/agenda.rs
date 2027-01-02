@@ -7,7 +7,7 @@
 //! shows a task, reminder, event or inbox note the profile cannot read.
 
 use crate::tasks::reminders::ReminderSettings;
-use crate::tasks::{build_task_reminders_report_with_guard, build_tasks_query_result_with_guard};
+use crate::tasks::{build_task_reminders_report_at, build_tasks_query_result_with_guard};
 use crate::AppError;
 use jiff::civil::Date;
 use jiff::Span;
@@ -228,10 +228,11 @@ pub fn build_vault_agenda_for(
         .unwrap_or(now_ms);
     if end_ms > now_ms {
         let minutes_left = ((end_ms - now_ms) / 60_000).max(1);
-        let reminders = build_task_reminders_report_with_guard(
+        let reminders = build_task_reminders_report_at(
             paths,
             &format!("{minutes_left}m"),
             Some(guard),
+            now_ms,
         )?;
         agenda.reminders = reminders
             .reminders

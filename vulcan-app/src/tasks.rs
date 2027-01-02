@@ -2171,11 +2171,22 @@ pub fn build_task_reminders_report_with_guard(
     upcoming: &str,
     guard: Option<&ProfilePermissionGuard>,
 ) -> Result<TaskRemindersReport, AppError> {
+    build_task_reminders_report_at(paths, upcoming, guard, current_utc_timestamp_ms())
+}
+
+/// [`build_task_reminders_report_with_guard`] as seen at `now_ms`, for
+/// callers that already read the clock and need the report to agree.
+pub fn build_task_reminders_report_at(
+    paths: &VaultPaths,
+    upcoming: &str,
+    guard: Option<&ProfilePermissionGuard>,
+    now_ms: i64,
+) -> Result<TaskRemindersReport, AppError> {
     with_task_read_scope(paths, guard, |scope| {
         let config = load_vault_config(paths).config;
         let note_index = scope.load_tasks(paths)?;
         let records = tasknote_records_from_index(&note_index, &config);
-        task_reminders_report(records, &note_index, &config, upcoming)
+        task_reminders_report(records, &note_index, &config, upcoming, now_ms)
     })
 }
 
@@ -2208,6 +2219,7 @@ fn task_reminders_report(
     note_index: &HashMap<String, NoteRecord>,
     config: &VaultConfig,
     upcoming: &str,
+    now_ms: i64,
 ) -> Result<TaskRemindersReport, AppError> {
     let settings = ReminderSettings::from_config(&config.tasks.reminders)?;
     let window_ms = parse_duration_string(upcoming).ok_or_else(|| {
@@ -2215,7 +2227,6 @@ fn task_reminders_report(
             "failed to parse reminder window duration: {upcoming}"
         ))
     })?;
-    let now_ms = current_utc_timestamp_ms();
     let deadline_ms = now_ms.saturating_add(window_ms.max(0));
     let mut reminders = Vec::new();
     let properties_by_path = note_index
@@ -2298,7 +2309,7 @@ fn task_reminders_report(
     });
 
     Ok(TaskRemindersReport {
-        reference_time: current_utc_timestamp_string(),
+        reference_time: format_utc_timestamp_ms(now_ms),
         upcoming: upcoming.to_string(),
         reminders,
     })
