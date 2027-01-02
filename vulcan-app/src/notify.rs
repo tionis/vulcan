@@ -321,7 +321,6 @@ pub fn action_token(value: &str) -> Option<String> {
         .then_some(token)
 }
 
-/// The first paragraph of `body`, cut at [`SUMMARY_MAX`] characters.
 /// `text` as one line safe to print: control characters (escape
 /// sequences, newlines) become spaces, and bidirectional controls and
 /// zero-width characters are dropped. Senders outside the device (ingress
@@ -352,6 +351,7 @@ fn clean_body(text: &str) -> String {
         .collect()
 }
 
+/// The first paragraph of `body`, cut at [`SUMMARY_MAX`] characters.
 fn summary_of(body: &str) -> String {
     let first = body
         .trim()
