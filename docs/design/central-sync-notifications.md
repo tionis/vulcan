@@ -1,6 +1,6 @@
 # Central sync notifications: every checkout reports to one place
 
-Status: draft, revised after two adversarial reviews (2027-01-02). It extends
+Status: accepted (Eric, 2027-01-02, §10) after two adversarial reviews; not yet built. It extends
 [`notifications.md`](notifications.md) (the pipeline, slices 1–4) and
 [`../specs/git-sync/sync-notices.md`](../specs/git-sync/sync-notices.md) (what a sync notice is).
 Task: Grimoire `wiki/Tasks/central-vault-notifications.md`.
@@ -316,8 +316,9 @@ answers "one view" until then.
 
 1. A Vulcan release with slice 1 (§11).
 2. On Citadel: upgrade, then for each of enterprise, normandy and mako
-   `vulcan vault token create grimoire --forward --device <name> --person eric` (Eric approves each
-   new token). `sync` routes in `[notifications.people.eric.routes]` as Eric decides (§10).
+   `vulcan vault token create grimoire --forward --device <name> --person eric --may-alert` (Eric
+   approves each new token). `sync` routes in `[notifications.people.eric.routes]` as for Citadel's
+   own sync notices (§10).
 3. On each device: upgrade first, then the token into `daemon.env`, `[notifications.forward]` into
    `daemon.toml` (through `vulcan daemon apply` where the manifest is managed), restart, and
    `vulcan notify forward test`, which sends a heartbeat and a test notice that Citadel records as
@@ -328,15 +329,17 @@ answers "one view" until then.
 
 No new host, port, proxy rule or public endpoint while the collector is Grimoire.
 
-## 10. Open questions for Eric
+## 10. Decisions
 
-1. **Collector vault:** Grimoire (already served, nothing new reachable), or a dedicated vault that
-   holds only notification config (one more vault on the public remote)? Recommended: Grimoire.
-2. **Staleness:** 3 days by default with weekly reminders; mako or others different?
-3. **Routing of forwarded notices:** the same as Citadel's own sync notices? And may forwarded
-   branch pauses and identity failures alert (`--may-alert`), or stay at `notify`?
-4. **Desktop notices on forwarding devices:** keep them (no change), or turn them off once
-   forwarding works?
+**Eric, 2027-01-02**, on the four open questions of the reviewed draft:
+
+1. **Collector vault:** Grimoire. It is already served, so nothing new becomes reachable.
+2. **Staleness:** 3 days for every device by default, reminded weekly. Per-device limits go in
+   `[notifications.devices.<name>]` when wanted.
+3. **Routing:** forwarded notices route like Citadel's own sync notices. Device tokens are made
+   with `--may-alert`, so branch pauses and identity failures may alert, and fixed notices reach
+   only the digest.
+4. **Desktop notices:** the forwarding devices keep them.
 
 ## 11. Slices
 
