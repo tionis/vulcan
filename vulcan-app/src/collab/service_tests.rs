@@ -1490,7 +1490,13 @@ fn an_editor_s_own_rename_carries_open_co_editors_along() {
 fn a_note_removed_from_outside_orphans_its_document_and_keeps_the_text() {
     // Git sync, Syncthing or a shell: no workflow to ask the editors first.
     let (_dir, paths) = vault("");
-    let service = CollabService::new("app", 16);
+    // The design's quiet and ten-second rename grace made the test slow,
+    // and left its fifteen-second wait for the orphan tight under load.
+    let service = CollabService::tuned("app", 16, |settings| {
+        settings.quiet = Duration::from_millis(200);
+        settings.rename_grace = Duration::from_millis(500);
+        settings.rename_search_every = Duration::from_millis(100);
+    });
     let mut alice = Tab::join(&service, &paths, "Notes/Plan.md", anyone("alice"), 1).unwrap();
     alice.type_text("typed before it went\n");
     wait_for("the flush", || {

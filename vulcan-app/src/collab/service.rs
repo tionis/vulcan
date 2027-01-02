@@ -228,11 +228,26 @@ struct Shared {
     connections: AtomicUsize,
     next_id: AtomicU64,
     draining: AtomicBool,
+    /// Changes the vault's settings for every document this service opens,
+    /// so a test need not wait out the design's timings.
+    #[cfg(test)]
+    tune: Option<fn(&mut CollabSettings)>,
 }
 
 impl Shared {
     fn warn(&self, message: &str) {
         (self.report)(message);
+    }
+
+    /// The numbers documents of the vault run by.
+    #[cfg_attr(not(test), allow(clippy::unused_self, unused_mut))]
+    fn settings(&self, paths: &VaultPaths) -> CollabSettings {
+        let mut settings = CollabSettings::for_vault(paths);
+        #[cfg(test)]
+        if let Some(tune) = self.tune {
+            tune(&mut settings);
+        }
+        settings
     }
 
     fn registry(&self) -> MutexGuard<'_, Registry> {
@@ -327,8 +342,25 @@ impl CollabService {
                 connections: AtomicUsize::new(0),
                 next_id: AtomicU64::new(0),
                 draining: AtomicBool::new(false),
+                #[cfg(test)]
+                tune: None,
             }),
         }
+    }
+
+    /// [`Self::new`] with `tune` changing the settings of every document it
+    /// opens.
+    #[cfg(test)]
+    pub(crate) fn tuned(
+        holder: &str,
+        max_connections: usize,
+        tune: fn(&mut CollabSettings),
+    ) -> Self {
+        let mut service = Self::new(holder, max_connections);
+        Arc::get_mut(&mut service.shared)
+            .expect("nothing shares a new service")
+            .tune = Some(tune);
+        service
     }
 
     /// Recovers the vault's logs that have no live host (design §6.6),
@@ -354,7 +386,7 @@ impl CollabService {
         let Ok(store) = CollabStore::open(paths) else {
             return;
         };
-        let settings = CollabSettings::for_vault(paths);
+        let settings = self.shared.settings(paths);
         let retention = u64::try_from(settings.park_retention.as_millis()).unwrap_or(u64::MAX);
         if let Err(error) = recovery::expire_parked(&store, retention) {
             self.shared
@@ -462,7 +494,7 @@ impl CollabService {
             return Err(JoinRefusal::NotFound);
         }
         if access == Access::Write {
-            let settings = CollabSettings::for_vault(paths);
+            let settings = self.shared.settings(paths);
             recovery::check_coeditable(&bytes, settings.max_note_bytes)
                 .map_err(|error| JoinRefusal::NotCoeditable(error.to_string()))?;
         }
@@ -493,7 +525,7 @@ impl CollabService {
         let paths = request.paths;
         let path = self.resolve(paths, request.path, request.epoch)?;
         let authority = ProfileAuthority::new(paths);
-        let settings = CollabSettings::for_vault(paths);
+        let settings = self.shared.settings(paths);
         let key = DocKey {
             root: paths.vault_root().to_path_buf(),
             path: path.clone(),
