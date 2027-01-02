@@ -741,11 +741,22 @@ pub struct Refusal {
     pub pages: Vec<String>,
     /// `params.replaced_by` of `sync.replaced`.
     pub replaced_by: Option<String>,
+    /// `params.field` of `sync.invalid`: the field the server refused.
+    pub field: Option<String>,
     /// The strict refusal's diagnostics.
     pub diagnostics: Vec<WriteDiagnostic>,
     /// A tighten-first update whose second step failed: the page as the
     /// first left it.
     pub partial: Option<Box<Written>>,
+}
+
+impl Refusal {
+    /// Whether the server refused the page type it was sent: one it does
+    /// not know, or does not let a token give.
+    #[must_use]
+    pub fn refuses_type(&self) -> bool {
+        self.code == "sync.invalid" && self.field.as_deref() == Some("type")
+    }
 }
 
 /// `POST …/canonical`: a body's canonical form as a page there would keep

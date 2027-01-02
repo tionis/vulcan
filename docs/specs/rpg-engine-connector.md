@@ -309,7 +309,10 @@ Notes a pull route of the vault maps are skipped (`pulled-note`): handing an app
 vault takes `integration adopt`. Notes whose pages were detached are skipped (`detached`).
 
 **Pages.** The title is the `title` property or the file name; the type comes from `kind`
-(`article`, `recap`, `notes`; `log` maps to `recap`). A note's parent is the nearest folder note
+(`article`, `recap`, `notes`, `links`; `log` maps to `recap`). A replacing page takes the type
+rpg-engine holds for the page it replaces, unless the note's `kind` changed since the last push. A
+write refused for its type alone (`sync.invalid` naming `type`) is sent again without it, with a
+`type-refused` diagnostic. A note's parent is the nearest folder note
 above it that the route pushes (the `local_root` folder note included); notes with none go under
 the shelf. Parents are written before children. Each new page gets a UUIDv7 chosen by the route
 and saved in the route state **before** the create is sent, so a run cut short replays the same
@@ -359,8 +362,8 @@ uploaded by BLAKE3; a failed upload is retried next run.
 
 **Feed.** Before deciding, the route follows the feed from its cursor (the wiki's cursor on a
 first run; a relisting after 410). Updates with a `cause` are agreed (revision and hash taken)
-unless an app edit is pending; the route's own echoes are skipped; other updates mark the page
-edited in the app; `mode = "app"` stops pushing and clears the page's conflict (rpg-engine clears it without a
+unless an app edit is pending; an update of the page's `type` alone only moves the revision;
+the route's own echoes are skipped; other updates mark the page edited in the app; `mode = "app"` stops pushing and clears the page's conflict (rpg-engine clears it without a
 `settled` event, so a later return to Vault leads sends the note again and a still-differing app
 edit is a fresh conflict); `detach` drops the mapping; `delete` with
 `replaced_by` rebinds; `settled` clears the conflict (`app` declines the vault's version until

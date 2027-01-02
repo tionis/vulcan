@@ -295,8 +295,17 @@ fn file_stem(path: &str) -> &str {
 /// The page type a note's `kind` asks for, among those a token may give.
 fn page_type_of(properties: &serde_json::Value) -> Option<String> {
     match properties.get("kind").and_then(serde_json::Value::as_str) {
-        Some(kind @ ("article" | "recap" | "notes")) => Some(kind.to_string()),
+        Some(kind @ ("article" | "recap" | "notes" | "links")) => Some(kind.to_string()),
         Some("log") => Some("recap".to_string()),
+        _ => None,
+    }
+}
+
+/// Takes the type out of a write the server refused for it (one it does not
+/// know yet, or does not let a token give), so the write can go without.
+fn refused_type(answer: &WriteResult, page_type: &mut Option<String>) -> Option<String> {
+    match answer {
+        WriteResult::Refused(refusal) if refusal.refuses_type() => page_type.take(),
         _ => None,
     }
 }
@@ -594,6 +603,13 @@ fn follow_feed(
                 // already, and a later echo must not roll the revision
                 // back to an earlier write's.
                 "update" | "move" | "audience" | "mode" if ours => {}
+                // Another page type alone (a server's start step, or a GM's
+                // choice) leaves the agreed text as it is: no conflict.
+                "update"
+                    if !event.parts.is_empty() && event.parts.iter().all(|part| part == "type") =>
+                {
+                    set_rev(mapping);
+                }
                 "update" => mapping.remote_edited = true,
                 "move" | "audience" => {
                     set_rev(mapping);
@@ -1253,11 +1269,15 @@ impl Run<'_> {
             .cloned()
             .unwrap_or_default();
         let replaces = mapping.replaces.clone();
-        let page = CreatePage {
+        let page_type = match &replaces {
+            Some(old) => self.type_to_keep(old, &mapping, target)?,
+            None => target.page_type.clone(),
+        };
+        let mut page = CreatePage {
             id: target.id.clone(),
             parent: target.parent.clone(),
             title: target.title.clone(),
-            page_type: target.page_type.clone(),
+            page_type,
             audience: target.audience.clone(),
             mode: "vault".to_string(),
             markdown: target
@@ -1275,6 +1295,10 @@ impl Run<'_> {
             self.upload(target, true)?;
         }
         let mut answer = self.api.create_page(self.wiki(), &page, false)?;
+        if let Some(refused) = refused_type(&answer, &mut page.page_type) {
+            self.type_refused(&target.path, &refused);
+            answer = self.api.create_page(self.wiki(), &page, false)?;
+        }
         // A replace refused for its children: make each child the route
         // maps GMs-only (a narrowing), then try once more; the children's
         // own replaces follow in this run.
@@ -1362,6 +1386,33 @@ impl Run<'_> {
             }
         }
         Ok(())
+    }
+
+    /// The type a page replacing `old` is made with: the one rpg-engine
+    /// holds for `old`, which it may have changed since the last push,
+    /// unless the note now asks for another.
+    fn type_to_keep(
+        &self,
+        old: &str,
+        mapping: &PushMapping,
+        target: &Target,
+    ) -> Result<Option<String>, AppError> {
+        if mapping.page_type == target.page_type {
+            if let PageResult::Found(page) = self.api.page(self.wiki(), old)? {
+                if !page.entry.page_type.is_empty() {
+                    return Ok(Some(page.entry.page_type));
+                }
+            }
+        }
+        Ok(target.page_type.clone())
+    }
+
+    fn type_refused(&mut self, path: &str, page_type: &str) {
+        self.report.diagnostic(
+            path,
+            "type-refused",
+            format!("rpg-engine does not take the page type `{page_type}`; the page was pushed without it"),
+        );
     }
 
     /// Writes the entity id rpg-engine holds into the note at `path`, in
@@ -1604,6 +1655,7 @@ impl Run<'_> {
         pass: RpgPushActionKind,
     ) -> Result<(), AppError> {
         let mut retried = false;
+        let mut update = update.clone();
         loop {
             let Some(mapping) = self.state.pushed.get(&target.path).cloned() else {
                 return Ok(());
@@ -1614,13 +1666,23 @@ impl Run<'_> {
             }
             // Name the body last agreed beside the revision, so a stale body
             // is a conflict rpg-engine records (v2's `base.hash`).
-            let update = UpdatePage {
-                base_hash: update.markdown.is_some().then(|| mapping.hash.clone()),
-                ..update.clone()
-            };
+            update.base_hash = update.markdown.is_some().then(|| mapping.hash.clone());
             let answer =
                 self.api
                     .update_page(self.wiki(), &mapping.id, &mapping.rev, &update, false)?;
+            if let Some(refused) = refused_type(&answer, &mut update.page_type) {
+                self.type_refused(&target.path, &refused);
+                if update.is_empty() {
+                    // Nothing else to say; not asked again until `kind`
+                    // changes.
+                    if let Some(entry) = self.state.pushed.get_mut(&target.path) {
+                        entry.page_type.clone_from(&target.page_type);
+                    }
+                    self.report.unchanged += 1;
+                    return Ok(());
+                }
+                continue;
+            }
             match answer {
                 WriteResult::Written(written) => {
                     let entry = self.state.pushed.entry(target.path.clone()).or_default();

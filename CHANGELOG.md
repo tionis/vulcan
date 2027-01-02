@@ -51,6 +51,10 @@
 - The Home Assistant notification listener no longer drops its connection when a signal interrupts
   a socket read or write, such as one sent when a background Git process exits. The browser callback
   of `vulcan sync forge login` retries an interrupted read the same way.
+- rpg-engine push routes no longer treat a page whose type the server changed as edited in the app,
+  which made the note's next push a conflict. A page replaced under a new id keeps its type, notes
+  with `kind: links` make `links` pages, and a page type the server refuses is left out of the
+  write (`type-refused`) instead of failing it.
 
 ## 0.7.1 — 2027-01-01
 

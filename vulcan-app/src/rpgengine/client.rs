@@ -352,6 +352,7 @@ impl HttpRpgEngineClient {
             message: body.message.chars().take(500).collect(),
             pages: body.params.pages,
             replaced_by: body.params.replaced_by,
+            field: body.params.field,
             diagnostics: body
                 .diagnostics
                 .into_iter()
@@ -478,6 +479,9 @@ struct RefusalParams {
     pages: Vec<String>,
     #[serde(default, deserialize_with = "page_ref")]
     replaced_by: Option<String>,
+    /// Read leniently: a server's other refusals may shape it otherwise.
+    #[serde(default)]
+    field: Option<String>,
     /// v2's props refusals (`props.invalid`, …) list their diagnostics
     /// here.
     #[serde(default)]

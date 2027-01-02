@@ -320,6 +320,124 @@ fn updates_the_server_made_are_agreed_and_do_not_conflict() {
 }
 
 #[test]
+fn a_page_the_server_retyped_is_not_an_app_edit_and_keeps_its_type() {
+    let (_dir, paths) = vault();
+    lore(&paths);
+    let engine = engine();
+    push(&paths, &engine);
+    let id = id_of(&paths, "Lore/Zeta.md");
+    engine.retype(&id, "links");
+
+    let report = push(&paths, &engine);
+    assert_eq!((report.unchanged, report.conflicts), (4, 0), "{report:#?}");
+    assert!(
+        !report.diagnostics.iter().any(|d| d.kind == "remote-edited"),
+        "{report:#?}"
+    );
+
+    write(
+        &paths,
+        "Lore/Zeta.md",
+        &note("audience/players", "Zeta is loud.\n"),
+    );
+    let report = push(&paths, &engine);
+    assert_eq!((report.updated, report.conflicts), (1, 0), "{report:#?}");
+    let page = engine.page_now(&id).expect("zeta");
+    assert_eq!(page.entry.page_type, "links");
+    assert!(page.markdown.contains("loud"), "{}", page.markdown);
+}
+
+#[test]
+fn a_replaced_page_keeps_the_type_the_server_gave_it() {
+    let (_dir, paths) = vault();
+    lore(&paths);
+    // Pulled before the retype, so the note still names the old type.
+    write(
+        &paths,
+        "Lore/Hidden.md",
+        "---\nkind: article\ntags: [audience/gm]\n---\nOnly GMs know.\n",
+    );
+    let engine = engine();
+    push(&paths, &engine);
+    let old = id_of(&paths, "Lore/Hidden.md");
+    engine.retype(&old, "links");
+    write(
+        &paths,
+        "Lore/Hidden.md",
+        "---\nkind: article\ntags: [audience/players]\n---\nEveryone knows now.\n",
+    );
+    let report = push(&paths, &engine);
+    assert_eq!(report.replaced, 1, "{report:#?}");
+    let new = id_of(&paths, "Lore/Hidden.md");
+    assert_ne!(new, old);
+    assert_eq!(
+        engine.page_now(&new).expect("new page").entry.page_type,
+        "links"
+    );
+}
+
+#[test]
+fn a_links_note_makes_a_links_page_or_a_plain_one_where_the_type_is_refused() {
+    let refuse_type = || Refusal {
+        status: 400,
+        code: "sync.invalid".to_string(),
+        field: Some("type".to_string()),
+        ..Refusal::default()
+    };
+    let links = "---\nkind: links\ntags: [audience/players]\n---\nSites.\n";
+    let (_dir, paths) = vault();
+    write(&paths, "Lore/Sites.md", links);
+    let current = engine();
+    push(&paths, &current);
+    let id = id_of(&paths, "Lore/Sites.md");
+    let page_type =
+        |engine: &MemoryRpgEngine, id: &str| engine.page_now(id).expect("page").entry.page_type;
+    assert_eq!(page_type(&current, &id), "links");
+
+    // A server from before `links`: the page is made without the type.
+    let (_dir, paths) = vault();
+    write(&paths, "Lore/Sites.md", links);
+    let older = engine();
+    older.inject_refusal(refuse_type());
+    let report = push(&paths, &older);
+    assert_eq!((report.created, report.refused), (1, 0), "{report:#?}");
+    assert!(report.diagnostics.iter().any(|d| d.kind == "type-refused"));
+    let id = id_of(&paths, "Lore/Sites.md");
+    assert_eq!(page_type(&older, &id), "article");
+    assert_eq!(push(&paths, &older).unchanged, 1);
+
+    // So with an update: a changed body still goes, and a type alone is
+    // asked for once.
+    write(
+        &paths,
+        "Lore/Sites.md",
+        &note("audience/players", "More sites.\n"),
+    );
+    push(&paths, &older);
+    write(
+        &paths,
+        "Lore/Sites.md",
+        "---\nkind: links\ntags: [audience/players]\n---\nEven more.\n",
+    );
+    older.inject_refusal(refuse_type());
+    let report = push(&paths, &older);
+    assert_eq!((report.updated, report.refused), (1, 0), "{report:#?}");
+    let page = older.page_now(&id).expect("page");
+    assert!(page.markdown.contains("Even more"), "{}", page.markdown);
+    write(
+        &paths,
+        "Lore/Sites.md",
+        "---\nkind: recap\ntags: [audience/players]\n---\nEven more.\n",
+    );
+    older.inject_refusal(refuse_type());
+    let report = push(&paths, &older);
+    assert_eq!((report.unchanged, report.refused), (1, 0), "{report:#?}");
+    let writes = older.writes();
+    push(&paths, &older);
+    assert_eq!(older.writes(), writes);
+}
+
+#[test]
 fn a_page_shown_to_more_readers_is_replaced_under_a_new_id() {
     let (_dir, paths) = vault();
     lore(&paths);

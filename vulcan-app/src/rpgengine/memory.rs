@@ -305,6 +305,26 @@ impl MemoryRpgEngine {
         inner.record_update(id, Some(cause), &By::default());
     }
 
+    /// The server gives a page another type, as rpg-engine's start steps do:
+    /// an `update` of `type` alone, without a cause.
+    pub fn retype(&self, id: &str, page_type: &str) {
+        let mut inner = self.inner.borrow_mut();
+        let rev = inner.rev();
+        let Some(page) = inner.pages.get_mut(id) else {
+            return;
+        };
+        page.entry.page_type = page_type.to_string();
+        page.entry.rev = rev;
+        let entry = page.entry.clone();
+        inner.events.push(FeedEvent {
+            parts: vec!["type".to_string()],
+            rev: Some(entry.rev.clone()),
+            hash: Some(entry.hash.clone()),
+            entry: Some(entry),
+            ..event("update", id)
+        });
+    }
+
     /// A GM switches a page to App leads in the app.
     pub fn set_mode_from_app(&self, id: &str, mode: &str) {
         let mut inner = self.inner.borrow_mut();
