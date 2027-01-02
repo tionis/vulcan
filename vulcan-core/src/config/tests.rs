@@ -163,6 +163,8 @@ command = "sh"
 args = ["-c", "cat \"$1.txt\"", "sh", "{path}"]
 extensions = ["pdf", "png"]
 max_output_bytes = 4096
+timeout_seconds = 90
+cache_key = "pdftotext-24.02"
 
 [git]
 auto_commit = true
@@ -902,6 +904,9 @@ fn assert_override_core_sections(config: &VaultConfig) {
             .extensions,
         vec!["pdf".to_string(), "png".to_string()]
     );
+    let extraction = config.extraction.as_ref().expect("extraction config");
+    assert_eq!(extraction.timeout(), std::time::Duration::from_secs(90));
+    assert_eq!(extraction.cache_key.as_deref(), Some("pdftotext-24.02"));
     assert!(config.git.auto_commit);
     assert_eq!(config.git.trigger, GitTrigger::Scan);
     assert_eq!(config.git.message, "vault sync: {count}");

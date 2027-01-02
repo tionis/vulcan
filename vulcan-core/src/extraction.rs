@@ -10,7 +10,6 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-const EXTRACTION_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_EXTRACTION_STDERR_BYTES: usize = 64 * 1024;
 
 #[derive(Debug)]
@@ -130,7 +129,7 @@ fn run_extractor(
         absolute_path,
         relative_path,
         extension,
-        EXTRACTION_TIMEOUT,
+        extraction.timeout(),
     )
 }
 
@@ -369,6 +368,8 @@ mod tests {
                 ],
                 extensions: vec!["pdf".to_string()],
                 max_output_bytes: Some(1024),
+                timeout_seconds: None,
+                cache_key: None,
             }),
             chunking: ChunkingConfig {
                 strategy: ChunkingStrategy::Paragraph,
@@ -412,6 +413,8 @@ mod tests {
                 args: vec!["{path}".to_string()],
                 extensions: vec!["pdf".to_string()],
                 max_output_bytes: None,
+                timeout_seconds: None,
+                cache_key: None,
             }),
             ..VaultConfig::default()
         };
@@ -435,6 +438,8 @@ mod tests {
             ],
             extensions: vec!["pdf".to_string()],
             max_output_bytes: Some(1024),
+            timeout_seconds: None,
+            cache_key: None,
         };
 
         let started = Instant::now();
@@ -471,6 +476,8 @@ mod tests {
             ],
             extensions: vec!["pdf".to_string()],
             max_output_bytes: Some(1024),
+            timeout_seconds: None,
+            cache_key: None,
         };
 
         let error = run_extractor_with_timeout(
@@ -501,6 +508,8 @@ mod tests {
             args: vec!["-c".to_string(), "while :; do :; done".to_string()],
             extensions: vec!["pdf".to_string()],
             max_output_bytes: Some(1024),
+            timeout_seconds: None,
+            cache_key: None,
         };
 
         let started = Instant::now();
@@ -515,5 +524,42 @@ mod tests {
 
         assert!(matches!(error, AttachmentExtractionError::TimedOut { .. }));
         assert!(started.elapsed() < vulcan_test_support::patient(Duration::from_secs(10)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn extractor_uses_the_configured_timeout() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let attachment_path = temp_dir.path().join("guide.pdf");
+        fs::write(&attachment_path, "pdf fixture").expect("attachment should write");
+        let config = VaultConfig {
+            extraction: Some(AttachmentExtractionConfig {
+                command: "sh".to_string(),
+                args: vec!["-c".to_string(), "while :; do :; done".to_string()],
+                extensions: vec!["pdf".to_string()],
+                max_output_bytes: None,
+                timeout_seconds: Some(1),
+                cache_key: None,
+            }),
+            ..VaultConfig::default()
+        };
+
+        let started = Instant::now();
+        let error = extract_attachment_chunks(&config, &attachment_path, "guide.pdf")
+            .expect_err("non-terminating extractor should time out");
+
+        assert!(matches!(error, AttachmentExtractionError::TimedOut { .. }));
+        assert!(started.elapsed() >= Duration::from_secs(1));
+        assert!(started.elapsed() < vulcan_test_support::patient(Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn extraction_timeout_defaults_to_thirty_seconds_and_is_at_least_one() {
+        let mut extraction = AttachmentExtractionConfig::default();
+        assert_eq!(extraction.timeout(), Duration::from_secs(30));
+        extraction.timeout_seconds = Some(0);
+        assert_eq!(extraction.timeout(), Duration::from_secs(1));
+        extraction.timeout_seconds = Some(120);
+        assert_eq!(extraction.timeout(), Duration::from_secs(120));
     }
 }

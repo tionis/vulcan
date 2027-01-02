@@ -253,6 +253,9 @@ Top-level vault configuration not covered by a more specific section.
 - `extraction.args` — type: `array`; target: `shared|local|device`; unset by default; example: `[5 items]`
   Edit `extraction.args` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Example: `vulcan config set extraction.args <value>`
+- `extraction.cache_key` — type: `string`; target: `shared|local|device`; unset by default; example: `pdftotext-24.02`
+  Edit `extraction.cache_key` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
+  Example: `vulcan config set extraction.cache_key <value>`
 - `extraction.command` — type: `string`; target: `shared|local|device`; unset by default; example: `sh`
   Edit `extraction.command` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Example: `vulcan config set extraction.command <value>`
@@ -262,6 +265,9 @@ Top-level vault configuration not covered by a more specific section.
 - `extraction.max_output_bytes` — type: `integer`; target: `shared|local|device`; unset by default; example: `262144`
   Edit `extraction.max_output_bytes` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Example: `vulcan config set extraction.max_output_bytes <value>`
+- `extraction.timeout_seconds` — type: `integer`; target: `shared|local|device`; unset by default; example: `30`
+  Edit `extraction.timeout_seconds` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
+  Example: `vulcan config set extraction.timeout_seconds <value>`
 - `git.auto_commit` — type: `boolean`; target: `shared|local|device`; default: `false`
   Edit `git.auto_commit` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Example: `vulcan config set git.auto_commit <value>`

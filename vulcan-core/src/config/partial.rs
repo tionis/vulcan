@@ -529,6 +529,8 @@ pub(super) struct PartialAttachmentExtractionConfig {
     pub(super) args: Option<Vec<String>>,
     pub(super) extensions: Option<Vec<String>>,
     pub(super) max_output_bytes: Option<usize>,
+    pub(super) timeout_seconds: Option<u64>,
+    pub(super) cache_key: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]

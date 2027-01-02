@@ -196,6 +196,8 @@ name = "{{folder_name}}"   # note stem; examples: index, README, readme, {{folde
 # args = ["-c", "case \"$2\" in pdf) pdftotext \"$1\" - ;; png|jpg|jpeg|webp) tesseract \"$1\" stdout ;; *) exit 0 ;; esac", "sh", "{path}", "{extension}"]
 # extensions = ["pdf", "png", "jpg", "jpeg", "webp"]
 # max_output_bytes = 262144
+# timeout_seconds = 30  # a slower extraction is killed and reported as failed
+# cache_key = "pdftotext-24.02"  # optional; change it after a tool upgrade to extract again
 
 # [git]
 # auto_commit = false

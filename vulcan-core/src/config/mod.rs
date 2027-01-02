@@ -222,6 +222,14 @@ pub struct AttachmentExtractionConfig {
     #[serde(default = "default_attachment_extraction_extensions")]
     pub extensions: Vec<String>,
     pub max_output_bytes: Option<usize>,
+    /// Seconds one extraction may run before it is killed; 30 when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_seconds: Option<u64>,
+    /// An opaque string that is part of every attachment's index version:
+    /// change it after upgrading the tool, a language pack, or a model
+    /// behind the same command line, and the next scan extracts again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_key: Option<String>,
 }
 
 impl Default for AttachmentExtractionConfig {
@@ -237,6 +245,8 @@ impl Default for AttachmentExtractionConfig {
             ],
             extensions: default_attachment_extraction_extensions(),
             max_output_bytes: Some(262_144),
+            timeout_seconds: None,
+            cache_key: None,
         }
     }
 }
@@ -252,6 +262,12 @@ impl AttachmentExtractionConfig {
     #[must_use]
     pub fn max_output_bytes(&self) -> usize {
         self.max_output_bytes.unwrap_or(256 * 1024).max(1024)
+    }
+
+    /// How long one extraction may run, at least a second.
+    #[must_use]
+    pub fn timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.timeout_seconds.unwrap_or(30).max(1))
     }
 }
 
@@ -6827,6 +6843,12 @@ fn apply_vulcan_overrides(config: &mut VaultConfig, overrides: PartialVulcanConf
         }
         if let Some(max_output_bytes) = extraction.max_output_bytes {
             target.max_output_bytes = Some(max_output_bytes);
+        }
+        if let Some(timeout_seconds) = extraction.timeout_seconds {
+            target.timeout_seconds = Some(timeout_seconds);
+        }
+        if let Some(cache_key) = extraction.cache_key {
+            target.cache_key = Some(cache_key);
         }
     }
     if let Some(git) = overrides.git {

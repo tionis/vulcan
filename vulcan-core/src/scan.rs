@@ -6665,11 +6665,39 @@ mod tests {
                 args: vec!["-c".to_string(), "cat \"$1.txt\"".to_string()],
                 extensions: vec!["pdf".to_string()],
                 max_output_bytes: Some(4096),
+                timeout_seconds: None,
+                cache_key: None,
             }),
             ..crate::VaultConfig::default()
         });
 
         assert_ne!(disabled, enabled);
+
+        // The cache key forces re-extraction; leaving the new keys unset keeps
+        // the version an upgrade found, so it re-extracts nothing.
+        let with_key = |cache_key: Option<&str>| {
+            let mut config = crate::VaultConfig {
+                extraction: Some(AttachmentExtractionConfig::default()),
+                ..crate::VaultConfig::default()
+            };
+            config.extraction.as_mut().unwrap().cache_key = cache_key.map(str::to_string);
+            attachment_index_version(&config)
+        };
+        assert_ne!(with_key(None), with_key(Some("pdftotext-24.02")));
+        assert_ne!(
+            with_key(Some("pdftotext-24.02")),
+            with_key(Some("pdftotext-25.01"))
+        );
+        assert_eq!(
+            serde_json::to_value(AttachmentExtractionConfig::default())
+                .expect("config should serialize")
+                .as_object()
+                .expect("object")
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>(),
+            ["args", "command", "extensions", "max_output_bytes"]
+        );
     }
 
     #[test]
