@@ -754,7 +754,13 @@ fn send_due_heartbeat(
     // A heartbeat that reached nobody (the network not yet up after a
     // resume) is tried again at the next wake; any other is done, and the
     // next is an interval later.
-    if !matches!(outcome, crate::forward::HeartbeatSend::Transport(_)) {
+    if let crate::forward::HeartbeatSend::Transport(error) = outcome {
+        if timer.unreachable() {
+            eprintln!(
+                "level=warning event=notify_heartbeat_failed reason=transport; {error}; trying at every wake until it gets through, logged once"
+            );
+        }
+    } else {
         timer.sent(mono);
     }
 }

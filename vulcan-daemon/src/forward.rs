@@ -67,6 +67,8 @@ pub struct HeartbeatTimer {
     interval: Duration,
     last_sent: Option<Instant>,
     last_check: Option<(Instant, SystemTime)>,
+    /// The last attempt reached nobody.
+    unreachable: bool,
 }
 
 impl HeartbeatTimer {
@@ -76,6 +78,7 @@ impl HeartbeatTimer {
             interval: Duration::from_secs(u64::from(minutes) * 60),
             last_sent: None,
             last_check: None,
+            unreachable: false,
         }
     }
 
@@ -96,6 +99,14 @@ impl HeartbeatTimer {
 
     pub fn sent(&mut self, mono: Instant) {
         self.last_sent = Some(mono);
+        self.unreachable = false;
+    }
+
+    /// Notes an attempt that reached nobody, which leaves the heartbeat due.
+    /// Whether it is the first in a row: a device offline for hours tries at
+    /// every wake but logs once.
+    pub fn unreachable(&mut self) -> bool {
+        !std::mem::replace(&mut self.unreachable, true)
     }
 }
 
@@ -157,7 +168,8 @@ pub fn post_forward(
 }
 
 /// Sends this device's heartbeat, logging what went wrong; a 429 (one was
-/// taken within the last minute) is fine.
+/// taken within the last minute) is fine. A transport error is left to the
+/// caller to log, since it is retried at every wake.
 #[must_use = "a transport error should be retried"]
 pub fn send_heartbeat(
     forward: &DaemonForwardConfig,
@@ -179,12 +191,9 @@ pub fn send_heartbeat(
         },
     };
     match &outcome {
-        HeartbeatSend::Sent => {}
+        HeartbeatSend::Sent | HeartbeatSend::Transport(_) => {}
         HeartbeatSend::Refused(status) => eprintln!(
             "level=warning event=notify_heartbeat_failed status={status}; the collector refused the heartbeat"
-        ),
-        HeartbeatSend::Transport(error) => eprintln!(
-            "level=warning event=notify_heartbeat_failed reason=transport; {error}; trying again at the next wake"
         ),
         HeartbeatSend::Skipped(error) => {
             eprintln!("level=warning event=notify_heartbeat_skipped; {error}");
@@ -1130,6 +1139,11 @@ mod tests {
             temporary.path(),
         );
         assert!(heartbeats.1.due(Instant::now(), SystemTime::now()));
+        // The first attempt in a row that reached nobody was logged; the
+        // next are not, until one gets through.
+        assert!(!heartbeats.1.unreachable());
+        heartbeats.1.sent(Instant::now());
+        assert!(heartbeats.1.unreachable());
         // A refusal by the collector is done: the next one is an interval
         // later.
         let (endpoint, collector) = collector(vec![401]);
