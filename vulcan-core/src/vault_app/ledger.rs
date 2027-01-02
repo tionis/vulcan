@@ -209,6 +209,56 @@ operation_kinds!(
     }
 );
 
+/// Status of one Gate A evidence artifact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceStatus {
+    /// Runs in the test suite and passes.
+    Passing,
+    /// Builds, but has not run yet (the hardening fuzz job fails before
+    /// reaching it).
+    CompiledNotRun,
+}
+
+impl EvidenceStatus {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Passing => "passing",
+            Self::CompiledNotRun => "compiled, not yet run",
+        }
+    }
+}
+
+/// One piece of Gate A evidence and its status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct GateAEvidence {
+    pub artifact: &'static str,
+    pub status: EvidenceStatus,
+}
+
+/// The Gate A evidence behind this ledger. The fuzz targets stay
+/// `CompiledNotRun` until the hardening fuzz job runs `app_package` and
+/// `app_manifest` for real.
+pub const GATE_A_EVIDENCE: &[GateAEvidence] = &[
+    GateAEvidence {
+        artifact: "Package format and validator unit tests (`vulcan-app-package`)",
+        status: EvidenceStatus::Passing,
+    },
+    GateAEvidence {
+        artifact: "Strict ZIP reader vectors (`examples/zip-profile/`)",
+        status: EvidenceStatus::Passing,
+    },
+    GateAEvidence {
+        artifact: "Fuzz targets `app_package` and `app_manifest`",
+        status: EvidenceStatus::CompiledNotRun,
+    },
+    GateAEvidence {
+        artifact: "Method registry checked against the `SPEC.md` §7 table",
+        status: EvidenceStatus::Passing,
+    },
+];
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -277,6 +327,13 @@ mod tests {
         }
         for kind in StoreAdminOperationKind::ALL {
             assert!(ledger.contains(&format!("`{}`", kind.discriminator())));
+        }
+        for evidence in GATE_A_EVIDENCE {
+            let row = format!("| {} | {} |", evidence.artifact, evidence.status.as_str());
+            assert!(
+                ledger.lines().any(|line| line == row),
+                "missing or stale evidence row: {row}"
+            );
         }
         let method_rows = rows
             .iter()

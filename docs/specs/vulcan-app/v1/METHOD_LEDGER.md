@@ -2,7 +2,7 @@
 
 Status: Gate A implementation artifact required by `IMPLEMENTATION_CONTRACTS.md` §7. It maps every App API v1 method in `SPEC.md` §7 to its typed discriminator, the roadmap gate (Phase 19.19) that first enables it, and its authorization mapping. It is not permission to add methods: the registry is closed, a method without a mapping or schema stays blocked, and every method returns `unsupported_feature` until its gate ships its request, success, and error fixtures and implementation. Gates A, B, and F enable no methods: A and B are package format and substrate work that executes no code, and F adds a runtime for methods that earlier gates enable.
 
-The machine-readable source is `vulcan-core/src/vault_app/ledger.rs` (`AppApiMethod`, `MutationOperationKind`, `StoreAdminOperationKind`); its tests check that the registry equals the `SPEC.md` §7 table and that this file renders it.
+The machine-readable source is `vulcan-core/src/vault_app/ledger.rs` (`AppApiMethod`, `MutationOperationKind`, `StoreAdminOperationKind`, `GATE_A_EVIDENCE`); its tests check that the registry equals the `SPEC.md` §7 table and that this file renders it.
 
 Every method additionally validates the caller or session, installation, instance, entrypoint request, runtime ceiling, and current canonical policy, and rechecks revocation before committing side effects (`IMPLEMENTATION_CONTRACTS.md` §2). The authorization column lists only what each method adds.
 
@@ -82,6 +82,17 @@ Every method additionally validates the caller or session, installation, instanc
 | `tools.call` | E | tools.call (tools) |
 | `publication.plan` | G | publication.write (paths) + source reads |
 | `publication.apply` | G | publication.write (paths) + source reads |
+
+## Gate A evidence
+
+| Artifact | Status |
+| --- | --- |
+| Package format and validator unit tests (`vulcan-app-package`) | passing |
+| Strict ZIP reader vectors (`examples/zip-profile/`) | passing |
+| Fuzz targets `app_package` and `app_manifest` | compiled, not yet run |
+| Method registry checked against the `SPEC.md` §7 table | passing |
+
+The fuzz targets compile but have not run: the hardening workflow's fuzz job fails at an earlier target before reaching them. Their row changes to passing once that job runs them for real.
 
 ## Typed operation discriminators
 
