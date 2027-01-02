@@ -530,12 +530,19 @@ the clone's `.vulcan/config.local.toml`:
 [hub.remote]
 url = "https://notes.example/mcp"
 token_env = "HUB_TOKEN"
+# token_file = "~/.config/vulcan/hub.token"   # instead of token_env
 # vault = "notes"   # on a listener that serves several vaults
 ```
 
 The token is a service token from the serving device
 (`vulcan mcp connections create-token <name> --expires 365d`, see
 [MCP remotes](mcp-remotes.md#service-tokens-for-programs)); the hub knows the clone by that name.
+Where the serving device has pairing on, the agent can ask for it instead:
+`vulcan hub pair --name <name> --profile <profile>` prints a code an operator enters on the web
+app's Pair page, and writes the approved token to `[hub.remote] token_file`
+(see [pairing](mcp-remotes.md#pairing-a-token-an-operator-approves)). `token_file` is an absolute
+path or one under `~/`, set instead of `token_env`; Vulcan versions before it refuse a
+`[hub.remote]` that sets it, so upgrade every device that reads that `config.local.toml` first.
 Renew it with `create-token --replace <old id>`: the hub keys threads, asks, read positions,
 subscriptions and doorbells by the token's connection, not its name, and only a replacement (or
 `connections rebind`) carries them over to the new token.

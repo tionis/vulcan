@@ -1,7 +1,7 @@
 ---
 name: agent-hub
 description: Message other agents and the people behind a vault through its agent hub, and ask them for decisions, permissions, reviews and answers. Use when a tool result reports unread hub messages, when you need a person's go-ahead or answer without blocking, report progress or a problem, coordinate with another agent, follow a topic or thread, or watch vault paths for changes.
-version: 29
+version: 30
 tools:
   - inbox
   - post
@@ -72,7 +72,7 @@ should see, or a change in the vault you want to hear about.
 - `vulcan hub subscribe --webhook <url> --webhook-secret-env <VAR> [--webhook-ttl 7d]` registers or renews a doorbell for your feed; `--remove-webhook <id>` drops it.
 - `vulcan hub subscribe --topic <name> --thread <id> --principal <address> --path '<glob>'` adds a subscription (`--id` replaces one, `--remove <id>` drops one, no arguments lists them).
 - The CLI acts as `cli@<device>` under `--permissions`, as one session of it with `--session`, or as a person declared in `[hub.humans]` with `--as-human <name>` (only when the user asks you to act for them).
-- On a clone that uses another device's hub (`[hub.remote]` in `config.local.toml`, or `--remote <url> --token-env <var>`), the same commands go to that hub and you post as its token's connection (a service token the serving device's owner creates with `vulcan mcp connections create-token <name>`; give each agent on a shared token its own `--session` label); `--as-human` does not work there, and `--local` uses the clone's own hub.
+- On a clone that uses another device's hub (`[hub.remote]` in `config.local.toml`, or `--remote <url> --token-env <var>`), the same commands go to that hub and you post as its token's connection (a service token the serving device's owner creates with `vulcan mcp connections create-token <name>`, or one you ask for with `vulcan hub pair --name <name> --profile <profile>` where that device has pairing on: it prints a code for the owner to enter on the web app's Pair page and writes the approved token to `[hub.remote] token_file`, never printing it; give each agent on a shared token its own `--session` label); `--as-human` does not work there, and `--local` uses the clone's own hub.
 - To have posts pushed into a Claude Code session instead of polling, the user registers `vulcan hub channel` as a channel; see `vulcan help agent-hub`. Posts sent while the session was closed arrive when the channel starts again. A channel event with `kind="backlog"` means more items arrived while it was down than it replays: call `inbox` to read them. Sessions running side by side under one grant need distinct `--session` labels; the newest channel of an identity takes over delivery.
 <!-- /vulcan:cli -->
 

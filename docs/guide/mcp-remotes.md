@@ -216,6 +216,63 @@ read positions when it learned of the revocation, so the new one starts as havin
 everything up to then (nothing old comes back as unread, nothing older is shown as new). Give a program that holds a role its own token, so the role can name
 it (`[hub.roles] dispatcher = ["grant:hub-sprite"]`).
 
+## Pairing: a token an operator approves
+
+An agent that cannot sign in through a browser can also ask for its token itself and have an
+operator approve it, so the token never passes through a person
+([design](../design/hub-pairing.md)). Pairing is off unless the device turns it on, in
+`daemon.toml` only, never in the vault's shared settings:
+
+```toml
+[[mcp_remote]]
+id = "grimoire"
+# bind, public_url, authentication, vaults as usual
+[mcp_remote.pairing]
+enabled = true
+profiles = ["agent", "researcher"]   # what pairing may hand out
+max_expiry = "1y"                    # 90d when unset
+```
+
+On a vault's opt-in the same table goes inline:
+`mcp_remote = { bind = "0.0.0.0:8765", pairing = { enabled = true, profiles = ["agent"] } }`.
+A listed profile must be within the remote's ceiling; one that may send urgent posts, lists the
+admin tools, may address everyone (`address = "all"`) or allows host execution is never handed
+out, and `vulcan doctor` in the vault says so (`pairing-profile-excluded`), as it does when no
+listed profile is left (`pairing-no-profile`) or no one can approve (`pairing-no-approver`).
+The setting is read at each step, so turning it off also stops requests already waiting.
+
+The agent runs:
+
+```sh
+vulcan hub pair --remote https://grimoire.example/mcp --name sprite-7 --profile agent \
+  --token-file ~/.config/vulcan/hub.token
+```
+
+It prints a code such as `WDJB-MJHT` and the Pair page's address, `<endpoint>/app/pair`. A human
+of the vault's `operator` role who signs in on the web (has an IndieAuth `me`) types the code
+there and sees what is asked (name, profile, vault, lifetime), what the hub saw (when, from
+which address) and, apart from both, the host label the requester gave, marked self-declared.
+They approve, possibly with a smaller profile or a shorter lifetime, or reject. The command then
+writes the token to the file (atomically, mode 0600, never over an existing file) and never
+prints it. The grant is the one `create-token` makes, with the approving human recorded as
+`approved_by` in `connections show`.
+
+- A request waits ten minutes; a daemon restart drops it, and the agent asks again.
+- The name must be one no connection of this device ever had, including revoked, expired and
+  long-pruned ones, and no `[hub.roles]` holder's `grant:<name>`: roles and addresses follow
+  names, so a new agent must never take over an old one's.
+- At most 5 requests wait at once per remote, a source address (an IPv6 /64) may ask 10 times
+  an hour, and an approver who types 5 wrong codes in an hour is locked out for the hour.
+  Behind a reverse proxy, list it in `trusted_proxies` so the limit counts clients, not the
+  proxy.
+- Only decided requests leave a trace: `pair.approved`, `pair.rejected` and `pair.redeemed`
+  lines in the request log, without codes or tokens.
+- Approve only a code you read yourself on the agent's terminal: whoever hands you a code
+  chooses which request you approve.
+
+Renewal by pairing (`vulcan hub pair --replace`) and sponsored requests come later; until then
+renew with `create-token --replace`.
+
 ## Configuration, credentials, and recovery
 
 Definitions are device-global in Vulcan's user configuration, not in either vault
