@@ -105,9 +105,13 @@ fn bare_url_regions(source: &str) -> Vec<Range<usize>> {
     while let Some(found) = source[from..].find("://") {
         let colon = from + found;
         from = colon + 3;
-        let scheme_start = source[..colon]
-            .rfind(|c: char| !c.is_ascii_alphabetic())
-            .map_or(0, |at| at + 1);
+        // Counting ASCII bytes keeps the start on a char boundary after non-ASCII text.
+        let scheme_start = colon
+            - source.as_bytes()[..colon]
+                .iter()
+                .rev()
+                .take_while(|byte| byte.is_ascii_alphabetic())
+                .count();
         if !matches!(
             source[scheme_start..colon].to_ascii_lowercase().as_str(),
             "http" | "https"
@@ -236,6 +240,17 @@ mod tests {
         assert_eq!(scan(source), vec![start..start + 10]);
         // A `%%` ending a bare URL still closes the comment it is in.
         assert_eq!(scan("%%https://y.org%% after"), vec![0..17]);
+    }
+
+    // Found by the `links` fuzz target: a scheme after a multi-byte character.
+    #[test]
+    fn a_url_scheme_after_non_ascii_text_is_found() {
+        assert_eq!(
+            bare_url_regions("\u{FFFD}\u{FFFD}:///%%"),
+            Vec::<Range<usize>>::new()
+        );
+        assert_eq!(bare_url_regions("éhttps://x.org %%a%%"), vec![2..15]);
+        assert_eq!(scan("éhttps://x.org/a%%b %%c%%"), vec![21..26]);
     }
 
     #[test]
