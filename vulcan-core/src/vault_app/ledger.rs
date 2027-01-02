@@ -213,10 +213,10 @@ operation_kinds!(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EvidenceStatus {
-    /// Runs in the test suite and passes.
+    /// Passes where it runs: the test suite, or the opt-in hardening workflow
+    /// for the fuzz targets.
     Passing,
-    /// Builds, but has not run yet (the hardening fuzz job fails before
-    /// reaching it).
+    /// Builds, but has not run yet.
     CompiledNotRun,
 }
 
