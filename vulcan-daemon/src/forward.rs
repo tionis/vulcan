@@ -617,13 +617,13 @@ fn checkout(
     } else {
         CheckoutState::Ok
     };
+    // Each notified problem under its own key (its reminders and fix use
+    // it) and under its opening's (a group member's is the group's).
     let mut open_problems = problems
         .iter()
-        .filter_map(|problem| problem.notified.as_deref())
-        .filter_map(|notice| {
-            notice
-                .rsplit_once(':')
-                .map(|(problem, _)| problem.to_string())
+        .filter(|problem| problem.notified.is_some())
+        .flat_map(|problem| {
+            std::iter::once(problem.id.clone()).chain(crate::problems::notified_key(problem))
         })
         .collect::<Vec<_>>();
     open_problems.sort();
@@ -706,7 +706,11 @@ mod tests {
         let told = problem(ProblemClass::Persisting, Some("01PROB:opened"));
         let failing = checkout("grimoire", true, &[&told], &[&succeeded]);
         assert_eq!(failing.state, CheckoutState::Failing);
-        assert_eq!(failing.open_problems, ["01PROB"]);
+        assert_eq!(
+            failing.open_problems,
+            ["01MB0000000000000000000000", "01PROB"],
+            "its own key and its opening's"
+        );
         let needs = problem(ProblemClass::NeedsYou, Some("01NEED:opened"));
         assert_eq!(
             checkout("grimoire", false, &[&needs, &told], &[&failed]).state,
@@ -715,14 +719,22 @@ mod tests {
     }
 
     #[test]
-    fn group_members_report_the_groups_key_once() {
+    fn group_members_report_their_own_keys_and_the_groups_once() {
         let first = problem(ProblemClass::Persisting, Some("01GROUP:opened"));
         let second = Problem {
+            id: "01MB0000000000000000000001".to_string(),
             cause: "failure:repository".to_string(),
             ..first.clone()
         };
         let checkout = checkout("grimoire", false, &[&first, &second], &[]);
-        assert_eq!(checkout.open_problems, ["01GROUP"]);
+        assert_eq!(
+            checkout.open_problems,
+            [
+                "01GROUP",
+                "01MB0000000000000000000000",
+                "01MB0000000000000000000001"
+            ]
+        );
         assert_eq!(checkout.last_success_unix_seconds, None);
     }
 

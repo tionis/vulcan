@@ -180,16 +180,23 @@ group; title cut at 120 characters, body at 16 KiB.
 
 Some device-side events end a problem without a fixed notice: a wiki removed or renamed on the
 device drops its problems silently (`problems.rs` 511–517); a reseeded `problems.json` gives open
-problems new ids; a grouped notice settles under its first member's id while each member's fix
-carries its own. Heartbeats close the gap (§6.1). Each lists the keys of the device's open,
-notified problems: the problem part of each problem's `notified` notice id, so the members of a
-group all report the group's key while any of them is open. Citadel settles an open forwarded
+problems new ids. Heartbeats close the gap (§6.1). Each lists the keys of the device's open,
+notified problems: each problem's own id (its reminders use it) and the problem part of its
+`notified` notice id, so the members of a group all report the group's key while any of them is
+open. Citadel settles an open forwarded
 record of that device only when its key is missing from **two consecutive heartbeats** and the
 record was created before the first of them was received. A heartbeat snapshot taken just before an
 opening was delivered therefore never closes it. Reconciled problems make no "fixed" record and are
 not added to the settled-problems table, so a later notice for the same problem still comes
-through. The grouped-notice mismatch also affects Citadel's own producer (`notify_worker.rs`
-459–466); it is fixed there separately, by settling a group under every member id.
+through.
+
+**Grouped notices** open under their first member's id while each member's fix carries its own.
+Settling a group under every member id would close it at the first member's fix while the others
+still fail. Instead (vulcan-grimoire's review, 2027-01-02) a fixed notice carries `closes`: the
+problem keys no problem left open on the device is known under, its own and its opening's, so a
+group's key is closed only by its last member's fix. The collector settles, and remembers as
+settled, exactly those keys (the notice's own key when the field is absent, nothing when it is
+empty), and Citadel's own producer settles the same list.
 
 ### 5.4 The device side
 

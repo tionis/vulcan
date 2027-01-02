@@ -486,7 +486,7 @@ it with the repository. Never hand-edit a pointer to name a directory outside th
   wrong, that nothing is lost, whether it fixes itself, and the one fix; JSON events add
   `notice_id`, `class`, `cause`, `machine`, `opened_unix_seconds`, `failing_cycles`,
   `duration_seconds`, `reminder`, on mirror notices `mirror_outcome`, and on fixed notices
-  `opened_by` (the notices that opened the fixed problems). When a user asks about
+  `closes` (the problem keys now really closed; a group's only with its last member's fix). When a user asks about
   a notice, run `vulcan sync status <wiki>`: it lists the wiki's
   open problems with their fix line, even with the daemon stopped (with `--output json`, in an
   optional `problems` array).

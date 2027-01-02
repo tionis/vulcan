@@ -1979,9 +1979,11 @@ fn valid_record(record: &DeliveryRecord) -> bool {
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b':' || byte == b'-')
     };
-    let valid_notice = alert.notice.notice_id.as_ref().is_none_or(valid_id)
-        && alert.notice.opened_by.len() <= MAX_SETTLED_WIKIS
-        && alert.notice.opened_by.iter().all(valid_id);
+    let valid_notice =
+        alert.notice.notice_id.as_ref().is_none_or(valid_id)
+            && alert.notice.closes.as_ref().is_none_or(|closes| {
+                closes.len() <= MAX_SETTLED_WIKIS && closes.iter().all(valid_id)
+            });
     let valid_event = matches!(
         (alert.event.as_str(), alert.state, alert.severity),
         (

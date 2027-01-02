@@ -91,12 +91,16 @@ pub struct SyncNoticeFields {
     /// `rejected` (it has commits or a tag of its own) or `failed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mirror_outcome: Option<vulcan_sync::GitMirrorOutcome>,
-    /// On a fixed notice, the ids of the notices that opened its problems.
-    /// A member of a grouped opening (one network outage of several wikis)
-    /// names the group's notice, whose id is another member's, so the
-    /// group's records can be found when its members are fixed.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub opened_by: Vec<String>,
+    /// On a fixed notice, the problem keys (the part of a notice id before
+    /// its last `:`) now really closed: no problem left open is known under
+    /// them. A problem's own key, and the key of the notice that opened it,
+    /// which for a member of a grouped opening (one network outage of
+    /// several wikis) is the group's and so another member's. A group's key
+    /// is closed only by its last member's fix. A receiver settles exactly
+    /// these; absent (an older daemon), the notice's own key; empty,
+    /// nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closes: Option<Vec<String>>,
 }
 
 /// A secret-free reason code; delivery turns it into guidance.

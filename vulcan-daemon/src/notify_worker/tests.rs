@@ -425,36 +425,8 @@ fn doctor_reports_a_sender_without_a_channel_and_a_failing_channel() {
     );
 }
 
-/// Writes `problems.json` with open network problems of `wikis`, each told
-/// of by `notified`.
-fn open_problems(state_root: &Path, wikis: &[(&str, &str)], notified: &str) {
-    let problems = wikis
-        .iter()
-        .map(|(wiki, id)| {
-            serde_json::json!({
-                "id": id,
-                "wiki_id": wiki,
-                "cause": "network",
-                "class": "persisting",
-                "opened_unix_ms": 0,
-                "last_failed_unix_ms": 0,
-                "failing_cycles": 3,
-                "notified": notified,
-                "latest_job_id": "job-1",
-                "state": "failed",
-            })
-        })
-        .collect::<Vec<_>>();
-    std::fs::create_dir_all(state_root.join("daemon")).expect("daemon dir");
-    std::fs::write(
-        state_root.join("daemon/problems.json"),
-        serde_json::to_vec(&serde_json::json!({"version": 1, "problems": problems})).expect("json"),
-    )
-    .expect("problems.json");
-}
-
 #[test]
-fn a_grouped_opening_settles_when_its_last_member_is_fixed() {
+fn a_grouped_opening_settles_with_the_keys_its_fixes_close() {
     let setup = setup(ROUTES);
     let first = "01MB0000000000000000000001";
     let second = "01MB0000000000000000000002";
@@ -472,55 +444,40 @@ fn a_grouped_opening_settles_when_its_last_member_is_fixed() {
     let outbox = Outbox::open(&setup.state_root).expect("outbox");
     assert_eq!(open(&outbox), [format!("sync:{first}")]);
 
-    // The second member is fixed first; its own id is not the group's, and
-    // the first member is still open.
-    open_problems(
-        &setup.state_root,
-        &[("notes", first)],
-        &format!("{first}:opened"),
-    );
-    let mut fixed = alert(SYNC_RECOVERED, &format!("{second}:fixed"), None);
-    fixed.notice.opened_by = vec![format!("{first}:opened")];
-    produce_sync(&setup.state_root, &setup.registry, &fixed).expect("second fixed");
+    // The first member is fixed first: its own key is the group's, which
+    // the second member still holds, so its fix closes nothing.
+    let mut fixed = alert(SYNC_RECOVERED, &format!("{first}:fixed"), None);
+    fixed.notice.closes = Some(Vec::new());
+    produce_sync(&setup.state_root, &setup.registry, &fixed).expect("first fixed");
     assert_eq!(
         open(&outbox),
         [format!("sync:{first}")],
-        "a group stays open while a member is"
+        "the group stays open"
     );
 
-    // The last member is fixed: the group settles.
-    open_problems(&setup.state_root, &[], "");
-    let mut fixed = alert(SYNC_RECOVERED, &format!("{first}:fixed"), None);
-    fixed.notice.opened_by = vec![format!("{first}:opened")];
-    produce_sync(&setup.state_root, &setup.registry, &fixed).expect("first fixed");
+    // The last member's fix closes its own key and the group's.
+    let mut fixed = alert(SYNC_RECOVERED, &format!("{second}:fixed"), None);
+    fixed.notice.closes = Some(vec![first.to_string(), second.to_string()]);
+    produce_sync(&setup.state_root, &setup.registry, &fixed).expect("second fixed");
     assert!(open(&outbox).is_empty());
 }
 
 #[test]
-fn a_group_whose_first_member_is_fixed_first_stays_open() {
+fn a_fix_without_the_list_settles_its_own_key() {
     let setup = setup(ROUTES);
-    let first = "01MB0000000000000000000001";
-    let second = "01MB0000000000000000000002";
-    let mut opening = alert("sync_failed", &format!("{first}:opened"), None);
-    opening.wikis = vec!["notes".to_string(), "other".to_string()];
-    produce_sync(&setup.state_root, &setup.registry, &opening).expect("opening");
-    open_problems(
+    produce_sync(
         &setup.state_root,
-        &[("other", second)],
-        &format!("{first}:opened"),
-    );
-    let mut fixed = alert(SYNC_RECOVERED, &format!("{first}:fixed"), None);
-    fixed.notice.opened_by = vec![format!("{first}:opened")];
-    produce_sync(&setup.state_root, &setup.registry, &fixed).expect("first fixed");
+        &setup.registry,
+        &alert("sync_failed", "p9:opened", None),
+    )
+    .expect("opening");
+    // An older daemon's fixed notice carries no `closes`.
+    produce_sync(
+        &setup.state_root,
+        &setup.registry,
+        &alert(SYNC_RECOVERED, "p9:fixed", None),
+    )
+    .expect("fixed");
     let outbox = Outbox::open(&setup.state_root).expect("outbox");
-    assert_eq!(
-        outbox.open_settle_keys("sync:").expect("keys").len(),
-        1,
-        "the second member still holds the group open"
-    );
-    open_problems(&setup.state_root, &[], "");
-    let mut fixed = alert(SYNC_RECOVERED, &format!("{second}:fixed"), None);
-    fixed.notice.opened_by = vec![format!("{first}:opened")];
-    produce_sync(&setup.state_root, &setup.registry, &fixed).expect("second fixed");
     assert!(outbox.open_settle_keys("sync:").expect("keys").is_empty());
 }

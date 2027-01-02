@@ -30,6 +30,8 @@ const MAX_GROUP_WIKIS: usize = 50;
 const MAX_TITLE_CHARS: usize = 120;
 const MAX_BODY_CHARS: usize = 16 * 1024;
 const MAX_NOTICE_ID_CHARS: usize = 64;
+/// The most problem keys one fixed notice may close.
+const MAX_CLOSES: usize = 100;
 const HOUR_MS: i64 = 60 * 60 * 1_000;
 const SYNC_RECOVERED: &str = "sync_recovered";
 /// The event of `vulcan notify forward test`'s sample notice.
@@ -78,6 +80,10 @@ pub struct ForwardedNotice {
     /// The notice's headline without its `<wiki> on <machine>: ` prefix.
     pub what: String,
     pub body: String,
+    /// On a fixed notice, the problem keys the device says are now really
+    /// closed (a group's only with its last member's fix); absent from an
+    /// older device, when the notice's own key is settled.
+    pub closes: Option<Vec<String>>,
 }
 
 /// The sync notice event a device's Webhook sink sends (`alerts.rs`,
@@ -95,6 +101,8 @@ struct NoticePayload {
     title: String,
     #[serde(default)]
     body: String,
+    #[serde(default)]
+    closes: Option<Vec<String>>,
 }
 
 /// What a `forward` token may send.
@@ -145,8 +153,15 @@ pub fn parse_forward_notice(body: &[u8]) -> Result<ForwardedNotice, IngressError
     let problem = notice_id
         .rsplit_once(':')
         .map(|(problem, _)| problem.to_string())
-        .filter(|problem| !problem.is_empty())
-        .ok_or_else(|| invalid("`notice_id` is `<problem>:<notice>`".to_string()))?;
+        .filter(|problem| !problem.is_empty() && problem != super::devices::STALE_KEY)
+        .ok_or_else(|| invalid("`notice_id` is `<problem>:<notice>`, not `stale`".to_string()))?;
+    if let Some(closes) = &payload.closes {
+        if closes.len() > MAX_CLOSES || !closes.iter().all(|key| valid_key(key)) {
+            return Err(invalid(format!(
+                "`closes` lists at most {MAX_CLOSES} problem keys of letters, digits, `:` and `-`, not `stale`"
+            )));
+        }
+    }
     if notice_id.len() > MAX_NOTICE_ID_CHARS
         || !notice_id
             .bytes()
@@ -193,7 +208,21 @@ pub fn parse_forward_notice(body: &[u8]) -> Result<ForwardedNotice, IngressError
         cause: payload.cause.map(|cause| cut(cause.trim(), 100)),
         what: cut(what, MAX_TITLE_CHARS),
         body: cut(payload.body.trim(), MAX_BODY_CHARS),
+        closes: (kind == ForwardedKind::Fixed)
+            .then_some(payload.closes)
+            .flatten(),
     })
+}
+
+/// A problem key: at most 64 letters, digits, `:` and `-`, and never the
+/// key of a device's staleness.
+fn valid_key(key: &str) -> bool {
+    !key.is_empty()
+        && key != super::devices::STALE_KEY
+        && key.len() <= MAX_NOTICE_ID_CHARS
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'-'))
 }
 
 fn valid_wiki(wiki: &str) -> bool {
@@ -256,8 +285,16 @@ pub fn record_forwarded(
             outcome.rate_limited += 1;
             return Ok(outcome);
         }
-        outcome.settled += outbox.settle(&settles, now_ms)?;
-        outbox.put_forward_settled(&source.device, &notice.problem, now_ms)?;
+        // Exactly what the device says is closed: a group member's fix
+        // leaves the group's key to the last member's.
+        let closes = notice
+            .closes
+            .clone()
+            .unwrap_or_else(|| vec![notice.problem.clone()]);
+        for key in closes {
+            outcome.settled += outbox.settle(&format!("{prefix}{key}"), now_ms)?;
+            outbox.put_forward_settled(&source.device, &key, now_ms)?;
+        }
     }
     if outbox.count_since(&prefix, now_ms - HOUR_MS)? >= FORWARD_PER_HOUR {
         outcome.rate_limited += 1;

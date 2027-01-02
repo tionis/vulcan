@@ -730,6 +730,99 @@ mod tests {
         assert_eq!(state.last_heard_ms, 0);
     }
 
+    /// A fixed notice of `problem` closing `closes`.
+    fn fixed(outbox: &mut Outbox, problem: &str, closes: &[&str], now: i64) {
+        let body = serde_json::to_vec(&serde_json::json!({
+            "event": "sync_recovered",
+            "wiki_id": "grimoire",
+            "notice_id": format!("{problem}:fixed"),
+            "cause": "network",
+            "closes": closes,
+            "title": "grimoire on y: syncing again",
+        }))
+        .unwrap();
+        let notice = parse_forward_notice(&body).unwrap();
+        record_forwarded(outbox, Some(&person()), "grimoire", &source(), &notice, now).unwrap();
+    }
+
+    /// One outage opens alpha (A) and beta (B) as one notice, `A:opened`.
+    fn group_opened(outbox: &mut Outbox) {
+        open(outbox, "01A:opened", &["grimoire", "saga"], 0);
+        assert_eq!(open_keys(outbox), ["forward:mako:01A"]);
+    }
+
+    #[test]
+    fn a_group_stays_open_when_its_first_member_is_fixed_first() {
+        let (_temporary, mut outbox) = outbox();
+        group_opened(&mut outbox);
+        // alpha fixed: beta still holds the group's key, so nothing closes.
+        fixed(&mut outbox, "01A", &[], MINUTE);
+        assert_eq!(open_keys(&outbox), ["forward:mako:01A"]);
+        assert!(!outbox.forward_settled("mako", "01A").unwrap());
+        // beta's reminder, under its own key, survives three heartbeats,
+        // which report beta's own key and the group's.
+        open(&mut outbox, "01B:reminder-1", &["saga"], 2 * MINUTE);
+        for at in [10, 25, 40] {
+            beat(&mut outbox, &["01A", "01B"], at * MINUTE);
+        }
+        assert_eq!(open_keys(&outbox), ["forward:mako:01A", "forward:mako:01B"]);
+        // beta fixed last: both keys close.
+        fixed(&mut outbox, "01B", &["01A", "01B"], 50 * MINUTE);
+        assert!(open_keys(&outbox).is_empty());
+        assert!(outbox.forward_settled("mako", "01A").unwrap());
+    }
+
+    #[test]
+    fn a_group_stays_open_when_its_second_member_is_fixed_first() {
+        let (_temporary, mut outbox) = outbox();
+        group_opened(&mut outbox);
+        fixed(&mut outbox, "01B", &["01B"], MINUTE);
+        assert_eq!(open_keys(&outbox), ["forward:mako:01A"]);
+        fixed(&mut outbox, "01A", &["01A"], 2 * MINUTE);
+        assert!(open_keys(&outbox).is_empty());
+    }
+
+    #[test]
+    fn both_members_fixed_at_once_close_the_group() {
+        let (_temporary, mut outbox) = outbox();
+        group_opened(&mut outbox);
+        fixed(&mut outbox, "01A", &["01A", "01B"], MINUTE);
+        assert!(open_keys(&outbox).is_empty());
+    }
+
+    #[test]
+    fn a_fix_from_an_older_device_settles_its_own_key() {
+        let (_temporary, mut outbox) = outbox();
+        open(&mut outbox, "01OLD:opened", &["grimoire"], 0);
+        // `open` sends no `closes`, as an older device does not.
+        open(&mut outbox, "01OLD:fixed", &["grimoire"], MINUTE);
+        assert!(open_keys(&outbox).is_empty());
+    }
+
+    #[test]
+    fn closes_is_bounded_and_never_names_staleness() {
+        let notice = |closes: serde_json::Value, id: &str| {
+            parse_forward_notice(
+                &serde_json::to_vec(&serde_json::json!({
+                    "event": "sync_recovered", "wiki_id": "grimoire",
+                    "notice_id": id, "closes": closes,
+                }))
+                .unwrap(),
+            )
+        };
+        assert!(notice(serde_json::json!(["01A"]), "01A:fixed").is_ok());
+        assert!(notice(serde_json::json!(["stale"]), "01A:fixed").is_err());
+        assert!(notice(serde_json::json!(["bad key"]), "01A:fixed").is_err());
+        let many = (0..101)
+            .map(|index| format!("k{index}"))
+            .collect::<Vec<_>>();
+        assert!(notice(serde_json::json!(many), "01A:fixed").is_err());
+        assert!(
+            notice(serde_json::json!([]), "stale:fixed").is_err(),
+            "no `stale` problem"
+        );
+    }
+
     #[test]
     fn heartbeats_are_taken_once_a_minute() {
         let (_temporary, mut outbox) = outbox();

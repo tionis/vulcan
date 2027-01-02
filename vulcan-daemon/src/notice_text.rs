@@ -448,7 +448,7 @@ mod tests {
                 duration_seconds: Some(20 * 60),
                 reminder: None,
                 mirror_outcome: None,
-                opened_by: Vec::new(),
+                closes: None,
             },
         }
     }

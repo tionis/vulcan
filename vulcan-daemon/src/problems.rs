@@ -352,15 +352,18 @@ impl PendingNotice {
             .flat_map(|notice| notice.members.clone())
             .collect::<Vec<_>>();
         let kind = notices[0].kind;
-        let mut opened_by = notices
-            .iter()
-            .flat_map(|notice| notice.alert.notice.opened_by.clone())
-            .collect::<Vec<_>>();
-        opened_by.sort();
-        opened_by.dedup();
+        let closes = (kind == NoticeKind::Fixed).then(|| {
+            let mut closes = notices
+                .iter()
+                .flat_map(|notice| notice.alert.notice.closes.clone().unwrap_or_default())
+                .collect::<Vec<_>>();
+            closes.sort();
+            closes.dedup();
+            closes
+        });
         let mut alert =
             SyncAlert::combine(notices.into_iter().map(|notice| notice.alert).collect());
-        alert.notice.opened_by = opened_by;
+        alert.notice.closes = closes;
         Self {
             alert,
             kind,
@@ -1083,11 +1086,7 @@ impl ProblemTracker {
                     _ => None,
                 },
                 mirror_outcome: if fixed { None } else { problem.mirror_outcome },
-                opened_by: if fixed {
-                    problem.notified.iter().cloned().collect()
-                } else {
-                    Vec::new()
-                },
+                closes: fixed.then(|| self.closed_keys(problem)),
             },
         };
         PendingNotice {
@@ -1106,6 +1105,25 @@ impl ProblemTracker {
                 },
             }],
         }
+    }
+
+    /// The keys the fix of `problem` (no longer among the open problems)
+    /// closes: its own id and its opening's problem key, each unless an
+    /// open problem is still known under it (its id, or the key of the
+    /// notice that told of it).
+    fn closed_keys(&self, problem: &Problem) -> Vec<String> {
+        let mut keys = std::iter::once(problem.id.clone())
+            .chain(notified_key(problem))
+            .collect::<Vec<_>>();
+        keys.sort();
+        keys.dedup();
+        keys.retain(|key| {
+            !self.problems.iter().any(|open| {
+                open.id != problem.id
+                    && (open.id == *key || notified_key(open).as_deref() == Some(key.as_str()))
+            })
+        });
+        keys
     }
 
     fn serialized(&self) -> serde_json::Result<Vec<u8>> {
@@ -1457,6 +1475,17 @@ pub fn stored_problems(state_root: &Path) -> std::io::Result<Vec<Problem>> {
         read_problems(&state_root.join("daemon").join(PROBLEMS_FILE))?
             .map_or_else(Vec::new, |file| file.problems),
     )
+}
+
+/// The problem key of the notice that told of `problem`: the part of its
+/// `notified` id before the last `:`.
+#[must_use]
+pub fn notified_key(problem: &Problem) -> Option<String> {
+    problem
+        .notified
+        .as_deref()
+        .and_then(|notice| notice.rsplit_once(':'))
+        .map(|(key, _)| key.to_string())
 }
 
 fn read_problems(path: &Path) -> std::io::Result<Option<ProblemsFile>> {
@@ -2514,37 +2543,115 @@ mod tests {
         assert!(tracker.due(10 * MIN).is_empty());
     }
 
-    #[test]
-    fn a_group_members_fix_names_the_groups_opening() {
-        let immediate = NoticePolicy {
-            network_mode: NetworkNotificationMode::Immediate,
-            ..NoticePolicy::default()
-        };
-        let mut tracker = ProblemTracker::in_memory(immediate, "m");
+    fn network_group(tracker: &mut ProblemTracker) -> PendingNotice {
         tracker.observe_job(&network("alpha", "1"), None, false, None, 0);
         tracker.observe_job(&network("beta", "2"), None, false, None, 0);
         let group = tracker.due(NETWORK_GROUP_WINDOW_MS + 1);
         assert_eq!(group.len(), 1);
         assert_eq!(group[0].members.len(), 2);
-        assert!(group[0].alert.notice.opened_by.is_empty());
+        assert!(group[0].alert.notice.closes.is_none(), "only fixes close");
         tracker.commit(&group[0], NETWORK_GROUP_WINDOW_MS + 1);
-        let mut fixes = tracker.observe_job(
-            &job("beta", "3", SyncJobState::Succeeded, None),
-            None,
-            false,
-            None,
-            MIN,
-        );
+        group.into_iter().next().expect("group")
+    }
+
+    fn immediate_tracker() -> ProblemTracker {
+        ProblemTracker::in_memory(
+            NoticePolicy {
+                network_mode: NetworkNotificationMode::Immediate,
+                ..NoticePolicy::default()
+            },
+            "m",
+        )
+    }
+
+    /// Fixes of the wikis named, in one job each at `at`, released from the
+    /// batch.
+    fn fix(tracker: &mut ProblemTracker, wikis: &[&str], at: u64) -> Vec<PendingNotice> {
+        let mut fixes = Vec::new();
+        for (index, wiki) in wikis.iter().enumerate() {
+            fixes.extend(tracker.observe_job(
+                &job(
+                    wiki,
+                    &format!("fix-{at}-{index}"),
+                    SyncJobState::Succeeded,
+                    None,
+                ),
+                None,
+                false,
+                None,
+                at,
+            ));
+        }
         // Network fixes wait in the group batch too.
-        fixes.extend(tracker.due(MIN + NETWORK_GROUP_WINDOW_MS + 1));
-        assert_eq!(fixes.len(), 1);
-        assert_eq!(fixes[0].kind, NoticeKind::Fixed);
-        assert_eq!(fixes[0].alert.notice.opened_by, [group[0].id().to_string()]);
-        // The member's fix carries its own id, not the group's.
-        assert_ne!(
-            fixes[0].id().rsplit_once(':').map(|(id, _)| id),
-            group[0].id().rsplit_once(':').map(|(id, _)| id)
-        );
+        fixes.extend(tracker.due(at + NETWORK_GROUP_WINDOW_MS + 1));
+        for notice in &fixes {
+            tracker.commit(notice, at + NETWORK_GROUP_WINDOW_MS + 1);
+        }
+        fixes
+    }
+
+    fn key(notice_id: &str) -> String {
+        notice_id.rsplit_once(':').expect("notice id").0.to_string()
+    }
+
+    fn members(group: &PendingNotice) -> (String, String) {
+        let id = |wiki: &str| {
+            group
+                .members
+                .iter()
+                .find(|member| member.wiki_id == wiki)
+                .expect("member")
+                .problem_id
+                .clone()
+        };
+        (id("alpha"), id("beta"))
+    }
+
+    #[test]
+    fn a_groups_key_closes_with_its_last_member_whichever_goes_first() {
+        // The group's key is its first member's (alpha's) own id.
+        for first in ["alpha", "beta"] {
+            let mut tracker = immediate_tracker();
+            let group = network_group(&mut tracker);
+            let (alpha, beta) = members(&group);
+            assert_eq!(key(group.id()), alpha);
+            let second = if first == "alpha" { "beta" } else { "alpha" };
+            let early = fix(&mut tracker, &[first], MIN);
+            assert_eq!(early.len(), 1);
+            assert_eq!(early[0].kind, NoticeKind::Fixed);
+            let closes = early[0].alert.notice.closes.clone().expect("closes");
+            if first == "alpha" {
+                assert!(
+                    closes.is_empty(),
+                    "beta still holds the group's key: {closes:?}"
+                );
+            } else {
+                assert_eq!(closes, std::slice::from_ref(&beta), "only beta's own key");
+            }
+            let late = fix(&mut tracker, &[second], 10 * MIN);
+            let mut closes = late[0].alert.notice.closes.clone().expect("closes");
+            closes.sort();
+            let mut expected = vec![alpha.clone()];
+            if first == "alpha" {
+                expected.push(beta.clone());
+                expected.sort();
+            }
+            assert_eq!(closes, expected, "the last member closes the group");
+        }
+    }
+
+    #[test]
+    fn both_members_fixed_at_once_close_everything() {
+        let mut tracker = immediate_tracker();
+        let group = network_group(&mut tracker);
+        let (alpha, beta) = members(&group);
+        let fixes = fix(&mut tracker, &["alpha", "beta"], MIN);
+        assert_eq!(fixes.len(), 1, "combined in the batch");
+        let mut closes = fixes[0].alert.notice.closes.clone().expect("closes");
+        closes.sort();
+        let mut expected = vec![alpha, beta];
+        expected.sort();
+        assert_eq!(closes, expected);
     }
 
     #[test]
