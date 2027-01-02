@@ -4856,6 +4856,45 @@
             "subcommands": []
           },
           {
+            "about": "Show every checkout's sync health: this device's and the devices that forward their sync notices here",
+            "name": "devices",
+            "options": [],
+            "subcommands": [
+              {
+                "about": "Forget a forwarding device's state here, such as after revoking its token for good",
+                "name": "forget",
+                "options": [
+                  {
+                    "help": "The device name, as `vulcan notify devices` shows it",
+                    "id": "device",
+                    "long": null,
+                    "possible_values": [],
+                    "required": true,
+                    "short": null,
+                    "value_names": [
+                      "DEVICE"
+                    ]
+                  },
+                  {
+                    "help": "Report whether the device is known without forgetting it",
+                    "id": "dry_run",
+                    "long": "dry-run",
+                    "possible_values": [
+                      "true",
+                      "false"
+                    ],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "DRY_RUN"
+                    ]
+                  }
+                ],
+                "subcommands": []
+              }
+            ]
+          },
+          {
             "about": "End hub mutes set from notification buttons (Mute thread, Mute sender) in this vault",
             "name": "unmute",
             "options": [

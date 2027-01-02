@@ -20,6 +20,7 @@ pub mod daemon_host;
 pub mod declarative;
 pub mod environment;
 pub mod final_sync;
+pub mod forward;
 pub mod host;
 pub mod hosted_executor;
 pub mod hosted_jobs;

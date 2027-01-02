@@ -1,5 +1,6 @@
-//! `vulcan notify test|status|unmute`: the notification pipeline's
-//! operations (`docs/design/notifications.md` §3.6).
+//! `vulcan notify test|status|devices|unmute`: the notification pipeline's
+//! operations (`docs/design/notifications.md` §3.6,
+//! `docs/design/central-sync-notifications.md` §6.2).
 
 use crate::output::print_json;
 use crate::{Cli, CliError, NotifyChannelArg, NotifyCommand, OutputFormat};
@@ -180,6 +181,9 @@ pub(crate) fn handle_notify_command(
             }
             print_status(&report);
             Ok(())
+        }
+        NotifyCommand::Devices { command } => {
+            notify_devices(cli, &context, &config, command.as_ref())
         }
         NotifyCommand::Unmute {
             person,
@@ -803,5 +807,138 @@ fn print_status(report: &NotifyStatusReport) {
                 .as_deref()
                 .map_or_else(String::new, |error| format!(" ({error})"))
         );
+    }
+}
+
+/// `vulcan notify devices [forget <name>]`.
+fn notify_devices(
+    cli: &Cli,
+    context: &DaemonProcessContext,
+    config: &DaemonConfig,
+    command: Option<&crate::cli::NotifyDevicesCommand>,
+) -> Result<(), CliError> {
+    if let Some(crate::cli::NotifyDevicesCommand::Forget { device, dry_run }) = command {
+        let known = vulcan_daemon::forward::forget_device(&context.state_root, device, *dry_run)
+            .map_err(CliError::operation)?;
+        if cli.output == OutputFormat::Json {
+            return print_json(&serde_json::json!({
+                "device": device,
+                "known": known,
+                "dry_run": dry_run,
+            }));
+        }
+        match (known, *dry_run) {
+            (false, _) => println!("No state is kept for device `{device}` here."),
+            (true, true) => println!("Would forget device `{device}`."),
+            (true, false) => {
+                println!("Forgot device `{device}`; it shows again if it sends a heartbeat.");
+            }
+        }
+        return Ok(());
+    }
+    let report = vulcan_daemon::forward::devices_report(
+        config,
+        &context.state_root,
+        env!("CARGO_PKG_VERSION"),
+    )
+    .map_err(CliError::operation)?;
+    if cli.output == OutputFormat::Json {
+        return print_json(&report);
+    }
+    print_devices(cli, &report);
+    Ok(())
+}
+
+fn print_devices(cli: &Cli, report: &vulcan_daemon::forward::DevicesReport) {
+    use crate::output::{render_table, Cell};
+    use std::io::IsTerminal as _;
+    let checkouts = |checkouts: &[vulcan_app::notify::devices::HeartbeatCheckout]| {
+        if checkouts.is_empty() {
+            return "-".to_string();
+        }
+        checkouts
+            .iter()
+            .map(|checkout| format!("{} {}", checkout.wiki, checkout.state.as_str()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let this = &report.this_device;
+    let mut rows = vec![vec![
+        Cell::plain(this.device.clone()),
+        Cell::plain("(this device)"),
+        Cell::plain(this.daemon_version.clone()),
+        Cell::plain(checkouts(&this.checkouts)),
+        Cell::plain(""),
+    ]];
+    for device in &report.devices {
+        let heard = device.last_heard_unix_ms.map_or_else(
+            || "never".to_string(),
+            |ms| crate::commands::daemon::format_age(u64::try_from(ms).unwrap_or_default()),
+        );
+        let mut notes = Vec::new();
+        if device.stale {
+            notes.push("stale".to_string());
+        }
+        match device.stale_after_ms {
+            None => notes.push("staleness off".to_string()),
+            Some(ms) if ms != vulcan_core::config::DEFAULT_STALE_AFTER_MS => {
+                notes.push(format!("stale after {}", duration_label(ms)));
+            }
+            Some(_) => {}
+        }
+        if !device.token {
+            notes.push("no token".to_string());
+        } else if device.last_heard_unix_ms.is_none() {
+            if let Some(created) = device.token_created_unix_ms {
+                notes.push(format!(
+                    "token made {}",
+                    crate::commands::daemon::format_age(created)
+                ));
+            }
+        }
+        rows.push(vec![
+            Cell::plain(device.device.clone()),
+            Cell::plain(heard),
+            Cell::plain(
+                device
+                    .daemon_version
+                    .clone()
+                    .unwrap_or_else(|| "-".to_string()),
+            ),
+            Cell::plain(checkouts(&device.checkouts)),
+            Cell::plain(notes.join(", ")),
+        ]);
+    }
+    let palette = crate::AnsiPalette::new(
+        cli.output == OutputFormat::Human
+            && crate::resolve_use_color(cli.color, std::io::stdout().is_terminal()),
+    );
+    let mut out = String::new();
+    render_table(
+        &mut out,
+        &["DEVICE", "LAST HEARD", "VERSION", "CHECKOUTS", ""],
+        &rows,
+        cli.no_header,
+        palette,
+    );
+    print!("{out}");
+    if report.devices.is_empty() && !cli.no_header {
+        println!(
+            "\nNo device forwards here. `vulcan vault token create <vault> --forward --device <name> --person <person>` makes a device token."
+        );
+    }
+}
+
+/// A `stale_after` as it was likely written: days, hours or minutes.
+fn duration_label(ms: i64) -> String {
+    const MINUTE: i64 = 60_000;
+    const HOUR: i64 = 60 * MINUTE;
+    const DAY: i64 = 24 * HOUR;
+    if ms % DAY == 0 {
+        format!("{}d", ms / DAY)
+    } else if ms % HOUR == 0 {
+        format!("{}h", ms / HOUR)
+    } else {
+        format!("{}m", ms / MINUTE)
     }
 }

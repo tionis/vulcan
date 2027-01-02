@@ -1437,6 +1437,15 @@ pub fn open_problems(
         .collect())
 }
 
+/// The open problems the daemon keeps under `state_root`, as stored; empty
+/// without a `problems.json`.
+pub fn stored_problems(state_root: &Path) -> std::io::Result<Vec<Problem>> {
+    Ok(
+        read_problems(&state_root.join("daemon").join(PROBLEMS_FILE))?
+            .map_or_else(Vec::new, |file| file.problems),
+    )
+}
+
 fn read_problems(path: &Path) -> std::io::Result<Option<ProblemsFile>> {
     let Some(bytes) = vulcan_core::durable::read_bounded(path, MAX_PROBLEMS_BYTES)? else {
         return Ok(None);

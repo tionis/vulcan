@@ -366,3 +366,86 @@ fn status_lists_hub_mutes_and_unmute_ends_them() {
         1
     );
 }
+
+#[test]
+fn notify_devices_lists_forwarding_devices_and_forgets_them() {
+    use vulcan_app::notify::devices::{
+        record_heartbeat, CheckoutState, Heartbeat, HeartbeatCheckout,
+    };
+    use vulcan_app::notify::forward::ForwardSource;
+    use vulcan_app::notify::outbox::Outbox;
+
+    let setup = Setup::new(1);
+    let empty = setup.json(&["--output", "json", "notify", "devices"]);
+    assert_eq!(empty["devices"], serde_json::json!([]));
+    assert!(empty["this_device"]["device"].is_string());
+
+    let mut outbox = Outbox::open(&setup.root().join("state/vulcan")).expect("outbox");
+    let person = vulcan_core::config::NotificationPersonConfig::default();
+    let heartbeat = Heartbeat::new(
+        "0.7.1",
+        15,
+        vec![HeartbeatCheckout {
+            wiki: "grimoire".to_string(),
+            state: CheckoutState::Failing,
+            last_success_unix_seconds: Some(1_798_675_200),
+            open_problems: vec!["01PROB".to_string()],
+        }],
+    );
+    record_heartbeat(
+        &mut outbox,
+        Some(&person),
+        "vault",
+        &ForwardSource {
+            device: "mako".to_string(),
+            person: "eric".to_string(),
+            may_alert: false,
+        },
+        &heartbeat,
+        vulcan_core::current_utc_timestamp_ms(),
+    )
+    .expect("heartbeat");
+    drop(outbox);
+
+    let report = setup.json(&["--output", "json", "notify", "devices"]);
+    let mako = &report["devices"][0];
+    assert_eq!(mako["device"], "mako");
+    assert_eq!(mako["daemon_version"], "0.7.1");
+    assert_eq!(mako["checkouts"][0]["state"], "failing");
+    assert_eq!(mako["stale"], false);
+    assert_eq!(mako["token"], false);
+    let human = setup.run(&["notify", "devices"]).success();
+    let human = String::from_utf8_lossy(&human.get_output().stdout).to_string();
+    assert!(human.contains("(this device)"), "{human}");
+    let row = human
+        .lines()
+        .find(|line| line.starts_with("mako"))
+        .unwrap_or_else(|| panic!("{human}"));
+    assert!(row.contains("grimoire failing"), "{row}");
+    assert!(row.contains("no token"), "{row}");
+
+    let dry = setup.json(&[
+        "--output",
+        "json",
+        "notify",
+        "devices",
+        "forget",
+        "mako",
+        "--dry-run",
+    ]);
+    assert_eq!(dry["known"], true);
+    assert_eq!(
+        setup.json(&["--output", "json", "notify", "devices"])["devices"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+    let forgot = setup.json(&["--output", "json", "notify", "devices", "forget", "mako"]);
+    assert_eq!(forgot["known"], true);
+    assert_eq!(
+        setup.json(&["--output", "json", "notify", "devices"])["devices"],
+        serde_json::json!([])
+    );
+    let again = setup.json(&["--output", "json", "notify", "devices", "forget", "mako"]);
+    assert_eq!(again["known"], false);
+}
