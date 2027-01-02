@@ -22,6 +22,65 @@ pub struct NotificationsConfig {
     /// `[hub.humans]` entries when the vault has a hub).
     #[serde(default)]
     pub people: BTreeMap<String, NotificationPersonConfig>,
+    /// Per-device settings of the devices that forward their sync notices
+    /// to this vault, by device name (`docs/design/central-sync-notifications.md`
+    /// §4, §6.3).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub devices: BTreeMap<String, NotificationDeviceConfig>,
+}
+
+/// How long a forwarding device may go unheard before it is stale, unless
+/// its `stale_after` says otherwise.
+pub const DEFAULT_STALE_AFTER_MS: i64 = 3 * 24 * 60 * 60 * 1_000;
+
+/// One forwarding device's settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct NotificationDeviceConfig {
+    /// How long the device may go unheard before it is reported: a number
+    /// with `m`, `h` or `d` (`"7d"`), or `"off"`. Unset, 3 days.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stale_after: Option<String>,
+}
+
+impl NotificationsConfig {
+    /// How long device `name` may go unheard before it is stale, in
+    /// milliseconds; `None` when staleness is off for it. An invalid
+    /// setting (reported by [`Self::issues`]) counts as the default.
+    #[must_use]
+    pub fn stale_after_ms(&self, name: &str) -> Option<i64> {
+        match self
+            .devices
+            .get(name)
+            .and_then(|device| device.stale_after.as_deref())
+        {
+            None => Some(DEFAULT_STALE_AFTER_MS),
+            Some(value) => parse_stale_after(value).unwrap_or(Some(DEFAULT_STALE_AFTER_MS)),
+        }
+    }
+}
+
+/// Parses a `stale_after`: `Some(None)` for `"off"`, `Some(Some(ms))` for a
+/// positive number of minutes, hours or days, `None` when it does not
+/// parse.
+#[must_use]
+pub fn parse_stale_after(value: &str) -> Option<Option<i64>> {
+    let value = value.trim();
+    if value.eq_ignore_ascii_case("off") {
+        return Some(None);
+    }
+    let unit = value.chars().last()?;
+    let number = value[..value.len() - unit.len_utf8()].parse::<i64>().ok()?;
+    let scale = match unit {
+        'm' => 60_000,
+        'h' => 3_600_000,
+        'd' => 86_400_000,
+        _ => return None,
+    };
+    (number > 0)
+        .then(|| number.checked_mul(scale))
+        .flatten()
+        .map(Some)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -243,6 +302,18 @@ impl NotificationsConfig {
         for (name, person) in &self.people {
             person.push_issues(name, &mut issues);
         }
+        for (name, device) in &self.devices {
+            if let Some(value) = &device.stale_after {
+                if parse_stale_after(value).is_none() {
+                    issues.push(NotificationConfigIssue {
+                        key: format!("notifications.devices.{name}.stale_after"),
+                        message: format!(
+                            "`{value}` is neither `off` nor a number with `m`, `h` or `d`, such as `7d`"
+                        ),
+                    });
+                }
+            }
+        }
         issues
     }
 }
@@ -428,6 +499,40 @@ fn plausible_address(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_after_defaults_to_three_days_and_may_be_off() {
+        let config: NotificationsConfig = toml::from_str(
+            "[devices.mako]\nstale_after = \"7d\"\n\
+             [devices.normandy]\nstale_after = \"off\"\n\
+             [devices.enterprise]\nstale_after = \"soon\"\n",
+        )
+        .unwrap();
+        assert_eq!(config.stale_after_ms("mako"), Some(7 * 86_400_000));
+        assert_eq!(config.stale_after_ms("normandy"), None);
+        assert_eq!(
+            config.stale_after_ms("citadel"),
+            Some(DEFAULT_STALE_AFTER_MS)
+        );
+        assert_eq!(
+            config.stale_after_ms("enterprise"),
+            Some(DEFAULT_STALE_AFTER_MS)
+        );
+        assert_eq!(
+            config
+                .issues()
+                .iter()
+                .map(|issue| issue.key.as_str())
+                .collect::<Vec<_>>(),
+            ["notifications.devices.enterprise.stale_after"]
+        );
+        assert_eq!(parse_stale_after("90m"), Some(Some(90 * 60_000)));
+        assert_eq!(parse_stale_after("12h"), Some(Some(12 * 3_600_000)));
+        for bad in ["", "0d", "-1d", "7", "7w", "d"] {
+            assert_eq!(parse_stale_after(bad), None, "{bad}");
+        }
+        assert!(toml::from_str::<NotificationsConfig>("[devices.mako]\nstale = \"1d\"\n").is_err());
+    }
 
     #[test]
     fn quiet_hours_parse_and_wrap_midnight() {

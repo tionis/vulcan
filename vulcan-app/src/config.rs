@@ -1962,6 +1962,22 @@ fn dynamic_config_descriptors() -> Vec<ConfigDescriptor> {
             &[],
         );
     }
+    push(
+        "notifications.devices.<name>",
+        ConfigValueKind::Object,
+        ConfigTargetSupport::SharedAndLocal,
+        Some("vulcan config set"),
+        None,
+        &[],
+    );
+    push(
+        "notifications.devices.<name>.stale_after",
+        ConfigValueKind::String,
+        ConfigTargetSupport::SharedAndLocal,
+        Some("vulcan config set"),
+        None,
+        &[],
+    );
 
     descriptors
 }
@@ -2818,6 +2834,8 @@ fn config_path_description(path: &str) -> String {
         "notifications.people.<name>.digest_time" => "When the daily digest goes out, local time (`HH:MM`); 07:00 when unset.".to_string(),
         "notifications.people.<name>.detail" => "How much each channel carries, by channel: `full` (subject and body), `title` (the subject only) or `minimal` (kind and vault). Defaults to `full` for `email` and `title` for `home_assistant`.".to_string(),
         "notifications.people.<name>.routes" => "Kind → channels, such as `sync = [\"email\"]`. Kinds: `ask`, `message`, `watch`, `reminder`, `digest`, `validation`, `sync`, `route`, `external`; channels: `email`, `home_assistant`. An unrouted kind reaches only the web app.".to_string(),
+        "notifications.devices.<name>" => "A device that forwards its sync notices and heartbeats to this vault with a `forward` token (`vulcan vault token create <vault> --forward --device <name>`), by its device name.".to_string(),
+        "notifications.devices.<name>.stale_after" => "How long the device may go unheard before it is reported, not counting time this daemon's listener was down: a number with `m`, `h` or `d` such as `7d`, or `off`. 3 days when unset; a stale device is reminded weekly.".to_string(),
         "relationships.types" => "The relationship registry, in order: each entry's `key` is both the `@key` annotation in wikilink aliases and the frontmatter property listing the related notes, with an optional `label` and `description`. Keys hold ASCII letters, digits, `_`, and `-`.".to_string(),
         "relationships.frontmatter" => "Whether frontmatter properties declare relationships on their own (`independent`) or mirror the alias annotations, as the Wikilink Types plugin keeps them (`mirror`, where doctor reports drift between the two).".to_string(),
         "navigation.on_change" => "When moves leave generated regions stale: `report` them, or `reconcile` them in the same operation (the daemon reconciles after file changes only with `reconcile`).".to_string(),

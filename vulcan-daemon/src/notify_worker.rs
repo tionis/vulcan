@@ -46,6 +46,8 @@ const VALIDATION_INTERVAL: Duration = Duration::from_mins(15);
 /// How often reminder plans are checked (the chat bot's interval).
 const REMINDER_INTERVAL: Duration = Duration::from_mins(1);
 const PRUNE_INTERVAL: Duration = Duration::from_hours(1);
+/// How often forwarding devices are checked for staleness.
+const STALENESS_INTERVAL: Duration = Duration::from_mins(1);
 /// Deliveries sent per tick at most.
 const BATCH: usize = 50;
 
@@ -81,6 +83,7 @@ pub fn run_notify_worker(
         let mut next_validation = Instant::now();
         let mut next_reminders = Instant::now();
         let mut next_prune = Instant::now();
+        let mut next_staleness = Instant::now();
         loop {
             if let Ok(config) = registry.poll() {
                 let now = vulcan_core::current_utc_timestamp_ms();
@@ -93,6 +96,10 @@ pub fn run_notify_worker(
                 if Instant::now() >= next_reminders {
                     next_reminders = Instant::now() + REMINDER_INTERVAL;
                     reminders::produce_reminders(&mut outbox, &config, now, &is_local_owner);
+                }
+                if Instant::now() >= next_staleness {
+                    next_staleness = Instant::now() + STALENESS_INTERVAL;
+                    produce_staleness(&mut outbox, &config, now);
                 }
                 deliver_due(&outbox, &config, now, heard.load(Ordering::SeqCst));
                 if Instant::now() >= next_prune {
@@ -107,6 +114,21 @@ pub fn run_notify_worker(
             }
         }
     })
+}
+
+/// The staleness producer for the devices that forward their sync notices
+/// here (`docs/design/central-sync-notifications.md` §6.3): a device's
+/// collector vault's `[notifications]` decide where its records go, and a
+/// collector no longer registered reports nothing.
+fn produce_staleness(outbox: &mut Outbox, config: &DaemonConfig, now: i64) {
+    let routes = |vault: &str| {
+        registration(config, vault)
+            .map(|registration| load_vault_config(&VaultPaths::new(&registration.path)))
+            .map(|loaded| loaded.config.notifications)
+    };
+    if let Err(error) = vulcan_app::notify::devices::produce_staleness(outbox, &routes, now) {
+        log_failure("staleness", &error.to_string());
+    }
 }
 
 /// How long a record may wait on Home Assistant before it goes by email

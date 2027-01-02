@@ -2062,6 +2062,14 @@ Waypoint and landmark markers and how generated folder-note tables of contents a
 
 Who receives which kinds of notification on which channels, and when they stay quiet. Channel credentials live in each sending device's `daemon.toml`; see `vulcan help notify`.
 
+- `notifications.devices.<name>` — type: `object`; target: `shared|local|device`
+  A device that forwards its sync notices and heartbeats to this vault with a `forward` token (`vulcan vault token create <vault> --forward --device <name>`), by its device name.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set notifications.devices.<name> <value>`
+- `notifications.devices.<name>.stale_after` — type: `string`; target: `shared|local|device`
+  How long the device may go unheard before it is reported, not counting time this daemon's listener was down: a number with `m`, `h` or `d` such as `7d`, or `off`. 3 days when unset; a stale device is reminded weekly.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set notifications.devices.<name>.stale_after <value>`
 - `notifications.people.<name>` — type: `object`; target: `shared|local|device`
   A person notifications are for, named like their `[hub.humans]` entry when the vault has a hub.
   Preferred command: `vulcan config set`

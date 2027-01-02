@@ -486,6 +486,8 @@ pub(super) struct PartialNotificationsConfig {
     pub(super) sender: Option<String>,
     /// Merged by name: a local layer adds or replaces whole people.
     pub(super) people: Option<BTreeMap<String, NotificationPersonConfig>>,
+    /// Merged by name, as people are.
+    pub(super) devices: Option<BTreeMap<String, super::NotificationDeviceConfig>>,
 }
 
 #[derive(Debug, Deserialize, Default)]

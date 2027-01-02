@@ -995,20 +995,40 @@ fn serve_mcp_http(
         }
     });
     let collab = Arc::clone(&context.collab);
-    let result = listener.serve_draining(
-        stop,
-        move |request, stream| {
-            if let Err(error) = handle_mcp_http_connection(&handler_context, request, stream) {
-                let response = mcp_http_json_error_response(500, error.to_string(), Value::Null);
-                let _ = stream.respond(response);
-            }
-        },
-        // Before the listener stops, editors are told and every document
-        // flushes (design §6.7).
-        Some(Box::new(move || {
-            collab.drain(std::time::Instant::now() + Duration::from_secs(10));
-        })),
-    );
+    // The daemon's listener marks itself alive, so forwarding devices are
+    // not reported stale for time it was down (central sync notifications
+    // §6.3).
+    let alive_root = stop
+        .is_some()
+        .then(|| context.admin.process.as_ref())
+        .flatten()
+        .map(|process| process.state_root.clone());
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let result = std::thread::scope(|scope| {
+        if let (Some(state_root), Some(stop)) = (alive_root.as_deref(), stop) {
+            let done = &done;
+            scope.spawn(move || {
+                vulcan_daemon::notify_ingress::run_alive_marks(state_root, stop, done);
+            });
+        }
+        let result = listener.serve_draining(
+            stop,
+            move |request, stream| {
+                if let Err(error) = handle_mcp_http_connection(&handler_context, request, stream) {
+                    let response =
+                        mcp_http_json_error_response(500, error.to_string(), Value::Null);
+                    let _ = stream.respond(response);
+                }
+            },
+            // Before the listener stops, editors are told and every document
+            // flushes (design §6.7).
+            Some(Box::new(move || {
+                collab.drain(std::time::Instant::now() + Duration::from_secs(10));
+            })),
+        );
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
+        result
+    });
     close_mcp_http_sessions(&context);
     result
 }

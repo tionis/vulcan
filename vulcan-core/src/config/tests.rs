@@ -8071,6 +8071,9 @@ sender = "laptop"
 
 [notifications.people.ada]
 email = "ada@example.org"
+
+[notifications.devices.mako]
+stale_after = "7d"
 "#,
     )
     .expect("local config");
@@ -8090,6 +8093,7 @@ email = "ada@example.org"
         ["email"]
     );
     assert!(eric.quiet().is_some());
+    assert_eq!(notifications.stale_after_ms("mako"), Some(7 * 86_400_000));
 }
 
 #[test]

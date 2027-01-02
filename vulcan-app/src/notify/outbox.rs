@@ -120,6 +120,14 @@ const SCHEMA: &str = "PRAGMA journal_mode = WAL;
         device TEXT PRIMARY KEY,
         state TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS listener_alive (
+        start_ms INTEGER NOT NULL,
+        end_ms INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS forward_silences (
+        start_ms INTEGER NOT NULL,
+        end_ms INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS forward_settled (
         device TEXT NOT NULL,
         problem TEXT NOT NULL,
@@ -945,6 +953,14 @@ impl Outbox {
                 params![now_ms - FORWARD_SETTLED_RETENTION_MS],
             )
             .map_err(AppError::operation)?;
+        for table in ["listener_alive", "forward_silences"] {
+            self.connection
+                .execute(
+                    &format!("DELETE FROM {table} WHERE end_ms < ?1"),
+                    params![now_ms - FORWARD_SETTLED_RETENTION_MS],
+                )
+                .map_err(AppError::operation)?;
+        }
         self.connection
             .execute(
                 "DELETE FROM reminders WHERE state IN ('expired', 'resolved') AND updated_ms < ?1",
@@ -1289,6 +1305,74 @@ impl Outbox {
             )
             .map(|_| ())
             .map_err(AppError::operation)
+    }
+
+    pub fn remove_state(&self, key: &str) -> Result<(), AppError> {
+        self.connection
+            .execute("DELETE FROM producer_state WHERE key = ?1", params![key])
+            .map(|_| ())
+            .map_err(AppError::operation)
+    }
+
+    /// Records that the ingress listener runs at `now_ms`: the latest span
+    /// grows when its end is at most `gap_ms` ago, and a new one starts
+    /// otherwise.
+    pub fn mark_listener_alive(&self, now_ms: i64, gap_ms: i64) -> Result<(), AppError> {
+        let extended = self
+            .connection
+            .execute(
+                "UPDATE listener_alive SET end_ms = ?1
+                 WHERE rowid = (SELECT rowid FROM listener_alive ORDER BY end_ms DESC LIMIT 1)
+                   AND end_ms >= ?2 AND end_ms <= ?1",
+                params![now_ms, now_ms - gap_ms],
+            )
+            .map_err(AppError::operation)?;
+        if extended == 0 {
+            self.connection
+                .execute(
+                    "INSERT INTO listener_alive (start_ms, end_ms) VALUES (?1, ?1)",
+                    params![now_ms],
+                )
+                .map_err(AppError::operation)?;
+        }
+        Ok(())
+    }
+
+    /// The spans the listener ran in that end at or after `since_ms`,
+    /// oldest first.
+    pub fn listener_spans(&self, since_ms: i64) -> Result<Vec<(i64, i64)>, AppError> {
+        self.spans("listener_alive", since_ms)
+    }
+
+    /// Records a time nobody reported, counted as downtime for staleness.
+    pub fn put_forward_silence(&self, start_ms: i64, end_ms: i64) -> Result<(), AppError> {
+        self.connection
+            .execute(
+                "INSERT INTO forward_silences (start_ms, end_ms) VALUES (?1, ?2)",
+                params![start_ms, end_ms],
+            )
+            .map(|_| ())
+            .map_err(AppError::operation)
+    }
+
+    /// The silences that end at or after `since_ms`, oldest first.
+    pub fn forward_silences(&self, since_ms: i64) -> Result<Vec<(i64, i64)>, AppError> {
+        self.spans("forward_silences", since_ms)
+    }
+
+    fn spans(&self, table: &str, since_ms: i64) -> Result<Vec<(i64, i64)>, AppError> {
+        let mut statement = self
+            .connection
+            .prepare(&format!(
+                "SELECT start_ms, end_ms FROM {table} WHERE end_ms >= ?1 ORDER BY start_ms"
+            ))
+            .map_err(AppError::operation)?;
+        let rows = statement
+            .query_map(params![since_ms], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(AppError::operation)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(AppError::operation);
+        rows
     }
 }
 

@@ -30,6 +30,39 @@ use crate::mcp_http_codec::{McpHttpRequest, McpHttpResponse};
 use crate::mcp_http_driver::McpHttpDriver;
 use crate::web_app_api::web_vaults;
 
+/// How often the listener marks itself alive for staleness
+/// (`docs/design/central-sync-notifications.md` §6.3).
+pub const ALIVE_MARK_INTERVAL: std::time::Duration = std::time::Duration::from_mins(1);
+
+/// Marks the ingress listener alive every minute in the outbox under
+/// `state_root` (when one exists: only a device with a notification channel
+/// keeps one), until `stop` or `done`. Downtime between marks is not counted
+/// against forwarding devices.
+pub fn run_alive_marks(
+    state_root: &std::path::Path,
+    stop: &crate::shutdown::ShutdownSignal,
+    done: &std::sync::atomic::AtomicBool,
+) {
+    loop {
+        if let Ok(Some(outbox)) = Outbox::open_existing(state_root) {
+            let now = vulcan_core::current_utc_timestamp_ms();
+            if let Err(error) =
+                outbox.mark_listener_alive(now, vulcan_app::notify::devices::ALIVE_GAP_MS)
+            {
+                eprintln!("level=warning event=notify_alive_mark_failed; {error}");
+            }
+        }
+        // Wake every second so a listener that stops is not held up.
+        for _ in 0..ALIVE_MARK_INTERVAL.as_secs() {
+            if stop.wait_timeout(std::time::Duration::from_secs(1))
+                || done.load(std::sync::atomic::Ordering::SeqCst)
+            {
+                return;
+            }
+        }
+    }
+}
+
 /// Handles one ingress request for the vault `vault`.
 pub(crate) fn handle_notify_ingress<C: McpRequestCore>(
     context: &McpHttpDriver<'_, C>,
@@ -800,5 +833,20 @@ mod tests {
                 .0,
             400
         );
+    }
+
+    #[test]
+    fn the_listener_marks_itself_alive_where_an_outbox_exists() {
+        let temporary = tempfile::tempdir().unwrap();
+        let stop = crate::shutdown::ShutdownSignal::default();
+        let done = std::sync::atomic::AtomicBool::new(true);
+        run_alive_marks(temporary.path(), &stop, &done);
+        assert!(
+            Outbox::open_existing(temporary.path()).unwrap().is_none(),
+            "no outbox is made for it"
+        );
+        let outbox = Outbox::open(temporary.path()).unwrap();
+        run_alive_marks(temporary.path(), &stop, &done);
+        assert_eq!(outbox.listener_spans(0).unwrap().len(), 1);
     }
 }

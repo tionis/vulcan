@@ -78,8 +78,9 @@ pub use hub::{
 };
 mod notifications;
 pub use notifications::{
-    parse_clock, NotificationConfigIssue, NotificationDetail, NotificationKind,
-    NotificationPersonConfig, NotificationsConfig, QuietHours, NOTIFICATION_CHANNELS,
+    parse_clock, parse_stale_after, NotificationConfigIssue, NotificationDetail,
+    NotificationDeviceConfig, NotificationKind, NotificationPersonConfig, NotificationsConfig,
+    QuietHours, DEFAULT_STALE_AFTER_MS, NOTIFICATION_CHANNELS,
 };
 mod partial;
 mod sites;
@@ -7812,6 +7813,9 @@ fn apply_vulcan_overrides(config: &mut VaultConfig, overrides: PartialVulcanConf
         }
         if let Some(people) = notifications.people {
             config.notifications.people.extend(people);
+        }
+        if let Some(devices) = notifications.devices {
+            config.notifications.devices.extend(devices);
         }
     }
     if let Some(data_templates) = overrides.data_templates {
