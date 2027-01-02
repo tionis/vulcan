@@ -444,6 +444,11 @@ fn string_to_number(text: &str) -> f64 {
 /// `StrUnsignedDecimalLiteral` without `Infinity`: digits with an optional
 /// fraction (at least one digit overall) and an optional exponent.
 fn is_decimal_literal(text: &str) -> bool {
+    // Most strings that are not numbers fail on their first character;
+    // checking it first keeps converting a large page cheap.
+    if !text.starts_with(|char: char| char.is_ascii_digit() || char == '.') {
+        return false;
+    }
     let (mantissa, exponent) = match text.find(['e', 'E']) {
         Some(index) => (&text[..index], Some(&text[index + 1..])),
         None => (text, None),

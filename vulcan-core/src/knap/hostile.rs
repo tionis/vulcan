@@ -1,21 +1,47 @@
 //! Hostile input: templates and data that would overflow the stack or take
 //! quadratic time if the parser or the budget let them. Each case asserts
-//! its outcome and that it finishes well within a generous time bound, at a
-//! size where the quadratic behaviour would take many seconds.
+//! its outcome, which for the budget's cases names the limit that counted
+//! the work (operations or value length), so the assertion does not depend
+//! on the machine. A generous time bound only catches a hang: the cases run
+//! in well under a second in a debug build, at sizes where the quadratic
+//! behaviour would take minutes.
 
 use std::time::{Duration, Instant};
 
 use super::*;
 
-/// Far above the linear cost of any case in a debug build.
-const FAST: Duration = Duration::from_secs(3);
+/// A hang, not a slow machine: ten times the slowest case in a debug
+/// build, scaled further on slow runners.
+fn hang_bound() -> Duration {
+    vulcan_test_support::patient(Duration::from_secs(10))
+}
 
 fn timed(name: &str, run: impl FnOnce() -> RenderResult) -> RenderResult {
     let start = Instant::now();
     let result = run();
     let elapsed = start.elapsed();
-    assert!(elapsed < FAST, "{name} took {elapsed:?}");
+    assert!(elapsed < hang_bound(), "{name} took {elapsed:?}");
     result
+}
+
+const MAX_OPERATIONS: &str = "Template exceeded maxOperations";
+const MAX_VALUE_LENGTH: &str = "Template exceeded maxValueLength";
+
+/// Renders `template` and asserts that the render ended with `code`, and
+/// for a limit, that `limit` is the one that stopped it.
+fn stops(name: &str, template: &str, vars: &Map, code: ErrorCode, limit: Option<&str>) {
+    let result = timed(name, || render(template, vars));
+    let last = result.errors.last();
+    assert_eq!(
+        last.map(|error| error.code),
+        Some(code),
+        "{name}: {:?}",
+        result.errors
+    );
+    if let (Some(limit), Some(error)) = (limit, last) {
+        assert_eq!(error.message, limit, "{name}");
+    }
+    assert_eq!(result.output, "", "{name}");
 }
 
 /// Default limits but enough operations for tens of thousands of tags, so
@@ -46,56 +72,83 @@ fn with_items(mut map: Map, count: usize) -> Map {
 /// Left-deep chains nest without recursing in the parser; at 100,000 links
 /// they must stop at the depth limit instead of building a tree whose
 /// recursive drop would overflow a 2 MiB stack (tokio's blocking threads).
-#[test]
-fn long_chains_fail_the_depth_limit_on_a_small_stack() {
-    const LINKS: usize = 100_000;
-    let templates = [
-        ("filters", format!("{{{{ a{} }}}}", " | f".repeat(LINKS))),
-        (
-            "dotted token",
-            format!("{{{{ (a){} }}}}", ".b".repeat(LINKS)),
-        ),
-        (
-            "dot members",
-            format!("{{{{ (a){} }}}}", ".b ".repeat(LINKS)),
-        ),
-        ("brackets", format!("{{{{ a{} }}}}", "[0]".repeat(LINKS))),
-        ("or", format!("{{{{ a{} }}}}", " or a".repeat(LINKS))),
-        ("and", format!("{{{{ a{} }}}}", " and a".repeat(LINKS))),
-        ("fallbacks", format!("{{{{ a{} }}}}", " ?? a".repeat(LINKS))),
-        ("not", format!("{{{{ {}a }}}}", "not ".repeat(LINKS))),
-        (
-            "parentheses",
-            format!("{{{{ {}a{} }}}}", "(".repeat(LINKS), ")".repeat(LINKS)),
-        ),
-        ("nested if", "{% if a %}".repeat(LINKS)),
-        (
-            "filter in set",
-            format!("{{% set x = a{} %}}", " | f".repeat(LINKS)),
-        ),
-    ];
+const LINKS: usize = 100_000;
+
+fn fails_the_depth_limit_on_a_small_stack(name: &'static str, template: String) {
     let worker = std::thread::Builder::new()
         .stack_size(2 * 1024 * 1024)
         .spawn(move || {
-            for (name, template) in templates {
-                let result = timed(name, || render(&template, &Map::new()));
-                assert_eq!(codes(&result), [ErrorCode::LimitExceeded], "{name}");
-                assert_eq!(result.errors[0].message, "Template exceeded maxDepth");
-                assert_eq!(result.output, "", "{name}");
-            }
+            let result = timed(name, || render(&template, &Map::new()));
+            assert_eq!(codes(&result), [ErrorCode::LimitExceeded], "{name}");
+            assert_eq!(result.errors[0].message, "Template exceeded maxDepth");
+            assert_eq!(result.output, "", "{name}");
         })
         .expect("spawn");
     worker.join().expect("no stack overflow");
 }
 
+macro_rules! depth_case {
+    ($test:ident, $template:expr) => {
+        #[test]
+        fn $test() {
+            fails_the_depth_limit_on_a_small_stack(stringify!($test), $template);
+        }
+    };
+}
+
+depth_case!(
+    long_filter_chains_fail_the_depth_limit,
+    format!("{{{{ a{} }}}}", " | f".repeat(LINKS))
+);
+depth_case!(
+    long_dotted_tokens_fail_the_depth_limit,
+    format!("{{{{ (a){} }}}}", ".b".repeat(LINKS))
+);
+depth_case!(
+    long_member_chains_fail_the_depth_limit,
+    format!("{{{{ (a){} }}}}", ".b ".repeat(LINKS))
+);
+depth_case!(
+    long_bracket_chains_fail_the_depth_limit,
+    format!("{{{{ a{} }}}}", "[0]".repeat(LINKS))
+);
+depth_case!(
+    long_or_chains_fail_the_depth_limit,
+    format!("{{{{ a{} }}}}", " or a".repeat(LINKS))
+);
+depth_case!(
+    long_and_chains_fail_the_depth_limit,
+    format!("{{{{ a{} }}}}", " and a".repeat(LINKS))
+);
+depth_case!(
+    long_fallback_chains_fail_the_depth_limit,
+    format!("{{{{ a{} }}}}", " ?? a".repeat(LINKS))
+);
+depth_case!(
+    long_not_chains_fail_the_depth_limit,
+    format!("{{{{ {}a }}}}", "not ".repeat(LINKS))
+);
+depth_case!(
+    deep_parentheses_fail_the_depth_limit,
+    format!("{{{{ {}a{} }}}}", "(".repeat(LINKS), ")".repeat(LINKS))
+);
+depth_case!(
+    deeply_nested_ifs_fail_the_depth_limit,
+    "{% if a %}".repeat(LINKS)
+);
+depth_case!(
+    long_filter_chains_in_set_fail_the_depth_limit,
+    format!("{{% set x = a{} %}}", " | f".repeat(LINKS))
+);
+
 #[test]
 fn joined_identifier_names_parse_in_linear_time() {
-    // 980 KB, within max_template_length.
-    let template = "{{a b}}".repeat(140_000);
+    // 490 KB: a rewrite of the token array per tag would take minutes.
+    let template = "{{a b}}".repeat(70_000);
     let vars = string_variable("a b", "x".to_owned());
     let result = timed("joined names", || roomy().render(&template, &vars));
     assert!(result.errors.is_empty(), "{:?}", result.errors.first());
-    assert_eq!(result.output.len(), 140_000);
+    assert_eq!(result.output.len(), 70_000);
 }
 
 #[test]
@@ -121,20 +174,46 @@ fn searching_a_large_string_in_a_loop_runs_out_of_operations() {
     assert_eq!(result.errors[0].message, "Template exceeded maxOperations");
 }
 
-#[test]
-fn reading_and_comparing_large_strings_in_a_loop_runs_out_of_operations() {
+fn loops_over_a_large_string_run_out_of_operations(template: &str) {
     let vars = with_items(string_variable("s", "A".repeat(1_000_000)), 12_000);
-    let templates = [
+    let result = timed(template, || render(template, &vars));
+    assert_eq!(codes(&result), [ErrorCode::LimitExceeded], "{template}");
+    assert_eq!(result.errors[0].message, MAX_OPERATIONS, "{template}");
+}
+
+#[test]
+fn comparing_a_large_string_in_a_loop_runs_out_of_operations() {
+    loops_over_a_large_string_run_out_of_operations(
         "{% for i in items %}{% if s == t %}{% endif %}{% endfor %}",
+    );
+}
+
+#[test]
+fn converting_a_large_string_in_a_loop_runs_out_of_operations() {
+    loops_over_a_large_string_run_out_of_operations(
         "{% for i in items %}{% if s > 1 %}{% endif %}{% endfor %}",
+    );
+}
+
+#[test]
+fn measuring_a_large_string_in_a_loop_runs_out_of_operations() {
+    loops_over_a_large_string_run_out_of_operations(
         "{% for i in items %}{% if s.length > 1 %}{% endif %}{% endfor %}",
+    );
+}
+
+#[test]
+fn comparing_a_large_collection_in_a_loop_runs_out_of_operations() {
+    loops_over_a_large_string_run_out_of_operations(
         "{% for i in items %}{% if items == 1 %}{% endif %}{% endfor %}",
+    );
+}
+
+#[test]
+fn searching_a_large_collection_in_a_loop_runs_out_of_operations() {
+    loops_over_a_large_string_run_out_of_operations(
         "{% for i in items %}{% if items contains 99999 %}{% endif %}{% endfor %}",
-    ];
-    for template in templates {
-        let result = timed(template, || render(template, &vars));
-        assert_eq!(codes(&result), [ErrorCode::LimitExceeded], "{template}");
-    }
+    );
 }
 
 /// Strings are shared, so reading one is free however large it is: a page
@@ -174,138 +253,223 @@ fn a_large_string_iterable_is_charged_before_each_parse() {
 }
 
 /// Filters charge the work they do on their input and check what they build
-/// as it grows, so a filter over a large value fails fast rather than
-/// building far more than `max_value_length` or looping for minutes.
+/// as it grows, so a filter over a large value fails at a limit rather than
+/// building far more than `max_value_length` or looping for minutes. One
+/// test per case, each building only its own data.
+fn vars(entries: Vec<(&str, Value)>) -> Map {
+    let mut map = Map::new();
+    for (name, value) in entries {
+        map.insert(name.to_owned(), value);
+    }
+    with_items(map, 12_000)
+}
+
+fn megabyte() -> Value {
+    Value::from("a".repeat(1_000_000))
+}
+
+fn many_items() -> Value {
+    Value::array(
+        (0..40_000)
+            .map(|index| Value::from(format!("item {}", 40_000 - index)))
+            .collect(),
+    )
+}
+
+fn commas() -> Value {
+    Value::from("a,".repeat(500_000))
+}
+
+/// 60,000 matches, each replaced by 100 characters: fewer matches than
+/// operations, so the growth is what stops it.
 #[test]
-#[allow(clippy::too_many_lines)]
-fn filters_over_large_values_fail_fast() {
-    let lines = "a\n".repeat(100_000);
-    let commas = "a,".repeat(500_000);
-    let items: Vec<Value> = (0..40_000)
-        .map(|index| Value::from(format!("item {}", 40_000 - index)))
-        .collect();
-    let mut vars = string_variable("s", "a".repeat(1_000_000));
-    vars.insert("lines".to_owned(), Value::from(lines));
-    vars.insert("commas".to_owned(), Value::from(commas));
-    vars.insert("many".to_owned(), Value::array(items));
-    vars.insert("short".to_owned(), Value::from("a".repeat(40)));
-    vars.insert("digits".to_owned(), Value::from("1 ".repeat(200_000)));
-    vars.insert("fields".to_owned(), Value::from("D ".repeat(200_000)));
-    vars.insert("day".to_owned(), Value::from("2024-12-01"));
-    vars.insert("stamps".to_owned(), Value::from("x".repeat(500_000)));
+fn replace_growth_stops_at_the_value_length() {
+    let hundred = "b".repeat(100);
+    let vars = vars(vec![
+        ("s", Value::from("a".repeat(60_000))),
+        ("with", Value::from(format!("\"a\":\"{hundred}\""))),
+        ("regex", Value::from(format!("\"/a/g\":\"$&{hundred}\""))),
+    ]);
+    stops(
+        "replace",
+        "{{ s | replace:with }}",
+        &vars,
+        ErrorCode::LimitExceeded,
+        Some(MAX_VALUE_LENGTH),
+    );
+    stops(
+        "regex replace",
+        "{{ s | replace:regex }}",
+        &vars,
+        ErrorCode::LimitExceeded,
+        Some(MAX_VALUE_LENGTH),
+    );
+}
+
+/// A replacement per character of a large input costs a step each.
+#[test]
+fn replacing_every_character_runs_out_of_operations() {
+    let vars = vars(vec![("s", megabyte())]);
+    let template = r#"{{ s | replace:"a":"b" | length }}"#;
+    stops(
+        "replace",
+        template,
+        &vars,
+        ErrorCode::LimitExceeded,
+        Some(MAX_OPERATIONS),
+    );
+}
+
+#[test]
+fn indent_growth_stops_at_the_value_length() {
+    let vars = vars(vec![("lines", Value::from("a\n".repeat(100_000)))]);
+    let template = "{{ lines | indent:1000 }}";
+    stops(
+        "indent",
+        template,
+        &vars,
+        ErrorCode::LimitExceeded,
+        Some(MAX_VALUE_LENGTH),
+    );
+}
+
+/// One wide cell pads every row of a pretty table to its width.
+#[test]
+fn table_padding_stops_at_the_value_length() {
     let mut wide: Vec<Value> = vec![Value::from("w".repeat(100_000))];
     wide.extend((0..20_000).map(|_| Value::from("x")));
-    vars.insert("wide".to_owned(), Value::array(wide));
-    // 90 levels of arrays around 40,000 lines: each line gets a 180-byte
-    // prefix.
+    let vars = vars(vec![("wide", Value::array(wide))]);
+    let template = "{{ wide | table_pretty }}";
+    stops(
+        "table",
+        template,
+        &vars,
+        ErrorCode::LimitExceeded,
+        Some(MAX_VALUE_LENGTH),
+    );
+}
+
+/// 90 levels of arrays around 40,000 lines: each line gets a 180-byte
+/// prefix.
+#[test]
+fn blockquote_nesting_stops_at_the_value_length() {
     let mut deep = Value::from("line\n".repeat(40_000));
     for _ in 0..90 {
         deep = Value::array(vec![deep]);
     }
-    vars.insert(
-        "deep".to_owned(),
-        Value::array(vec![deep, Value::from(1.0)]),
+    let vars = vars(vec![("deep", Value::array(vec![deep, Value::from(1.0)]))]);
+    let template = "{{ deep | blockquote }}";
+    stops(
+        "blockquote",
+        template,
+        &vars,
+        ErrorCode::LimitExceeded,
+        Some(MAX_VALUE_LENGTH),
     );
-    let cases = [
-        // Growth past max_value_length stops while building.
-        (
-            "replace growth",
-            r#"{{ s | replace:"a":"bbbbbbbbbb" }}"#,
+}
+
+/// Results with many entries exceed the step count; each part is charged
+/// before it is allocated.
+#[test]
+fn split_entries_run_out_of_operations() {
+    let vars = vars(vec![("commas", commas())]);
+    for template in [
+        r#"{{ commas | split:"," }}"#,
+        "{{ commas | split }}",
+        r#"{{ commas | split:"[,]" }}"#,
+    ] {
+        stops(
+            template,
+            template,
+            &vars,
             ErrorCode::LimitExceeded,
-        ),
-        (
-            "regex growth",
-            r#"{{ s | replace:"/a/g":"$&$&$&$&$&$&" }}"#,
-            ErrorCode::LimitExceeded,
-        ),
-        (
-            "indent growth",
-            "{{ lines | indent:1000 }}",
-            ErrorCode::LimitExceeded,
-        ),
-        // One wide cell pads every row of a pretty table to its width.
-        (
-            "table padding",
-            "{{ wide | table_pretty }}",
-            ErrorCode::LimitExceeded,
-        ),
-        (
-            "blockquote nesting",
-            "{{ deep | blockquote }}",
-            ErrorCode::LimitExceeded,
-        ),
-        // Results with many entries exceed the step count.
-        (
-            "split entries",
-            r#"{{ commas | split:"," }}"#,
-            ErrorCode::LimitExceeded,
-        ),
-        // Each part is charged before it is allocated.
-        (
-            "split characters",
-            "{{ commas | split }}",
-            ErrorCode::LimitExceeded,
-        ),
-        (
-            "regex split entries",
-            r#"{{ commas | split:"[,]" }}"#,
-            ErrorCode::LimitExceeded,
-        ),
-        // Repeated scans of a large input exceed the step count.
-        (
-            "replace in a loop",
-            r#"{% for i in items %}{{ s | replace:"zz":"y" }}{% endfor %}"#,
-            ErrorCode::LimitExceeded,
-        ),
-        (
-            "case conversion in a loop",
-            "{% for i in items %}{{ s | kebab | length }}{% endfor %}",
-            ErrorCode::LimitExceeded,
-        ),
-        (
-            "sort in a loop",
-            "{% for i in items %}{{ many | sort | length }}{% endfor %}",
-            ErrorCode::LimitExceeded,
-        ),
-        (
-            "join in a loop",
-            "{% for i in items %}{{ many | join | length }}{% endfor %}",
-            ErrorCode::LimitExceeded,
-        ),
-        (
-            "map in a loop",
-            "{% for i in items %}{{ many | map:x => \"${x}!\" | length }}{% endfor %}",
-            ErrorCode::LimitExceeded,
-        ),
-        // Each field of a strict input format searches the input again.
-        (
-            "strict parse fields",
-            "{{ digits | date:(\"YYYY\", fields) }}",
-            ErrorCode::LimitExceeded,
-        ),
-        // Thirteen characters for each `x` of the format.
-        (
-            "date format growth",
-            "{{ day | date:stamps }}",
-            ErrorCode::LimitExceeded,
-        ),
-        // A catastrophic pattern fails the filter instead of hanging.
-        (
-            "backtracking",
-            r#"{{ short | replace:"/(a+)+\\1b/":"x" }}"#,
-            ErrorCode::FilterError,
-        ),
-    ];
-    let vars = with_items(vars, 12_000);
-    for (name, template, code) in cases {
-        let result = timed(name, || render(template, &vars));
-        assert_eq!(
-            codes(&result).last(),
-            Some(&code),
-            "{name}: {:?}",
-            result.errors
+            Some(MAX_OPERATIONS),
         );
     }
+}
+
+/// Repeated scans of a large input exceed the step count.
+#[test]
+fn scans_in_a_loop_run_out_of_operations() {
+    let vars = vars(vec![("s", megabyte())]);
+    for template in [
+        r#"{% for i in items %}{{ s | replace:"zz":"y" | length }}{% endfor %}"#,
+        "{% for i in items %}{{ s | kebab | length }}{% endfor %}",
+    ] {
+        stops(
+            template,
+            template,
+            &vars,
+            ErrorCode::LimitExceeded,
+            Some(MAX_OPERATIONS),
+        );
+    }
+}
+
+#[test]
+fn collection_filters_in_a_loop_run_out_of_operations() {
+    let vars = vars(vec![("many", many_items())]);
+    for template in [
+        "{% for i in items %}{{ many | sort | length }}{% endfor %}",
+        "{% for i in items %}{{ many | join | length }}{% endfor %}",
+        "{% for i in items %}{{ many | map:x => \"${x}!\" | length }}{% endfor %}",
+    ] {
+        stops(
+            template,
+            template,
+            &vars,
+            ErrorCode::LimitExceeded,
+            Some(MAX_OPERATIONS),
+        );
+    }
+}
+
+/// Each field of a strict input format searches the input again.
+#[test]
+fn strict_date_parsing_runs_out_of_operations() {
+    let vars = vars(vec![
+        ("digits", Value::from("1 ".repeat(200_000))),
+        ("fields", Value::from("D ".repeat(200_000))),
+    ]);
+    let template = "{{ digits | date:(\"YYYY\", fields) }}";
+    stops(
+        "strict parse",
+        template,
+        &vars,
+        ErrorCode::LimitExceeded,
+        Some(MAX_OPERATIONS),
+    );
+}
+
+/// Each token of a format is a match, charged a step.
+#[test]
+fn long_date_formats_run_out_of_operations() {
+    let vars = vars(vec![
+        ("day", Value::from("2024-12-01")),
+        ("stamps", Value::from("x".repeat(500_000))),
+    ]);
+    let template = "{{ day | date:stamps }}";
+    stops(
+        "date format",
+        template,
+        &vars,
+        ErrorCode::LimitExceeded,
+        Some(MAX_OPERATIONS),
+    );
+}
+
+/// A catastrophic pattern fails the filter instead of hanging.
+#[test]
+fn catastrophic_backtracking_fails_the_filter() {
+    let vars = vars(vec![("short", Value::from("a".repeat(40)))]);
+    let template = r#"{{ short | replace:"/(a+)+\\1b/":"x" }}"#;
+    stops(
+        "backtracking",
+        template,
+        &vars,
+        ErrorCode::FilterError,
+        None,
+    );
 }
 
 /// Regular expressions stay linear where JavaScript's are: a word boundary

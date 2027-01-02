@@ -918,9 +918,10 @@ fn ordinal(number: i64) -> String {
     format!("[{number}{suffix}]")
 }
 
-/// `makeParser`'s tokens. `None` where expanding a localized token (`L`,
-/// `l`) throws, as it does for the English locale, which has no formats.
-fn format_parts(format: &str) -> Option<Vec<FormatPart>> {
+/// `makeParser`'s tokens, a step each. `None` where expanding a localized
+/// token (`L`, `l`) throws, as it does for the English locale, which has no
+/// formats.
+fn format_parts(format: &str, context: &mut FilterContext<'_>) -> Result<Option<Vec<FormatPart>>> {
     const FIELDS: [&str; 28] = [
         "A", "a", "Q", "S", "SS", "SSS", "s", "ss", "m", "mm", "H", "h", "HH", "hh", "D", "DD",
         "Do", "w", "ww", "M", "MM", "MMM", "MMMM", "Y", "YY", "YYYY", "Z", "ZZ",
@@ -935,9 +936,12 @@ fn format_parts(format: &str) -> Option<Vec<FormatPart>> {
     });
     let mut position = 0;
     while let Ok(Some(captures)) = LOCALIZED.captures_from(format, position) {
-        let whole = captures.get(0)?;
+        context.step()?;
+        let Some(whole) = captures.get(0) else {
+            break;
+        };
         if captures.get(2).is_some() {
-            return None;
+            return Ok(None);
         }
         position = whole.end().max(whole.start() + 1);
         if position > format.len() {
@@ -947,7 +951,10 @@ fn format_parts(format: &str) -> Option<Vec<FormatPart>> {
     let mut parts = Vec::new();
     let mut position = 0;
     while let Ok(Some(captures)) = TOKENS.captures_from(format, position) {
-        let whole = captures.get(0)?;
+        context.step()?;
+        let Some(whole) = captures.get(0) else {
+            break;
+        };
         let token = whole.as_str();
         if let Some(field) = FIELDS.iter().find(|field| **field == token) {
             parts.push(FormatPart::Field(field));
@@ -961,7 +968,7 @@ fn format_parts(format: &str) -> Option<Vec<FormatPart>> {
             break;
         }
     }
-    Some(parts)
+    Ok(Some(parts))
 }
 
 fn field_regex(field: &str) -> &'static JsRegex {
@@ -1130,7 +1137,7 @@ fn parse_strict(
         let number = Value::from(input).to_number() * if format == "X" { 1000.0 } else { 1.0 };
         time_clip(Some(number).filter(|number| number.is_finite()))
     } else {
-        let parsed = match format_parts(format) {
+        let parsed = match format_parts(format, context)? {
             Some(parts) => parse_fields(input, &parts, context)?,
             None => None,
         };
