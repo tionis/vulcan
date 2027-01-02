@@ -274,6 +274,9 @@ token that has never sent a heartbeat 2 days after it was made.
 
 ### 6.3 Staleness
 
+Only heartbeats count as hearing from a device: a forwarded notice does not refresh its "last
+heard" (vulcan-grimoire's review, 2027-01-02).
+
 - A device is **stale** when `now − last heard − downtime > stale_after + 2 × heartbeat_minutes`.
   `downtime` is the time since last heard during which Citadel's listener was not running: the
   listener writes an "alive" mark to the outbox database every minute, and a gap between marks

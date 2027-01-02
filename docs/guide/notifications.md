@@ -294,7 +294,8 @@ sleep. Each lists every checkout the daemon syncs with its state (`needs-you`, `
 two heartbeats in a row settles on the collector (a wiki removed on the device, say), without a
 fixed notice.
 
-A device not heard for longer than its limit plus two heartbeat intervals is reported once
+Only heartbeats count as hearing from a device; a forwarded notice does not refresh its "last
+heard". A device not heard for longer than its limit plus two heartbeat intervals is reported once
 (`mako has not reported for 3 days`), reminded weekly, and its next heartbeat settles it with a
 silent "reporting again". The limit is 3 days; set another per device in the collector vault:
 

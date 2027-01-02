@@ -722,6 +722,15 @@ mod tests {
     }
 
     #[test]
+    fn a_forwarded_notice_does_not_count_as_hearing_from_the_device() {
+        let (_temporary, mut outbox) = outbox();
+        beat(&mut outbox, &[], 0);
+        open(&mut outbox, "01LATE:opened", &["grimoire"], 10 * MINUTE);
+        let state = load_device(&outbox, "mako").unwrap().unwrap();
+        assert_eq!(state.last_heard_ms, 0);
+    }
+
+    #[test]
     fn heartbeats_are_taken_once_a_minute() {
         let (_temporary, mut outbox) = outbox();
         assert!(!beat(&mut outbox, &[], 10 * MINUTE).rate_limited);
