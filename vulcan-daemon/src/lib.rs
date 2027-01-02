@@ -26,6 +26,7 @@ pub mod hosted_jobs;
 pub mod http;
 pub mod http_policy;
 pub mod hub_delivery;
+pub mod hub_pairing;
 pub mod hub_web;
 #[cfg(feature = "web")]
 pub mod jmap_push;

@@ -4350,6 +4350,7 @@ fn named_runtime_locks_conflict_per_remote_but_not_across_remotes() {
         }],
         redirect_hosts: Vec::new(),
         trusted_proxies: Vec::new(),
+        pairing: None,
     };
     let first = definition("first", Ulid::new());
     let second = definition("second", Ulid::new());
@@ -4469,6 +4470,7 @@ fn resident_mcp_service_groups_instances_and_accepts_multi_vault_definitions() {
         }],
         redirect_hosts: Vec::new(),
         trusted_proxies: Vec::new(),
+        pairing: None,
     };
     assert!(resident_service(&[]).expect("empty registry").is_none());
     let first = definition("first");

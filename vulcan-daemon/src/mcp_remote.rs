@@ -90,6 +90,82 @@ pub struct McpRemoteDefinition {
     /// TCP peer as the client. Device-local: set in `daemon.toml` only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trusted_proxies: Vec<IpAddr>,
+    /// Hub pairing (`docs/design/hub-pairing.md` §4): off unless set and
+    /// enabled. Device-local: set in `daemon.toml` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pairing: Option<McpRemotePairing>,
+}
+
+/// `[mcp_remote.pairing]` (or `pairing` on a vault's opt-in): whether agents
+/// may ask this remote for a service token with `vulcan hub pair`, and
+/// what they may be given.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpRemotePairing {
+    #[serde(default)]
+    pub enabled: bool,
+    /// The permission profiles pairing may hand out, each also within the
+    /// remote's ceiling. A listed profile with `urgent`, admin tools,
+    /// `address = "all"` or host execution is left out (`vulcan doctor`
+    /// says so).
+    #[serde(default)]
+    pub profiles: Vec<String>,
+    /// The longest lifetime a paired token may have, an expiry preset
+    /// (`30d`, `90d`, `1y`); `90d` when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_expiry: Option<String>,
+}
+
+/// The lifetime a pairing request gets when it names none, and the
+/// default `max_expiry`.
+pub const DEFAULT_PAIRING_EXPIRY: &str = "90d";
+
+impl McpRemotePairing {
+    /// `max_expiry` as an expiry preset value.
+    #[must_use]
+    pub fn max_expiry(&self) -> &str {
+        self.max_expiry
+            .as_deref()
+            .map_or(DEFAULT_PAIRING_EXPIRY, pairing_expiry_preset)
+    }
+}
+
+/// An expiry as pairing spells it, as the preset value grants use: `1y` is
+/// `365d`. Anything else is returned unchanged.
+#[must_use]
+pub fn pairing_expiry_preset(value: &str) -> &str {
+    match value.trim() {
+        "1y" => "365d",
+        other => other,
+    }
+}
+
+/// The length in seconds of an expiry preset (`1y` included); `None` for
+/// anything else.
+#[must_use]
+pub fn pairing_expiry_seconds(value: &str) -> Option<u64> {
+    let value = pairing_expiry_preset(value);
+    crate::mcp_grant_expiry::EXPIRY_PRESETS
+        .iter()
+        .find(|preset| preset.value == value)
+        .map(|preset| preset.seconds)
+}
+
+pub(crate) fn validate_pairing(
+    pairing: &McpRemotePairing,
+    remote: &str,
+) -> Result<(), McpRemoteValidationError> {
+    for profile in &pairing.profiles {
+        validate_profile_name(profile, "pairing")?;
+    }
+    if let Some(max) = &pairing.max_expiry {
+        if pairing_expiry_seconds(max).is_none() {
+            return Err(McpRemoteValidationError::new(format!(
+                "remote MCP `{remote}`: pairing max_expiry `{max}` is not an expiry preset such as `30d`, `90d` or `1y`"
+            )));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,6 +199,7 @@ impl AddMcpRemoteRequest {
             vaults: self.vaults,
             redirect_hosts: self.redirect_hosts,
             trusted_proxies: Vec::new(),
+            pairing: None,
         };
         normalize_definition(&mut definition)?;
         Ok(definition)
@@ -210,6 +287,9 @@ pub(crate) fn validate_definition(
     for host in &definition.redirect_hosts {
         validate_redirect_host(host)?;
     }
+    if let Some(pairing) = &definition.pairing {
+        validate_pairing(pairing, definition.id.as_str())?;
+    }
     Ok(())
 }
 
@@ -252,6 +332,12 @@ fn normalize_definition(
     definition.redirect_hosts.dedup();
     definition.trusted_proxies.sort();
     definition.trusted_proxies.dedup();
+    if let Some(pairing) = &mut definition.pairing {
+        for profile in &mut pairing.profiles {
+            *profile = profile.trim().to_string();
+        }
+        pairing.profiles.dedup();
+    }
     definition
         .vaults
         .sort_by(|left, right| left.wiki_id.cmp(&right.wiki_id));
@@ -384,6 +470,37 @@ mod tests {
         assert_eq!(updated.trusted_proxies, parsed.trusted_proxies);
         let text = text.replace("\"::1\", \"127.0.0.1\"", "\"proxy.example\"");
         assert!(toml::from_str::<McpRemoteDefinition>(&text).is_err());
+    }
+
+    #[test]
+    fn pairing_is_read_from_daemon_toml_and_checked() {
+        let mut definition = definition();
+        definition.instance_id = Ulid::nil();
+        let text = toml::to_string(&definition).expect("serialize");
+        assert!(!text.contains("pairing"), "{text}");
+        let with = format!(
+            "{text}\n[pairing]\nenabled = true\nprofiles = [\"agent\", \"researcher\"]\nmax_expiry = \"1y\"\n"
+        );
+        let mut parsed: McpRemoteDefinition = toml::from_str(&with).expect("parse");
+        normalize_definition(&mut parsed).expect("normalize");
+        let pairing = parsed.pairing.clone().expect("pairing");
+        assert!(pairing.enabled);
+        assert_eq!(pairing.profiles, vec!["agent", "researcher"]);
+        assert_eq!(pairing.max_expiry(), "365d");
+        assert_eq!(McpRemotePairing::default().max_expiry(), "90d");
+        let updated = UpdateMcpRemoteRequest {
+            public_url: Some("https://mcp.example.test/other".to_string()),
+            ..UpdateMcpRemoteRequest::default()
+        }
+        .apply(parsed.clone())
+        .expect("update");
+        assert_eq!(updated.pairing, parsed.pairing);
+        // Not a preset, and unknown keys, are refused.
+        let bad = with.replace("\"1y\"", "\"2y\"");
+        let mut parsed: McpRemoteDefinition = toml::from_str(&bad).expect("parse");
+        assert!(normalize_definition(&mut parsed).is_err());
+        let unknown = format!("{with}roles = [\"operator\"]\n");
+        assert!(toml::from_str::<McpRemoteDefinition>(&unknown).is_err());
     }
 
     #[test]

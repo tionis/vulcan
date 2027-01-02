@@ -748,6 +748,58 @@ fn trusted_proxies_of_a_vault_opt_in_reach_the_remote_and_survive_a_new_address(
     assert_ne!(device.plan(&[]).code, 0);
 }
 
+#[test]
+fn pairing_of_a_vault_opt_in_reaches_the_remote_and_doctor_checks_it() {
+    let device = Device::new();
+    let notes = device.vault_dir("notes");
+    write_vault_remote(&notes, "https://me.example.invalid/");
+    let config = notes.join(".vulcan/config.toml");
+    let mut text = fs::read_to_string(&config).unwrap().replace(
+        "ceiling_profile = \"writer\"",
+        "ceiling_profile = \"unrestricted\"",
+    );
+    text.push_str(
+        "\n[permissions.profiles.agent]\nread = \"all\"\n\n\
+         [permissions.profiles.loud]\nread = \"all\"\n\
+         hub = { access = \"post\", topics = \"all\", urgent = true }\n\n\
+         [hub]\nenabled = true\n",
+    );
+    fs::write(&config, text).unwrap();
+    device.write_config(&format!(
+        "[[vault]]\nid = \"notes\"\npath = '{}'\n\
+         mcp_remote = {{ bind = \"127.0.0.1:18765\", pairing = {{ enabled = true, profiles = [\"agent\", \"loud\"], max_expiry = \"1y\" }} }}\n",
+        notes.display()
+    ));
+    assert_eq!(device.apply(&[]).code, 0);
+    let shown = device.run(&["--output", "json", "mcp", "remote", "show", "notes"]);
+    assert_eq!(shown.code, 0, "{}{}", shown.stdout, shown.stderr);
+    assert_eq!(
+        shown.json()["pairing"],
+        serde_json::json!({ "enabled": true, "profiles": ["agent", "loud"], "max_expiry": "1y" }),
+        "{}",
+        shown.stdout
+    );
+
+    let served = device.run(&["vault", "set", "notes", "--serve-remote", "127.0.0.1:18766"]);
+    assert_eq!(served.code, 0, "{}{}", served.stdout, served.stderr);
+    let written = fs::read_to_string(device.daemon_toml()).unwrap();
+    assert!(written.contains("pairing = { enabled = true"), "{written}");
+
+    let doctor = device.run(&["--vault", "notes", "--output", "json", "doctor"]);
+    let report = doctor.json();
+    let codes = report["config"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no config issues: {report}"))
+        .iter()
+        .map(|issue| issue["code"].as_str().unwrap_or_default().to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        codes,
+        ["pairing-profile-excluded", "pairing-no-approver"],
+        "{report}"
+    );
+}
+
 /// A vault `notes` whose shared config describes a remote, opted in on
 /// this device at 127.0.0.1:18765.
 fn opted_in_vault(device: &Device) -> PathBuf {

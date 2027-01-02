@@ -1363,16 +1363,19 @@ impl WikiRegistry {
                 wiki.execution_trust.clone_from(trust);
             }
             if let Some(opt_in) = &request.mcp_remote {
-                // A new address keeps the device's trusted proxies unless
-                // the request names its own.
-                let kept = wiki
-                    .mcp_remote
-                    .as_ref()
-                    .map_or_else(Vec::new, |old| old.trusted_proxies.clone());
+                // A new address keeps the device's trusted proxies and
+                // pairing unless the request names its own.
+                let (kept, pairing) = wiki.mcp_remote.as_ref().map_or_else(
+                    || (Vec::new(), None),
+                    |old| (old.trusted_proxies.clone(), old.pairing.clone()),
+                );
                 wiki.mcp_remote.clone_from(opt_in);
                 if let Some(new) = wiki.mcp_remote.as_mut() {
                     if new.trusted_proxies.is_empty() {
                         new.trusted_proxies = kept;
+                    }
+                    if new.pairing.is_none() {
+                        new.pairing = pairing;
                     }
                 }
             }

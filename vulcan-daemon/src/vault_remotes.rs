@@ -7,6 +7,8 @@
 //! id = "notes"
 //! path = "~/notes"
 //! mcp_remote = { bind = "0.0.0.0:8765", trusted_proxies = ["127.0.0.1"] }
+//! # or, with hub pairing:
+//! # mcp_remote = { bind = "0.0.0.0:8765", pairing = { enabled = true, profiles = ["agent"] } }
 //! ```
 //!
 //! The registry builds these definitions each time it loads `daemon.toml`
@@ -37,6 +39,10 @@ pub struct VaultRemoteOptIn {
     /// `[[mcp_remote]]`. Device-local, never in the vault's settings.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trusted_proxies: Vec<std::net::IpAddr>,
+    /// Hub pairing for the remote, as on a `[[mcp_remote]]`. Device-local,
+    /// so no commit to the vault can turn it on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pairing: Option<crate::mcp_remote::McpRemotePairing>,
 }
 
 /// How an opted-in vault's remote resolved on this load.
@@ -180,6 +186,7 @@ fn build(
         .clone_from(&opt_in.trusted_proxies);
     definition.trusted_proxies.sort();
     definition.trusted_proxies.dedup();
+    definition.pairing.clone_from(&opt_in.pairing);
     let McpRemoteAuthentication::IndieAuth { identity: asked } = &definition.authentication;
     let asked = asked.clone();
     let accepted = identities

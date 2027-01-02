@@ -1561,6 +1561,7 @@ mod tests {
                     }],
                     redirect_hosts: Vec::new(),
                     trusted_proxies: Vec::new(),
+                    pairing: None,
                 });
         }
         let links = AppLinks::for_vault(&config, "notes");
