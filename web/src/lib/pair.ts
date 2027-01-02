@@ -16,6 +16,8 @@ export interface PairRequest {
   host_label: string | null;
   /** Where the hub saw the request come from, when known. */
   source: string | null;
+  /** It came through a proxy the listener does not trust: no address is known. */
+  behind_proxy: boolean;
   /** Unix seconds. */
   requested_at: number;
   expires_at: number;

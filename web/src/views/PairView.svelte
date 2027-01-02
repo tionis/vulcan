@@ -5,7 +5,8 @@
   // both what the requester says about itself), and approves it, possibly
   // narrower, or rejects it. The server checks everything again and decides
   // who may; wrong codes lock the form for up to an hour.
-  import { ApiError } from "../lib/api";
+  import { onDestroy } from "svelte";
+  import { ApiError, signInHref } from "../lib/api";
   import { completeCode, expiryLabel, pair, tidyCode, type Claimed } from "../lib/pair";
   import { formatDate, t } from "../lib/strings";
 
@@ -17,10 +18,26 @@
   let expiry = $state("");
   let error = $state<string | null>(null);
   let done = $state<string | null>(null);
+  let signIn = $state(false);
+  // Closes the card when its request expires.
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  onDestroy(() => {
+    if (timer) clearTimeout(timer);
+  });
+
+  function close(message: string): void {
+    if (timer) clearTimeout(timer);
+    timer = null;
+    claimed = null;
+    code = "";
+    error = message;
+  }
 
   const tidy = $derived(tidyCode(code));
 
   function explain(caught: unknown): string {
+    signIn = caught instanceof ApiError && caught.status === 401;
+    if (signIn) return t("pair.signIn");
     if (caught instanceof ApiError) {
       if (caught.status === 404) return t("pair.noSuch");
       if (caught.status === 429) return t("pair.locked");
@@ -39,6 +56,9 @@
       claimed = await pair.claim(tidy);
       profile = claimed.request.profile;
       expiry = claimed.request.expiry;
+      const left = claimed.request.expires_at * 1000 - Date.now();
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => close(t("pair.expired")), Math.max(left, 0));
     } catch (caught) {
       claimed = null;
       error = explain(caught);
@@ -60,16 +80,22 @@
         await pair.reject(tidy);
         done = t("pair.rejected", { name });
       }
+      if (timer) clearTimeout(timer);
+      timer = null;
       claimed = null;
       code = "";
     } catch (caught) {
-      error = explain(caught);
+      // A request gone meanwhile (expired, decided elsewhere) closes the card.
+      if (caught instanceof ApiError && caught.status === 404) close(t("pair.expired"));
+      else error = explain(caught);
     } finally {
       deciding = false;
     }
   }
 
   const when = (seconds: number): string => formatDate(seconds * 1000);
+  const clock = (seconds: number): string =>
+    new Date(seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 </script>
 
 <div class="pair-page">
@@ -97,7 +123,10 @@
   {/if}
 
   {#if error}
-    <p class="error" role="alert">{error}</p>
+    <p class="error" role="alert">
+      {error}
+      {#if signIn}<a href={signInHref()}>{t("pair.signInLink")}</a>{/if}
+    </p>
   {/if}
   {#if done}
     <p role="status">{done}</p>
@@ -122,8 +151,12 @@
       <dl>
         <dt>{t("pair.requested")}</dt>
         <dd>{when(request.requested_at)}</dd>
+        <dt>{t("pair.expires")}</dt>
+        <dd class="expires">{clock(request.expires_at)}</dd>
         <dt>{t("pair.source")}</dt>
-        <dd class="source">{request.source ?? t("pair.unknownSource")}</dd>
+        <dd class="source">
+          {request.source ?? (request.behind_proxy ? t("pair.behindProxy") : t("pair.unknownSource"))}
+        </dd>
       </dl>
 
       <div class="declared">

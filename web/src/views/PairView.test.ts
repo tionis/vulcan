@@ -55,8 +55,9 @@ const claimed = {
     expiry: "90d",
     host_label: "Eric's <b>laptop</b>",
     source: "198.51.100.7",
-    requested_at: 1_800_000_000,
-    expires_at: 1_800_000_600,
+    behind_proxy: false,
+    requested_at: Math.floor(Date.now() / 1000),
+    expires_at: Math.floor(Date.now() / 1000) + 600,
     sponsor: null,
   },
   profiles: ["agent", "reader"],
@@ -132,5 +133,54 @@ describe("PairView", () => {
     mounted = mount(PairView, { target: document.body });
     type("WDJB-MJ");
     expect(document.querySelector<HTMLButtonElement>("button[type=submit]")!.disabled).toBe(true);
+  });
+
+  it("closes the card when the request is gone, and asks to sign in on a 401", async () => {
+    const calls = stubPair({
+      "pair/claim": [200, { ...claimed, request: { ...claimed.request, source: null, behind_proxy: true } }],
+    });
+    mounted = mount(PairView, { target: document.body });
+    type("WDJB-MJHT");
+    submit();
+    await settled();
+    expect(document.querySelector(".source")?.textContent?.trim()).toBe("behind a proxy, unknown");
+    expect(document.querySelector(".expires")?.textContent).not.toBe("");
+    // Approving a request gone meanwhile closes the card instead of
+    // inviting more clicks.
+    document.querySelector<HTMLButtonElement>("button.approve")!.click();
+    await settled();
+    expect(calls.map((call) => call.route)).toEqual(["pair/claim", "pair/approve"]);
+    expect(document.querySelector("button.approve")).toBeNull();
+    expect(document.querySelector("[role=alert]")?.textContent).toContain("expired");
+
+    unmount(mounted);
+    stubPair({ "pair/claim": [401, { error: { code: "unauthenticated", message: "sign in" } }] });
+    mounted = mount(PairView, { target: document.body });
+    type("WDJB-MJHT");
+    submit();
+    await settled();
+    expect(document.querySelector("[role=alert] a")?.getAttribute("href")).toContain("hub/login");
+  });
+
+  it("closes the card at the request's expiry", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const soon = { ...claimed, request: { ...claimed.request, expires_at: Math.floor(Date.now() / 1000) + 5 } };
+      stubPair({ "pair/claim": [200, soon] });
+      mounted = mount(PairView, { target: document.body });
+      type("WDJB-MJHT");
+      submit();
+      for (let round = 0; round < 10; round++) {
+        await vi.advanceTimersByTimeAsync(0);
+        await tick();
+      }
+      expect(document.querySelector("button.approve")).not.toBeNull();
+      await vi.advanceTimersByTimeAsync(6_000);
+      flushSync();
+      expect(document.querySelector("button.approve")).toBeNull();
+      expect(document.querySelector("[role=alert]")?.textContent).toContain("expired");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
