@@ -747,12 +747,30 @@ fn send_due_heartbeat(
     if !timer.due(mono, SystemTime::now()) {
         return;
     }
-    // A missed heartbeat is missed: the next is an interval later.
-    timer.sent(mono);
-    match registry.load() {
+    let outcome = match registry.load() {
         Ok(config) => crate::forward::send_heartbeat(forward, client, &config, state_root),
-        Err(error) => eprintln!("level=warning event=notify_heartbeat_failed; {error}"),
+        Err(error) => crate::forward::HeartbeatSend::Skipped(error.to_string()),
+    };
+    // A heartbeat that reached nobody (the network not yet up after a
+    // resume) is tried again at the next wake; any other is done, and the
+    // next is an interval later.
+    if !matches!(outcome, crate::forward::HeartbeatSend::Transport(_)) {
+        timer.sent(mono);
     }
+}
+
+/// [`send_due_heartbeat`] for the forward module's tests.
+#[cfg(test)]
+pub(crate) fn send_due_heartbeat_for_tests(
+    heartbeats: &mut (
+        crate::registry::DaemonForwardConfig,
+        crate::forward::HeartbeatTimer,
+    ),
+    client: &reqwest::blocking::Client,
+    registry: &WikiRegistry,
+    state_root: &Path,
+) {
+    send_due_heartbeat(Some(heartbeats), Some(client), registry, state_root);
 }
 
 /// Records the notices whose time came without a job (network durations,

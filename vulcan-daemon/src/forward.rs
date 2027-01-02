@@ -24,19 +24,24 @@ use vulcan_sync::SyncJobState;
 /// (design §6.1), from the registry, the retained jobs and the open
 /// problems under `state_root`. Reads files only, so it works without a
 /// running daemon.
-#[must_use]
-pub fn local_checkouts(config: &DaemonConfig, state_root: &Path) -> Vec<HeartbeatCheckout> {
-    let problems = crate::problems::stored_problems(state_root).unwrap_or_default();
+pub fn local_checkouts(
+    config: &DaemonConfig,
+    state_root: &Path,
+) -> Result<Vec<HeartbeatCheckout>, String> {
+    // An unreadable state is an error, never "no problems": two heartbeats
+    // saying so would settle every forwarded problem on the collector.
+    let problems = crate::problems::stored_problems(state_root)
+        .map_err(|error| format!("cannot read problems.json: {error}"))?;
     let jobs = crate::supervisor::SyncSupervisor::inspect_at(state_root.join("daemon/jobs.json"))
         .and_then(|supervisor| supervisor.list())
-        .unwrap_or_default();
+        .map_err(|error| format!("cannot read jobs.json: {error}"))?;
     let mut by_wiki: BTreeMap<&str, Vec<&SupervisedSyncJob>> = BTreeMap::new();
     for job in &jobs {
         if let Some(wiki) = job.job.wiki_id.as_deref() {
             by_wiki.entry(wiki).or_default().push(job);
         }
     }
-    config
+    Ok(config
         .vaults
         .iter()
         .filter(|registration| registration.sync_backend.as_deref() != Some("none"))
@@ -50,7 +55,7 @@ pub fn local_checkouts(config: &DaemonConfig, state_root: &Path) -> Vec<Heartbea
             let jobs = by_wiki.get(wiki).map_or(&[][..], Vec::as_slice);
             checkout(wiki, registration.sync_paused, &own, jobs)
         })
-        .collect()
+        .collect())
 }
 
 /// When a heartbeat is due (design §6.1): at daemon start, every interval,
@@ -94,14 +99,32 @@ impl HeartbeatTimer {
     }
 }
 
-/// This device's heartbeat: its version, interval and checkouts.
-#[must_use]
-pub fn heartbeat(config: &DaemonConfig, state_root: &Path, minutes: u32) -> Heartbeat {
-    Heartbeat::new(
+/// This device's heartbeat: its version, interval and checkouts; an error
+/// when its sync state cannot be read.
+pub fn heartbeat(
+    config: &DaemonConfig,
+    state_root: &Path,
+    minutes: u32,
+) -> Result<Heartbeat, String> {
+    Ok(Heartbeat::new(
         env!("CARGO_PKG_VERSION"),
         minutes,
-        local_checkouts(config, state_root),
-    )
+        local_checkouts(config, state_root)?,
+    ))
+}
+
+/// What became of one heartbeat.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeartbeatSend {
+    /// Taken, or refused as too soon after another (429).
+    Sent,
+    /// The collector answered with another status: missed, not retried.
+    Refused(u16),
+    /// Nothing reached the collector (the network is not up after a
+    /// resume, say): worth trying again at the next wake.
+    Transport(String),
+    /// Not sent: the sync state or the token could not be read.
+    Skipped(String),
 }
 
 /// Posts `body` to the collector with the device token; the HTTP status,
@@ -135,23 +158,39 @@ pub fn post_forward(
 
 /// Sends this device's heartbeat, logging what went wrong; a 429 (one was
 /// taken within the last minute) is fine.
+#[must_use = "a transport error should be retried"]
 pub fn send_heartbeat(
     forward: &DaemonForwardConfig,
     client: &reqwest::blocking::Client,
     config: &DaemonConfig,
     state_root: &Path,
-) {
-    let beat = heartbeat(config, state_root, forward.heartbeat_minutes);
-    let outcome = serde_json::to_vec(&beat)
-        .map_err(|error| error.to_string())
-        .and_then(|body| post_forward(forward, client, &body, None));
-    match outcome {
-        Ok(status) if (200..300).contains(&status) || status == 429 => {}
-        Ok(status) => eprintln!(
+) -> HeartbeatSend {
+    let outcome = match heartbeat(config, state_root, forward.heartbeat_minutes)
+        .and_then(|beat| serde_json::to_vec(&beat).map_err(|error| error.to_string()))
+    {
+        Err(error) => HeartbeatSend::Skipped(error),
+        Ok(body) => match std::env::var(&forward.token_env) {
+            Err(_) => HeartbeatSend::Skipped(format!("`{}` is not set", forward.token_env)),
+            Ok(_) => match post_forward(forward, client, &body, None) {
+                Ok(status) if (200..300).contains(&status) || status == 429 => HeartbeatSend::Sent,
+                Ok(status) => HeartbeatSend::Refused(status),
+                Err(error) => HeartbeatSend::Transport(error),
+            },
+        },
+    };
+    match &outcome {
+        HeartbeatSend::Sent => {}
+        HeartbeatSend::Refused(status) => eprintln!(
             "level=warning event=notify_heartbeat_failed status={status}; the collector refused the heartbeat"
         ),
-        Err(error) => eprintln!("level=warning event=notify_heartbeat_failed; {error}"),
+        HeartbeatSend::Transport(error) => eprintln!(
+            "level=warning event=notify_heartbeat_failed reason=transport; {error}; trying again at the next wake"
+        ),
+        HeartbeatSend::Skipped(error) => {
+            eprintln!("level=warning event=notify_heartbeat_skipped; {error}");
+        }
     }
+    outcome
 }
 
 /// What `vulcan notify forward test` did.
@@ -160,8 +199,10 @@ pub struct ForwardTestReport {
     pub url: String,
     pub vault: String,
     pub device: String,
-    /// The heartbeat sent (or, with `dry_run`, that would be sent).
-    pub heartbeat: Heartbeat,
+    /// The heartbeat sent (or, with `dry_run`, that would be sent); absent
+    /// when heartbeats are off (`heartbeat_minutes = 0`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub heartbeat: Option<Heartbeat>,
     /// The collector's answers, absent on a dry run.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub heartbeat_status: Option<u16>,
@@ -185,7 +226,13 @@ pub fn forward_test(
     dry_run: bool,
 ) -> Result<ForwardTestReport, String> {
     let device = vulcan_app::hub::local_device_name();
-    let beat = heartbeat(config, state_root, forward.heartbeat_minutes.max(1));
+    // With heartbeats off none is sent: one would register an interval the
+    // device never keeps, and it would go stale.
+    let beat = if forward.heartbeat_minutes == 0 {
+        None
+    } else {
+        Some(heartbeat(config, state_root, forward.heartbeat_minutes)?)
+    };
     let mut report = ForwardTestReport {
         url: forward.url(),
         vault: forward.vault.clone(),
@@ -206,8 +253,13 @@ pub fn forward_test(
         .timeout(Duration::from_secs(10))
         .build()
         .map_err(|error| error.to_string())?;
-    let body = serde_json::to_vec(&report.heartbeat).map_err(|error| error.to_string())?;
-    let heartbeat_status = post_forward(forward, &client, &body, None)?;
+    let heartbeat_status = match &report.heartbeat {
+        Some(beat) => {
+            let body = serde_json::to_vec(beat).map_err(|error| error.to_string())?;
+            Some(post_forward(forward, &client, &body, None)?)
+        }
+        None => None,
+    };
     let notice_id = format!("test-{}:test", ulid::Ulid::new());
     let notice = serde_json::json!({
         "version": 1,
@@ -226,12 +278,14 @@ pub fn forward_test(
         Some(&format!("vulcan-sync-notice-{notice_id}")),
     )?;
     let taken = |status: u16| (200..300).contains(&status);
-    report.ok = (taken(heartbeat_status) || heartbeat_status == 429) && taken(notice_status);
-    report.hint = [heartbeat_status, notice_status]
+    report.ok = heartbeat_status.is_none_or(|status| taken(status) || status == 429)
+        && taken(notice_status);
+    report.hint = heartbeat_status
         .into_iter()
+        .chain([notice_status])
         .find(|status| !taken(*status) && *status != 429)
         .map(|status| refusal_hint(status).to_string());
-    report.heartbeat_status = Some(heartbeat_status);
+    report.heartbeat_status = heartbeat_status;
     report.notice_status = Some(notice_status);
     Ok(report)
 }
@@ -436,6 +490,10 @@ pub struct ThisDevice {
     pub device: String,
     pub daemon_version: String,
     pub checkouts: Vec<HeartbeatCheckout>,
+    /// Why this device's checkouts could not be read (no heartbeat is sent
+    /// then either).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checkouts_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -477,10 +535,12 @@ pub fn devices_report(
     state_root: &Path,
     daemon_version: &str,
 ) -> Result<DevicesReport, String> {
+    let checkouts = local_checkouts(config, state_root);
     let this_device = ThisDevice {
         device: vulcan_app::hub::local_device_name(),
         daemon_version: daemon_version.to_string(),
-        checkouts: local_checkouts(config, state_root),
+        checkouts_error: checkouts.as_ref().err().cloned(),
+        checkouts: checkouts.unwrap_or_default(),
     };
     let mut devices = BTreeMap::<String, DeviceReport>::new();
     if let Some(outbox) = Outbox::open_existing(state_root).map_err(|error| error.to_string())? {
@@ -996,5 +1056,82 @@ mod tests {
             .unwrap();
         }
         assert!(!codes(&config, now).contains(&"forward-token-unset".to_string()));
+    }
+
+    #[test]
+    fn forward_test_sends_no_heartbeat_when_heartbeats_are_off() {
+        let temporary = tempfile::tempdir().unwrap();
+        let token_env = "VULCAN_TEST_FORWARD_TOKEN_OFF";
+        std::env::set_var(token_env, "vat_test");
+        let (endpoint, collector) = collector(vec![200]);
+        let mut forward = forward_config(endpoint, token_env);
+        forward.heartbeat_minutes = 0;
+        let report =
+            forward_test(&forward, &DaemonConfig::default(), temporary.path(), false).unwrap();
+        assert!(report.ok, "{report:?}");
+        assert!(report.heartbeat.is_none() && report.heartbeat_status.is_none());
+        let requests = collector.join().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].contains("sync_forward_test"));
+    }
+
+    #[test]
+    fn an_unreadable_sync_state_sends_no_heartbeat() {
+        let temporary = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(temporary.path().join("daemon")).unwrap();
+        std::fs::write(temporary.path().join("daemon/problems.json"), "{not json").unwrap();
+        assert!(local_checkouts(&DaemonConfig::default(), temporary.path()).is_err());
+        let token_env = "VULCAN_TEST_FORWARD_TOKEN_UNREADABLE";
+        std::env::set_var(token_env, "vat_test");
+        // Nothing listens there: a request would be a transport error.
+        let forward = forward_config("http://127.0.0.1:9".to_string(), token_env);
+        let client = reqwest::blocking::Client::new();
+        assert!(matches!(
+            send_heartbeat(
+                &forward,
+                &client,
+                &DaemonConfig::default(),
+                temporary.path()
+            ),
+            HeartbeatSend::Skipped(_)
+        ));
+        let report = devices_report(&DaemonConfig::default(), temporary.path(), "0.7.2").unwrap();
+        assert!(report.this_device.checkouts_error.is_some());
+    }
+
+    #[test]
+    fn a_heartbeat_that_reached_nobody_is_retried_at_the_next_wake() {
+        let temporary = tempfile::tempdir().unwrap();
+        let token_env = "VULCAN_TEST_FORWARD_TOKEN_RETRY";
+        std::env::set_var(token_env, "vat_test");
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let registry = crate::registry::WikiRegistry::at(temporary.path().join("daemon.toml"));
+        // Refused connection: not marked sent, so due again at once.
+        let mut heartbeats = (
+            forward_config("http://127.0.0.1:9".to_string(), token_env),
+            HeartbeatTimer::new(15),
+        );
+        crate::alert_delivery::send_due_heartbeat_for_tests(
+            &mut heartbeats,
+            &client,
+            &registry,
+            temporary.path(),
+        );
+        assert!(heartbeats.1.due(Instant::now(), SystemTime::now()));
+        // A refusal by the collector is done: the next one is an interval
+        // later.
+        let (endpoint, collector) = collector(vec![401]);
+        let mut heartbeats = (forward_config(endpoint, token_env), HeartbeatTimer::new(15));
+        crate::alert_delivery::send_due_heartbeat_for_tests(
+            &mut heartbeats,
+            &client,
+            &registry,
+            temporary.path(),
+        );
+        collector.join().unwrap();
+        assert!(!heartbeats.1.due(Instant::now(), SystemTime::now()));
     }
 }

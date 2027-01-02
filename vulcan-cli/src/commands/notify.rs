@@ -894,7 +894,11 @@ fn print_devices(cli: &Cli, report: &vulcan_daemon::forward::DevicesReport) {
         Cell::plain(this.device.clone()),
         Cell::plain("(this device)"),
         Cell::plain(this.daemon_version.clone()),
-        Cell::plain(checkouts(&this.checkouts)),
+        Cell::plain(if this.checkouts_error.is_some() {
+            "(unreadable)".to_string()
+        } else {
+            checkouts(&this.checkouts)
+        }),
         Cell::plain(""),
     ]];
     for device in &report.devices {
@@ -949,6 +953,9 @@ fn print_devices(cli: &Cli, report: &vulcan_daemon::forward::DevicesReport) {
         palette,
     );
     print!("{out}");
+    if let Some(error) = &this.checkouts_error {
+        println!("\nThis device's checkouts cannot be read, so it sends no heartbeat: {error}");
+    }
     if report.devices.is_empty() && !cli.no_header {
         println!(
             "\nNo device forwards here. `vulcan vault token create <vault> --forward --device <name> --person <person>` makes a device token."
@@ -989,8 +996,11 @@ fn notify_forward_test(
         print_json(&report)?;
     } else if dry_run {
         println!(
-            "Would send a heartbeat ({} checkouts) and a test notice as `{}` to {}.",
-            report.heartbeat.checkouts.len(),
+            "Would send {} and a test notice as `{}` to {}.",
+            report.heartbeat.as_ref().map_or_else(
+                || "no heartbeat (heartbeats are off)".to_string(),
+                |beat| format!("a heartbeat ({} checkouts)", beat.checkouts.len())
+            ),
             report.device,
             report.url
         );
@@ -1002,7 +1012,9 @@ fn notify_forward_test(
     } else {
         println!(
             "The collector answered {} to the heartbeat and {} to the test notice.",
-            report.heartbeat_status.unwrap_or_default(),
+            report
+                .heartbeat_status
+                .map_or_else(|| "nothing (off)".to_string(), |status| status.to_string()),
             report.notice_status.unwrap_or_default()
         );
     }
