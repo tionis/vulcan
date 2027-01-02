@@ -17,7 +17,8 @@ use crate::mcp_remote::McpRemoteId;
 use crate::mcp_session::McpSessionAuthority;
 use crate::mcp_state::{
     ConnectionGrant, ConnectionGrantReport, CreateConnectionGrant, CreateServiceToken,
-    IssuedRefreshToken, McpAuthorizationStore, McpStateError, ServiceTokenSecret,
+    IssuedRefreshToken, McpAuthorizationStore, McpStateError, ServiceTokenOrigin,
+    ServiceTokenSecret,
 };
 use crate::registry::WikiId;
 
@@ -161,6 +162,10 @@ pub struct NamedServiceTokenCreation<'a> {
     pub replaces: Option<Ulid>,
     /// The new connection's id, allocated by the caller; else a new one.
     pub id: Option<Ulid>,
+    /// The human who approved a hub pairing request for this token, which
+    /// applies pairing's rules (`ServiceTokenOrigin::Pairing`); `None` for
+    /// an operator's token.
+    pub pairing_approver: Option<&'a str>,
 }
 
 /// A service token that replaced another connection.
@@ -690,6 +695,12 @@ impl NamedMcpRuntime {
                     expires_at,
                     replaces: request.replaces,
                     id: request.id,
+                    origin: request.pairing_approver.map_or(
+                        ServiceTokenOrigin::Operator,
+                        |approver| ServiceTokenOrigin::Pairing {
+                            approver: approver.to_string(),
+                        },
+                    ),
                 },
                 dry_run,
             )
@@ -1062,6 +1073,7 @@ mod tests {
             now: 1_700_000_000,
             replaces: None,
             id: None,
+            pairing_approver: None,
         }
     }
 
@@ -1734,6 +1746,15 @@ mod tests {
             .collect()
     }
 
+    fn revoked(runtime: &NamedMcpRuntime, id: Ulid) -> bool {
+        runtime
+            .authorization_store
+            .show_grant(id)
+            .expect("grant")
+            .revoked_at
+            .is_some()
+    }
+
     #[test]
     fn a_replacement_takes_over_the_principal_as_made_by_the_caller() {
         let (_temporary, runtime) = runtime();
@@ -1758,12 +1779,7 @@ mod tests {
         assert!(replaced.principal.is_none());
         assert!(replaced.token.is_some());
         let first = replaced.report.id;
-        assert!(runtime
-            .authorization_store
-            .show_grant(old.id)
-            .expect("old grant")
-            .revoked_at
-            .is_some());
+        assert!(revoked(&runtime, old.id));
 
         fs::write(
             paths.vulcan_dir().join("config.toml"),
@@ -1785,12 +1801,7 @@ mod tests {
             .expect("dry run");
         assert_eq!(plan.principal, Some(format!("grant:{first}")));
         assert!(plan.token.is_none());
-        assert!(runtime
-            .authorization_store
-            .show_grant(first)
-            .expect("grant")
-            .revoked_at
-            .is_none());
+        assert!(!revoked(&runtime, first));
 
         // A token that cannot be created takes its binding back.
         let refused = runtime.replace_service_token(
@@ -1803,16 +1814,23 @@ mod tests {
             false,
         );
         assert!(refused.is_err());
-        assert!(runtime
-            .authorization_store
-            .show_grant(first)
-            .expect("grant")
-            .revoked_at
-            .is_none());
+        assert!(!revoked(&runtime, first));
 
+        // A pairing renewal, recorded with its approver.
         let done = runtime
-            .replace_service_token(&replacing, "human:eric", false)
+            .replace_service_token(
+                &NamedServiceTokenCreation {
+                    pairing_approver: Some("https://eric.example/"),
+                    ..replacing
+                },
+                "human:eric",
+                false,
+            )
             .expect("replaced");
+        assert_eq!(
+            done.report.approved_by.as_deref(),
+            Some("https://eric.example/")
+        );
         let successor = done.report.id.to_string();
         assert_eq!(done.principal, Some(format!("grant:{first}")));
         assert_eq!(
@@ -1824,12 +1842,7 @@ mod tests {
             principal_records(&hub, &successor),
             vec![("bound".to_string(), "human:eric".to_string())]
         );
-        assert!(runtime
-            .authorization_store
-            .show_grant(first)
-            .expect("grant")
-            .revoked_at
-            .is_some());
+        assert!(revoked(&runtime, first));
         assert!(!hub
             .grant_known_active(&first.to_string(), jiff::Timestamp::now())
             .expect("known"));

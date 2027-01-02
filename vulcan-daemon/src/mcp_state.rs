@@ -81,6 +81,11 @@ pub struct ConnectionGrant {
     /// approved through OAuth consent, and once a service token is revoked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_hash: Option<String>,
+    /// The human who approved the grant through hub pairing (their
+    /// `IndieAuth` identity); `None` for consent-page grants, whose subject
+    /// approved them, and for tokens an operator created.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_by: Option<String>,
 }
 
 /// How a connection authenticates.
@@ -134,6 +139,7 @@ impl ConnectionGrant {
             expires_at: self.expires_at,
             last_used_at: self.last_used_at,
             revoked_at: self.revoked_at,
+            approved_by: self.approved_by.clone(),
         }
     }
 }
@@ -174,6 +180,20 @@ pub struct CreateServiceToken {
     /// The new grant's id, when the caller allocated it first (to bind it
     /// in the agent hub before the old grant is revoked); else a new one.
     pub id: Option<Ulid>,
+    pub origin: ServiceTokenOrigin,
+}
+
+/// Who asked for a service token, which decides the rules it is made under.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServiceTokenOrigin {
+    /// An operator (`create-token`, the web form): the name must be free
+    /// among active connections, and any connection can be replaced.
+    Operator,
+    /// A hub pairing request `approver` approved (hub-pairing §4, §7). A new
+    /// name must be one no grant in the store has or had, active or not,
+    /// since roles and addresses follow names; a renewal replaces only a
+    /// service token and keeps its name.
+    Pairing { approver: String },
 }
 
 /// A service token as handed out once; never stored.
@@ -211,6 +231,8 @@ pub struct ConnectionGrantReport {
     pub expires_at: u64,
     pub last_used_at: Option<u64>,
     pub revoked_at: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approved_by: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -377,6 +399,7 @@ impl McpAuthorizationStore {
                 last_used_at: None,
                 revoked_at: None,
                 token_hash: None,
+                approved_by: None,
             };
             let report = grant.report();
             state.grants.insert(grant.id.to_string(), grant);
@@ -406,6 +429,9 @@ impl McpAuthorizationStore {
             expires_at: request.expires_at,
         };
         validate_create_grant(&grant_request)?;
+        if let ServiceTokenOrigin::Pairing { approver } = &request.origin {
+            validate_text(approver, "approver", 2_048)?;
+        }
         let secret = generate_secret()?;
         let hash = token_hash(secret.expose());
         // Not `unwrap_or_default`: a default ULID is the nil one.
@@ -422,19 +448,12 @@ impl McpAuthorizationStore {
                 )));
             }
             if let Some(old) = replaces {
-                let previous = state
-                    .grants
-                    .get(&old.to_string())
-                    .ok_or(McpStateError::UnknownGrant(old))?;
-                if previous.remote_id != grant_request.remote_id
-                    || previous.wiki_id != grant_request.wiki_id
-                {
-                    return Err(McpStateError::Invalid(format!(
-                        "connection {old} is for another remote or wiki; a token replaces a connection of its own remote and wiki"
-                    )));
-                }
+                check_replaced(state, old, &grant_request, &request.origin)?;
             }
             let name = grant_request.name.as_deref().unwrap_or_default();
+            if replaces.is_none() && matches!(request.origin, ServiceTokenOrigin::Pairing { .. }) {
+                ensure_name_never_used(state, name)?;
+            }
             ensure_name_free(
                 state,
                 &grant_request.wiki_id,
@@ -461,6 +480,10 @@ impl McpAuthorizationStore {
                 last_used_at: None,
                 revoked_at: None,
                 token_hash: Some(hash),
+                approved_by: match &request.origin {
+                    ServiceTokenOrigin::Operator => None,
+                    ServiceTokenOrigin::Pairing { approver } => Some(approver.clone()),
+                },
             };
             let report = grant.report();
             state.grants.insert(grant.id.to_string(), grant);
@@ -1171,6 +1194,54 @@ fn ensure_name_free(
     Ok(())
 }
 
+/// Whether a new service token may replace grant `old`: one of its own
+/// remote and wiki and, for pairing, a service token whose name it keeps.
+fn check_replaced(
+    state: &AuthorizationState,
+    old: Ulid,
+    new: &CreateConnectionGrant,
+    origin: &ServiceTokenOrigin,
+) -> Result<(), McpStateError> {
+    let previous = state
+        .grants
+        .get(&old.to_string())
+        .ok_or(McpStateError::UnknownGrant(old))?;
+    if previous.remote_id != new.remote_id || previous.wiki_id != new.wiki_id {
+        return Err(McpStateError::Invalid(format!(
+            "connection {old} is for another remote or wiki; a token replaces a connection of its own remote and wiki"
+        )));
+    }
+    if matches!(origin, ServiceTokenOrigin::Pairing { .. }) {
+        if previous.kind() != ConnectionKind::ServiceToken {
+            return Err(McpStateError::Invalid(format!(
+                "connection {old} is not a service token; pairing renews only service tokens"
+            )));
+        }
+        if previous.name != new.name {
+            return Err(McpStateError::Invalid(format!(
+                "a renewal keeps the name of connection {old}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Refuses `name` when any grant in the store has it, active, expired or
+/// revoked, of any wiki: a paired grant must not inherit the roles and
+/// addresses an earlier grant of that name had.
+fn ensure_name_never_used(state: &AuthorizationState, name: &str) -> Result<(), McpStateError> {
+    if state
+        .grants
+        .values()
+        .any(|grant| grant.name.as_deref() == Some(name))
+    {
+        return Err(McpStateError::Invalid(format!(
+            "a connection was already named `{name}`; choose a name never used before"
+        )));
+    }
+    Ok(())
+}
+
 fn validate_create_grant(request: &CreateConnectionGrant) -> Result<(), McpStateError> {
     if let Some(name) = &request.name {
         validate_grant_name(name)?;
@@ -1682,6 +1753,7 @@ mod tests {
             expires_at: grant.expires_at,
             replaces: None,
             id: None,
+            origin: ServiceTokenOrigin::Operator,
         }
     }
 
@@ -1721,6 +1793,137 @@ mod tests {
         let mut request = service_token_request("personal", "again");
         request.replaces = Some(Ulid::new());
         assert!(store.create_service_token(request, false).is_err());
+    }
+
+    fn paired(remote: &str, name: &str) -> CreateServiceToken {
+        CreateServiceToken {
+            origin: ServiceTokenOrigin::Pairing {
+                approver: "https://eric.example.test/".to_string(),
+            },
+            ..service_token_request(remote, name)
+        }
+    }
+
+    #[test]
+    fn a_paired_token_records_its_approver_and_takes_only_a_name_never_used() {
+        let temporary = tempdir().expect("temporary");
+        let store = McpAuthorizationStore::at(temporary.path());
+        let (fresh, _) = store
+            .create_service_token(paired("personal", "sprite-a"), false)
+            .expect("paired token");
+        assert_eq!(
+            fresh.approved_by.as_deref(),
+            Some("https://eric.example.test/")
+        );
+        assert_eq!(
+            store
+                .grant(fresh.id)
+                .expect("read")
+                .expect("grant")
+                .approved_by
+                .as_deref(),
+            Some("https://eric.example.test/")
+        );
+        let (operator, _) = store
+            .create_service_token(service_token_request("personal", "ops"), false)
+            .expect("operator token");
+        assert!(operator.approved_by.is_none());
+        let json = serde_json::to_value(&operator).expect("report");
+        assert!(json.get("approved_by").is_none(), "{json}");
+
+        // A name a revoked grant had stays taken for pairing, though an
+        // operator may reuse it.
+        store
+            .revoke_grant(operator.id, 2_000, false)
+            .expect("revoke");
+        let refused = store
+            .create_service_token(paired("personal", "ops"), false)
+            .expect_err("used name");
+        assert!(refused.to_string().contains("never used"), "{refused}");
+        assert!(store
+            .create_service_token(service_token_request("personal", "ops"), false)
+            .is_ok());
+        // So does an expired grant's name, an OAuth connection's, and one of
+        // another remote.
+        let mut expired = service_token_request("personal", "lapsed");
+        expired.expires_at = 1_500;
+        store
+            .create_service_token(expired, false)
+            .expect("short token");
+        let mut later = paired("personal", "lapsed");
+        later.created_at = 2_000;
+        later.expires_at = 20_000;
+        assert!(store.create_service_token(later, false).is_err());
+        let mut oauth = grant_request(
+            "personal",
+            "https://client.example.test/app.json",
+            "https://identity.example.test/alice",
+        );
+        oauth.name = Some("claude.ai".to_string());
+        store.create_grant(oauth, false).expect("oauth grant");
+        assert!(store
+            .create_service_token(paired("personal", "claude.ai"), false)
+            .is_err());
+        store
+            .create_service_token(service_token_request("other", "elsewhere"), false)
+            .expect("other remote");
+        assert!(store
+            .create_service_token(paired("personal", "elsewhere"), false)
+            .is_err());
+        // An approver is required text.
+        let mut nobody = paired("personal", "sprite-b");
+        nobody.origin = ServiceTokenOrigin::Pairing {
+            approver: String::new(),
+        };
+        assert!(store.create_service_token(nobody, false).is_err());
+    }
+
+    #[test]
+    fn a_paired_renewal_replaces_only_a_service_token_and_keeps_its_name() {
+        let temporary = tempdir().expect("temporary");
+        let store = McpAuthorizationStore::at(temporary.path());
+        let (first, _) = store
+            .create_service_token(service_token_request("personal", "gandalf-agent"), false)
+            .expect("token");
+        let mut renewal = paired("personal", "gandalf-agent");
+        renewal.replaces = Some(first.id);
+        let (second, _) = store.create_service_token(renewal, false).expect("renewed");
+        // A renewal of the renewal: the revoked first grant's name is no
+        // obstacle, being the same name kept.
+        let mut renewal = paired("personal", "gandalf-agent");
+        renewal.replaces = Some(second.id);
+        let (third, _) = store
+            .create_service_token(renewal, false)
+            .expect("renewed again");
+        assert_eq!(third.name.as_deref(), Some("gandalf-agent"));
+        // Not under another name.
+        let mut renamed = paired("personal", "saruman-agent");
+        renamed.replaces = Some(third.id);
+        let refused = store
+            .create_service_token(renamed, false)
+            .expect_err("renamed");
+        assert!(refused.to_string().contains("keeps the name"), "{refused}");
+
+        // Never an OAuth connection, which an operator may still replace.
+        let mut oauth = grant_request(
+            "personal",
+            "https://client.example.test/app.json",
+            "https://identity.example.test/alice",
+        );
+        oauth.name = Some("claude.ai".to_string());
+        let oauth = store.create_grant(oauth, false).expect("oauth grant");
+        let mut renewal = paired("personal", "claude.ai");
+        renewal.replaces = Some(oauth.id);
+        let refused = store
+            .create_service_token(renewal, false)
+            .expect_err("oauth replaced");
+        assert!(
+            refused.to_string().contains("not a service token"),
+            "{refused}"
+        );
+        let mut operator = service_token_request("personal", "claude.ai");
+        operator.replaces = Some(oauth.id);
+        assert!(store.create_service_token(operator, false).is_ok());
     }
 
     #[test]

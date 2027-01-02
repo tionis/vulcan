@@ -1285,6 +1285,7 @@ fn web_create_token<C: McpRequestCore>(
                 now: unix_now(),
                 replaces: None,
                 id: None,
+                pairing_approver: None,
             },
             false,
         );

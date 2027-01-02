@@ -786,6 +786,7 @@ fn create_service_token(
         now: unix_timestamp()?,
         replaces: old.as_ref().map(|report| report.id),
         id: None,
+        pairing_approver: None,
     };
     let (report, token, principal) = if old.is_some() {
         let replacement = runtime

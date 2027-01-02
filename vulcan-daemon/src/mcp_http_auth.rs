@@ -339,6 +339,7 @@ mod tests {
                     now,
                     replaces: None,
                     id: None,
+                    pairing_approver: None,
                 },
                 false,
             )
