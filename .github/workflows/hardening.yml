@@ -81,3 +81,9 @@ jobs:
 
       - name: Fuzz co-editing updates
         run: cargo +nightly fuzz run collab_update -- -max_total_time=20
+
+      - name: Fuzz Vulcan App packages
+        run: mkdir -p fuzz/corpus/app_package && cargo +nightly fuzz run app_package fuzz/corpus/app_package docs/specs/vulcan-app/v1/examples/zip-profile -- -max_total_time=20
+
+      - name: Fuzz Vulcan App manifests
+        run: cargo +nightly fuzz run app_manifest -- -max_total_time=20

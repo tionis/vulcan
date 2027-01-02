@@ -9,8 +9,10 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+serde_json = "1"
 ulid = "1.2.1"
 vulcan-app = { path = "../vulcan-app", default-features = false }
+vulcan-app-package = { path = "../vulcan-app-package" }
 vulcan-core = { path = "../vulcan-core" }
 
 [[bin]]
@@ -72,6 +74,20 @@ bench = false
 [[bin]]
 name = "collab_update"
 path = "fuzz_targets/collab_update.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "app_package"
+path = "fuzz_targets/app_package.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "app_manifest"
+path = "fuzz_targets/app_manifest.rs"
 test = false
 doc = false
 bench = false

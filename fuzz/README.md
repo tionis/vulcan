@@ -14,6 +14,8 @@ cargo +nightly fuzz run expression
 cargo +nightly fuzz run tasks
 cargo +nightly fuzz run config
 cargo +nightly fuzz run collab_update
+mkdir -p fuzz/corpus/app_package && cargo +nightly fuzz run app_package fuzz/corpus/app_package docs/specs/vulcan-app/v1/examples/zip-profile
+cargo +nightly fuzz run app_manifest
 ```
 
 `cargo-fuzz` uses nightly-only sanitizer flags (`-Zsanitizer=address`). If you run it from the repo root on the stable toolchain, it will fail with the exact `the option 'Z' is only accepted on the nightly compiler` error you saw.
@@ -32,6 +34,8 @@ Each target exercises a user-authored text surface through the public API:
 - `expression`: expression parser
 - `tasks`: Tasks query parser
 - `config`: `.vulcan/config.toml` validation
+- `app_package`: raw Vulcan App `.vapp` bytes through the complete package validation boundary (strict ZIP profile, manifest, bijection, streamed digests, packaged schemas, signatures); accepted packages must read every payload back. Seed it with the strict ZIP reader vectors in `docs/specs/vulcan-app/v1/examples/zip-profile/`
+- `app_manifest`: `manifest.json` bytes through strict canonical JSON, schema, and semantic validation; accepted manifests must round-trip to their exact bytes
 - `collab_update`: untrusted co-editing (Yjs v1) updates through the pre-parser and identity checks, then `yrs`; an admitted update must apply without leaving pending items
 
 When a target finds a crash or panic:
