@@ -35,16 +35,6 @@
   hits several wikis, its notification stays open until the last of them syncs again.
 - `vulcan vault token revoke --scope SCOPE` revokes every token of one scope.
 
-### Fixes
-
-- Local edits that a pull merged with remote ones are no longer overwritten by the next remote change.
-  rpg-engine, SilverBullet and Git wiki pull routes, and Outline pulls that merge with conflict
-  markers, took a merged note for an unedited one, so the next change replaced the whole note, and
-  a `missing_policy` of `archive` moved it. Notes merged by an earlier version are protected too.
-- rpg-engine pulls set a page's new type as the note's `kind` on its own, so it no longer conflicts
-  with local edits beside it, and a new type alone no longer conflicts with a note deleted in the
-  vault. A `kind` changed on both sides is still a conflict.
-
 ### Upgrade notes
 
 - Vulcan 0.7.2 and older refuse a `[hub.remote]` that sets `token_file`, and a vault's `mcp_remote`
@@ -55,6 +45,13 @@
 
 ### Fixes
 
+- Local edits that a pull merged with remote ones are no longer overwritten by the next remote change.
+  rpg-engine, SilverBullet and Git wiki pull routes, and Outline pulls that merge with conflict
+  markers, took a merged note for an unedited one, so the next change replaced the whole note, and
+  a `missing_policy` of `archive` moved it. Notes merged by an earlier version are protected too.
+- rpg-engine pulls set a page's new type as the note's `kind` on its own, so it no longer conflicts
+  with local edits beside it, and a new type alone no longer conflicts with a note deleted in the
+  vault. A `kind` changed on both sides is still a conflict.
 - Notification subjects and texts lose terminal escape sequences and invisible characters, so a
   sender with a `notify` token can no longer write them to the terminal of `vulcan notify status`.
 
