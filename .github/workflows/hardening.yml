@@ -93,6 +93,14 @@ jobs:
       - name: Fuzz Vulcan App manifests
         run: cargo +nightly fuzz run app_manifest -- -max_total_time=20
 
+      - name: Keep crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts/
+          if-no-files-found: ignore
+
   # Targets that need vulcan-app, behind the fuzz crate's `collab` feature.
   fuzz-app:
     runs-on: ubuntu-latest
@@ -119,5 +127,17 @@ jobs:
       - name: Install cargo-fuzz
         run: cargo +nightly install cargo-fuzz --locked --version 0.13.2
 
+      # An optimized address-sanitizer build of vulcan-app didn't finish in an
+      # hour (rustc needs over 7 GB for vulcan-core alone in that mode). The
+      # targets here are safe Rust hunting panics, so build them unoptimized
+      # and without the sanitizer; debug assertions stay on.
       - name: Fuzz co-editing updates
-        run: cargo +nightly fuzz run collab_update --features collab -- -max_total_time=20
+        run: cargo +nightly fuzz run --dev --sanitizer none collab_update --features collab -- -max_total_time=20
+
+      - name: Keep crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: fuzz-app-artifacts
+          path: fuzz/artifacts/
+          if-no-files-found: ignore
