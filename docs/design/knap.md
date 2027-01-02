@@ -231,7 +231,11 @@ terminator, `[]` and `[^]` keep their JavaScript meaning, and `\/` and `\0` are 
 An invalid pattern is upstream's `INVALID_FILTER_INPUT` warning; a valid one Vulcan cannot run
 (the sticky flag `y`, `\c` escapes, look-behind of variable length, whose work fancy-regex's limit
 does not count) fails with `FILTER_ERROR`, never a literal match. On the backtracking engine a
-limit turns a catastrophic pattern into `FILTER_ERROR` instead of a hung render. Replacement
+limit turns a catastrophic pattern into `FILTER_ERROR` instead of a hung render. A look-ahead of
+variable length (`(?=.*x)`) may scan to the end of the text from every start position, which that
+limit does not see either, so such a pattern is tried one start position at a time, anchored with
+`\G`, and each attempt is charged for the text after it: on a large page the search ends with
+`maxOperations` instead of running quadratic, while small texts match as upstream's do. Replacement
 patterns (`$1`, `$&`, `$<name>`, `` $` ``, `$'`) expand as JavaScript's `GetSubstitution`.
 Upstream's `allowRegex: false` (literal `split`, no regex `replace`) is the mode for untrusted
 templates.

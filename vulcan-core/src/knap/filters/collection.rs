@@ -202,8 +202,7 @@ fn split_regex(regex: &JsRegex, text: &str, context: &mut FilterContext<'_>) -> 
     context.charge(text.len())?;
     if text.is_empty() {
         let matched = regex
-            .captures_from(text, 0)
-            .map_err(FilterFailure::failed)?
+            .search(text, 0, context)?
             .is_some_and(|captures| captures.get(0).is_some_and(|whole| whole.end() == 0));
         return Ok(Value::array(if matched {
             Vec::new()
@@ -215,10 +214,7 @@ fn split_regex(regex: &JsRegex, text: &str, context: &mut FilterContext<'_>) -> 
     let mut start = 0;
     let mut position = 0;
     while position < text.len() {
-        let Some(captures) = regex
-            .captures_from(text, position)
-            .map_err(FilterFailure::failed)?
-        else {
+        let Some(captures) = regex.search(text, position, context)? else {
             break;
         };
         context.step()?;

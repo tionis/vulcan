@@ -503,3 +503,40 @@ fn regular_expressions_do_not_go_quadratic() {
         result.errors[0].message
     );
 }
+
+/// A look-ahead of variable length can scan to the end of the text from
+/// every start position, which the backtracking limit does not count; each
+/// attempt is charged for the text after it, so the search stops at the
+/// operation budget instead of running quadratic. A smaller budget than the
+/// default keeps the debug-build regex engine's scanning short; the outcome
+/// is the same.
+fn look_ahead_stops(name: &str, template: &str, vars: &Map) {
+    let engine = Engine::default().with_limits(Limits {
+        max_operations: 20_000,
+        ..Limits::default()
+    });
+    let result = timed(name, || engine.render(template, vars));
+    assert_eq!(codes(&result), [ErrorCode::LimitExceeded], "{name}");
+    assert_eq!(result.errors[0].message, MAX_OPERATIONS, "{name}");
+}
+
+#[test]
+fn variable_look_ahead_runs_out_of_operations() {
+    let vars = vars(vec![("a", Value::from("a".repeat(100_000)))]);
+    look_ahead_stops(
+        "look-ahead to a missing b",
+        r#"{{ a | replace:"/(?=a*b)a/g":"x" }}"#,
+        &vars,
+    );
+}
+
+#[test]
+fn look_ahead_across_a_large_page_runs_out_of_operations() {
+    let prose = "The quick brown fox jumps over the lazy dog. ".repeat(23_000);
+    let vars = vars(vec![("prose", Value::from(prose))]);
+    look_ahead_stops(
+        "look-ahead for zebra",
+        r#"{{ prose | replace:"/(?=.*zebra)the/g":"a" }}"#,
+        &vars,
+    );
+}

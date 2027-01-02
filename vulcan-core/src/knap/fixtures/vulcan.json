@@ -2857,6 +2857,20 @@
 				"errors": [],
 				"warnings": []
 			}
+		},
+		{
+			"id": "vulcan/filters/text/replace-variable-look-ahead",
+			"source": "vulcan: look-aheads of variable length",
+			"template": "{{ a | replace:\"/(?=.*fox)the/gi\":\"a\" }}|{{ b | replace:\"/(?=a*b)a/g\":\"x\" }}|{{ a | split:\"(?=o.*g)\" }}|{{ a | replace:\"/o(?!.*o)/\":\"0\" }}",
+			"variables": {
+				"a": "The dog saw the fox and the cat",
+				"b": "aaab aa"
+			},
+			"expected": {
+				"output": "a dog saw a fox and the cat|xxxb aa|[\"The d\",\"og saw the fox and the cat\"]|The dog saw the f0x and the cat",
+				"errors": [],
+				"warnings": []
+			}
 		}
 	]
 }
