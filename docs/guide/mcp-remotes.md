@@ -239,7 +239,10 @@ A listed profile must be within the remote's ceiling; one that may send urgent p
 admin tools, may address everyone (`address = "all"`) or allows host execution is never handed
 out, and `vulcan doctor` in the vault says so (`pairing-profile-excluded`), as it does when no
 listed profile is left (`pairing-no-profile`) or no one can approve (`pairing-no-approver`).
-The setting is read at each step, so turning it off also stops requests already waiting.
+The setting is read at each step, so turning it off also stops requests already waiting; a
+remote that started without a `pairing` table needs a daemon restart (`vulcan daemon stop`, then `start` or the service) to gain
+one. Pairing on a remote behind a reverse proxy that is not in `trusted_proxies` is reported as
+`pairing-no-trusted-proxies`.
 
 The agent runs:
 
@@ -258,13 +261,27 @@ prints it. The grant is the one `create-token` makes, with the approving human r
 `approved_by` in `connections show`.
 
 - A request waits ten minutes; a daemon restart drops it, and the agent asks again.
-- The name must be one no connection of this device ever had, including revoked, expired and
-  long-pruned ones, and no `[hub.roles]` holder's `grant:<name>`: roles and addresses follow
-  names, so a new agent must never take over an old one's.
-- At most 5 requests wait at once per remote, a source address (an IPv6 /64) may ask 10 times
-  an hour, and an approver who types 5 wrong codes in an hour is locked out for the hour.
-  Behind a reverse proxy, list it in `trusted_proxies` so the limit counts clients, not the
-  proxy.
+- The name and the host label are ASCII (letters, digits, `._-@+`), and the name must be one no
+  connection of this device ever had, in any letter case: revoked, expired, renamed and pruned
+  ones included, and no `[hub.roles]` holder's `grant:<name>`. Roles and addresses follow names,
+  so a new agent must never take over, or look like, an old one. Names of grants pruned before
+  this release are not remembered.
+- At most 5 requests wait at once per remote and 2 per source address (an IPv6 /64), a source
+  address may ask 10 times an hour, and an approver who types 5 wrong codes in an hour is locked
+  out for the hour (typing a code they already reached again does not count). Behind a reverse
+  proxy, list it in `trusted_proxies` so the limits count clients, not the proxy; otherwise the
+  Pair page shows such requests as "behind a proxy, unknown".
+- A requester is told only that pairing is not available, or that the remote does not pair what
+  it asked; `vulcan doctor` and the Pair page give the reasons.
+- The agent's command keeps polling through lost answers and server errors until the request's
+  ten minutes plus the two-minute redemption window have passed, so a lost answer to the
+  approved poll still delivers the token. It checks before asking that the token file can be
+  written.
+- An approval fixes what its profile allowed then: if a commit widens the profile, or the
+  approver stops being an operator, before the agent's next poll, the request fails and a
+  `pair.failed` line records it.
+- The page's address is `<endpoint>/app/pair`; a vault named `pair` keeps its other pages but
+  not its home page there.
 - Only decided requests leave a trace: `pair.approved`, `pair.rejected` and `pair.redeemed`
   lines in the request log, without codes or tokens.
 - Approve only a code you read yourself on the agent's terminal: whoever hands you a code

@@ -54,7 +54,8 @@ there is no `client_id` and no OAuth token, and the issuer does not advertise a
    that, or after a successful re-fetch, it is dropped and further polls get `expired_token`. An
    approved request keeps a two-minute redemption window even if its ten minutes run out.
    `vulcan hub pair` writes the token atomically (temporary file, rename, mode 0600) and never
-   prints it; it refuses to overwrite an existing file unless given `--replace`.
+   prints it. It refuses an existing token file; only a renewal (`--replace`, §7) replaces that
+   grant's own token file, atomically.
 5. **Audit.** Only claimed requests leave a durable trace: a request-log line (the MCP request-log
    schema with `method = "pair.approved" | "pair.rejected" | "pair.redeemed"`, the approver, the
    grant name, profile, vault, narrowing) and, for `pair.redeemed`, the grant store's own record.
@@ -75,11 +76,17 @@ Pairing is **off unless the device turns it on**, in the remote's entry in `daem
 endpoint on Citadel:
 
 ```toml
-[remotes.grimoire.pairing]           # illustrative; follows the remote's existing table
+[[mcp_remote]]
+id = "grimoire"
+# bind, public_url, authentication, vaults …
+[mcp_remote.pairing]
 enabled = true
 profiles = ["agent", "researcher"]   # what pairing may hand out
-max_expiry = "1y"                    # default 90d when the request names none
+max_expiry = "1y"                    # 90d when unset
 ```
+
+On a vault's opt-in the same table is inline:
+`mcp_remote = { bind = "…", pairing = { enabled = true, profiles = ["agent"] } }`.
 
 - **Profiles:** one of `profiles`, within the remote's ceiling. A listed profile that allows
   `urgent`, admin tools (`admin_tools = true`), `address = "all"` or host execution is dropped
