@@ -10,8 +10,8 @@
   of how many older ones wait unread in the inbox; `--replay 0` starts at the hub's end every time.
 - Attachment text extraction records an outcome for every attachment it covers (`extracted`,
   `no_text`, `failed`, `timed_out`, `output_too_large`, `tool_missing`). Scans report failures with
-  their outcome, and `vulcan doctor` lists them. `[extraction] timeout_seconds` (default 30) sets the
-  time limit, and changing `[extraction] cache_key` after upgrading a tool extracts everything
+  their outcome, and `vulcan doctor` lists them. `[extraction] timeout_seconds` (default 30) sets
+  the time limit, and changing `[extraction] cache_key` after upgrading a tool extracts everything
   again. The new guide page `docs/guide/attachment-extraction.md` states what extraction does and
   does not promise, and when to import MDAF artifacts instead.
 
@@ -20,9 +20,13 @@
 - Two `vulcan hub channel` processes under the same identity (grant and `--session`) no longer both
   receive every post: the newest takes over, so a restarted session's old channel stops pushing.
   Agents that share a grant side by side need distinct `--session` labels.
+- The parser version changed, so the first scan after upgrading indexes every note again.
 
 ### Fixes
 
+- A wikilink with display text in a table cell, written `[[Note\|Shown]]` so the pipe does not end
+  the cell, resolves to `Note`. The index used to keep the backslash and record the unresolvable
+  target `Note\`.
 - An attachment whose `[extraction]` command fails (an unreadable or encrypted PDF, a timeout, a
   missing tool) no longer aborts `vulcan scan` and every command that scans first, such as
   `vulcan search`. It is indexed without text, the scan summary lists it under
