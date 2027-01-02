@@ -2425,6 +2425,37 @@ mod tests {
     }
 
     #[test]
+    fn doctor_reports_abandoned_deliveries_for_two_weeks() {
+        let temporary = tempdir().expect("temporary directory");
+        let state_root = temporary.path();
+        std::fs::create_dir_all(state_root.join("daemon")).expect("daemon dir");
+        let mut ledger =
+            DeliveryLedger::load(state_root.join("daemon").join(NOTICES_FILE)).expect("ledger");
+        ledger
+            .record(sync("job-1"), &["forward".to_string()])
+            .expect("record");
+        let day = 24 * 3_600_000_u64;
+        ledger
+            .mark_failed("job-1", "forward", 100 * day, http_failure(401, None))
+            .expect("abandon");
+        let codes = |now_days: u64| {
+            crate::forward::forward_doctor_issues(
+                &DaemonConfig::default(),
+                None,
+                state_root,
+                None,
+                &vulcan_core::config::NotificationsConfig::default(),
+                i64::try_from(now_days * day).expect("ms"),
+            )
+            .into_iter()
+            .filter_map(|issue| issue.code)
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(codes(101), ["notify-abandoned-deliveries"]);
+        assert!(codes(115).is_empty(), "no warning after two weeks");
+    }
+
+    #[test]
     fn a_full_ledger_of_abandoned_targets_accepts_new_records() {
         let temporary = tempdir().expect("temporary directory");
         let sinks = vec!["forward".to_string()];

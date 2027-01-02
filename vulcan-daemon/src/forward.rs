@@ -309,6 +309,8 @@ fn refusal_hint(status: u16) -> &'static str {
 /// How long a device token may go without a heartbeat before doctor says
 /// so (design §6.2).
 const SILENT_TOKEN_MS: i64 = 2 * 24 * 60 * 60 * 1_000;
+/// How long doctor reports an abandoned delivery.
+const ABANDONED_REPORT_MS: i64 = 14 * 24 * 60 * 60 * 1_000;
 
 /// What `vulcan doctor` reports about forwarding, as `config` issues. On a
 /// device that forwards: a token variable that neither the environment nor
@@ -351,9 +353,16 @@ pub fn forward_doctor_issues(
     if let Ok(status) =
         crate::alert_delivery::alert_delivery_status(&config.notifications, telegram, state_root)
     {
-        if !status.abandoned_deliveries.is_empty() {
-            let mut sinks = status
-                .abandoned_deliveries
+        // Only recent ones: the ledger keeps abandoned records until it
+        // fills, and a fixed problem should stop warning.
+        let since = u64::try_from(now_ms - ABANDONED_REPORT_MS).unwrap_or_default();
+        let recent = status
+            .abandoned_deliveries
+            .iter()
+            .filter(|delivery| delivery.next_attempt_unix_ms >= since)
+            .collect::<Vec<_>>();
+        if !recent.is_empty() {
+            let mut sinks = recent
                 .iter()
                 .map(|delivery| delivery.sink.as_str())
                 .collect::<Vec<_>>();
@@ -365,7 +374,7 @@ pub fn forward_doctor_issues(
                 format!(
                     "{} sync notice deliveries were given up on (a configuration error or a \
                      week of retries) for {}; `vulcan daemon alert-status` lists them",
-                    status.abandoned_deliveries.len(),
+                    recent.len(),
                     sinks.join(", ")
                 ),
             ));

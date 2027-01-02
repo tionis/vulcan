@@ -478,8 +478,9 @@ impl ApiTokenStore {
             Ok(())
         };
         if dry_run {
-            let Store { mut tokens, .. } = self.read()?;
+            let Store { mut tokens, opaque } = self.read()?;
             change(&mut tokens)?;
+            check_token_count(tokens.len() + opaque.len())?;
             return Ok((
                 CreatedApiToken {
                     summary,
@@ -643,6 +644,8 @@ impl ApiTokenStore {
         lock.lock_exclusive()?;
         let mut store = self.read()?;
         change(&mut store.tokens)?;
+        // Opaque entries count too: `read` refuses a store over the limit.
+        check_token_count(store.tokens.len() + store.opaque.len())?;
         let version = if !store.opaque.is_empty()
             || store
                 .tokens
@@ -677,6 +680,15 @@ enum TokenSettings {
         settings: ForwardTokenSettings,
         replace: bool,
     },
+}
+
+fn check_token_count(count: usize) -> Result<(), ApiTokenError> {
+    if count > MAX_TOKENS {
+        return Err(ApiTokenError::Invalid(format!(
+            "at most {MAX_TOKENS} API tokens may exist, tokens of unknown scopes included"
+        )));
+    }
+    Ok(())
 }
 
 fn invalid_record() -> ApiTokenError {
@@ -971,6 +983,37 @@ mod tests {
         let stored: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(store.path()).unwrap()).unwrap();
         assert_eq!(stored["version"], API_TOKEN_STORE_VERSION);
+    }
+
+    #[test]
+    fn tokens_of_unknown_scopes_count_against_the_limit() {
+        let temporary = tempfile::tempdir().unwrap();
+        let store = ApiTokenStore::at(temporary.path());
+        store
+            .create(Ulid::new(), "grimoire", None, ApiTokenScope::Vault, false)
+            .unwrap();
+        let mut stored: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(store.path()).unwrap()).unwrap();
+        let template = stored["tokens"][0].clone();
+        let tokens = stored["tokens"].as_array_mut().unwrap();
+        while tokens.len() < MAX_TOKENS {
+            let mut future = template.clone();
+            future["id"] = serde_json::json!(Ulid::new().to_string());
+            future["scope"] = serde_json::json!("teleport");
+            tokens.push(future);
+        }
+        vulcan_core::durable::replace(
+            store.path(),
+            &serde_json::to_vec(&stored).unwrap(),
+            vulcan_core::durable::Durability::Full,
+        )
+        .unwrap();
+        for dry_run in [true, false] {
+            assert!(store
+                .create(Ulid::new(), "saga", None, ApiTokenScope::Vault, dry_run)
+                .is_err());
+        }
+        assert_eq!(store.list().unwrap().len(), 1, "the store stays readable");
     }
 
     #[test]

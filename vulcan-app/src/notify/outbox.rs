@@ -1198,8 +1198,6 @@ impl Outbox {
         keys
     }
 
-    /// How many records whose dedupe key starts with `prefix` were made
-    /// after `since_ms`: an ingress source's records for its rate limit.
     /// The stored state of a forwarding device, as its module writes it.
     pub fn forward_device(&self, device: &str) -> Result<Option<String>, AppError> {
         self.connection
@@ -1324,6 +1322,8 @@ impl Outbox {
             .map_err(AppError::operation)
     }
 
+    /// How many records whose dedupe key starts with `prefix` were made
+    /// after `since_ms`: an ingress source's records for its rate limit.
     pub fn count_since(&self, prefix: &str, since_ms: i64) -> Result<usize, AppError> {
         self.connection
             .query_row(
