@@ -305,9 +305,10 @@ stale_after = "7d"    # or "12h", "90m", "off"
 ```
 
 Time the collector's listener was down (it marks itself alive every minute) does not count. When no
-device at all has been heard for more than four heartbeat intervals while the listener ran, one
-notification says "No device has reported for …: check the ingress and its proxy" instead of one per
-device, and the silence does not count against them afterwards.
+device at all has been heard for more than 24 hours while the listener ran (so not on a night when
+every laptop sleeps), one notification says "No device has reported for …: check the ingress and its
+proxy" instead of one per device, and the silence does not count against them afterwards. Devices
+with `stale_after = "off"` take no part in it.
 
 `vulcan notify devices` on the collector shows every checkout's health; `--output json` gives the
 same for scripts:

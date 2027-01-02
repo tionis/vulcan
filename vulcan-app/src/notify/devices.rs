@@ -347,6 +347,10 @@ pub fn record_heartbeat(
 pub const ALIVE_GAP_MS: i64 = 2 * 60 * 1_000;
 /// How often a stale device is reminded of.
 pub const STALE_REMINDER_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
+/// How long every device must be silent, while the listener runs, before
+/// "nobody reporting" (or four of the longest heartbeat intervals, when
+/// longer).
+pub const SILENCE_AFTER_MS: i64 = 24 * 60 * 60 * 1_000;
 /// The producer state of a silence of every device.
 const SILENCE_STATE: &str = "forward-silence";
 /// The settle key of a silence of every device.
@@ -415,8 +419,9 @@ pub struct StalenessOutcome {
 /// collector. A device is stale when it has gone unheard for longer than
 /// its `stale_after` plus two of its intervals, not counting downtime; it
 /// gets one `sync` record, reminded weekly, settled by its next heartbeat.
-/// When no device at all has been heard for more than four of the longest
-/// intervals while the listener ran (with at least two devices), one
+/// When no device at all has been heard for more than [`SILENCE_AFTER_MS`]
+/// (or four of the longest intervals) while the listener ran (with at
+/// least two devices whose staleness is on), one
 /// "nobody reporting" record replaces the per-device ones until any device
 /// is heard, and the silence then counts as downtime.
 pub fn produce_staleness(
@@ -498,6 +503,17 @@ fn settle_or_hold_silence(
     devices: &[(String, DeviceState)],
     now_ms: i64,
 ) -> Result<bool, AppError> {
+    // A device whose staleness is off is not expected to report, so it
+    // neither makes nor ends a silence.
+    let devices = devices
+        .iter()
+        .filter(|(name, state)| {
+            routes
+                .notifications(&state.vault)
+                .and_then(|notifications| notifications.stale_after_ms(name))
+                .is_some()
+        })
+        .collect::<Vec<_>>();
     let Some(newest) = devices.iter().map(|(_, state)| state.last_heard_ms).max() else {
         return Ok(false);
     };
@@ -523,7 +539,8 @@ fn settle_or_hold_silence(
         return Ok(false);
     }
     let silent = now_ms - newest - downtime_ms(outbox, newest, now_ms)?;
-    if silent <= 4 * longest {
+    // A night with every laptop asleep is no outage.
+    if silent <= SILENCE_AFTER_MS.max(4 * longest) {
         return Ok(false);
     }
     let recipients = devices
@@ -1105,15 +1122,23 @@ mod tests {
         let (_temporary, mut outbox) = outbox();
         heartbeat_from(&mut outbox, "mako", 0);
         heartbeat_from(&mut outbox, "normandy", 0);
-        alive(&outbox, 0, HOUR + MINUTE);
-        let outcome = produce_staleness(&mut outbox, &routes, HOUR + MINUTE).unwrap();
+        // A night with every device asleep is not yet a silence.
+        alive(&outbox, 0, 20 * HOUR);
+        assert!(
+            !produce_staleness(&mut outbox, &routes, 20 * HOUR)
+                .unwrap()
+                .silence
+        );
+        assert!(subjects(&outbox).is_empty());
+        alive(&outbox, 20 * HOUR, DAY + MINUTE);
+        let outcome = produce_staleness(&mut outbox, &routes, DAY + MINUTE).unwrap();
         assert!(outcome.silence);
         assert_eq!(
             subjects(&outbox),
-            ["No device has reported for 61 minutes: check the ingress and its proxy"]
+            ["No device has reported for 24 hours: check the ingress and its proxy"]
         );
         // Four days of silence: still one record, no device stale.
-        alive(&outbox, HOUR + MINUTE, 4 * DAY);
+        alive(&outbox, DAY + MINUTE, 4 * DAY);
         assert!(
             produce_staleness(&mut outbox, &routes, 4 * DAY)
                 .unwrap()
@@ -1135,6 +1160,31 @@ mod tests {
         let outcome = produce_staleness(&mut outbox, &routes, limit + MINUTE).unwrap();
         assert_eq!(outcome.stale_records, 1);
         assert_eq!(subjects(&outbox), ["normandy has not reported for 3 days"]);
+    }
+
+    #[test]
+    fn a_device_with_staleness_off_takes_no_part_in_a_silence() {
+        let (_temporary, mut outbox) = outbox();
+        heartbeat_from(&mut outbox, "mako", 0);
+        heartbeat_from(&mut outbox, "normandy", 0);
+        alive(&outbox, 0, 2 * DAY);
+        let normandy_off = |vault: &str| {
+            routes(vault).map(|mut config| {
+                config.devices.insert(
+                    "normandy".to_string(),
+                    vulcan_core::config::NotificationDeviceConfig {
+                        stale_after: Some("off".to_string()),
+                    },
+                );
+                config
+            })
+        };
+        // Only mako is watched, and one device alone is never a silence.
+        assert!(
+            !produce_staleness(&mut outbox, &normandy_off, 2 * DAY)
+                .unwrap()
+                .silence
+        );
     }
 
     #[test]

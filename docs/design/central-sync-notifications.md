@@ -289,11 +289,15 @@ heard" (vulcan-grimoire's review, 2027-01-02).
   listener writes an "alive" mark to the outbox database every minute, and a gap between marks
   longer than two minutes counts as downtime. A daily restart for a self-update adds a minute or
   two; a four-day outage adds four days. Nothing resets on restart.
-- **Nobody reporting:** when no device at all has been heard for more than four of the longest
-  heartbeat intervals while the listener ran, Citadel makes one record, "No device has reported
-  for <duration>: check the ingress and its proxy", and makes no per-device staleness records while
-  it holds. It settles when any device is heard; per-device staleness then resumes with the time of
-  the silence counted as downtime. This needs at least two devices with heartbeats.
+- **Nobody reporting:** when no device at all has been heard for more than 24 hours (or four of the
+  longest heartbeat intervals, if longer) while the listener ran, Citadel makes one record, "No
+  device has reported for <duration>: check the ingress and its proxy", and makes no per-device
+  staleness records while it holds. 24 hours, not an hour, because a night with every laptop
+  asleep is no outage, and each silence counts as downtime that delays real staleness
+  (vulcan-grimoire's review, 2027-01-02). It settles when any device is heard; per-device
+  staleness then resumes with the time of the silence counted as downtime. This needs at least two
+  devices with heartbeats whose staleness is on; a device with `stale_after = "off"` takes no
+  part.
 - Otherwise going stale makes one `sync` record, `<device> has not reported for <duration>`,
   level `notify`, settles key `forward:<device>:stale`. Hearing from the device settles it with a
   `silent` "reporting again" record.
