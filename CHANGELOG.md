@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.7.2 — 2027-01-02
+
+Vulcan 0.7.2 adds data templates, which turn JSON data into notes with the Knap template language,
+lets `vulcan hub channel` catch up on posts sent while it was closed, and records what happened to
+every attachment whose text it extracts, so one unreadable file no longer stops a scan. It also
+fixes a parser crash on non-ASCII text before a URL and wikilinks with display text in table cells.
+It is the first stable release signed in CI, with a key that only 0.7.1 and later trust: update an
+older install to 0.7.1 before this release, or install 0.7.2 once by hand from the checksummed
+archive or package.
+Vulcan is still pre-alpha: keep independent backups and review mutations with `--dry-run`.
 
 ### Highlights
 
@@ -17,7 +26,6 @@
 ### Changed
 
 - `vulcan note create` accepts `--dry-run`.
-
 - `vulcan hub channel` keeps its place in the hub's feed on the device, so posts sent while a
   session was closed, or while its channel was starting, arrive when it starts again, each once.
   After a long absence it pushes at most `--replay` posts (default 50), the newest, with one notice
@@ -35,6 +43,8 @@
   receive every post: the newest takes over, so a restarted session's old channel stops pushing.
   Agents that share a grant side by side need distinct `--session` labels.
 - The parser version changed, so the first scan after upgrading indexes every note again.
+- `vulcan self-update` in 0.7.0 and older does not trust this release's signing key. Installs that
+  skipped 0.7.1 need one manual, checksummed installation; later updates work as before.
 
 ### Fixes
 

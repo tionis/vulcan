@@ -397,8 +397,8 @@ container runtime's stop signal.
 The POSIX installer supports Linux and macOS and defaults to `~/.local`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/tionis/vulcan/v0.7.1/scripts/install.sh | \
-  sh -s -- --version 0.7.1 --dry-run
+curl -fsSL https://raw.githubusercontent.com/tionis/vulcan/v0.7.2/scripts/install.sh | \
+  sh -s -- --version 0.7.2 --dry-run
 ```
 
 Review the plan, remove `--dry-run`, and ensure `~/.local/bin` is on `PATH`. Pass an explicit
@@ -408,8 +408,8 @@ the invoking user has the required permission.
 On Windows, download `scripts/install.ps1` from the matching tag and review:
 
 ```powershell
-.\install.ps1 -Version 0.7.1 -DryRun
-.\install.ps1 -Version 0.7.1 -AddToPath
+.\install.ps1 -Version 0.7.2 -DryRun
+.\install.ps1 -Version 0.7.2 -AddToPath
 ```
 
 The default Windows prefix is `%LOCALAPPDATA%\Programs\Vulcan`. `-AddToPath` is explicit because it
