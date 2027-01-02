@@ -244,7 +244,22 @@ fn authorize<C: McpRequestCore>(
 
 /// Records an authorized request's notifications.
 fn record(request: &McpHttpRequest, vault: &str, sender: &Sender) -> McpHttpResponse {
-    let person = load_vault_config(&sender.paths)
+    let loaded = load_vault_config(&sender.paths);
+    // A config that cannot be read or parsed has no people: answering 409
+    // would make the sender give its notices up for good, so it is told to
+    // come back instead. An unknown key is only a warning.
+    if let Some(problem) = unreadable_config(&loaded.diagnostics) {
+        let mut response = json_error(
+            503,
+            "config_unavailable",
+            &format!("the vault's configuration cannot be used right now: {problem}"),
+        );
+        response
+            .extra_headers
+            .push(("Retry-After".to_string(), "300".to_string()));
+        return response;
+    }
+    let person = loaded
         .config
         .notifications
         .people
@@ -314,6 +329,23 @@ fn record(request: &McpHttpRequest, vault: &str, sender: &Sender) -> McpHttpResp
             }
         }
     }
+}
+
+/// Why the vault's own configuration (`.vulcan/config*.toml`) cannot be
+/// used: it failed to parse or to be read.
+fn unreadable_config(diagnostics: &[vulcan_core::config::ConfigDiagnostic]) -> Option<String> {
+    diagnostics
+        .iter()
+        .find(|diagnostic| {
+            let own = diagnostic
+                .path
+                .parent()
+                .and_then(std::path::Path::file_name)
+                .is_some_and(|name| name == ".vulcan");
+            own && (diagnostic.kind == vulcan_core::config::ConfigDiagnosticKind::ParseFailure
+                || diagnostic.message.starts_with("failed to read"))
+        })
+        .map(|diagnostic| diagnostic.message.clone())
 }
 
 /// The answer to recorded notifications: 429 when the source's hourly
@@ -882,5 +914,31 @@ mod tests {
             let (_, after) = *outbox.listener_spans(0).unwrap().last().unwrap();
             assert_eq!(end, after, "no mark after the listener stopped");
         });
+    }
+
+    #[test]
+    fn a_collector_config_that_does_not_parse_answers_503_not_409() {
+        let fixture = fixture();
+        let token = fixture.forward_token("mako", true);
+        let config = fixture
+            .state_root
+            .parent()
+            .unwrap()
+            .join("notes/.vulcan/config.toml");
+        std::fs::write(&config, format!("{CONFIG}[notifications\n")).unwrap();
+        let (status, body) = fixture.post(
+            "/mcp/notify/notes",
+            Some(&token),
+            &notice("sync_failed", "01P:opened"),
+        );
+        assert_eq!(status, 503, "{body}");
+        // An unknown key is only a warning: the notice is taken.
+        std::fs::write(&config, format!("{CONFIG}[mystery]\nkey = 1\n")).unwrap();
+        let (status, body) = fixture.post(
+            "/mcp/notify/notes",
+            Some(&token),
+            &notice("sync_failed", "01P:opened"),
+        );
+        assert_eq!(status, 200, "{body}");
     }
 }
