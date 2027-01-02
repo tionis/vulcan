@@ -236,7 +236,10 @@ impl PendingPairings {
     pub fn name_pending(&self, name: &str, now: u64) -> bool {
         let mut inner = self.lock();
         inner.purge(now);
-        inner.entries.iter().any(|entry| entry.ask.name == name)
+        inner
+            .entries
+            .iter()
+            .any(|entry| crate::mcp_state::same_name(&entry.ask.name, name))
     }
 
     /// Takes a checked request.
@@ -251,7 +254,11 @@ impl PendingPairings {
         if inner.entries.len() >= MAX_PENDING {
             return Err(Refusal::TooManyPending);
         }
-        if inner.entries.iter().any(|entry| entry.ask.name == ask.name) {
+        if inner
+            .entries
+            .iter()
+            .any(|entry| crate::mcp_state::same_name(&entry.ask.name, &ask.name))
+        {
             return Err(Refusal::NamePending);
         }
         let device_code = random_device_code();

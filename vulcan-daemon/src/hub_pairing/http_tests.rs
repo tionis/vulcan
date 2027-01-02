@@ -331,7 +331,12 @@ fn used_retired_role_held_and_pending_names_get_one_refusal() {
         .unwrap();
     let _ = issued(&driver, "waiting-agent");
     let mut texts = Vec::new();
-    for name in ["revoked-agent", "old-agent", "waiting-agent"] {
+    for name in [
+        "Revoked-Agent",
+        "OLD-agent",
+        "waiting-AGENT",
+        "revoked-agent",
+    ] {
         let (status, body) = ask(
             &driver,
             &serde_json::json!({ "name": name, "profile": "agent" }),
@@ -347,6 +352,17 @@ fn used_retired_role_held_and_pending_names_get_one_refusal() {
     }
     assert!(texts.iter().all(|text| text == &texts[0]), "{texts:?}");
     assert!(!texts[0].contains("already named"), "{}", texts[0]);
+    // A lookalike with a Cyrillic letter is refused, and so is its label.
+    let (status, _) = ask(
+        &driver,
+        &serde_json::json!({ "name": "revoked-\u{430}gent", "profile": "agent" }),
+    );
+    assert_eq!(status, 400);
+    let (status, _) = ask(
+        &driver,
+        &serde_json::json!({ "name": "fresh", "profile": "agent", "host": "l\u{430}ptop" }),
+    );
+    assert_eq!(status, 400);
 }
 
 #[test]

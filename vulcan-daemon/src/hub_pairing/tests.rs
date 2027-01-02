@@ -81,7 +81,12 @@ fn approvers_are_operators_who_can_sign_in_and_role_holders_are_known() {
     let hub = vulcan_core::load_vault_config(&paths).config.hub;
     assert_eq!(approvers(&hub), vec!["eric"]);
     assert!(holds_role(&hub, "old-agent"));
+    assert!(holds_role(&hub, "Old-Agent"));
     assert!(!holds_role(&hub, "new-agent"));
+    // Lookalikes and other scripts are not paired names.
+    assert!(valid_paired_name("gandalf-agent"));
+    assert!(!valid_paired_name("gandalf-\u{430}gent"));
+    assert!(vulcan_core::valid_hub_name("gandalf-\u{430}gent"));
 }
 
 #[test]

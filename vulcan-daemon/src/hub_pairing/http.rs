@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use ulid::Ulid;
 
 use super::pending::{Approval, ClaimError, ClaimedRequest, PairingAsk, Poll, Refusal};
-use super::{approvers, holds_role, pairing_profiles, Pairing};
+use super::{approvers, holds_role, pairing_profiles, valid_paired_name, Pairing};
 use crate::hub_web::{identity_matches, json_response, mutation_allowed, origin_of, public_url};
 use crate::mcp_execution::McpRequestCore;
 use crate::mcp_http_codec::{McpHttpRequest, McpHttpResponse};
@@ -141,16 +141,15 @@ fn check_ask(
             )))
         }
     }
-    if !vulcan_core::valid_hub_name(&ask.name) {
-        return Err(Refused::Invalid(format!(
-            "the name `{}` must be 1 to 64 letters, digits or `._-@+`",
-            ask.name
-        )));
+    if !valid_paired_name(&ask.name) {
+        return Err(Refused::Invalid(
+            "a paired name must be 1 to 64 ASCII letters, digits or `._-@+`".to_string(),
+        ));
     }
     if let Some(label) = &ask.host_label {
-        if !vulcan_core::valid_hub_name(label) {
+        if !valid_paired_name(label) {
             return Err(Refused::Invalid(
-                "the host label must be 1 to 64 letters, digits or `._-@+`".to_string(),
+                "the host label must be 1 to 64 ASCII letters, digits or `._-@+`".to_string(),
             ));
         }
     }

@@ -139,12 +139,25 @@ pub fn approvers(hub: &vulcan_core::HubConfig) -> Vec<String> {
         .collect()
 }
 
-/// Whether `name` holds a role in the vault's hub as `grant:<name>`: a new
-/// pairing must not take over its roles.
+/// Whether `name` holds a role in the vault's hub as `grant:<name>`, in any
+/// letter case: a new pairing must not take over (or look like) its roles.
 #[must_use]
 pub fn holds_role(hub: &vulcan_core::HubConfig, name: &str) -> bool {
-    let member = format!("grant:{name}");
-    hub.roles.values().any(|role| role.holds(&member))
+    hub.roles.values().any(|role| {
+        role.holders.iter().any(|holder| {
+            holder
+                .strip_prefix("grant:")
+                .is_some_and(|held| crate::mcp_state::same_name(held, name))
+        })
+    })
+}
+
+/// A name or host label pairing accepts: a hub name in ASCII only, so a
+/// lookalike letter (a Cyrillic `а` for `a`) cannot pass for another
+/// name on the Pair page. Other hub names keep `valid_hub_name`'s rules.
+#[must_use]
+pub fn valid_paired_name(name: &str) -> bool {
+    name.is_ascii() && vulcan_core::valid_hub_name(name)
 }
 
 /// `vulcan doctor` findings about pairing on the remotes that expose the

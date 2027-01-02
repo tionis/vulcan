@@ -587,8 +587,16 @@ impl McpAuthorizationStore {
                 .grants
                 .get_mut(&id.to_string())
                 .ok_or(McpStateError::UnknownGrant(id))?;
-            grant.name = name;
-            Ok(grant.report())
+            let old = std::mem::replace(&mut grant.name, name);
+            let report = grant.report();
+            // The name a grant gives up stays out of pairing's reach, as a
+            // pruned grant's does (hub-pairing §4).
+            if let Some(old) = old.filter(|old| report.name.as_deref() != Some(old)) {
+                state
+                    .retired_names
+                    .insert(old, RetiredName { retired_at: now });
+            }
+            Ok(report)
         })
     }
 
@@ -1265,20 +1273,32 @@ fn check_replaced(
 }
 
 /// Refuses `name` when any grant in the store has it, active, expired or
-/// revoked, of any wiki, or had it before being dropped: a paired grant must
-/// not inherit the roles and addresses an earlier grant of that name had.
+/// revoked, of any wiki, or had it before being dropped or renamed, in any
+/// letter case: a paired grant must not inherit (or look like) the roles
+/// and addresses an earlier grant of that name had.
 fn ensure_name_never_used(state: &AuthorizationState, name: &str) -> Result<(), McpStateError> {
-    if state.retired_names.contains_key(name)
-        || state
-            .grants
-            .values()
-            .any(|grant| grant.name.as_deref() == Some(name))
+    if state
+        .retired_names
+        .keys()
+        .any(|retired| same_name(retired, name))
+        || state.grants.values().any(|grant| {
+            grant
+                .name
+                .as_deref()
+                .is_some_and(|used| same_name(used, name))
+        })
     {
         return Err(McpStateError::Invalid(format!(
             "a connection was already named `{name}`; choose a name never used before"
         )));
     }
     Ok(())
+}
+
+/// Whether two grant names are the same for pairing: equal ignoring case.
+#[must_use]
+pub fn same_name(left: &str, right: &str) -> bool {
+    left.to_lowercase() == right.to_lowercase()
 }
 
 fn validate_create_grant(request: &CreateConnectionGrant) -> Result<(), McpStateError> {
@@ -1948,6 +1968,38 @@ mod tests {
         operator.created_at = later;
         operator.expires_at = later + 10_000;
         assert!(store.create_service_token(operator, false).is_ok());
+    }
+
+    #[test]
+    fn a_renamed_grants_old_name_is_retired_and_names_compare_without_case() {
+        let temporary = tempdir().expect("temporary");
+        let store = McpAuthorizationStore::at(temporary.path());
+        let (grant, _) = store
+            .create_service_token(service_token_request("personal", "Gandalf-Agent"), false)
+            .expect("token");
+        store
+            .rename_grant(grant.id, Some("renamed".to_string()), 2_000, false)
+            .expect("rename");
+        assert!(store.name_ever_used("gandalf-agent").expect("check"));
+        store
+            .rename_grant(grant.id, None, 2_001, false)
+            .expect("clear");
+        assert!(store.name_ever_used("RENAMED").expect("check"));
+        assert!(store
+            .create_service_token(paired("personal", "GANDALF-AGENT"), false)
+            .is_err());
+        // Renaming to the same name retires nothing.
+        let (other, _) = store
+            .create_service_token(service_token_request("personal", "kept"), false)
+            .expect("token");
+        store
+            .rename_grant(other.id, Some("kept".to_string()), 2_002, false)
+            .expect("same name");
+        assert!(!store
+            .load()
+            .expect("load")
+            .retired_names
+            .contains_key("kept"));
     }
 
     #[test]
