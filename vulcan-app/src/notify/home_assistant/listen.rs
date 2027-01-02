@@ -247,19 +247,9 @@ fn connect(url: &str, timeout: Duration) -> Result<WebSocket<Stream>, DeliveryEr
         .and_then(|()| tcp.set_write_timeout(Some(timeout)))
         .map_err(|error| unreachable(&error))?;
     let stream = if secure {
-        let roots = rustls::RootCertStore {
-            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-        };
-        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .map_err(|error| DeliveryError::Configuration(format!("TLS setup: {error}")))?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
         let name = rustls::pki_types::ServerName::try_from(host.clone())
             .map_err(|error| DeliveryError::Configuration(format!("`{host}`: {error}")))?;
-        let connection = rustls::ClientConnection::new(Arc::new(tls), name)
+        let connection = rustls::ClientConnection::new(Arc::new(tls_config()?), name)
             .map_err(|error| DeliveryError::Configuration(format!("TLS setup: {error}")))?;
         Stream::Tls(Box::new(rustls::StreamOwned::new(connection, tcp)))
     } else {
@@ -270,6 +260,27 @@ fn connect(url: &str, timeout: Duration) -> Result<WebSocket<Stream>, DeliveryEr
         .map_err(|error| {
             DeliveryError::Retryable(format!("websocket handshake with {url}: {error}"))
         })
+}
+
+/// The client TLS configuration: *ring* and the bundled web PKI roots.
+///
+/// rustls 0.23.48 deprecated its built-in *ring* provider (no post-quantum key
+/// exchange) and 0.23.49 the process-default builders, steering to aws-lc-rs;
+/// 0.24 moves *ring* into the `rustls-ring` crate. reqwest and lettre use
+/// *ring* here as well, so this keeps it until the rustls 0.24 upgrade.
+fn tls_config() -> Result<rustls::ClientConfig, DeliveryError> {
+    let roots = rustls::RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    };
+    #[allow(deprecated)]
+    let provider = rustls::crypto::ring::default_provider();
+    Ok(
+        rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()
+            .map_err(|error| DeliveryError::Configuration(format!("TLS setup: {error}")))?
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
+    )
 }
 
 fn set_read_timeout(
@@ -351,6 +362,16 @@ mod tests {
             timeout_seconds: 5,
             allow_permission: false,
         }
+    }
+
+    #[test]
+    fn tls_config_offers_tls13_cipher_suites() {
+        let tls = tls_config().unwrap();
+        assert!(tls
+            .crypto_provider()
+            .cipher_suites
+            .iter()
+            .any(|suite| suite.version() == &rustls::version::TLS13));
     }
 
     #[test]
