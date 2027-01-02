@@ -1858,4 +1858,57 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(undone, vec!["human:eric".to_string()]);
     }
+
+    #[test]
+    fn a_pairing_renewal_of_a_revoked_token_takes_its_binding_back() {
+        let (_temporary, runtime) = runtime();
+        let wiki = WikiId::parse("personal").expect("wiki ID");
+        let paths = runtime.vaults[&wiki].paths.clone();
+        fs::write(
+            paths.vulcan_dir().join("config.toml"),
+            "[hub]\nenabled = true\n\n[hub.humans.eric]\ndelivery = [\"web\"]\n",
+        )
+        .expect("hub config");
+        let config = vulcan_core::load_vault_config(&paths).config.hub;
+        let hub = vulcan_app::hub::Hub::open(&paths, &config).expect("hub");
+        let instance_id = Ulid::new();
+        let (stolen, _) = runtime
+            .create_service_token(&creation(instance_id, "stolen", "30d"), false)
+            .expect("token");
+        hub.note_grant_name(&stolen.id.to_string(), "stolen", jiff::Timestamp::now())
+            .expect("named");
+        // Revoked while its renewal waited for redemption.
+        runtime
+            .authorization_store
+            .revoke_grant(stolen.id, 1_700_000_000, false)
+            .expect("revoke");
+        let new = Ulid::new();
+        let refused = runtime
+            .replace_service_token(
+                &NamedServiceTokenCreation {
+                    replaces: Some(stolen.id),
+                    id: Some(new),
+                    pairing_approver: Some("https://eric.example/"),
+                    ..creation(instance_id, "stolen", "30d")
+                },
+                "human:eric",
+                false,
+            )
+            .expect_err("revoked token renewed");
+        assert!(refused.contains("revoked or expired"), "{refused}");
+        assert!(runtime.authorization_store.show_grant(new).is_err());
+        let key = new.to_string();
+        assert_eq!(
+            hub.principal(&key, jiff::Timestamp::now())
+                .expect("principal"),
+            format!("grant:{key}")
+        );
+        assert_eq!(
+            principal_records(&hub, &key),
+            vec![
+                ("bound".to_string(), "human:eric".to_string()),
+                ("unbound".to_string(), "human:eric".to_string())
+            ]
+        );
+    }
 }

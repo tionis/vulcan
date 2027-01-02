@@ -1195,7 +1195,8 @@ fn ensure_name_free(
 }
 
 /// Whether a new service token may replace grant `old`: one of its own
-/// remote and wiki and, for pairing, a service token whose name it keeps.
+/// remote and wiki and, for pairing, an active service token whose name it
+/// keeps (a token revoked or lapsed while its renewal waited is not renewed).
 fn check_replaced(
     state: &AuthorizationState,
     old: Ulid,
@@ -1215,6 +1216,11 @@ fn check_replaced(
         if previous.kind() != ConnectionKind::ServiceToken {
             return Err(McpStateError::Invalid(format!(
                 "connection {old} is not a service token; pairing renews only service tokens"
+            )));
+        }
+        if !previous.is_active_at(new.created_at) {
+            return Err(McpStateError::Invalid(format!(
+                "connection {old} is revoked or expired; pairing renews only an active token"
             )));
         }
         if previous.name != new.name {
@@ -1924,6 +1930,52 @@ mod tests {
         let mut operator = service_token_request("personal", "claude.ai");
         operator.replaces = Some(oauth.id);
         assert!(store.create_service_token(operator, false).is_ok());
+    }
+
+    #[test]
+    fn a_paired_renewal_refuses_a_revoked_or_expired_token() {
+        let temporary = tempdir().expect("temporary");
+        let store = McpAuthorizationStore::at(temporary.path());
+        let (revoked, _) = store
+            .create_service_token(service_token_request("personal", "stolen"), false)
+            .expect("token");
+        store
+            .revoke_grant(revoked.id, 1_500, false)
+            .expect("revoke");
+        let mut renewal = paired("personal", "stolen");
+        renewal.created_at = 2_000;
+        renewal.replaces = Some(revoked.id);
+        let refused = store
+            .create_service_token(renewal, false)
+            .expect_err("revoked renewed");
+        assert!(
+            refused.to_string().contains("revoked or expired"),
+            "{refused}"
+        );
+
+        let mut short = service_token_request("personal", "lapsed");
+        short.expires_at = 1_500;
+        let (expired, _) = store.create_service_token(short, false).expect("token");
+        let mut renewal = paired("personal", "lapsed");
+        renewal.created_at = 2_000;
+        renewal.replaces = Some(expired.id);
+        assert!(store
+            .create_service_token(renewal, false)
+            .expect_err("expired renewed")
+            .to_string()
+            .contains("revoked or expired"));
+
+        // An operator may still replace either, as documented.
+        for (old, name) in [(revoked.id, "stolen"), (expired.id, "lapsed")] {
+            let mut operator = service_token_request("personal", name);
+            operator.created_at = 2_000;
+            operator.expires_at = 20_000;
+            operator.replaces = Some(old);
+            let (new, _) = store
+                .create_service_token(operator, false)
+                .expect("operator replacement");
+            assert_eq!(new.name.as_deref(), Some(name));
+        }
     }
 
     #[test]
