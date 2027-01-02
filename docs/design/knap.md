@@ -470,14 +470,15 @@ Open questions for the reviewer:
 3. **Object identity in `==`.** Recommended as in §4.5; a structural comparison would be simpler
    but disagrees with upstream for two equal objects.
 
-**Decisions (KNP.4, 2027-01-01).** No reviewer answer was recorded for these questions, so KNP.4
-took the recommendations:
+**Decided by the reviewer (KNP.1 review, confirmed in the KNP.4 review, 2027-01-02):**
 
-1. **Indexing template files:** skipped. Discovery leaves out `*.knap.md`, `*.knap`, and every file
-   in the `[data_templates] folder` (`vulcan_core::data_templates::is_data_template_path`), so
-   they never reach search, links, tasks, or diagnostics. Commands read them by path or by name.
-2. **String lengths:** UTF-16 code units, as KNP.2 implements.
-3. **Object identity in `==`:** as in §4.5, as KNP.2 implements.
+1. **Indexing template files:** deferred to KNP.4 in the KNP.1 review; the KNP.4 review accepted
+   the broader rule: skip them. Discovery leaves out `*.knap.md` and `*.knap` anywhere in the
+   vault, and every file in the `[data_templates] folder`
+   (`vulcan_core::data_templates::is_data_template_path`), so they never reach search, links,
+   tasks, or diagnostics. Commands read them by path or by name.
+2. **String lengths:** UTF-16 code units (yes), as KNP.2 implements.
+3. **Object identity in `==`:** identity, as in §4.5 (yes), as KNP.2 implements.
 
 The surfaces as built:
 

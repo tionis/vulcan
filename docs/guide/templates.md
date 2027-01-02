@@ -17,6 +17,7 @@ vulcan template insert meeting Projects/Alpha --var project=Vulcan
 Templates live in `.vulcan/templates`, plus any folder configured for the Templater plugin, Obsidian
 core templates, or QuickAdd (`quickadd.template_folder`); `vulcan config import --all` imports those
 settings. A name found in several folders resolves in that order, with a warning.
+A file named `*.knap.md` is a data template (see [Data templates](#data-templates)), not a note template, and is not indexed as a note.
 
 ## How Templater templates run
 
