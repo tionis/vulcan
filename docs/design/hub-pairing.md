@@ -22,8 +22,8 @@ cannot open a browser the same approval, and the token never passes through a pe
 ## 2. The proposal in one paragraph
 
 An RFC 8628-shaped device flow on the named remote's issuer, issuing a **service token**.
-`vulcan hub pair` asks for a grant and prints a short code; Eric enters that code in the web app
-or sends it to the Telegram bot, sees what is asked, and approves (possibly narrower) or rejects;
+`vulcan hub pair` asks for a grant and prints a short code; Eric enters that code in the web app,
+sees what is asked, and approves (possibly narrower) or rejects;
 the requester's poll receives the token once and writes it to its token file. The result is the
 grant `create-token` makes, so nothing downstream changes. It is "RFC 8628-shaped", not RFC 8628:
 there is no `client_id` and no OAuth token, and the issuer does not advertise a
@@ -39,13 +39,12 @@ there is no `client_id` and no OAuth token, and the issuer does not advertise a
    `WDJB-MJHT`, about 40 bits, unique among pending requests), a 10-minute expiry and a 5-second
    interval. The requester prints the code and `<endpoint>/app/pair`, and polls
    `<issuer>/pair/token`. Nothing is sent to anyone: an unclaimed request is invisible.
-2. **Claim.** An approver (§5) enters the code, either:
-   - on `<endpoint>/app/pair`, signed in through IndieAuth, or
-   - as `/pair WDJB-MJHT` to the daemon's Telegram bot, from a chat the bot maps to that human.
-
-   A wrong code is counted (5 wrong codes an hour per approver, then the form locks for the hour)
-   and says only "no such request". A right code shows the request (§6), with Approve and Reject
-   buttons of the bot's or the page's own, not a hub ask.
+2. **Claim.** An approver (§5) enters the code on `<endpoint>/app/pair`, signed in through
+   IndieAuth. This is the only approval path: the Telegram bot is gone (NTF.5, hub delivery is
+   web only since 2027-01-01), and an agent's chat would make that agent an approver. A wrong
+   code is counted (5 wrong codes an hour per approver, then the form locks for the hour) and
+   says only "no such request". A right code shows the request (§6), with the page's own Approve
+   and Reject buttons, not a hub ask.
 3. **Approve.** The web page also offers narrowing: a smaller profile from the allowed list, an
    earlier expiry. The name cannot be changed (§4). Approving rechecks everything in §4 against
    the configuration of that moment.
@@ -100,8 +99,7 @@ max_expiry = "1y"                    # default 90d when the request names none
 
 ## 5. Who approves
 
-A human in the vault's `operator` role: signed in on the web app with that human's IndieAuth `me`,
-or writing from the Telegram chat the bot maps to that human. The grant records the approving
+A human in the vault's `operator` role, signed in on the web app with that human's IndieAuth `me`. The grant records the approving
 human as its approver, and its subject stays the remote's identity as today. When the role holds
 no human, pairing is unavailable and `vulcan doctor` says so. Agents cannot approve through
 pairing. (Someone with a shell on the hub's device can act as Eric anyway, as with `create-token`.)
@@ -157,7 +155,7 @@ and revokes the old token; the two-minute re-fetch window of §3 covers a lost r
 - **Grant store** (`vulcan-daemon/src/mcp_state.rs`): `create_service_token` gains the
   approver, the "name ever used" check, and a "replaces must be a service token" check.
 - **Daemon:** the pending store (memory), `/pair`, `/pair/token`, `/app/pair` claim and approve
-  routes, limits, the Telegram `/pair` command, `pair_confirm` for sponsors.
+  routes, limits, `pair_confirm` for sponsors.
 - **Web app:** the Pair page (code entry, request card, narrowing).
 - **CLI:** `vulcan hub pair [--replace] [--sponsor]`; `[hub.remote] token_file` beside
   `token_env` (the hub config denies unknown fields, so older readers of a vault that uses it
@@ -192,6 +190,7 @@ Eric, 2027-01-02, relayed by the Grimoire agent:
 4. **Profiles on Grimoire:** `agent` and `researcher`. If Citadel's `agent` profile carries one
    of the capabilities §4 excludes, pairing refuses it and this needs a second look.
 
-Changed after the decision, by the review: the approver **types the code** (web or Telegram
-`/pair`) instead of tapping a pushed ask; pairing is enabled per device in `daemon.toml`, not in
-the vault config; renewal in the last 30 days only; sponsored pairing for relayed codes.
+Changed after the decision, by the review: the approver **types the code** on the web app's Pair
+page (the only path; Telegram was removed) instead of tapping a pushed ask; pairing is enabled per
+device in `daemon.toml`, not in the vault config; renewal in the last 30 days only; sponsored
+pairing for relayed codes.
