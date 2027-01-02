@@ -264,6 +264,10 @@ const MAX_TARGETS_PER_RECORD: usize = 17;
 const MAX_SETTLED_WIKIS: usize = 512;
 const RETRY_BASE_MS: u64 = 30_000;
 const RETRY_MAX_MS: u64 = 3_600_000;
+/// How long a target keeps being retried before the ledger gives up on it.
+const ABANDON_AFTER_MS: u64 = 7 * 24 * 3_600_000;
+/// The longest `Retry-After` honoured; a later one waits this long.
+const MAX_RETRY_AFTER_MS: u64 = RETRY_MAX_MS;
 const DELIVERY_TIMEOUT: Duration = Duration::from_secs(10);
 const WORKER_POLL: Duration = Duration::from_secs(30);
 /// How often best-effort desktop delivery, which holds no queue end that
@@ -418,6 +422,11 @@ pub struct AlertDeliveryStatus {
     pub configured_sinks: Vec<AlertSinkStatus>,
     pub retained_events: usize,
     pub pending_deliveries: Vec<PendingAlertDelivery>,
+    /// Deliveries given up after a configuration error or a week of
+    /// retries; `next_attempt_unix_ms` is when the last retry would have
+    /// been.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub abandoned_deliveries: Vec<PendingAlertDelivery>,
     /// The newest retained events, newest first, with each sink's outcome.
     pub recent_events: Vec<RecentAlertEvent>,
 }
@@ -446,6 +455,9 @@ pub struct RecentAlertEvent {
 pub struct RecentAlertTarget {
     pub sink: String,
     pub delivered: bool,
+    /// Given up: never retried.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub abandoned: bool,
     pub attempts: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_failure: Option<String>,
@@ -492,25 +504,29 @@ pub fn alert_delivery_status(
         .iter()
         .chain(&notices.state.records)
         .collect::<Vec<_>>();
-    let pending_deliveries = records
-        .iter()
-        .flat_map(|record| {
-            record
-                .targets
-                .iter()
-                .filter(|target| !target.delivered)
-                .map(move |target| PendingAlertDelivery {
-                    notice_id: record.event.notice_id(),
-                    job_id: record.event.job_id(),
-                    wiki_id: record.event.wiki_id().to_string(),
-                    event: record.event.name().to_string(),
-                    sink: target.sink_id.clone(),
-                    attempts: target.attempts,
-                    next_attempt_unix_ms: target.next_attempt_unix_ms,
-                    last_failure: target.last_failure.clone(),
-                })
-        })
-        .collect();
+    let undelivered = |abandoned: bool| {
+        records
+            .iter()
+            .flat_map(|record| {
+                record
+                    .targets
+                    .iter()
+                    .filter(move |target| !target.delivered && target.abandoned == abandoned)
+                    .map(move |target| PendingAlertDelivery {
+                        notice_id: record.event.notice_id(),
+                        job_id: record.event.job_id(),
+                        wiki_id: record.event.wiki_id().to_string(),
+                        event: record.event.name().to_string(),
+                        sink: target.sink_id.clone(),
+                        attempts: target.attempts,
+                        next_attempt_unix_ms: target.next_attempt_unix_ms,
+                        last_failure: target.last_failure.clone(),
+                    })
+            })
+            .collect::<Vec<_>>()
+    };
+    let pending_deliveries = undelivered(false);
+    let abandoned_deliveries = undelivered(true);
     let mut recent = records.clone();
     // Newest first; records older ledgers kept without a time sort last,
     // in file order.
@@ -527,6 +543,7 @@ pub fn alert_delivery_status(
         configured_sinks: sinks.iter().filter_map(DeliverySink::status).collect(),
         retained_events: records.len(),
         pending_deliveries,
+        abandoned_deliveries,
         recent_events: recent
             .into_iter()
             .take(RECENT_ALERT_EVENTS)
@@ -546,6 +563,7 @@ pub fn alert_delivery_status(
                     .map(|target| RecentAlertTarget {
                         sink: target.sink_id.clone(),
                         delivered: target.delivered,
+                        abandoned: target.abandoned,
                         attempts: target.attempts,
                         last_failure: target.last_failure.clone(),
                     })
@@ -1008,15 +1026,16 @@ fn process_pending(
                 .wikis()
                 .into_iter()
                 .try_for_each(|wiki| authorize_sink(registry, wiki, sink))
+                .map_err(DeliveryFailure::from)
                 .and_then(|()| match (sink, &event) {
                 (DeliverySink::Telegram(fallback), DeliveryEvent::Sync(alert)) => {
-                    deliver_telegram(registry, fallback, alert)
+                    Ok(deliver_telegram(registry, fallback, alert)?)
                 }
                 (DeliverySink::Notify(state_root), DeliveryEvent::Sync(alert)) => {
-                    crate::notify_worker::produce_sync(state_root, registry, alert)
+                    Ok(crate::notify_worker::produce_sync(state_root, registry, alert)?)
                 }
                 (DeliverySink::Notify(state_root), DeliveryEvent::Route(event)) => {
-                    crate::notify_worker::produce_route(state_root, registry, event)
+                    Ok(crate::notify_worker::produce_route(state_root, registry, event)?)
                 }
                 _ => deliver_sink(sink, &event, client),
             });
@@ -1028,12 +1047,14 @@ fn process_pending(
                     Ok(()) => ledger
                         .mark_delivered(&job_id, &sink_id)
                         .map_err(|_| "ledger_write"),
-                    Err(reason) => {
-                        let attempts = ledger
-                            .mark_failed(&job_id, &sink_id, now, reason)
+                    Err(failure) => {
+                        let (attempts, abandoned) = ledger
+                            .mark_failed(&job_id, &sink_id, now, failure)
                             .map_err(|_| "ledger_write")?;
-                        if attempts == 1 || attempts.is_power_of_two() {
-                            log_delivery_failure(sink.name(), reason, attempts);
+                        if abandoned {
+                            log_delivery_abandoned(sink.name(), failure.reason, attempts);
+                        } else if attempts == 1 || attempts.is_power_of_two() {
+                            log_delivery_failure(sink.name(), failure.reason, attempts);
                         }
                         Ok(())
                     }
@@ -1077,19 +1098,21 @@ fn deliver_sink(
     sink: &DeliverySink,
     event: &DeliveryEvent,
     client: Option<&reqwest::blocking::Client>,
-) -> Result<(), &'static str> {
+) -> Result<(), DeliveryFailure> {
     match (sink, event) {
         (DeliverySink::Desktop, DeliveryEvent::Sync(alert)) => {
-            deliver_desktop(alert).map_err(|error| delivery_io_reason(&error))
+            Ok(deliver_desktop(alert).map_err(|error| delivery_io_reason(&error))?)
         }
         (DeliverySink::Webhook(config), _) => {
             deliver_webhook(config, event, client.ok_or("http_client_unavailable")?)
         }
-        (DeliverySink::Command(config), _) => deliver_command(config, event),
-        (DeliverySink::Telegram(_), DeliveryEvent::Sync(_)) => Err("telegram_requires_registry"),
-        (DeliverySink::Notify(_), _) => Err("notify_requires_registry"),
+        (DeliverySink::Command(config), _) => Ok(deliver_command(config, event)?),
+        (DeliverySink::Telegram(_), DeliveryEvent::Sync(_)) => {
+            Err("telegram_requires_registry".into())
+        }
+        (DeliverySink::Notify(_), _) => Err("notify_requires_registry".into()),
         (DeliverySink::Desktop | DeliverySink::Telegram(_), DeliveryEvent::Route(_)) => {
-            Err("unsupported_event")
+            Err("unsupported_event".into())
         }
     }
 }
@@ -1153,7 +1176,7 @@ fn deliver_webhook(
     config: &DaemonWebhookNotificationConfig,
     event: &DeliveryEvent,
     client: &reqwest::blocking::Client,
-) -> Result<(), &'static str> {
+) -> Result<(), DeliveryFailure> {
     let idempotency = match event {
         DeliveryEvent::Sync(alert) => alert.notice.notice_id.as_ref().map_or_else(
             || format!("vulcan-sync-alert-{}", alert.job_id),
@@ -1213,7 +1236,11 @@ fn deliver_webhook(
     if response.status().is_success() {
         Ok(())
     } else {
-        Err("http_status")
+        let retry_after = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok());
+        Err(http_failure(response.status().as_u16(), retry_after))
     }
 }
 
@@ -1275,6 +1302,79 @@ fn log_delivery_failure(sink: &str, reason: &str, attempts: u32) {
     );
 }
 
+fn log_delivery_abandoned(sink: &str, reason: &str, attempts: u32) {
+    eprintln!(
+        "level=warning event=notification_delivery_abandoned sink={sink} reason={reason} attempts={attempts}; it is no longer retried"
+    );
+}
+
+/// What to do after a failed delivery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RetryPolicy {
+    /// Retry with the ledger's backoff.
+    Backoff,
+    /// Retry no sooner than this many milliseconds from now (a
+    /// `Retry-After`), and never sooner than the backoff.
+    After(u64),
+    /// A configuration error: retrying cannot help, so the target is
+    /// abandoned at once.
+    Never,
+}
+
+/// A failed delivery: a reason code for logs and status, and whether to
+/// retry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DeliveryFailure {
+    reason: &'static str,
+    retry: RetryPolicy,
+}
+
+impl From<&'static str> for DeliveryFailure {
+    fn from(reason: &'static str) -> Self {
+        Self {
+            reason,
+            retry: RetryPolicy::Backoff,
+        }
+    }
+}
+
+/// The failure for a non-2xx webhook response: 400, 401, 403 and 409 are
+/// configuration errors (a bad token, an unknown person) and are not
+/// retried; 429 honours `Retry-After`; everything else, 5xx among it, is
+/// retried with the backoff.
+fn http_failure(status: u16, retry_after: Option<&str>) -> DeliveryFailure {
+    let (reason, retry) = match status {
+        400 => ("http_bad_request", RetryPolicy::Never),
+        401 => ("http_unauthorized", RetryPolicy::Never),
+        403 => ("http_forbidden", RetryPolicy::Never),
+        409 => ("http_conflict", RetryPolicy::Never),
+        429 => (
+            "http_rate_limited",
+            retry_after
+                .and_then(parse_retry_after_ms)
+                .map_or(RetryPolicy::Backoff, RetryPolicy::After),
+        ),
+        500..=599 => ("http_server_error", RetryPolicy::Backoff),
+        _ => ("http_status", RetryPolicy::Backoff),
+    };
+    DeliveryFailure { reason, retry }
+}
+
+/// A `Retry-After` value in milliseconds from now: delay seconds or an HTTP
+/// date, capped at [`MAX_RETRY_AFTER_MS`].
+fn parse_retry_after_ms(value: &str) -> Option<u64> {
+    let value = value.trim();
+    let delay_ms = if let Ok(seconds) = value.parse::<u64>() {
+        seconds.saturating_mul(1000)
+    } else {
+        // An HTTP date is an RFC 2822 date in GMT.
+        let at = jiff::fmt::rfc2822::parse(value).ok()?.timestamp();
+        let delay = at.as_millisecond() - jiff::Timestamp::now().as_millisecond();
+        u64::try_from(delay).unwrap_or(0)
+    };
+    Some(delay_ms.min(MAX_RETRY_AFTER_MS))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct DeliveryLedgerState {
     version: u32,
@@ -1318,6 +1418,34 @@ struct DeliveryTarget {
     next_attempt_unix_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_failure: Option<String>,
+    /// When the first failed attempt was; retries end
+    /// [`ABANDON_AFTER_MS`] later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first_failure_unix_ms: Option<u64>,
+    /// Given up after a configuration error or a week of retries: never
+    /// sent again, counted as done for trimming, and not owed a fixed
+    /// notice.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    abandoned: bool,
+}
+
+impl DeliveryTarget {
+    fn new(sink_id: String) -> Self {
+        Self {
+            sink_id,
+            delivered: false,
+            attempts: 0,
+            next_attempt_unix_ms: 0,
+            last_failure: None,
+            first_failure_unix_ms: None,
+            abandoned: false,
+        }
+    }
+
+    /// Delivered or abandoned: nothing more will be tried.
+    fn done(&self) -> bool {
+        self.delivered || self.abandoned
+    }
 }
 
 #[derive(Debug)]
@@ -1562,13 +1690,7 @@ impl DeliveryLedger {
             }
             record
                 .targets
-                .extend(additions.into_iter().map(|sink_id| DeliveryTarget {
-                    sink_id,
-                    delivered: false,
-                    attempts: 0,
-                    next_attempt_unix_ms: 0,
-                    last_failure: None,
-                }));
+                .extend(additions.into_iter().map(DeliveryTarget::new));
             return self.save_or_restore(previous);
         }
         let previous = self.state.clone();
@@ -1583,16 +1705,7 @@ impl DeliveryLedger {
             settled_wikis: Vec::new(),
             event,
             recorded_unix_ms: unix_time_ms().ok(),
-            targets: sink_ids
-                .iter()
-                .map(|sink_id| DeliveryTarget {
-                    sink_id: sink_id.clone(),
-                    delivered: false,
-                    attempts: 0,
-                    next_attempt_unix_ms: 0,
-                    last_failure: None,
-                })
-                .collect(),
+            targets: sink_ids.iter().cloned().map(DeliveryTarget::new).collect(),
         });
         self.save_or_restore(previous)
     }
@@ -1605,7 +1718,7 @@ impl DeliveryLedger {
                 record
                     .targets
                     .iter()
-                    .filter(move |target| !target.delivered && target.next_attempt_unix_ms <= now)
+                    .filter(move |target| !target.done() && target.next_attempt_unix_ms <= now)
                     .map(move |target| {
                         (
                             record.event.key(),
@@ -1624,21 +1737,32 @@ impl DeliveryLedger {
         self.save_or_restore(previous)
     }
 
+    /// Records a failed attempt and schedules the next, or abandons the
+    /// target after a configuration error or [`ABANDON_AFTER_MS`] of
+    /// retries. Returns the attempts so far and whether it was abandoned.
     fn mark_failed(
         &mut self,
         job_id: &str,
         sink_id: &str,
         now: u64,
-        reason: &str,
-    ) -> Result<u32, AlertDeliveryError> {
+        failure: DeliveryFailure,
+    ) -> Result<(u32, bool), AlertDeliveryError> {
         let previous = self.state.clone();
         let target = self.target_mut(job_id, sink_id)?;
         target.attempts = target.attempts.saturating_add(1);
-        target.next_attempt_unix_ms = now.saturating_add(retry_delay_ms(target.attempts));
-        target.last_failure = Some(reason.to_string());
-        let attempts = target.attempts;
+        let first = *target.first_failure_unix_ms.get_or_insert(now);
+        let backoff = retry_delay_ms(target.attempts);
+        let delay = match failure.retry {
+            RetryPolicy::Backoff | RetryPolicy::Never => backoff,
+            RetryPolicy::After(after) => after.max(backoff),
+        };
+        target.next_attempt_unix_ms = now.saturating_add(delay);
+        target.last_failure = Some(failure.reason.to_string());
+        target.abandoned =
+            failure.retry == RetryPolicy::Never || now.saturating_sub(first) >= ABANDON_AFTER_MS;
+        let outcome = (target.attempts, target.abandoned);
         self.save_or_restore(previous)?;
-        Ok(attempts)
+        Ok(outcome)
     }
 
     fn target_mut(
@@ -1861,7 +1985,7 @@ fn valid_targets(record: &DeliveryRecord) -> bool {
 fn trim_completed_records(records: &mut Vec<DeliveryRecord>, protected: &BTreeSet<String>) {
     while records.len() >= MAX_RECORDS {
         let Some(index) = records.iter().position(|record| {
-            record.targets.iter().all(|target| target.delivered)
+            record.targets.iter().all(DeliveryTarget::done)
                 && !protected.contains(&record.event.key())
         }) else {
             break;
@@ -1992,9 +2116,9 @@ mod tests {
         assert_eq!(ledger.pending(100).len(), 1);
         assert_eq!(
             ledger
-                .mark_failed("job-1", "webhook:primary", 100, "transport_error")
+                .mark_failed("job-1", "webhook:primary", 100, "transport_error".into())
                 .expect("mark failed"),
-            1
+            (1, false)
         );
         assert!(ledger.pending(30_099).is_empty());
         assert_eq!(ledger.pending(30_100).len(), 1);
@@ -2009,6 +2133,214 @@ mod tests {
             .mark_delivered("job-1", "webhook:primary")
             .expect("delivered");
         assert!(reloaded.pending(u64::MAX).is_empty());
+    }
+
+    /// Delivers one event to a listener that answers `response`, returning
+    /// the outcome.
+    fn webhook_answering(response: &'static str) -> Result<(), DeliveryFailure> {
+        use std::io::Read;
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+        let address = listener.local_addr().expect("address");
+        let receiver = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            stream
+                .set_read_timeout(Some(vulcan_test_support::patient(Duration::from_secs(5))))
+                .expect("read timeout");
+            let mut bytes = Vec::new();
+            let mut buffer = [0_u8; 4096];
+            while !String::from_utf8_lossy(&bytes).contains("\r\n\r\n") {
+                let read = stream.read(&mut buffer).expect("request");
+                bytes.extend_from_slice(&buffer[..read]);
+            }
+            stream.write_all(response.as_bytes()).expect("response");
+        });
+        let client = reqwest::blocking::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(5))
+            .build()
+            .expect("client");
+        let outcome = deliver_webhook(
+            &DaemonWebhookNotificationConfig {
+                name: "test".to_string(),
+                url: format!("http://{address}/alert"),
+                format: DaemonWebhookFormat::Json,
+                token_env: None,
+                secret_env: None,
+                events: vec![NotificationEvent::Sync],
+                hub_human: None,
+            },
+            &sync("job-1"),
+            &client,
+        );
+        receiver.join().expect("receiver");
+        outcome
+    }
+
+    #[test]
+    fn webhook_responses_are_classed_for_retrying() {
+        let unauthorized =
+            webhook_answering("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n")
+                .expect_err("401 fails");
+        assert_eq!(unauthorized.reason, "http_unauthorized");
+        assert_eq!(unauthorized.retry, RetryPolicy::Never);
+        let conflict = webhook_answering("HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\n\r\n")
+            .expect_err("409 fails");
+        assert_eq!(conflict.retry, RetryPolicy::Never);
+        let limited = webhook_answering(
+            "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 120\r\nContent-Length: 0\r\n\r\n",
+        )
+        .expect_err("429 fails");
+        assert_eq!(limited.reason, "http_rate_limited");
+        assert_eq!(limited.retry, RetryPolicy::After(120_000));
+        let server = webhook_answering("HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n\r\n")
+            .expect_err("503 fails");
+        assert_eq!(server.reason, "http_server_error");
+        assert_eq!(server.retry, RetryPolicy::Backoff);
+        assert_eq!(
+            http_failure(404, None).retry,
+            RetryPolicy::Backoff,
+            "other statuses keep the backoff"
+        );
+    }
+
+    #[test]
+    fn retry_after_accepts_seconds_and_http_dates_within_the_cap() {
+        assert_eq!(parse_retry_after_ms("7"), Some(7_000));
+        assert_eq!(parse_retry_after_ms("999999"), Some(MAX_RETRY_AFTER_MS));
+        assert_eq!(
+            parse_retry_after_ms("Sun, 06 Nov 1994 08:49:37 GMT"),
+            Some(0),
+            "a past date retries at once"
+        );
+        let future = jiff::Timestamp::now()
+            .checked_add(jiff::SignedDuration::from_secs(600))
+            .expect("future");
+        let date = jiff::fmt::rfc2822::DateTimePrinter::new()
+            .timestamp_to_rfc9110_string(&future)
+            .expect("date");
+        let delay = parse_retry_after_ms(&date).expect("parsed");
+        assert!((590_000..=600_000).contains(&delay), "{delay}");
+        assert_eq!(parse_retry_after_ms("soon"), None);
+        assert_eq!(
+            http_failure(429, Some("soon")).retry,
+            RetryPolicy::Backoff,
+            "an unreadable Retry-After falls back to the backoff"
+        );
+    }
+
+    #[test]
+    fn rate_limits_wait_at_least_the_retry_after() {
+        let temporary = tempdir().expect("temporary directory");
+        let sinks = vec!["forward".to_string()];
+        let mut ledger = DeliveryLedger::load(temporary.path().join("a.json")).expect("ledger");
+        ledger.record(sync("job-1"), &sinks).expect("record");
+        let limited = http_failure(429, Some("600"));
+        ledger
+            .mark_failed("job-1", "forward", 1_000, limited)
+            .expect("mark failed");
+        assert!(ledger.pending(600_999).is_empty());
+        assert_eq!(ledger.pending(601_000).len(), 1);
+    }
+
+    #[test]
+    fn configuration_errors_and_a_week_of_retries_abandon_a_target() {
+        let temporary = tempdir().expect("temporary directory");
+        let path = temporary.path().join("a.json");
+        let sinks = vec!["forward".to_string(), "desktop".to_string()];
+        let mut ledger = DeliveryLedger::load(path.clone()).expect("ledger");
+        ledger.record(sync("job-1"), &sinks).expect("record");
+        assert_eq!(
+            ledger
+                .mark_failed("job-1", "forward", 100, http_failure(401, None))
+                .expect("mark failed"),
+            (1, true)
+        );
+        assert_eq!(
+            ledger.pending(u64::MAX).len(),
+            1,
+            "only the desktop is still owed"
+        );
+
+        ledger.record(sync("job-2"), &sinks).expect("record");
+        let day = 24 * 3_600_000;
+        for now in [day, 3 * day, 7 * day] {
+            let (_, abandoned) = ledger
+                .mark_failed("job-2", "forward", now, "transport_error".into())
+                .expect("mark failed");
+            assert!(!abandoned, "retries go on within the week");
+        }
+        let (_, abandoned) = ledger
+            .mark_failed("job-2", "forward", 8 * day, "transport_error".into())
+            .expect("mark failed");
+        assert!(abandoned);
+
+        let reloaded = DeliveryLedger::load(path).expect("reload");
+        assert!(reloaded
+            .pending(u64::MAX)
+            .iter()
+            .all(|(_, sink, _)| sink == "desktop"));
+    }
+
+    #[test]
+    fn a_full_ledger_of_abandoned_targets_accepts_new_records() {
+        let temporary = tempdir().expect("temporary directory");
+        let sinks = vec!["forward".to_string()];
+        let mut ledger = DeliveryLedger::load(temporary.path().join("a.json")).expect("ledger");
+        for index in 0..MAX_RECORDS {
+            ledger.state.records.push(DeliveryRecord {
+                event: sync(&format!("job-{index}")),
+                targets: vec![DeliveryTarget {
+                    attempts: 1,
+                    last_failure: Some("http_conflict".to_string()),
+                    abandoned: true,
+                    ..DeliveryTarget::new("forward".to_string())
+                }],
+                recorded_unix_ms: None,
+                settled_wikis: Vec::new(),
+            });
+        }
+        ledger
+            .record(sync("job-new"), &sinks)
+            .expect("room is made");
+        assert_eq!(ledger.state.records.len(), MAX_RECORDS);
+        assert_eq!(
+            ledger.state.records.last().map(|record| record.event.key()),
+            Some("job-new".to_string())
+        );
+    }
+
+    #[test]
+    fn an_abandoned_sink_is_not_owed_the_fixed_notice() {
+        let temporary = tempdir().expect("temporary directory");
+        let (sender, _receiver) = notices_sender(
+            &temporary.path().join(NOTICES_FILE),
+            &["desktop", "forward"],
+        );
+        let mut problems = tracker();
+        let job = failed_job("alpha", "job-1", SyncErrorCategory::Authentication, false);
+        let notices = problems.observe_job(&job, None, false, None, 0);
+        let opening = notices[0].id().to_string();
+        record_notices(&mut problems, notices, Some(&sender), 0);
+        ledger_of(&sender)
+            .mark_delivered(&opening, "desktop")
+            .expect("desktop got it");
+        ledger_of(&sender)
+            .mark_failed(&opening, "forward", 100, http_failure(409, None))
+            .expect("forward refused it");
+        let fixed =
+            problems.observe_job(&succeeded_job("alpha", "job-2"), None, false, None, 60_000);
+        let fixed_id = fixed[0].id().to_string();
+        record_notices(&mut problems, fixed, Some(&sender), 60_000);
+        let pending = ledger_of(&sender).pending(u64::MAX);
+        assert_eq!(
+            pending
+                .iter()
+                .map(|(key, sink, _)| (key.as_str(), sink.as_str()))
+                .collect::<Vec<_>>(),
+            [(fixed_id.as_str(), "desktop")]
+        );
     }
 
     #[test]

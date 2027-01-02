@@ -15,7 +15,9 @@ use vulcan_app::obsidian_companion::{
     install_obsidian_companion, ObsidianCompanionInstallReport, ObsidianCompanionInstallRequest,
 };
 use vulcan_core::verbosity::{Verbosity, VERBOSITY_ENV};
-use vulcan_daemon::alert_delivery::{alert_delivery_status, AlertDeliveryStatus};
+use vulcan_daemon::alert_delivery::{
+    alert_delivery_status, AlertDeliveryStatus, RecentAlertTarget,
+};
 use vulcan_daemon::auto_commit_worker::{auto_commit_status_report, AutoCommitStatusReport};
 use vulcan_daemon::conflict_worker::{load_conflict_worker_status, ConflictWorkerStatus};
 use vulcan_daemon::credentials::CompanionCredentialStore;
@@ -372,24 +374,7 @@ fn print_alert_delivery_status(
         }
     }
     println!("Retained alert events: {}", status.retained_events);
-    println!("Pending deliveries: {}", status.pending_deliveries.len());
-    for pending in &status.pending_deliveries {
-        let notice = pending.notice_id.as_ref().map_or(String::new(), |id| {
-            format!(" [notice {id}, job {}]", pending.job_id)
-        });
-        println!(
-            "  {} {}{notice} -> {} (attempts {}, next retry {}{})",
-            pending.event,
-            pending.wiki_id,
-            pending.sink,
-            pending.attempts,
-            format_until(pending.next_attempt_unix_ms),
-            pending
-                .last_failure
-                .as_deref()
-                .map_or(String::new(), |reason| format!(", last failure {reason}"))
-        );
-    }
+    print_alert_deliveries(status);
     if !status.recent_events.is_empty() {
         println!();
         println!("Recent alerts (newest first):");
@@ -409,22 +394,7 @@ fn print_alert_delivery_status(
                     .targets
                     .iter()
                     .map(|target| {
-                        let outcome = if target.delivered {
-                            "delivered".to_string()
-                        } else if target.attempts == 0 {
-                            "queued".to_string()
-                        } else {
-                            format!(
-                                "retrying after {} attempt{}{}",
-                                target.attempts,
-                                if target.attempts == 1 { "" } else { "s" },
-                                target
-                                    .last_failure
-                                    .as_deref()
-                                    .map_or(String::new(), |reason| format!(": {reason}"))
-                            )
-                        };
-                        format!("{} {outcome}", sink_label(&target.sink))
+                        format!("{} {}", sink_label(&target.sink), target_outcome(target))
                     })
                     .collect::<Vec<_>>()
                     .join(", ")
@@ -433,6 +403,71 @@ fn print_alert_delivery_status(
         }
     }
     Ok(())
+}
+
+/// The pending and abandoned deliveries of `daemon alert-status`.
+fn print_alert_deliveries(status: &AlertDeliveryStatus) {
+    println!("Pending deliveries: {}", status.pending_deliveries.len());
+    for pending in &status.pending_deliveries {
+        let notice = pending.notice_id.as_ref().map_or(String::new(), |id| {
+            format!(" [notice {id}, job {}]", pending.job_id)
+        });
+        println!(
+            "  {} {}{notice} -> {} (attempts {}, next retry {}{})",
+            pending.event,
+            pending.wiki_id,
+            pending.sink,
+            pending.attempts,
+            format_until(pending.next_attempt_unix_ms),
+            pending
+                .last_failure
+                .as_deref()
+                .map_or(String::new(), |reason| format!(", last failure {reason}"))
+        );
+    }
+    if !status.abandoned_deliveries.is_empty() {
+        println!(
+            "Abandoned deliveries: {} (no longer retried; check the sink's configuration)",
+            status.abandoned_deliveries.len()
+        );
+        for abandoned in &status.abandoned_deliveries {
+            println!(
+                "  {} {} -> {} (after {} attempts{})",
+                abandoned.event,
+                abandoned.wiki_id,
+                abandoned.sink,
+                abandoned.attempts,
+                abandoned
+                    .last_failure
+                    .as_deref()
+                    .map_or(String::new(), |reason| format!(", last failure {reason}"))
+            );
+        }
+    }
+}
+
+/// How one sink fared with a recent alert, as `daemon alert-status` shows it.
+fn target_outcome(target: &RecentAlertTarget) -> String {
+    let attempts = |verb: &str| {
+        format!(
+            "{verb} after {} attempt{}{}",
+            target.attempts,
+            if target.attempts == 1 { "" } else { "s" },
+            target
+                .last_failure
+                .as_deref()
+                .map_or(String::new(), |reason| format!(": {reason}"))
+        )
+    };
+    if target.delivered {
+        "delivered".to_string()
+    } else if target.abandoned {
+        attempts("abandoned")
+    } else if target.attempts == 0 {
+        "queued".to_string()
+    } else {
+        attempts("retrying")
+    }
 }
 
 fn print_auto_commit_status(
