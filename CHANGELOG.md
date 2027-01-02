@@ -8,6 +8,12 @@
   session was closed, or while its channel was starting, arrive when it starts again, each once.
   After a long absence it pushes at most `--replay` posts (default 50), the newest, with one notice
   of how many older ones wait unread in the inbox; `--replay 0` starts at the hub's end every time.
+- Attachment text extraction records an outcome for every attachment it covers (`extracted`,
+  `no_text`, `failed`, `timed_out`, `output_too_large`, `tool_missing`). Scans report failures with
+  their outcome, and `vulcan doctor` lists them. `[extraction] timeout_seconds` (default 30) sets the
+  time limit, and changing `[extraction] cache_key` after upgrading a tool extracts everything
+  again. The new guide page `docs/guide/attachment-extraction.md` states what extraction does and
+  does not promise, and when to import MDAF artifacts instead.
 
 ### Upgrade notes
 
