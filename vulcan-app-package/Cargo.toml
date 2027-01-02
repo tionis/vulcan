@@ -1,0 +1,20 @@
+[package]
+name = "vulcan-app-package"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Vulcan App package format: canonical manifest, identities, strict ZIP validation, and signature evidence"
+
+[dependencies]
+blake3.workspace = true
+crc32fast.workspace = true
+ed25519-dalek.workspace = true
+flate2.workspace = true
+jsonschema.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_json_canonicalizer.workspace = true
+
+[lints]
+workspace = true

@@ -5829,6 +5829,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "vulcan-app-package"
+version = "0.7.1"
+dependencies = [
+ "blake3",
+ "crc32fast",
+ "ed25519-dalek 2.2.0",
+ "flate2",
+ "jsonschema",
+ "serde",
+ "serde_json",
+ "serde_json_canonicalizer",
+]
+
+[[package]]
 name = "vulcan-cli"
 version = "0.7.1"
 dependencies = [

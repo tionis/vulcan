@@ -1,0 +1,222 @@
+{
+  "absolute-path": {
+    "description": "entry name `/assets/index.html`",
+    "expect": "invalid_path"
+  },
+  "archive-comment": {
+    "description": "end of central directory declares a comment",
+    "expect": "zip_profile"
+  },
+  "backslash-path": {
+    "description": "entry name `assets\\index.html`",
+    "expect": "invalid_path"
+  },
+  "byte-range-deflated": {
+    "description": "byte-range delivery on a Deflate entry",
+    "expect": "zip_profile"
+  },
+  "bzip2": {
+    "description": "compression method 12",
+    "expect": "zip_profile"
+  },
+  "case-fold-collision": {
+    "description": "`assets/index.html` and `assets/Index.html`",
+    "expect": "path_collision"
+  },
+  "central-signature": {
+    "description": "corrupt central directory signature",
+    "expect": "zip_structure"
+  },
+  "crc-mismatch": {
+    "description": "Stored payload byte changed without updating CRC-32",
+    "expect": "zip_structure"
+  },
+  "data-descriptor": {
+    "description": "general-purpose flag bit 3",
+    "expect": "zip_profile"
+  },
+  "declared-ratio-bomb": {
+    "description": "1 MiB of zeros deflated past 100:1",
+    "expect": "limit_exceeded"
+  },
+  "deflate-trailing-bytes": {
+    "description": "bytes after the final Deflate block inside the entry",
+    "expect": "zip_structure"
+  },
+  "deflate-truncated": {
+    "description": "Deflate stream cut short",
+    "expect": "zip_structure"
+  },
+  "device-name": {
+    "description": "entry name `assets/aux.js`",
+    "expect": "invalid_path"
+  },
+  "directory-attribute-dos": {
+    "description": "a well-formed file name with the DOS directory attribute",
+    "expect": "zip_profile"
+  },
+  "directory-attribute-unix": {
+    "description": "a well-formed file name with Unix mode S_IFDIR",
+    "expect": "zip_profile"
+  },
+  "directory-entry": {
+    "description": "a directory entry `assets/`",
+    "expect": "invalid_path"
+  },
+  "dot-dot-path": {
+    "description": "entry name `../index.html`",
+    "expect": "invalid_path"
+  },
+  "duplicate-name": {
+    "description": "the payload entry appears twice",
+    "expect": "path_collision"
+  },
+  "encrypted": {
+    "description": "general-purpose flag bit 0",
+    "expect": "zip_profile"
+  },
+  "entry-comment": {
+    "description": "a central directory entry comment",
+    "expect": "zip_profile"
+  },
+  "extra-field": {
+    "description": "an extended-timestamp extra field",
+    "expect": "zip_profile"
+  },
+  "file-directory-collision": {
+    "description": "`assets` is both a file and the directory of `assets/index.html`",
+    "expect": "path_collision"
+  },
+  "local-header-mismatch": {
+    "description": "local CRC-32 differs from the central directory",
+    "expect": "zip_profile"
+  },
+  "local-name-mismatch": {
+    "description": "local file name differs from the central directory",
+    "expect": "zip_profile"
+  },
+  "lying-size-bomb": {
+    "description": "headers and manifest declare 1000 bytes; the stream inflates to 1 MiB",
+    "expect": "limit_exceeded"
+  },
+  "manifest-duplicate-key": {
+    "description": "manifest.json repeats `format_version`",
+    "expect": "manifest_duplicate_key"
+  },
+  "manifest-not-canonical": {
+    "description": "pretty-printed manifest.json",
+    "expect": "manifest_not_canonical"
+  },
+  "manifest-not-first": {
+    "description": "payload before manifest.json",
+    "expect": "zip_profile"
+  },
+  "minimal-deflate": {
+    "app_content_id": "blake3:49f272364e020c48a2c891e2798a5f5a218f42ab1b2ba24e7b660763118ace1a",
+    "description": "the minimal package with its payload deflated",
+    "expect": "valid",
+    "package_blob_id": "blake3:f47ffdae17d381716d97646f1a33b19604eef056c44e8ffbc0b00ee83adbcc8d"
+  },
+  "minimal-stored": {
+    "app_content_id": "blake3:49f272364e020c48a2c891e2798a5f5a218f42ab1b2ba24e7b660763118ace1a",
+    "description": "the minimal package with every entry Stored",
+    "expect": "valid",
+    "package_blob_id": "blake3:2fda1f0f5d8a229c254a0150a763a9c6042704832c399a39b1c9f097104278fc"
+  },
+  "missing-payload": {
+    "description": "files entry missing from the archive",
+    "expect": "inventory_mismatch"
+  },
+  "multi-disk": {
+    "description": "end of central directory names disk 1",
+    "expect": "zip_profile"
+  },
+  "nested-signature-path": {
+    "description": "signature record below a subdirectory",
+    "expect": "inventory_mismatch"
+  },
+  "non-ascii-path": {
+    "description": "UTF-8 entry name with the UTF-8 flag",
+    "expect": "invalid_path"
+  },
+  "overlapping-entries": {
+    "description": "second entry's local offset points at the first",
+    "expect": "zip_structure"
+  },
+  "payload-digest": {
+    "description": "payload bytes differ from the manifest digest",
+    "expect": "payload_integrity"
+  },
+  "prepended-byte": {
+    "description": "one byte before the first local header",
+    "expect": "zip_structure"
+  },
+  "ref-chain": {
+    "description": "an input schema whose `$ref` chain is 2,000 links long",
+    "expect": "limit_exceeded"
+  },
+  "ref-uppercase-authority": {
+    "description": "a chain of schema files linked by uppercase absolute `$ref` URIs, outside the relative reference syntax",
+    "expect": "payload_schema"
+  },
+  "schema-deep-wide-keys": {
+    "description": "an input schema of 120 nested objects with 1,800-byte keys around a 15,000-element array",
+    "expect": "limit_exceeded"
+  },
+  "schema-too-large": {
+    "description": "a referenced 300 KiB JSON Schema payload of random hex, beyond the 256 KiB schema limit",
+    "expect": "limit_exceeded"
+  },
+  "setuid-mode": {
+    "description": "Unix mode 0104644",
+    "expect": "zip_profile"
+  },
+  "signature-bad-ed25519": {
+    "description": "a record for the right AppContentId whose Ed25519 signature does not verify",
+    "expect": "signature_invalid"
+  },
+  "signature-missing": {
+    "description": "required signer without a record",
+    "expect": "signature_missing"
+  },
+  "signature-wrong-content": {
+    "description": "signature record signs a different AppContentId",
+    "expect": "signature_invalid"
+  },
+  "symlink": {
+    "description": "Unix mode 0120755 (a symbolic link)",
+    "expect": "zip_profile"
+  },
+  "trailing-byte": {
+    "description": "one byte after the end of central directory",
+    "expect": "zip_structure"
+  },
+  "trailing-dot": {
+    "description": "entry name `assets./index.html`",
+    "expect": "invalid_path"
+  },
+  "truncated": {
+    "description": "last byte removed",
+    "expect": "zip_structure"
+  },
+  "truncated-entry-data": {
+    "description": "ten bytes cut from the last entry's data, end of central directory intact",
+    "expect": "zip_structure"
+  },
+  "unlisted-entry": {
+    "description": "archive entry missing from files",
+    "expect": "inventory_mismatch"
+  },
+  "unsorted-entries": {
+    "description": "payloads out of ASCII order",
+    "expect": "path_collision"
+  },
+  "world-writable-mode": {
+    "description": "Unix mode 0100666",
+    "expect": "zip_profile"
+  },
+  "zip64-entry-count": {
+    "description": "end of central directory entry count 0xffff",
+    "expect": "zip_profile"
+  }
+}

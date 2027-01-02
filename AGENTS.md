@@ -29,6 +29,7 @@ Three-layer model: vault (source of truth) → SQLite cache (rebuildable) → se
 Cargo workspace with crates:
 - `vulcan-core` — Parser, indexer, data model, SQLite cache, file scanning, config, git integration, expression evaluator, query AST, DQL, DataviewJS (rquickjs), Kanban, TaskNotes, periodic notes, refactoring
 - `vulcan-app` — Reusable synchronous application workflows that compose `vulcan-core` with filesystem mutation, plugin dispatch, config edits, scan refresh, and other non-UI orchestration
+- `vulcan-app-package` — Vulcan App (Phase 19) package format: canonical manifest, BLAKE3 identities, strict ZIP validation, detached signature evidence, and the `ValidatedAppPackage` boundary; usable without any executable runtime
 - `vulcan-embed` — Embedding provider trait, OpenAI-compatible provider, vector store abstraction
 - `vulcan-cli` — CLI binary, command handlers, output formatting, TUI (note picker, bases TUI, browse TUI), JS REPL, and transport/presentation adapters over shared services
 - `vulcan-daemon` — axum-based device-local daemon (`vulcan daemon start/install`): sync supervisor and job ledger, per-wiki watchers, companion HTTP/WebSocket transport, notification sinks, the per-vault REST API with API tokens, routed CLI reads, vault schedules, and batched auto-commits

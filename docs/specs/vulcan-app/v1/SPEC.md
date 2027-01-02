@@ -15,6 +15,7 @@ Machine-readable companions:
 - `examples/signed-store/` — signed package and SQL migration fixture
 - `vulcan-app.wit` — server-component guest/host boundary
 - `examples/minimal/` — canonical static package source fixture and identity vector
+- `examples/zip-profile/` — strict ZIP reader vectors: valid archives with exact identities and hostile archives with expected error codes
 - `EXAMPLE_APPS.md` — implementable product contracts for the first-party examples
 
 ## 1. Scope and non-goals
@@ -80,6 +81,11 @@ These are hard v1 format ceilings. Administrators MAY configure lower limits but
 | canonical path bytes | 240 |
 | path components | 16 |
 | signature records | 32 |
+| bytes per packaged JSON Schema (`application/schema+json`) | 262,144 (256 KiB) |
+| total packaged JSON Schema bytes | 1,048,576 (1 MiB) |
+| keyword nesting plus `$ref` hops along any path through reachable packaged JSON Schemas | 64 |
+| JSON values per packaged JSON Schema document | 100,000 |
+| `$ref` members across reachable packaged JSON Schemas | 1,024 |
 
 Checked arithmetic and bounded streaming readers MUST enforce actual produced bytes. Declared ZIP sizes are never sufficient.
 
@@ -93,7 +99,7 @@ Package paths use ASCII and match:
 [A-Za-z0-9._@+-]+(/[A-Za-z0-9._@+-]+)*
 ```
 
-Reject leading/trailing slash, empty/`.`/`..` components, backslash, NUL/control bytes, drive/device prefixes, and any path that is not already canonical. Package validation and execution MUST NOT extract entries. The explicit developer `apps unpack` command is a separate validated, planned filesystem export; it never activates code and refuses destination collisions and symlinks. Builders place local entries and central-directory entries in the same order: manifest first, then payloads and signatures sorted by ASCII path. Readers require that order, contiguous entry ranges, and EOCD at EOF. Only the UTF-8 flag may be set; timestamps have no identity semantics. CRC-32, methods, sizes, names, and offsets must agree with actual entries.
+Reject leading/trailing slash, empty/`.`/`..` components, backslash, NUL/control bytes, drive/device prefixes, and any path that is not already canonical. Device prefixes include a component ending in `.` and a Windows device name (`CON`, `PRN`, `AUX`, `NUL`, `COM0`–`COM9`, `LPT0`–`LPT9`, compared ASCII case-insensitively) as a whole component or as the component's stem before its first `.`, such as `aux.js`. No path may also be a directory of another path (`assets` beside `assets/index.html`), compared under ASCII case folding. Permission bits carry no meaning, but entries whose Unix mode sets setuid, setgid, sticky, or world-writable bits are rejected rather than normalized. Package validation and execution MUST NOT extract entries. The explicit developer `apps unpack` command is a separate validated, planned filesystem export; it never activates code and refuses destination collisions and symlinks. Builders place local entries and central-directory entries in the same order: manifest first, then payloads and signatures sorted by ASCII path. Readers require that order, contiguous entry ranges, and EOCD at EOF. Only the UTF-8 flag may be set; timestamps have no identity semantics. CRC-32, methods, sizes, names, and offsets must agree with actual entries.
 
 ### 3.4 Canonical manifest and identities
 
@@ -117,7 +123,7 @@ PackageBlobId  = BLAKE3 derive-key("dev.vulcan.app-package-blob.v1", exact ZIP b
 
 Serialize them as lowercase `blake3:` followed by 64 hexadecimal characters. Repacking may change `PackageBlobId` while preserving `AppContentId`.
 
-The validation order is fixed: transport limit, central directory, ZIP structure/profile, names/types/ranges, bounded manifest read, duplicate-key parse, canonical comparison, schema/semantic validation, archive/manifest bijection, streamed payload size/digest verification, identities, and detached signatures. Only success yields `ValidatedAppPackage`.
+The validation order is fixed: transport limit, central directory, ZIP structure/profile, names/types/ranges, bounded manifest read, duplicate-key parse, canonical comparison, schema/semantic validation, archive/manifest bijection, streamed payload size/digest verification, identities, and detached signatures. Only success yields `ValidatedAppPackage`. The order fixes which checks guard which reads; a validator may interleave checks of one stage across entries, so for an input with several violations the reported error code is unspecified. Conformance vectors therefore carry one violation each. Packaged JSON Schemas are kept for compilation only within their own byte limits, and only schemas the manifest references, directly or through `$ref`, are parsed. `PackageBlobId` and every check describe one immutable copy of the bytes; a validator never re-reads a mutable source after validating it.
 
 ## 4. Manifest contract
 
@@ -142,7 +148,7 @@ At least one view, function, command, or job is required. Commands/jobs/event ha
 - QuickJS: `runtime: "quickjs"`, package `path`, and named ESM `export`;
 - server WASM: `runtime: "wasm"`, component `path`, and logical exported `entry` passed to the component's `invoke` function.
 
-Input/output schema paths MUST name files with media type `application/schema+json`. Validators compile every referenced schema at package validation time using Vulcan's bounded JSON Schema 2020-12 profile. Remote `$ref` is invalid. References resolve only against inventoried package schema files; `$id` cannot redirect resolution outside the VFS. Cycles, excessive expansion, and unsupported required keywords produce diagnostics. Schema and semantic validation are both mandatory: resolve every function/store/capability reference, enforce unique IDs/flags, validate defaults against input schemas, match file media types, and validate migration chains. JSON Schema alone is not a complete package validator.
+Input/output schema paths MUST name files with media type `application/schema+json`. Validators compile every referenced schema at package validation time using Vulcan's bounded JSON Schema 2020-12 profile. Remote `$ref` is invalid. References resolve only against inventoried package schema files; `$id` cannot redirect resolution outside the VFS. Cycles, excessive expansion, and unsupported required keywords produce diagnostics. Before any schema compiler runs, validators bound reachable schemas iteratively: each document's JSON nesting depth and value count, then the longest path of keyword nesting plus `$ref` hops and the number of `$ref` members, must stay within the §3.2 limits, so no reference chain can exhaust a validating thread's stack. Cycles are legal and are cut where they close. The bound fails closed: every string `$ref` member counts, even inside `const` or `default`, and a `$ref` the bound cannot resolve is invalid, never skipped. Packaged schemas therefore follow a bounded profile: a `$ref` is a relative reference with no scheme, no authority, and no query, whose path part (if any) is a relative package path without a leading `/` or percent-encoding that resolves, after dot-segment removal, to an inventoried `application/schema+json` payload, optionally followed by a fragment that is a JSON pointer or an `$anchor` name present in that document. Absolute URIs, network-path (`//…`) references, explicit ports, and percent-encoded paths are invalid. The profile rejects dynamic references (`$dynamicRef`, `$dynamicAnchor`, `$recursiveRef`, `$recursiveAnchor`) and embedded resources (`$id` below a document root, or a root `$id` naming another document). Validators SHOULD additionally run schema compilation and validation on a thread with a large fixed stack, so a mismatch between the bound and the compiler degrades to a rejection rather than a crash. Schema and semantic validation are both mandatory: resolve every function/store/capability reference, enforce unique IDs/flags, validate defaults against input schemas, match file media types, and validate migration chains. JSON Schema alone is not a complete package validator.
 
 Entrypoints may declare `store_requirements`, mapping declared mdbase store IDs to required supported profiles/features. Missing profiles disable only the dependent entrypoint; its status lists the missing names. Upstream profiles and native `vulcan.record_write.v1`, `vulcan.lifecycle.v1`, and `vulcan.saved_views.v1` features remain separately negotiated; see the MDB integration contract for the pinned draft-profile limitations. Read-only views and write functions must be separate entrypoints to degrade independently.
 

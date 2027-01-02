@@ -1,0 +1,9 @@
+# Strict ZIP profile reader vectors
+
+Byte-level Gate A conformance vectors for the package validator (SPEC §3.3–3.4). `cases.json` maps each `<name>.vapp` to its expected result: `"valid"` with the exact `app_content_id` and `package_blob_id`, or the stable error code a conforming validator returns. Each hostile archive carries one violation, since the code for an input with several is unspecified (SPEC §3.4).
+
+The valid vectors are the minimal fixture packed with every entry Stored and with its payload deflated; both carry the minimal fixture's normative `AppContentId`. They are reader vectors, not golden builder output: the deterministic `apps pack` builder adds its own `PackageBlobId` vectors when it lands (Gate B).
+
+The hostile vectors cover prepended, trailing, and truncated bytes, comments, ZIP64 and multi-disk markers, overlapping entries, local/central header disagreement, CRC mismatches, truncated entry data, encryption, data descriptors, other methods, extra fields, links, directories and directory attributes on file names, setuid and world-writable modes, non-canonical paths, Windows device names, trailing dots, file/directory collisions, duplicate and case-folded names, entry order, manifest placement and canonical form, duplicate keys, inventory mismatches, digest mismatches, declared-ratio and lying-size decompression bombs, malformed Deflate streams, oversized JSON Schema payloads, a 2,000-link `$ref` chain, `$ref` URIs outside the relative reference syntax, a deep schema with long keys, byte-range delivery on Deflate entries, signature path and content mismatches, a signature that does not verify, and missing required signers.
+
+`vulcan-app-package/src/package/fixtures.rs` generates the files and checks every committed archive against `cases.json`. After a reviewed change, regenerate with `VULCAN_REGENERATE_APP_FIXTURES=1 cargo test -p vulcan-app-package fixtures`.
