@@ -276,7 +276,10 @@ pub fn record_heartbeat(
     let person_config = person.ok_or_else(|| IngressError::UnknownPerson(source.person.clone()))?;
     let mut outcome = HeartbeatOutcome::default();
     let mut state = load_device(outbox, &source.device)?.unwrap_or_default();
-    if state.heartbeat_minutes > 0 && now_ms - state.last_heard_ms < HEARTBEAT_MIN_INTERVAL_MS {
+    // A last heard in the future (this device's clock was set back) is not
+    // recent; this heartbeat replaces it with now.
+    let since = now_ms - state.last_heard_ms;
+    if state.heartbeat_minutes > 0 && (0..HEARTBEAT_MIN_INTERVAL_MS).contains(&since) {
         outcome.rate_limited = true;
         return Ok(outcome);
     }
@@ -841,6 +844,34 @@ mod tests {
             notice(serde_json::json!([]), "stale:fixed").is_err(),
             "no `stale` problem"
         );
+    }
+
+    #[test]
+    fn a_clock_set_back_does_not_refuse_heartbeats() {
+        let (_temporary, mut outbox) = outbox();
+        assert!(!beat(&mut outbox, &[], 10 * DAY).rate_limited);
+        // The collector's clock goes back a day.
+        assert!(!beat(&mut outbox, &[], 9 * DAY).rate_limited);
+        assert_eq!(
+            load_device(&outbox, "mako").unwrap().unwrap().last_heard_ms,
+            9 * DAY,
+            "clamped to now"
+        );
+        assert!(beat(&mut outbox, &[], 9 * DAY + 30_000).rate_limited);
+    }
+
+    #[test]
+    fn a_clock_set_back_does_not_add_a_span_a_minute() {
+        let (_temporary, outbox) = outbox();
+        outbox.mark_listener_alive(10 * DAY, ALIVE_GAP_MS).unwrap();
+        for minute in 0..5 {
+            outbox
+                .mark_listener_alive(9 * DAY + minute * MINUTE, ALIVE_GAP_MS)
+                .unwrap();
+        }
+        let spans = outbox.listener_spans(0).unwrap();
+        assert_eq!(spans.len(), 1, "{spans:?}");
+        assert_eq!(spans[0].1, 9 * DAY + 4 * MINUTE);
     }
 
     #[test]

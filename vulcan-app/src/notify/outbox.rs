@@ -1370,6 +1370,15 @@ impl Outbox {
     /// grows when its end is at most `gap_ms` ago, and a new one starts
     /// otherwise.
     pub fn mark_listener_alive(&self, now_ms: i64, gap_ms: i64) -> Result<(), AppError> {
+        // Spans that end in the future (the clock was set back) end now,
+        // so the latest one keeps growing instead of a row a minute.
+        self.connection
+            .execute(
+                "UPDATE listener_alive SET start_ms = MIN(start_ms, ?1), end_ms = ?1
+                 WHERE end_ms > ?1",
+                params![now_ms],
+            )
+            .map_err(AppError::operation)?;
         let extended = self
             .connection
             .execute(
