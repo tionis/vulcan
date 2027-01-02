@@ -1,7 +1,9 @@
 //! The outbox report on the daemon's `/health` and `/metrics` (design §3.6,
 //! §9): how many deliveries wait or failed, how old the oldest waiting one
 //! is, and each channel's last success and failure, so a scraper on the
-//! sending host can alert on a stale outbox.
+//! sending host can alert on a stale outbox. A collector adds its
+//! forwarding devices (central sync notifications §9): how many are stale
+//! and how long ago each was last heard.
 
 use super::outbox::Outbox;
 use crate::AppError;
@@ -24,6 +26,20 @@ pub struct OutboxHealth {
     /// Its age; 0 when nothing waits.
     pub oldest_pending_age_seconds: u64,
     pub channels: Vec<ChannelReport>,
+    /// Forwarding devices reported stale and not heard since.
+    pub devices_stale: usize,
+    /// Each forwarding device heard from, by name.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<DeviceReport>,
+}
+
+/// One forwarding device's health.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DeviceReport {
+    pub device: String,
+    /// Seconds since its last heartbeat, on this device's clock.
+    pub last_heard_seconds: u64,
+    pub stale: bool,
 }
 
 /// One channel's health.
@@ -48,7 +64,19 @@ pub fn outbox_health(state_root: &Path, now_ms: i64) -> Result<OutboxHealth, App
         return Ok(OutboxHealth::default());
     };
     let status = outbox.status(0)?;
+    let mut devices = Vec::new();
+    for (device, state) in super::devices::load_devices(&outbox)? {
+        let stale = super::devices::load_stale(&outbox, &device)?.is_some();
+        devices.push(DeviceReport {
+            last_heard_seconds: u64::try_from((now_ms - state.last_heard_ms).max(0) / 1_000)
+                .unwrap_or_default(),
+            device,
+            stale,
+        });
+    }
     Ok(OutboxHealth {
+        devices_stale: devices.iter().filter(|device| device.stale).count(),
+        devices,
         present: true,
         pending: status.pending,
         failed: status.failed,
@@ -140,6 +168,29 @@ impl OutboxHealth {
             "Whether the channel's last attempt failed.",
             &per_channel(|channel| Some(u64::from(channel.failing).to_string())),
         );
+        if self.present {
+            gauge(
+                out,
+                "vulcan_notify_devices_stale",
+                "Forwarding devices reported stale and not heard from since.",
+                &[(String::new(), self.devices_stale.to_string())],
+            );
+        }
+        gauge(
+            out,
+            "vulcan_notify_devices_last_heard_seconds",
+            "Seconds since each forwarding device's last heartbeat.",
+            &self
+                .devices
+                .iter()
+                .map(|device| {
+                    (
+                        format!("{{device=\"{}\"}}", label_value(&device.device)),
+                        device.last_heard_seconds.to_string(),
+                    )
+                })
+                .collect::<Vec<_>>(),
+        );
     }
 }
 
@@ -190,6 +241,36 @@ mod tests {
         assert!(text.contains("vulcan_notify_outbox_present 0\n"));
         assert!(text.contains("vulcan_notify_outbox_oldest_pending_age_seconds 0\n"));
         assert!(!text.contains("vulcan_notify_channel_failing"));
+        assert!(!text.contains("vulcan_notify_devices"));
+    }
+
+    #[test]
+    fn forwarding_devices_are_reported_with_their_age_and_staleness() {
+        use crate::notify::devices::{record_heartbeat, Heartbeat};
+        use crate::notify::forward::ForwardSource;
+        let temp = tempfile::tempdir().unwrap();
+        let mut outbox = Outbox::open(temp.path()).unwrap();
+        let person = crate::notify::NotificationPersonConfig::default();
+        record_heartbeat(
+            &mut outbox,
+            Some(&person),
+            "grimoire",
+            &ForwardSource {
+                device: "mako".to_string(),
+                person: "eric".to_string(),
+                may_alert: false,
+            },
+            &Heartbeat::new("0.7.2", 15, Vec::new()),
+            1_000,
+        )
+        .unwrap();
+        let health = outbox_health(temp.path(), 121_000).unwrap();
+        assert_eq!(health.devices_stale, 0);
+        assert_eq!(health.devices[0].last_heard_seconds, 120);
+        let mut text = String::new();
+        health.write_metrics(&mut text);
+        assert!(text.contains("vulcan_notify_devices_stale 0\n"), "{text}");
+        assert!(text.contains("vulcan_notify_devices_last_heard_seconds{device=\"mako\"} 120\n"));
     }
 
     #[test]

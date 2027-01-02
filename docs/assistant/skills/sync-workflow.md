@@ -1,7 +1,7 @@
 ---
 name: sync-workflow
-description: Synchronize one or more Vulcan wikis safely, tune how often the daemon checks remotes, inspect daemon or direct-mode state, diagnose Git-backed sync, inspect retained conflict records, recover detached Android layouts, or recover another device's backup. Use this whenever a user asks about `vulcan sync`, multi-device vault updates, how quickly other devices' changes arrive, the Vulcan daemon or Obsidian companion, Termux sync, sync conflicts, paused branches, or interrupted synchronization. Do not use it for ordinary human-authored Git commits with no device-sync concern; use git-workflow for that.
-version: 43
+description: Synchronize one or more Vulcan wikis safely, tune how often the daemon checks remotes, inspect daemon or direct-mode state, diagnose Git-backed sync, inspect retained conflict records, recover detached Android layouts, or recover another device's backup. Use this whenever a user asks about `vulcan sync`, multi-device vault updates, how quickly other devices' changes arrive, the Vulcan daemon or Obsidian companion, Termux sync, sync conflicts, paused branches, interrupted synchronization, or sending every device's sync notices and heartbeats to one central device. Do not use it for ordinary human-authored Git commits with no device-sync concern; use git-workflow for that.
+version: 44
 metadata:
   vulcan:
     managed: true
@@ -511,6 +511,19 @@ it with the repository. Never hand-edit a pointer to name a directory outside th
   delivery times with `vulcan daemon alert-status`. Remote events are durably retained and retried
   across daemon restarts, deduplicated by `Idempotency-Key: vulcan-sync-notice-<notice id>`, but
   delivery failure never changes the authoritative sync result.
+- To have every checkout report to one place (central sync notifications,
+  `docs/guide/notifications.md`), the device with the mail or Home Assistant channels is the
+  collector. There, `vulcan vault token create <vault> --forward --device <name> --person <name>
+  [--may-alert] --dry-run` previews one device token per device (`--replace` rotates it, keeping
+  the device's records); each new token needs the user's approval and must go only into that
+  device's protected `daemon.env`, never a note or log. On the device, `[notifications.forward]`
+  in `daemon.toml` (`endpoint`, `vault`, `token_env`, `heartbeat_minutes`) adds the reserved
+  `forward` sink and heartbeats after a daemon restart; `vulcan notify forward test` checks it
+  end to end and names the likely cause of a refusal. On the collector, `vulcan notify devices`
+  shows every checkout's state and when each device was last heard; a device silent past its
+  limit (3 days, or `[notifications.devices.<name>] stale_after` in the collector vault) is
+  reported once and reminded weekly. Before downgrading the collector past the release that added
+  forwarding, revoke the tokens with `vulcan vault token revoke --scope forward`.
 - Provision a companion only from a running daemon. `vulcan daemon companion --output json` is
   non-secret; `--reveal-token` transfers bearer authority and must never be copied into a note,
   synchronized plugin settings, logs, or source control.

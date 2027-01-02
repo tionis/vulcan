@@ -1,6 +1,7 @@
 # Central sync notifications: every checkout reports to one place
 
-Status: accepted (Eric, 2027-01-02, §10) after two adversarial reviews; not yet built. It extends
+Status: accepted (Eric, 2027-01-02, §10) after two adversarial reviews; slice 1 built (branch
+`task/vulcan-ntf6-slice1`, awaiting review). It extends
 [`notifications.md`](notifications.md) (the pipeline, slices 1–4) and
 [`../specs/git-sync/sync-notices.md`](../specs/git-sync/sync-notices.md) (what a sync notice is).
 Task: Grimoire `wiki/Tasks/central-vault-notifications.md`.

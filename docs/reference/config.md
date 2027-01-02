@@ -170,6 +170,20 @@ configuration key: each sender has a `notify` API token, made with `vulcan vault
 <vault> --notify --person <name> --label <source>`, which holds its person, `--may-alert` and
 `--per-hour` (30 by default). The person routes the `external` kind like any other.
 
+`[notifications.forward]` sends this device's sync notices and heartbeats to a collector, a
+vault another device's daemon serves, whose `[notifications]` decide where they go
+(`docs/guide/notifications.md`). The collector makes the device token with `vulcan vault
+token create <vault> --forward --device <name> --person <name> [--may-alert]`. Edit the
+section by hand (or through `vulcan daemon apply`), restart the daemon, and check it with
+`vulcan notify forward test`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `endpoint` | none | The collector's public MCP (ingress) URL; requests go to `<endpoint>/notify/<vault>`. `https`, or `http` for a loopback host only. |
+| `vault` | none | The collector vault the device token belongs to. |
+| `token_env` | none | The environment variable holding the device token (`daemon.env`); never the token. |
+| `heartbeat_minutes` | `15` | Minutes between heartbeats, 1–1440; `0` turns them off. |
+
 Derived from Vulcan's config descriptor registry. `config set`, `config unset`, `config list`, the settings TUI, and this help surface share the same supported key metadata.
 
 Precedence: `.vulcan/config.local.toml` > `.vulcan/config.toml` > `.obsidian/*` imports > built-in defaults.

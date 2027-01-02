@@ -66,6 +66,21 @@ pub fn load_daemon_environment(config_directory: &Path) -> Result<usize, DaemonE
     Ok(loaded)
 }
 
+/// The variable names `daemon.env` sets, without loading them; empty when
+/// the file is missing.
+pub fn daemon_environment_names(
+    config_directory: &Path,
+) -> Result<Vec<String>, DaemonEnvironmentError> {
+    let path = config_directory.join(DAEMON_ENV_FILE);
+    let Some(contents) = read_environment_file(&path)? else {
+        return Ok(Vec::new());
+    };
+    Ok(parse_environment(&path, &contents)?
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect())
+}
+
 fn read_environment_file(path: &Path) -> Result<Option<String>, DaemonEnvironmentError> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,

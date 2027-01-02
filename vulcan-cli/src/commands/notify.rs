@@ -284,13 +284,27 @@ pub(crate) fn doctor_issues(paths: &VaultPaths) -> Vec<vulcan_core::DoctorDiagno
     let Ok(config) = context.registry.load() else {
         return Vec::new();
     };
+    let vault = load_vault_config(paths).config;
     let mut issues = vulcan_daemon::notify_worker::device_doctor_issues(
         &config,
         &context.state_root,
-        &load_vault_config(paths).config,
+        &vault,
         &vulcan_app::integrations::is_local_owner,
     );
     issues.extend(vulcan_daemon::hub_pairing::doctor_issues(&config, paths));
+    let vault_id = context
+        .registry
+        .find_by_path(paths.vault_root())
+        .ok()
+        .map(|registration| registration.id.to_string());
+    issues.extend(vulcan_daemon::forward::forward_doctor_issues(
+        &config,
+        context.registry.path().parent(),
+        &context.state_root,
+        vault_id.as_deref(),
+        &vault.notifications,
+        vulcan_core::current_utc_timestamp_ms(),
+    ));
     issues
 }
 

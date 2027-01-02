@@ -252,6 +252,175 @@ fn refusal_hint(status: u16) -> &'static str {
     }
 }
 
+/// How long a device token may go without a heartbeat before doctor says
+/// so (design §6.2).
+const SILENT_TOKEN_MS: i64 = 2 * 24 * 60 * 60 * 1_000;
+
+/// What `vulcan doctor` reports about forwarding, as `config` issues. On a
+/// device that forwards: a token variable that neither the environment nor
+/// `daemon.env` sets (`forward-token-unset`). On any device: deliveries the
+/// alert ledger gave up on (`notify-abandoned-deliveries`). On the
+/// collector, for the vault `vault_id`: a device token that has not sent a
+/// heartbeat two days after it was made (`forward-device-silent`, which is
+/// also what a device on an older release that ignores
+/// `[notifications.forward]` looks like), a token whose person the vault
+/// does not declare (`forward-unknown-person`), and a device reported
+/// stale (`forward-device-stale`).
+#[must_use]
+pub fn forward_doctor_issues(
+    config: &DaemonConfig,
+    config_directory: Option<&Path>,
+    state_root: &Path,
+    vault_id: Option<&str>,
+    notifications: &vulcan_core::config::NotificationsConfig,
+    now_ms: i64,
+) -> Vec<vulcan_core::DoctorDiagnosticIssue> {
+    let mut issues = Vec::new();
+    if let Some(forward) = &config.notifications.forward {
+        let in_file = config_directory
+            .and_then(|directory| crate::environment::daemon_environment_names(directory).ok())
+            .is_some_and(|names| names.contains(&forward.token_env));
+        if std::env::var_os(&forward.token_env).is_none() && !in_file {
+            issues.push(issue(
+                "forward-token-unset",
+                "daemon.toml",
+                format!(
+                    "`[notifications.forward]` names `{}`, which neither the environment nor \
+                     daemon.env sets, so nothing reaches the collector; put the device token \
+                     there and run `vulcan notify forward test`",
+                    forward.token_env
+                ),
+            ));
+        }
+    }
+    let telegram = crate::alert_delivery::telegram_alert_sink(config);
+    if let Ok(status) =
+        crate::alert_delivery::alert_delivery_status(&config.notifications, telegram, state_root)
+    {
+        if !status.abandoned_deliveries.is_empty() {
+            let mut sinks = status
+                .abandoned_deliveries
+                .iter()
+                .map(|delivery| delivery.sink.as_str())
+                .collect::<Vec<_>>();
+            sinks.sort_unstable();
+            sinks.dedup();
+            issues.push(issue(
+                "notify-abandoned-deliveries",
+                "daemon.toml",
+                format!(
+                    "{} sync notice deliveries were given up on (a configuration error or a \
+                     week of retries) for {}; `vulcan daemon alert-status` lists them",
+                    status.abandoned_deliveries.len(),
+                    sinks.join(", ")
+                ),
+            ));
+        }
+    }
+    if let Some(vault_id) = vault_id {
+        collector_issues(
+            config,
+            state_root,
+            vault_id,
+            notifications,
+            now_ms,
+            &mut issues,
+        );
+    }
+    issues
+}
+
+/// The collector's findings about the device tokens of `vault_id`.
+fn collector_issues(
+    config: &DaemonConfig,
+    state_root: &Path,
+    vault_id: &str,
+    notifications: &vulcan_core::config::NotificationsConfig,
+    now_ms: i64,
+    issues: &mut Vec<vulcan_core::DoctorDiagnosticIssue>,
+) {
+    let Some(registration) = config
+        .vaults
+        .iter()
+        .find(|registration| registration.id.as_str() == vault_id)
+    else {
+        return;
+    };
+    let tokens = crate::api_tokens::ApiTokenStore::at(state_root)
+        .list()
+        .unwrap_or_default();
+    let outbox = Outbox::open_existing(state_root).ok().flatten();
+    let devices = outbox
+        .as_ref()
+        .and_then(|outbox| load_devices(outbox).ok())
+        .unwrap_or_default();
+    for token in tokens
+        .iter()
+        .filter(|token| token.registration_id == registration.registration_id)
+    {
+        let Some(forward) = &token.forward else {
+            continue;
+        };
+        if !notifications.people.contains_key(&forward.person) {
+            issues.push(issue(
+                "forward-unknown-person",
+                ".vulcan/config.toml",
+                format!(
+                    "the forward token of device `{}` is for `{}`, who is not in \
+                     `[notifications.people]`, so its notices are refused",
+                    forward.device, forward.person
+                ),
+            ));
+        }
+        let created = i64::try_from(token.created_unix_ms).unwrap_or(i64::MAX);
+        let heard_since = devices
+            .iter()
+            .any(|(device, state)| device == &forward.device && state.last_heard_ms >= created);
+        if !heard_since && now_ms - created > SILENT_TOKEN_MS {
+            issues.push(issue(
+                "forward-device-silent",
+                ".vulcan/config.toml",
+                format!(
+                    "device `{}` has a forward token made {} ago but has sent no heartbeat \
+                     since; check its `[notifications.forward]` and release, and run `vulcan \
+                     notify forward test` there",
+                    forward.device,
+                    vulcan_app::notify::devices::human_duration(now_ms - created)
+                ),
+            ));
+        }
+    }
+    for (device, state) in &devices {
+        if state.vault != vault_id {
+            continue;
+        }
+        let stale = outbox
+            .as_ref()
+            .and_then(|outbox| load_stale(outbox, device).ok().flatten());
+        if let Some(stale) = stale {
+            issues.push(issue(
+                "forward-device-stale",
+                ".vulcan/config.toml",
+                format!(
+                    "device `{device}` has not reported since {} ago (reported stale {} ago); \
+                     `vulcan notify devices` shows every device",
+                    vulcan_app::notify::devices::human_duration(now_ms - state.last_heard_ms),
+                    vulcan_app::notify::devices::human_duration(now_ms - stale.since_ms)
+                ),
+            ));
+        }
+    }
+}
+
+fn issue(code: &str, path: &str, message: String) -> vulcan_core::DoctorDiagnosticIssue {
+    vulcan_core::DoctorDiagnosticIssue {
+        document_path: Some(path.to_string()),
+        message,
+        code: Some(code.to_string()),
+        ..Default::default()
+    }
+}
+
 /// What `vulcan notify devices` shows (design §6.2): this device's own
 /// checkouts and every device that forwards to it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -724,5 +893,96 @@ mod tests {
         )
         .unwrap_err();
         assert!(missing.contains("daemon.env"), "{missing}");
+    }
+
+    #[test]
+    fn doctor_reports_silent_devices_unknown_people_and_unset_tokens() {
+        use crate::registry::{AddWikiRequest, WikiId, WikiRegistry};
+        let temporary = tempfile::tempdir().unwrap();
+        let vault = temporary.path().join("grimoire");
+        std::fs::create_dir_all(&vault).unwrap();
+        let registry = WikiRegistry::at(temporary.path().join("daemon.toml"));
+        registry
+            .add(
+                &AddWikiRequest {
+                    source: None,
+                    profile: None,
+                    id: WikiId::parse("grimoire").unwrap(),
+                    path: vault,
+                    groups: vec![],
+                    git_dir: None,
+                    permissions_profile: None,
+                    sync_backend: Some("none".to_string()),
+                    platform_profile: None,
+                },
+                false,
+            )
+            .unwrap();
+        let mut config = registry.load().unwrap();
+        let registration = config.vaults[0].registration_id;
+        let state_root = temporary.path().join("state");
+        let store = crate::api_tokens::ApiTokenStore::at(&state_root);
+        for (device, person) in [("mako", "eric"), ("normandy", "nobody")] {
+            store
+                .create_forward(
+                    registration,
+                    "grimoire",
+                    None,
+                    crate::api_tokens::ForwardTokenSettings {
+                        device: device.to_string(),
+                        person: person.to_string(),
+                        may_alert: true,
+                    },
+                    false,
+                    false,
+                )
+                .unwrap();
+        }
+        let notifications: vulcan_core::config::NotificationsConfig =
+            toml::from_str("[people.eric]\n").unwrap();
+        let codes = |config: &DaemonConfig, now: i64| {
+            forward_doctor_issues(
+                config,
+                Some(temporary.path()),
+                &state_root,
+                Some("grimoire"),
+                &notifications,
+                now,
+            )
+            .into_iter()
+            .filter_map(|issue| issue.code)
+            .collect::<Vec<_>>()
+        };
+        let now = vulcan_core::current_utc_timestamp_ms();
+        assert_eq!(codes(&config, now), ["forward-unknown-person"]);
+        let later = now + 3 * 24 * 60 * 60 * 1_000;
+        assert_eq!(
+            codes(&config, later),
+            [
+                "forward-device-silent",
+                "forward-unknown-person",
+                "forward-device-silent"
+            ]
+        );
+        config.notifications.forward = Some(forward_config(
+            "https://collector.example.test".to_string(),
+            "VULCAN_TEST_FORWARD_DOCTOR_UNSET",
+        ));
+        assert!(codes(&config, now).contains(&"forward-token-unset".to_string()));
+        std::fs::write(
+            temporary.path().join("daemon.env"),
+            "VULCAN_TEST_FORWARD_DOCTOR_UNSET=vat_x\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(
+                temporary.path().join("daemon.env"),
+                std::fs::Permissions::from_mode(0o600),
+            )
+            .unwrap();
+        }
+        assert!(!codes(&config, now).contains(&"forward-token-unset".to_string()));
     }
 }

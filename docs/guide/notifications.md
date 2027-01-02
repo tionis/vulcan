@@ -242,6 +242,88 @@ for a person not declared, 413 and 415.
 The notifications are written to the outbox of the device serving the listener, so that device's
 `daemon.toml` needs the channels ([How a device sends](#how-a-device-sends-daemontoml)).
 
+## Central sync notifications
+
+Each device notices problems with its own clones, but only a device with email or Home Assistant
+credentials can send them further, and nobody notices a laptop that stopped syncing. Forwarding
+fixes both: every daemon-running device sends its sync notices and a heartbeat to one **collector
+vault** served by the device that has the channels, whose `[notifications]` route them like its
+own sync notices. The design is
+[`docs/design/central-sync-notifications.md`](../design/central-sync-notifications.md).
+
+On the collector, make one device token per device:
+
+```sh
+vulcan vault token create grimoire --forward --device mako --person eric --may-alert
+vulcan vault token create grimoire --forward --device mako --person eric --may-alert --replace  # rotate
+```
+
+The device name is the device's identity in every record, so a rotated token (`--replace` revokes
+the old one in the same step) keeps its open notices and state. The person must be in
+`[notifications.people]` and route `sync`. Without `--may-alert` forwarded notices are capped at
+`notify`; with it, branch pauses and shared identities may alert, as Citadel's own do. A device
+takes 60 records an hour. A forward token works only on the ingress and only for this format: REST,
+MCP and `notify` payloads refuse it. It reads nothing and cannot pose as another device.
+
+On each device, put the token in `daemon.env` and name it in `daemon.toml` (directly or through
+`vulcan daemon apply`), then restart the daemon:
+
+```toml
+[notifications.forward]
+endpoint = "https://vulcan.example.org"   # the collector's public MCP/ingress URL
+vault = "grimoire"                        # the collector vault
+token_env = "VULCAN_FORWARD_TOKEN"        # from daemon.env
+heartbeat_minutes = 15                    # 0 turns heartbeats off
+```
+
+`vulcan notify forward test` sends a heartbeat and a test notice, which the collector records as a
+silent notification for the digest, and explains a refusal. The section adds a sink named
+`forward` to the alert ledger, so notices keep its retries and deduplication and show in `vulcan
+daemon alert-status`; no vault's permission profile gates it. A revoked token or an unknown person
+is a configuration error: the ledger gives up at once instead of retrying, as it does after a week
+of failures, and `vulcan doctor` reports it. Desktop notices stay as they are.
+
+On the collector a forwarded notice reads `<wiki> on <device>: <what>`, its body as plain text
+(links are not linked), ending `Forwarded from <device>`, without an Open link or buttons. A fixed
+notice settles the problem's notifications and is a silent one itself; a replayed notice for a
+settled problem is dropped for 90 days.
+
+**Heartbeats** go at daemon start, every `heartbeat_minutes`, and after the machine wakes from
+sleep. Each lists every checkout the daemon syncs with its state (`needs-you`, `failing`,
+`paused`, `ok`), its last success, and its open problems. A problem the device no longer reports in
+two heartbeats in a row settles on the collector (a wiki removed on the device, say), without a
+fixed notice.
+
+A device not heard for longer than its limit plus two heartbeat intervals is reported once
+(`mako has not reported for 3 days`), reminded weekly, and its next heartbeat settles it with a
+silent "reporting again". The limit is 3 days; set another per device in the collector vault:
+
+```toml
+[notifications.devices.mako]
+stale_after = "7d"    # or "12h", "90m", "off"
+```
+
+Time the collector's listener was down (it marks itself alive every minute) does not count. When no
+device at all has been heard for more than four heartbeat intervals while the listener ran, one
+notification says "No device has reported for …: check the ingress and its proxy" instead of one per
+device, and the silence does not count against them afterwards.
+
+`vulcan notify devices` on the collector shows every checkout's health; `--output json` gives the
+same for scripts:
+
+```
+DEVICE      LAST HEARD  VERSION  CHECKOUTS
+citadel     (this device)  0.7.2  grimoire ok, saga ok
+enterprise  4m ago      0.7.2    grimoire ok, saga failing
+mako        2d ago      0.7.1    grimoire ok                  stale after 7d
+normandy    never       -        -                            token made 3d ago
+```
+
+`vulcan notify devices forget <name>` removes a device's state after its token is revoked for good.
+Before downgrading the collector past the release that added forwarding, revoke the device tokens
+with `vulcan vault token revoke --scope forward`; this release keeps tokens of scopes it does not
+know, but older ones refuse the whole token store.
+
 ## Monitoring the outbox
 
 The daemon's `GET /health` (on the loopback REST API, with an API token or the companion credential)
@@ -250,7 +332,9 @@ reports this device's outbox under `notify`:
 ```json
 "notify": {
   "present": true, "pending": 0, "failed": 0, "oldest_pending_age_seconds": 0,
-  "channels": [ { "channel": "email", "last_success_ms": 1767088800000, "failing": false } ]
+  "channels": [ { "channel": "email", "last_success_ms": 1767088800000, "failing": false } ],
+  "devices_stale": 0,
+  "devices": [ { "device": "mako", "last_heard_seconds": 240, "stale": false } ]
 }
 ```
 
@@ -274,6 +358,8 @@ host:
 | `vulcan_notify_channel_last_success_timestamp_seconds` | `channel` | Unix time of the channel's last delivery |
 | `vulcan_notify_channel_last_error_timestamp_seconds` | `channel` | Unix time of its last failure |
 | `vulcan_notify_channel_failing` | `channel` | 1 when its last attempt failed |
+| `vulcan_notify_devices_stale` | | forwarding devices reported stale and not heard since |
+| `vulcan_notify_devices_last_heard_seconds` | `device` | seconds since each forwarding device's last heartbeat |
 
 ```yaml
 scrape_configs:
@@ -309,6 +395,9 @@ vulcan notify test --person eric --kind validation
 vulcan notify test --person eric --channel home_assistant --kind reminder
 vulcan notify unmute --person eric --thread 01J… --dry-run
 vulcan notify unmute --person eric --all
+vulcan notify devices                    # on a collector: every checkout's health
+vulcan notify devices forget mako
+vulcan notify forward test               # on a forwarding device
 ```
 
 `notify test` sends one sample right away, not through the outbox, and records the channel's health.
