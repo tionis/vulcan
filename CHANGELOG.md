@@ -2,7 +2,21 @@
 
 ## Unreleased
 
+### Highlights
+
+- Data templates: `vulcan data-template render` turns JSON data into Markdown with a template in
+  the Knap language, the template language of Obsidian Web Clipper (`{{ }}` variables, `if`,
+  `for` and `set` tags, and its text, number, collection, Markdown and date filters; the HTML
+  cleanup filters report `UNSUPPORTED_FILTER`).
+  `vulcan data-template check` validates a template, `vulcan note create --data-template NAME
+  --data FILE` creates a note from one, and scripts render with `vulcan.dataTemplate.render` at
+  every sandbox tier. Templates live in the `[data_templates] folder` or in `*.knap.md` files,
+  which are not indexed as notes, and rendering is bounded by the section's limits. See
+  `docs/guide/templates.md`.
+
 ### Changed
+
+- `vulcan note create` accepts `--dry-run`.
 
 - `vulcan hub channel` keeps its place in the hub's feed on the device, so posts sent while a
   session was closed, or while its channel was starting, arrive when it starts again, each once.
