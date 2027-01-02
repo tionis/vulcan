@@ -256,7 +256,7 @@ pub(super) struct Mapping {
     /// under that name: the diff3 base for local edits.
     pub(super) base: String,
     /// BLAKE3 of the note bytes last written or adopted (the merge, when
-    /// local edits were merged): a note still at it is unedited.
+    /// local edits were merged). See [`Mapping::unedited`].
     pub(super) local_hash: String,
     /// v2 `properties`: the props last pulled, stored under their BLAKE3,
     /// and their short props hash.
@@ -268,6 +268,14 @@ pub(super) struct Mapping {
     /// their page, by path, with the stored value as JSON (RFC 0001 §4.4).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) withheld: BTreeMap<String, String>,
+}
+
+impl Mapping {
+    /// Whether the note holds nothing but what rpg-engine sent. A note last
+    /// written by a merge still holds local edits, so it never counts.
+    pub(super) fn unedited(&self, local: Option<&str>) -> bool {
+        self.base == self.local_hash && local == Some(self.local_hash.as_str())
+    }
 }
 
 pub(super) fn state_relative(route: &str) -> PathBuf {

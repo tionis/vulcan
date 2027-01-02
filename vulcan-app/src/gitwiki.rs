@@ -1017,6 +1017,55 @@ mod tests {
     }
 
     #[test]
+    fn pulls_keep_merged_local_edits_on_later_wiki_commits() {
+        let (dir, bare, work) = wiki();
+        let paths = vault(dir.path());
+        let clone = GitWikiClone::for_route(&paths, "wiki", bare.to_str().unwrap(), None).unwrap();
+        let commit = |text: &str| {
+            std::fs::write(work.join("Pages/Home.md"), text).unwrap();
+            helper(&work, &["commit", "--quiet", "-am", "edit"]);
+            helper(&work, &["push", "--quiet", "origin", "main"]);
+        };
+        let pull = || {
+            clone.prepare().unwrap();
+            crate::silverbullet::pull_space(
+                &paths,
+                &clone,
+                &crate::silverbullet::SpacePullRequest {
+                    route: "wiki",
+                    space_url: clone.binding(),
+                    remote_root: None,
+                    local_root: "Wiki",
+                    excluded: &[],
+                    authority: crate::silverbullet::SpacePullAuthority::Review,
+                    missing: crate::silverbullet::SpaceMissingPolicy::Retain,
+                    apply_remote_moves: true,
+                    conflict_markers: false,
+                    link_transforms: false,
+                    max_files: 100,
+                    max_content_bytes: 1_000_000,
+                    dry_run: false,
+                },
+                &|_| Ok(()),
+            )
+            .unwrap()
+        };
+        commit("one\ntwo\nthree\n");
+        assert_eq!(pull().created, 1);
+        let note = paths.vault_root().join("Wiki/Pages/Home.md");
+        std::fs::write(&note, "ONE\ntwo\nthree\n").unwrap();
+        for last in ["THREE", "3"] {
+            commit(&format!("one\ntwo\n{last}\n"));
+            let report = pull();
+            assert_eq!((report.merged, report.updated), (1, 0), "{last}");
+            assert_eq!(
+                std::fs::read_to_string(&note).unwrap(),
+                format!("ONE\ntwo\n{last}\n")
+            );
+        }
+    }
+
+    #[test]
     fn a_push_refused_because_the_wiki_moved_is_rebased_and_retried() {
         let (dir, bare, work) = wiki();
         let paths = vault(dir.path());

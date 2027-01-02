@@ -1689,6 +1689,34 @@ mod tests {
         assert_eq!(pulled.changes() + pushed.changes(), 0);
     }
 
+    #[test]
+    fn a_mirror_whose_push_failed_after_a_merge_keeps_the_local_edits() {
+        let (_dir, paths) = vault();
+        let space = MemorySpace::default();
+        space.put("Garden/A.md", "one\ntwo\nthree\n");
+        mirror(&paths, &space);
+
+        // The pull phase merges, and the run fails before anything is pushed.
+        space.put("Garden/A.md", "one\ntwo\nTHREE\n");
+        write_local(&paths, "Publish/Garden/A.md", "ONE\ntwo\nthree\n");
+        assert_eq!(mirror_pull(&paths, &space, false).unwrap().merged, 1);
+
+        // The space changes again before the next run.
+        space.put("Garden/A.md", "one\ntwo\n3\n");
+        let (pulled, pushed) = mirror(&paths, &space);
+        assert_eq!(
+            (pulled.merged, pulled.updated, pushed.updated),
+            (1, 0, 1),
+            "{pulled:?}"
+        );
+        for text in [
+            read_local(&paths, "Publish/Garden/A.md").unwrap(),
+            remote(&space, "Garden/A.md").unwrap(),
+        ] {
+            assert_eq!(text, "ONE\ntwo\n3\n");
+        }
+    }
+
     /// The starter pages `silverbullet setup` writes (SilverBullet 3.0.1,
     /// MIT; see `fixtures/starter/PROVENANCE.md`).
     const STARTER: [(&str, &[u8]); 3] = [

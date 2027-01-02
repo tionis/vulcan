@@ -595,7 +595,7 @@ fn plan_pull(
                 Some("a local file the route does not manage is in the way".to_string()),
                 None,
             ),
-            (Some(mapping), Some(_)) if local_digest.as_deref() == Some(&mapping.local_hash) => {
+            (Some(mapping), Some(_)) if mapping.unedited(local_digest.as_deref()) => {
                 (SpacePullActionKind::Update, None, Some(desired))
             }
             (Some(mapping), Some(local_bytes)) => {
@@ -689,7 +689,7 @@ fn plan_pull(
 
     for (old_remote, mapping) in gone {
         let local = read_local(paths, &mapping.local_path)?;
-        let unedited = local.as_deref().map(local_hash).as_deref() == Some(&mapping.local_hash);
+        let unedited = mapping.unedited(local.as_deref().map(local_hash).as_deref());
         let action =
             |kind, local_path: String, from: Option<String>, reason: &str| SpacePullAction {
                 kind,
@@ -1659,6 +1659,29 @@ mod tests {
             local(&paths, "Imported/Garden/A.md").unwrap(),
             "local\na\nremote\nlater\n"
         );
+    }
+
+    #[test]
+    fn merged_local_edits_survive_the_next_remote_change() {
+        let (_dir, paths) = vault();
+        let space = MemorySpace::default();
+        space.put("Garden/A.md", "one\ntwo\nthree\n");
+        let excluded = Vec::new();
+        pull(&paths, &space, &request(&excluded));
+        std::fs::write(
+            paths.vault_root().join("Imported/Garden/A.md"),
+            "ONE\ntwo\nthree\n",
+        )
+        .unwrap();
+        for last in ["THREE", "3"] {
+            space.put("Garden/A.md", format!("one\ntwo\n{last}\n").into_bytes());
+            let report = pull(&paths, &space, &request(&excluded));
+            assert_eq!((report.merged, report.updated), (1, 0), "{last}");
+            assert_eq!(
+                local(&paths, "Imported/Garden/A.md").unwrap(),
+                format!("ONE\ntwo\n{last}\n")
+            );
+        }
     }
 
     /// A space that records what a pull asks of it, and whether a writer

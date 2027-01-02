@@ -36,7 +36,8 @@ pub(super) struct Mapping {
     pub(super) size: u64,
     #[serde(default)]
     pub(super) content_type: String,
-    /// BLAKE3 of the bytes the route last wrote or adopted locally.
+    /// BLAKE3 of the bytes the route last wrote or adopted locally. See
+    /// [`Mapping::unedited`].
     pub(super) local_hash: String,
     /// BLAKE3 of the transformed remote page last agreed, whose text is the
     /// diff3 base; pages only.
@@ -46,6 +47,18 @@ pub(super) struct Mapping {
     /// file, waiting for `continue` or `abort`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) pending: Option<PendingConflict>,
+}
+
+impl Mapping {
+    /// Whether the local file holds nothing but the agreed version. A page
+    /// last written by a merge still holds local edits, so it never counts.
+    pub(super) fn unedited(&self, local: Option<&str>) -> bool {
+        local == Some(self.local_hash.as_str())
+            && self
+                .base
+                .as_ref()
+                .is_none_or(|base| *base == self.local_hash)
+    }
 }
 
 /// The remote side of an unresolved conflict: `continue` makes it the

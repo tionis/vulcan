@@ -21,6 +21,13 @@
   in `daemon.toml`. Pairing uses it for its limits and for the address the Pair page shows, and
   `vulcan doctor` reports pairing on a remote that seems to need it.
 
+### Fixes
+
+- Local edits that a pull merged with remote ones are no longer overwritten by the next remote change.
+  rpg-engine, SilverBullet and Git wiki pull routes, and Outline pulls that merge with conflict
+  markers, took a merged note for an unedited one, so the next change replaced the whole note, and
+  a `missing_policy` of `archive` moved it. Notes merged by an earlier version are protected too.
+
 ### Upgrade notes
 
 - Vulcan 0.7.2 and older refuse a `[hub.remote]` that sets `token_file`, and a vault's `mcp_remote`

@@ -462,6 +462,15 @@ struct OutlinePullMapping {
     attachments: BTreeMap<String, OutlinePullAttachmentMapping>,
 }
 
+impl OutlinePullMapping {
+    /// Whether the local note holds anything but the text Outline last sent.
+    /// `last_materialized_local_hash` cannot tell: up to 0.7.2 it was the
+    /// merge itself after a pull merged local edits.
+    fn locally_edited(&self, hash: &str) -> bool {
+        hash != self.last_remote_content_hash
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OutlinePullAttachmentMapping {
@@ -1615,7 +1624,10 @@ pub fn pull_outline_with_options_progress_and_write_authorizer(
                             )
                         })?
                     } else {
-                        content_hash(&written)
+                        // A merge still holds local edits: recording what
+                        // Outline sent, not the merge, keeps the note
+                        // counted as edited.
+                        content_hash(desired)
                     },
                     base_content: desired.to_string(),
                     attachments: attachment_mappings,
@@ -1817,7 +1829,7 @@ fn plan_pull(
         let desired_hash = content_hash(&desired);
         let local_hash = local_content.as_deref().map(content_hash);
         let note_local_changed = match (mapping, local_hash.as_deref()) {
-            (Some(mapping), Some(hash)) => hash != mapping.last_materialized_local_hash,
+            (Some(mapping), Some(hash)) => mapping.locally_edited(hash),
             (Some(_), None) | (None, Some(_)) => true,
             (None, None) => false,
         };
@@ -1999,8 +2011,9 @@ fn plan_pull(
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
                     Err(error) => return Err(AppError::operation(error)),
                 };
-            let local_changed = local_content.as_deref().map(content_hash).as_deref()
-                != Some(mapping.last_materialized_local_hash.as_str());
+            let local_changed = local_content
+                .as_deref()
+                .is_none_or(|content| mapping.locally_edited(&content_hash(content)));
             let (kind, local_path, source_local_path, rewritten_local_paths, reason) = match options
                 .missing_policy
                 .resolution(remote_id)
@@ -5098,6 +5111,62 @@ pub(crate) mod tests {
         )
         .expect("merged local result remains stable");
         assert_eq!(rerun.unchanged, 1);
+    }
+
+    #[test]
+    fn merged_local_edits_survive_the_next_remote_change() {
+        let temp = tempdir().expect("temp dir");
+        let paths = VaultPaths::new(temp.path());
+        initialize_vulcan_dir(&paths).expect("initialize vault");
+        let note = temp.path().join("Imported/Home.md");
+        let pull = |last: &str, policy: &OutlinePullConflictPolicy| {
+            pull_outline(
+                &paths,
+                &api(vec![document(
+                    "home",
+                    "Home",
+                    &format!("one\ntwo\n{last}\n"),
+                    None,
+                )]),
+                "wiki",
+                "collection",
+                "Imported",
+                false,
+                policy,
+            )
+            .expect("pull")
+        };
+        let (abort, merge) = (
+            OutlinePullConflictPolicy::abort(),
+            OutlinePullConflictPolicy::markers_all(),
+        );
+        pull("three", &abort);
+        fs::write(&note, "ONE\ntwo\nthree\n").expect("local edit");
+        for last in ["THREE", "3"] {
+            // A route that does not merge stops, the second time too.
+            let stopped = pull(last, &abort);
+            assert_eq!((stopped.conflicts, stopped.applied), (1, false), "{last}");
+            assert_eq!(pull(last, &merge).auto_merged, 1, "{last}");
+            assert_eq!(
+                fs::read_to_string(&note).unwrap(),
+                format!("ONE\ntwo\n{last}\n")
+            );
+        }
+
+        // Up to 0.7.2 the state recorded the merge as the text last written;
+        // such a note is still an edited one.
+        let mut state = read_state(&paths, "wiki").unwrap().expect("state");
+        state
+            .documents
+            .get_mut("home")
+            .unwrap()
+            .last_materialized_local_hash = content_hash("ONE\ntwo\n3\n");
+        StateLock::acquire(&paths, "wiki")
+            .unwrap()
+            .save(&mut state)
+            .unwrap();
+        let stopped = pull("third", &abort);
+        assert_eq!((stopped.conflicts, stopped.applied), (1, false));
     }
 
     #[test]

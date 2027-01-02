@@ -397,13 +397,14 @@ Both take `--dry-run`.
 rpg-engine is the authority over pulled pages; the vault keeps a review copy. Per page the state
 holds the note path, the revision and hash last pulled, and two content-addressed texts: the
 canonical Markdown (for re-rendering) and the rendered note (the diff3 base), plus the hash of
-the bytes last written.
+the bytes last written. A note is unedited only while it equals that rendering: one last written by
+a merge still holds local edits, so the next remote change merges again.
 
 | Vault note                            | Action                                                       |
 | ------------------------------------- | ------------------------------------------------------------ |
 | absent, never pulled                  | `create`                                                     |
 | already equal to the rendering        | `adopt` (first time) or record the mapping                   |
-| unedited since the last pull          | `update`                                                     |
+| equal to the last rendering           | `update`                                                     |
 | edited, edits do not overlap          | `merge` (diff3 against the base)                             |
 | edited, edits overlap                 | `conflict`; under `authority = "remote"` `overwrite`         |
 | deleted locally, changed remotely     | `conflict` (or `overwrite`)                                  |

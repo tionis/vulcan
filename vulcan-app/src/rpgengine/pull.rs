@@ -1059,15 +1059,11 @@ fn plan_pull(
                     Some("a local file the route does not manage is in the way"),
                     None,
                 ),
-                (Some(mapping), Some(_))
-                    if local_digest.as_deref() == Some(mapping.local_hash.as_str()) =>
-                {
-                    (
-                        RpgPullActionKind::Update,
-                        None,
-                        Some(rendered.clone().into_bytes()),
-                    )
-                }
+                (Some(mapping), Some(_)) if mapping.unedited(local_digest.as_deref()) => (
+                    RpgPullActionKind::Update,
+                    None,
+                    Some(rendered.clone().into_bytes()),
+                ),
                 (Some(_), Some(local_bytes)) => {
                     match (&base_text, std::str::from_utf8(local_bytes)) {
                         (Some(base), Ok(local_text)) => {
@@ -1141,7 +1137,7 @@ fn plan_pull(
             continue;
         }
         let local = read_local(paths, &mapping.local_path)?;
-        let unedited = local.as_deref().map(local_hash).as_deref() == Some(&mapping.local_hash);
+        let unedited = mapping.unedited(local.as_deref().map(local_hash).as_deref());
         let action = |kind, local_path: String, from: Option<String>, reason: &str| RpgPullAction {
             kind,
             page: id.clone(),
@@ -2032,6 +2028,41 @@ pub(crate) mod tests {
         // The cursor did not move, so the next run sees the change again.
         let state = load_state(&paths, "wiki").expect("state").expect("saved");
         assert_eq!(state.cursor.as_deref(), Some("c1"));
+    }
+
+    #[test]
+    fn merged_local_edits_survive_the_next_remote_change() {
+        let (_dir, paths) = vault();
+        let engine = engine();
+        pull(&paths, &engine);
+        let path = "Review/GMs only/Secret.md";
+        let note = read(&paths, path);
+        std::fs::write(
+            paths.vault_root().join(path),
+            note.replace("kind: article\n", "kind: article\nstatus: my own line\n"),
+        )
+        .expect("edit");
+        for body in ["Hidden, remotely.\n", "Hidden, remotely again.\n"] {
+            update(&engine, page("p3", "s-gm", "Secret", "restricted", body));
+            let report = pull(&paths, &engine);
+            assert_eq!((report.merged, report.updated), (1, 0), "{body}");
+            let merged = read(&paths, path);
+            assert!(merged.ends_with(body) && merged.contains("status: my own line"));
+        }
+        // The merged note still counts as edited, so it is not archived.
+        engine.remove("p3");
+        let report = pull_rpgengine(
+            &paths,
+            &engine,
+            &RpgPullRequest {
+                missing: RpgMissingPolicy::Archive("Archive".to_string()),
+                ..request(false)
+            },
+            &|_| Ok(()),
+        )
+        .expect("pull");
+        assert_eq!(report.archived, 0);
+        assert!(read(&paths, path).contains("status: my own line"));
     }
 
     #[test]
