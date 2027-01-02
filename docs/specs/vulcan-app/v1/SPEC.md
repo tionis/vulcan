@@ -15,6 +15,7 @@ Machine-readable companions:
 - `examples/signed-store/` — signed package and SQL migration fixture
 - `vulcan-app.wit` — server-component guest/host boundary
 - `examples/minimal/` — canonical static package source fixture and identity vector
+- `METHOD_LEDGER.md` — Gate A method-to-gate ledger with typed operation discriminators
 - `examples/zip-profile/` — strict ZIP reader vectors: valid archives with exact identities and hostile archives with expected error codes
 - `EXAMPLE_APPS.md` — implementable product contracts for the first-party examples
 

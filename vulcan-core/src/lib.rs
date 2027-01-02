@@ -155,6 +155,7 @@ pub mod tasknotes_calendar;
 pub mod tasks;
 pub mod textbundle;
 pub mod timefmt;
+pub mod vault_app;
 pub mod vault_discovery;
 #[cfg(feature = "vectors")]
 pub mod vector;
