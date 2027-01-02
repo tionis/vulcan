@@ -30,8 +30,9 @@ const MAX_GROUP_WIKIS: usize = 50;
 const MAX_TITLE_CHARS: usize = 120;
 const MAX_BODY_CHARS: usize = 16 * 1024;
 const MAX_NOTICE_ID_CHARS: usize = 64;
-/// The most problem keys one fixed notice may close.
-const MAX_CLOSES: usize = 100;
+/// The most problem keys one fixed notice may close, as many as a device's
+/// ledger keeps on one: a refused fix would be given up for good.
+const MAX_CLOSES: usize = 512;
 const HOUR_MS: i64 = 60 * 60 * 1_000;
 const SYNC_RECOVERED: &str = "sync_recovered";
 /// The event of `vulcan notify forward test`'s sample notice.

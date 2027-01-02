@@ -842,10 +842,16 @@ mod tests {
         assert!(notice(serde_json::json!(["01A"]), "01A:fixed").is_ok());
         assert!(notice(serde_json::json!(["stale"]), "01A:fixed").is_err());
         assert!(notice(serde_json::json!(["bad key"]), "01A:fixed").is_err());
-        let many = (0..101)
-            .map(|index| format!("k{index}"))
-            .collect::<Vec<_>>();
-        assert!(notice(serde_json::json!(many), "01A:fixed").is_err());
+        let keys = |count: usize| {
+            (0..count)
+                .map(|index| format!("k{index}"))
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            notice(serde_json::json!(keys(512)), "01A:fixed").is_ok(),
+            "all a device's ledger keeps on one fix"
+        );
+        assert!(notice(serde_json::json!(keys(513)), "01A:fixed").is_err());
         assert!(
             notice(serde_json::json!([]), "stale:fixed").is_err(),
             "no `stale` problem"
