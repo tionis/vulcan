@@ -414,7 +414,7 @@ pub fn doctor_vault(paths: &VaultPaths) -> Result<DoctorReport, DoctorError> {
         load_orphan_assets(&connection, &indexed_documents, &reconciliation.on_disk)?;
 
     let silverbullet_links = std::mem::take(&mut sections.silverbullet_links);
-    let extraction_failures = std::mem::take(&mut sections.extraction_failures);
+    let extraction_failures = load_extraction_failures(&connection)?;
     let mut report = DoctorReport::new(
         sections.unresolved_links,
         sections.ambiguous_links,
@@ -1512,7 +1512,6 @@ struct DiagnosticSections {
     unresolved_links: Vec<DoctorLinkIssue>,
     ambiguous_links: Vec<DoctorLinkIssue>,
     parse_failures: Vec<DoctorDiagnosticIssue>,
-    extraction_failures: Vec<DoctorDiagnosticIssue>,
     type_mismatches: Vec<DoctorDiagnosticIssue>,
     unsupported_syntax: Vec<DoctorDiagnosticIssue>,
     html_links: Vec<DoctorDiagnosticIssue>,
@@ -1527,7 +1526,6 @@ fn classify_diagnostics(
         unresolved_links: Vec::new(),
         ambiguous_links: Vec::new(),
         parse_failures: Vec::new(),
-        extraction_failures: Vec::new(),
         type_mismatches: Vec::new(),
         unsupported_syntax: Vec::new(),
         html_links: Vec::new(),
@@ -1548,11 +1546,6 @@ fn classify_diagnostics(
                 message: diagnostic.message,
                 byte_range: detail_byte_range(detail.as_ref()),
                 line: None,
-                ..Default::default()
-            }),
-            "extraction_failed" => sections.extraction_failures.push(DoctorDiagnosticIssue {
-                document_path: diagnostic.document_path,
-                message: diagnostic.message,
                 ..Default::default()
             }),
             "type_mismatch" => sections.type_mismatches.push(DoctorDiagnosticIssue {
@@ -1599,9 +1592,6 @@ fn classify_diagnostics(
             .cmp(&right.document_path)
             .then(left.message.cmp(&right.message))
     });
-    sections
-        .extraction_failures
-        .sort_by(|left, right| left.document_path.cmp(&right.document_path));
     sections.type_mismatches.sort_by(|left, right| {
         left.document_path
             .cmp(&right.document_path)
@@ -1961,6 +1951,44 @@ fn load_target_anchors<'a>(
         anchors.entry(id).or_default().blocks.push(block);
     }
     Ok(anchors)
+}
+
+/// Attachments whose last extraction failed, from `attachment_extractions`,
+/// with the outcome as the code (`extraction-failed`, `extraction-timed-out`,
+/// `extraction-output-too-large`, `extraction-tool-missing`).
+fn load_extraction_failures(
+    connection: &Connection,
+) -> Result<Vec<DoctorDiagnosticIssue>, DoctorError> {
+    // A cache from before v48 that no scan has migrated yet.
+    let recorded: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master
+             WHERE type = 'table' AND name = 'attachment_extractions')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !recorded {
+        return Ok(Vec::new());
+    }
+    let mut statement = connection.prepare(
+        "SELECT documents.path, attachment_extractions.outcome,
+             COALESCE(attachment_extractions.message, '')
+         FROM attachment_extractions
+         JOIN documents ON documents.id = attachment_extractions.document_id
+         WHERE attachment_extractions.outcome NOT IN ('extracted', 'no_text')
+         ORDER BY documents.path",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok(DoctorDiagnosticIssue {
+            document_path: Some(row.get(0)?),
+            code: Some(format!(
+                "extraction-{}",
+                row.get::<_, String>(1)?.replace('_', "-")
+            )),
+            message: row.get(2)?,
+            ..Default::default()
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 fn load_dataview_parse_failures(

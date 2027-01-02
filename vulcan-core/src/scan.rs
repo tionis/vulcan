@@ -1,6 +1,6 @@
 use crate::cache::{drop_fts_triggers, rebuild_fts_index, restore_fts_triggers, CacheError};
 use crate::canvas::CanvasNode;
-use crate::extraction::extract_attachment_chunks;
+use crate::extraction::{extract_attachment_chunks, ExtractionOutcome};
 use crate::ordinary_write::{recover_ordinary_write_batch_unlocked, OrdinaryWriteError};
 use crate::parser::{LinkKind, OriginContext, ParseDiagnosticKind, ParsedDocument};
 use crate::periodic::match_periodic_note_path;
@@ -71,6 +71,8 @@ pub struct ScanSummary {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ScanExtractionFailure {
     pub path: String,
+    /// `failed`, `timed_out`, `output_too_large`, or `tool_missing`.
+    pub outcome: ExtractionOutcome,
     pub message: String,
 }
 
@@ -428,35 +430,50 @@ enum PreparedDerivedContent {
     Drawing(Box<PreparedDrawing>),
 }
 
-/// What a scan derived from one attachment: its text chunks, or, when the
-/// configured extractor failed, no chunks and the reason. A failure is a
-/// per-file diagnostic, never a scan error, so one unreadable file cannot
-/// block the vault.
+/// What a scan derived from one attachment: its text chunks and, when the
+/// configured extractor covers it, the outcome, with the reason for a
+/// failure. A failure is a per-file diagnostic, never a scan error, so one
+/// unreadable file cannot block the vault.
 #[derive(Debug, Clone, PartialEq)]
 struct PreparedAttachment {
     chunks: Vec<crate::ChunkText>,
-    failure: Option<String>,
+    outcome: Option<(ExtractionOutcome, Option<String>)>,
 }
 
 impl PreparedAttachment {
     fn extract(file: &DiscoveredFile, config: &crate::VaultConfig) -> Self {
         match extract_attachment_chunks(config, &file.absolute_path, &file.relative_path) {
-            Ok(chunks) => Self {
-                chunks,
-                failure: None,
-            },
-            Err(error) => Self {
+            None => Self {
                 chunks: Vec::new(),
-                failure: Some(error.to_string()),
+                outcome: None,
+            },
+            Some(Ok(chunks)) => Self {
+                outcome: Some((
+                    if chunks.is_empty() {
+                        ExtractionOutcome::NoText
+                    } else {
+                        ExtractionOutcome::Extracted
+                    },
+                    None,
+                )),
+                chunks,
+            },
+            Some(Err(error)) => Self {
+                chunks: Vec::new(),
+                outcome: Some((error.outcome(), Some(error.to_string()))),
             },
         }
     }
 
     fn failure_for(&self, file: &DiscoveredFile) -> Option<ScanExtractionFailure> {
-        self.failure.as_ref().map(|message| ScanExtractionFailure {
-            path: file.relative_path.clone(),
-            message: message.clone(),
-        })
+        match &self.outcome {
+            Some((outcome, Some(message))) if outcome.is_failure() => Some(ScanExtractionFailure {
+                path: file.relative_path.clone(),
+                outcome: *outcome,
+                message: message.clone(),
+            }),
+            _ => None,
+        }
     }
 }
 
@@ -2593,17 +2610,26 @@ fn replace_attachment_rows(
         &attachment.chunks,
         reusable_chunk_ids,
     )?;
-    if let Some(message) = &attachment.failure {
-        transaction.execute(
-            "INSERT INTO diagnostics (id, document_id, kind, message, detail, created_at)
-             VALUES (?1, ?2, 'extraction_failed', ?3, '{}', ?4)",
-            params![
-                Ulid::new().to_string(),
-                document_id,
-                message,
-                current_timestamp()?
-            ],
-        )?;
+    if let Some((outcome, message)) = &attachment.outcome {
+        transaction
+            .prepare_cached(
+                "INSERT INTO attachment_extractions (document_id, outcome, message)
+                 VALUES (?1, ?2, ?3)",
+            )?
+            .execute(params![document_id, outcome.as_str(), message])?;
+        if let (true, Some(message)) = (outcome.is_failure(), message) {
+            transaction.execute(
+                "INSERT INTO diagnostics (id, document_id, kind, message, detail, created_at)
+                 VALUES (?1, ?2, 'extraction_failed', ?3, ?4, ?5)",
+                params![
+                    Ulid::new().to_string(),
+                    document_id,
+                    message,
+                    json!({ "outcome": outcome.as_str() }).to_string(),
+                    current_timestamp()?
+                ],
+            )?;
+        }
     }
     Ok(())
 }
@@ -4303,6 +4329,7 @@ fn clear_derived_rows(
         "DELETE FROM excalidraw_drawings WHERE document_id = ?1",
         "DELETE FROM excalidraw_elements WHERE drawing_document_id = ?1",
         "DELETE FROM percent_comment_lines WHERE document_id = ?1",
+        "DELETE FROM attachment_extractions WHERE document_id = ?1",
     ];
     for sql in CLEAR_STATEMENTS {
         transaction.prepare_cached(sql)?.execute([document_id])?;
@@ -6852,6 +6879,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn failed_attachment_extraction_is_a_diagnostic_not_a_scan_error() {
         let temp_dir = TempDir::new().expect("temp dir should be created");
         let vault_root = temp_dir.path().join("vault");
@@ -6886,8 +6914,35 @@ mod tests {
                 .map(|(path, _)| path)
                 .collect::<Vec<_>>()
         };
+        let outcomes = |paths: &VaultPaths| {
+            let database = CacheDatabase::open(paths).expect("database should open");
+            let mut statement = database
+                .connection()
+                .prepare(
+                    "SELECT documents.path, outcome FROM attachment_extractions
+                     JOIN documents ON documents.id = attachment_extractions.document_id
+                     ORDER BY documents.path",
+                )
+                .expect("statement should prepare");
+            statement
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .expect("query should succeed")
+                .collect::<Result<Vec<_>, _>>()
+                .expect("rows should load")
+        };
+        fs::write(vault_root.join("assets/logo.png.txt"), "").expect("sidecar should write");
         scan_vault(&paths, ScanMode::Full).expect("full scan should succeed");
         assert!(indexed_paths(&paths).contains(&"assets/guide.pdf".to_string()));
+        // The MP3 is not covered by the extractor, so it has no outcome.
+        assert_eq!(
+            outcomes(&paths),
+            [
+                ("assets/guide.pdf".to_string(), "extracted".to_string()),
+                ("assets/logo.png".to_string(), "no_text".to_string()),
+            ]
+        );
 
         // A failing extractor: the scan goes on, the stale text goes, and the
         // failure is recorded for the file, in both scan paths.
@@ -6907,9 +6962,17 @@ mod tests {
                 ["assets/guide.pdf"],
                 "{mode:?}"
             );
+            assert_eq!(
+                summary.extraction_failures[0].outcome,
+                ExtractionOutcome::Failed
+            );
             assert!(summary.extraction_failures[0]
                 .message
                 .contains("attachment extractor `false` failed with exit code 1"));
+            assert_eq!(
+                outcomes(&paths),
+                [("assets/guide.pdf".to_string(), "failed".to_string())]
+            );
             assert!(!indexed_paths(&paths).contains(&"assets/guide.pdf".to_string()));
             let diagnostics = extraction_diagnostics(&paths);
             assert_eq!(diagnostics.len(), 1, "{mode:?}");
@@ -6920,6 +6983,10 @@ mod tests {
         assert_eq!(
             report.extraction_failures[0].document_path.as_deref(),
             Some("assets/guide.pdf")
+        );
+        assert_eq!(
+            report.extraction_failures[0].code.as_deref(),
+            Some("extraction-failed")
         );
 
         // An unchanged file is not retried; a working extractor clears it.

@@ -12,6 +12,59 @@ use std::time::{Duration, Instant};
 
 const MAX_EXTRACTION_STDERR_BYTES: usize = 64 * 1024;
 
+/// What running the configured extractor on one attachment produced, as
+/// the cache records it (`attachment_extractions.outcome`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtractionOutcome {
+    /// Text was extracted and indexed.
+    Extracted,
+    /// The command succeeded without printing any text.
+    NoText,
+    /// The command failed: a non-zero exit, a signal, output that is not
+    /// UTF-8, or an I/O error.
+    Failed,
+    /// The command ran past `extraction.timeout_seconds` and was killed.
+    TimedOut,
+    /// The command printed more than the output limits allow.
+    OutputTooLarge,
+    /// The command could not be found.
+    ToolMissing,
+}
+
+impl ExtractionOutcome {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Extracted => "extracted",
+            Self::NoText => "no_text",
+            Self::Failed => "failed",
+            Self::TimedOut => "timed_out",
+            Self::OutputTooLarge => "output_too_large",
+            Self::ToolMissing => "tool_missing",
+        }
+    }
+
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        [
+            Self::Extracted,
+            Self::NoText,
+            Self::Failed,
+            Self::TimedOut,
+            Self::OutputTooLarge,
+            Self::ToolMissing,
+        ]
+        .into_iter()
+        .find(|outcome| outcome.as_str() == name)
+    }
+
+    #[must_use]
+    pub fn is_failure(self) -> bool {
+        !matches!(self, Self::Extracted | Self::NoText)
+    }
+}
+
 #[derive(Debug)]
 pub(crate) enum AttachmentExtractionError {
     CommandFailed {
@@ -78,6 +131,21 @@ impl Error for AttachmentExtractionError {
     }
 }
 
+impl AttachmentExtractionError {
+    pub(crate) fn outcome(&self) -> ExtractionOutcome {
+        match self {
+            Self::Io(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                ExtractionOutcome::ToolMissing
+            }
+            Self::TimedOut { .. } => ExtractionOutcome::TimedOut,
+            Self::OutputLimitExceeded { .. } => ExtractionOutcome::OutputTooLarge,
+            Self::CommandFailed { .. } | Self::Io(_) | Self::InvalidUtf8(_) => {
+                ExtractionOutcome::Failed
+            }
+        }
+    }
+}
+
 impl From<std::io::Error> for AttachmentExtractionError {
     fn from(error: std::io::Error) -> Self {
         Self::Io(error)
@@ -90,32 +158,33 @@ impl From<std::string::FromUtf8Error> for AttachmentExtractionError {
     }
 }
 
+/// The text chunks of one attachment, or `None` when no extractor covers
+/// it (extraction is off, or its extension is not listed). An empty list is
+/// a successful run that printed no text.
 pub(crate) fn extract_attachment_chunks(
     config: &VaultConfig,
     absolute_path: &Path,
     relative_path: &str,
-) -> Result<Vec<ChunkText>, AttachmentExtractionError> {
-    let Some(extraction) = config.extraction.as_ref() else {
-        return Ok(Vec::new());
-    };
-    let Some(extension) = absolute_path
+) -> Option<Result<Vec<ChunkText>, AttachmentExtractionError>> {
+    let extraction = config.extraction.as_ref()?;
+    let extension = absolute_path
         .extension()
         .and_then(|value| value.to_str())
-        .map(str::to_ascii_lowercase)
-    else {
-        return Ok(Vec::new());
-    };
+        .map(str::to_ascii_lowercase)?;
     if !extraction.supports_extension(&extension) {
-        return Ok(Vec::new());
+        return None;
     }
 
-    let extracted_text = run_extractor(extraction, absolute_path, relative_path, &extension)?;
-    let normalized = normalize_extracted_text(&extracted_text, extraction.max_output_bytes());
-    if normalized.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    Ok(chunk_extracted_text(&normalized, &config.chunking))
+    Some(
+        run_extractor(extraction, absolute_path, relative_path, &extension).map(|text| {
+            let normalized = normalize_extracted_text(&text, extraction.max_output_bytes());
+            if normalized.is_empty() {
+                Vec::new()
+            } else {
+                chunk_extracted_text(&normalized, &config.chunking)
+            }
+        }),
+    )
 }
 
 fn run_extractor(
@@ -386,6 +455,7 @@ mod tests {
         };
 
         let chunks = extract_attachment_chunks(&config, &attachment_path, "guide.pdf")
+            .expect("the extension is covered")
             .expect("attachment extraction should succeed");
 
         assert_eq!(chunks.len(), 2);
@@ -403,8 +473,7 @@ mod tests {
 
         assert!(
             extract_attachment_chunks(&VaultConfig::default(), &attachment_path, "logo.png")
-                .expect("disabled extraction should succeed")
-                .is_empty()
+                .is_none()
         );
 
         let config = VaultConfig {
@@ -418,11 +487,7 @@ mod tests {
             }),
             ..VaultConfig::default()
         };
-        assert!(
-            extract_attachment_chunks(&config, &attachment_path, "logo.png")
-                .expect("unsupported extension should succeed")
-                .is_empty()
-        );
+        assert!(extract_attachment_chunks(&config, &attachment_path, "logo.png").is_none());
     }
 
     #[test]
@@ -546,11 +611,64 @@ mod tests {
 
         let started = Instant::now();
         let error = extract_attachment_chunks(&config, &attachment_path, "guide.pdf")
+            .expect("the extension is covered")
             .expect_err("non-terminating extractor should time out");
 
-        assert!(matches!(error, AttachmentExtractionError::TimedOut { .. }));
+        assert_eq!(error.outcome(), ExtractionOutcome::TimedOut);
         assert!(started.elapsed() >= Duration::from_secs(1));
         assert!(started.elapsed() < vulcan_test_support::patient(Duration::from_secs(10)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn extraction_errors_map_to_recorded_outcomes() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let attachment_path = temp_dir.path().join("guide.pdf");
+        fs::write(&attachment_path, "pdf fixture").expect("attachment should write");
+        let run = |command: &str| {
+            let config = VaultConfig {
+                extraction: Some(AttachmentExtractionConfig {
+                    command: command.to_string(),
+                    args: Vec::new(),
+                    extensions: vec!["pdf".to_string()],
+                    max_output_bytes: None,
+                    timeout_seconds: None,
+                    cache_key: None,
+                }),
+                ..VaultConfig::default()
+            };
+            extract_attachment_chunks(&config, &attachment_path, "guide.pdf")
+                .expect("the extension is covered")
+        };
+
+        assert!(run("true").expect("true succeeds").is_empty());
+        assert_eq!(
+            run("false").expect_err("false fails").outcome(),
+            ExtractionOutcome::Failed
+        );
+        assert_eq!(
+            run("vulcan-test-no-such-extractor")
+                .expect_err("a missing command fails")
+                .outcome(),
+            ExtractionOutcome::ToolMissing
+        );
+        for outcome in [
+            ExtractionOutcome::Extracted,
+            ExtractionOutcome::NoText,
+            ExtractionOutcome::Failed,
+            ExtractionOutcome::TimedOut,
+            ExtractionOutcome::OutputTooLarge,
+            ExtractionOutcome::ToolMissing,
+        ] {
+            assert_eq!(
+                ExtractionOutcome::from_name(outcome.as_str()),
+                Some(outcome)
+            );
+            assert_eq!(
+                serde_json::to_value(outcome).expect("outcome serializes"),
+                outcome.as_str()
+            );
+        }
     }
 
     #[test]

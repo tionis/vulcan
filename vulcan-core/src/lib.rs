@@ -270,6 +270,7 @@ pub use dynamic_content::{
     EvaluatedMarkdownOptions, EvaluatedMarkdownRenderer, EvaluatedRegion, EvaluatedRegions,
     RenderDiagnostic,
 };
+pub use extraction::ExtractionOutcome;
 pub use folder_notes::{FolderNotePlacement, FolderNotesConfig};
 pub use git::{
     auto_commit, batch_commit_candidates, batch_commit_patches, commit_batch_groups,
@@ -502,4 +503,4 @@ pub fn current_time_override_ms() -> Option<i64> {
 
 pub const PARSER_VERSION: u32 = 23;
 pub const EXTRACTION_VERSION: u32 = 1;
-pub const SCHEMA_VERSION: u32 = 47;
+pub const SCHEMA_VERSION: u32 = 48;

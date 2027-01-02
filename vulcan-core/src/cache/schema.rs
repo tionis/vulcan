@@ -1,5 +1,21 @@
 use rusqlite::Transaction;
 
+/// What the configured `[extraction]` command produced for each attachment
+/// it was run on, when it was last indexed: `extracted`, `no_text`,
+/// `failed`, `timed_out`, `output_too_large`, or `tool_missing`, with the
+/// reason for the failures. Attachments the command does not cover have no
+/// row, nor do attachments indexed before this table existed until they
+/// are indexed again.
+pub fn apply_schema_v48(transaction: &Transaction<'_>) -> Result<(), rusqlite::Error> {
+    transaction.execute_batch(
+        "CREATE TABLE attachment_extractions (
+            document_id TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+            outcome TEXT NOT NULL,
+            message TEXT
+         ) WITHOUT ROWID;",
+    )
+}
+
 /// The binding projection (`crate::binding_graph`): one row per edge between
 /// a note (or, for a remote object whose note is gone, none) and a remote
 /// object, rebuilt from cached frontmatter plus route state. `data` holds
@@ -1539,7 +1555,7 @@ pub fn clear_cache_tables(transaction: &Transaction<'_>) -> Result<(), rusqlite:
     if link_keys {
         transaction.execute("DELETE FROM link_resolution_keys", [])?;
     }
-    // Introduced in v46, after the links they reference, and v47; and the
+    // Introduced in v46, after the links they reference, v47, and v48; and the
     // canvas, Excalidraw, and percent-comment tables, which reference
     // documents but are not in `TABLES_TO_CLEAR`. A full scan clears the
     // cache with foreign keys off, so a table left out here would keep rows
@@ -1553,6 +1569,7 @@ pub fn clear_cache_tables(transaction: &Transaction<'_>) -> Result<(), rusqlite:
         "excalidraw_elements",
         "excalidraw_drawings",
         "percent_comment_lines",
+        "attachment_extractions",
     ] {
         let exists: bool = transaction.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",

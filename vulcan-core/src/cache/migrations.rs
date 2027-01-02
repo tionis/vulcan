@@ -249,6 +249,11 @@ impl MigrationRegistry {
                 schema::apply_schema_v46,
             ),
             Migration::new(47, "store the binding projection", schema::apply_schema_v47),
+            Migration::new(
+                48,
+                "record each attachment's extraction outcome",
+                schema::apply_schema_v48,
+            ),
         ])
     }
 
@@ -996,6 +1001,31 @@ mod tests {
             .unwrap();
         assert_eq!(count(&connection, "excalidraw_drawings"), 0);
         assert_eq!(count(&connection, "excalidraw_elements"), 0);
+    }
+
+    #[test]
+    fn attachment_extractions_follow_their_document() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        connection
+            .pragma_update(None, "foreign_keys", "ON")
+            .unwrap();
+        MigrationRegistry::schema_v1()
+            .migrate(&mut connection)
+            .unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO documents (id, path, filename, extension, content_hash,
+                     raw_frontmatter, file_size, file_mtime, parser_version, indexed_at)
+                 VALUES ('d1', 'guide.pdf', 'guide', 'pdf', X'01', NULL, 2, 3, 1, '1');
+                 INSERT INTO attachment_extractions (document_id, outcome, message)
+                 VALUES ('d1', 'timed_out', 'attachment extractor `sh` timed out');",
+            )
+            .unwrap();
+        assert_eq!(count(&connection, "attachment_extractions"), 1);
+        connection
+            .execute("DELETE FROM documents WHERE id = 'd1'", [])
+            .unwrap();
+        assert_eq!(count(&connection, "attachment_extractions"), 0);
     }
 
     #[test]
