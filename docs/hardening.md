@@ -80,17 +80,17 @@ cargo +nightly fuzz run dql -- -max_total_time=30
 cargo +nightly fuzz run expression -- -max_total_time=30
 cargo +nightly fuzz run tasks -- -max_total_time=30
 cargo +nightly fuzz run config -- -max_total_time=30
-cargo +nightly fuzz run collab_update --features collab -- -max_total_time=30
+cargo +nightly fuzz run --dev collab_update --features collab -- -max_total_time=30
 ```
 
 The core targets need only `vulcan-core`, without its default features, and `vulcan-app-package` for
 the two App package targets. `collab_update` needs `vulcan-app`, whose sanitizer build takes far
 longer, so it is behind the fuzz crate's `collab` feature, and `cargo +nightly fuzz build` without
-`--features collab` skips it. CI builds it with `--dev --sanitizer none`, because an optimized
-sanitizer build of `vulcan-app` doesn't fit a hosted runner's hour. `collab_update` feeds untrusted
-updates to `yrs`, which contains unsafe code: without ASan the job finds panics and failed
-assertions but can miss memory errors inside `yrs`. A failing fuzz job uploads `fuzz/artifacts/` as
-a run artifact.
+`--features collab` skips it. CI builds it with `--dev`, unoptimized but with ASan on, because an
+optimized sanitizer build of `vulcan-app` doesn't fit a hosted runner's hour; the unoptimized one
+builds cold in about 4 minutes. `collab_update` feeds untrusted updates to `yrs`, which contains
+unsafe code, so the job keeps the sanitizer and checks that the binary links it. A failing fuzz job
+uploads `fuzz/artifacts/` as a run artifact.
 
 `cargo-fuzz` relies on nightly-only sanitizer flags, so plain `cargo fuzz ...` from the stable repo root will fail. If you want to avoid `+nightly`, `cd fuzz` first; that subtree pins nightly in `fuzz/rust-toolchain.toml`.
 

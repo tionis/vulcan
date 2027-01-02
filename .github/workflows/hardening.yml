@@ -129,12 +129,15 @@ jobs:
 
       # An optimized address-sanitizer build of vulcan-app didn't finish in an
       # hour (rustc needs over 7 GB for vulcan-core alone in that mode), so
-      # build these targets unoptimized and without the sanitizer; debug
-      # assertions stay on. collab_update feeds untrusted updates to yrs, which
-      # contains unsafe code: without ASan this job finds panics and failed
-      # assertions but can miss memory errors inside yrs.
+      # build these targets unoptimized (`--dev`) with ASan left on: a cold
+      # build takes about 4 minutes. collab_update feeds untrusted updates to
+      # yrs, which contains unsafe code, so the sanitizer matters here.
       - name: Fuzz co-editing updates
         run: cargo +nightly fuzz run --dev collab_update --features collab -- -max_total_time=20
+
+      # cargo-fuzz doesn't print its sanitizer; fail if ASan isn't linked in.
+      - name: Check collab_update has ASan
+        run: nm fuzz/target/x86_64-unknown-linux-gnu/debug/collab_update | grep -q __asan_init
 
       - name: Keep crash artifacts
         if: failure()
