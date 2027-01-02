@@ -99,7 +99,11 @@ pub fn render_email(rendered: &Rendered<'_>, domain: &str) -> EmailContent {
         );
     }
     if !body.is_empty() {
-        html.push_str(&body_html(body));
+        if record.plain_text {
+            html.push_str(&plain_html(body));
+        } else {
+            html.push_str(&body_html(body));
+        }
     }
     let _ = write!(
         html,
@@ -172,6 +176,15 @@ fn list_label(vault: &str) -> String {
 fn thread_token(vault: &str, thread: &str) -> String {
     let hash = blake3::hash(format!("{vault}\n{thread}").as_bytes());
     format!("thread-{}", &hash.to_hex()[..32])
+}
+
+/// A plain-text body as HTML: escaped, its line breaks kept, nothing
+/// linked.
+fn plain_html(source: &str) -> String {
+    format!(
+        "<div style=\"white-space:pre-wrap\">{}</div>\n",
+        escape(&strip_invisible(source.trim()))
+    )
 }
 
 /// Body Markdown as HTML with nothing that acts.
@@ -331,6 +344,28 @@ mod tests {
         assert!(alert
             .headers
             .contains(&("X-Vulcan-Level".to_string(), "alert".to_string())));
+    }
+
+    #[test]
+    fn plain_text_bodies_link_nothing_and_keep_their_lines() {
+        let record = record(NotificationLevel::Notify).plain();
+        let mail = render(&record, NotificationDetail::Full, false);
+        assert!(
+            !mail.html.contains("<a href=\"https://forge.example"),
+            "{}",
+            mail.html
+        );
+        assert!(!mail.html.contains("<script>"));
+        assert!(mail.html.contains("[details](https://forge.example/x)"));
+        assert!(mail.html.contains("&lt;script&gt;"));
+        assert!(mail.html.contains("white-space:pre-wrap"));
+        assert!(!mail.html.contains("<img"));
+        // The "Open" link is the record's own, and a forwarded record has
+        // none; this one keeps it.
+        assert!(mail
+            .html
+            .contains("<a href=\"https://hub.example/app/My%20Vault/\">Open</a>"));
+        assert!(mail.text.contains("[details](https://forge.example/x)"));
     }
 
     #[test]

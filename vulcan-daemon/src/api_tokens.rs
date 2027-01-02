@@ -59,8 +59,6 @@ pub const DEFAULT_NOTIFY_PER_HOUR: u32 = 30;
 pub const MAX_NOTIFY_PER_HOUR: u32 = 3_600;
 const MAX_PERSON_CHARS: usize = 64;
 const MAX_DEVICE_CHARS: usize = 63;
-/// Records a `forward` token's device may send per rolling hour.
-pub const FORWARD_PER_HOUR: u32 = 60;
 
 /// The store as written: tokens stay raw JSON until sorted into known
 /// records and opaque entries.

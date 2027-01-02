@@ -30,6 +30,9 @@ const RETRY_MAX_MS: i64 = 3_600_000;
 pub const BODY_RETENTION_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
 /// Rows are deleted after this.
 pub const ROW_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
+/// A forwarded problem's settlement is remembered this long, so a replayed
+/// or reordered notice for it is dropped.
+pub const FORWARD_SETTLED_RETENTION_MS: i64 = 90 * 24 * 60 * 60 * 1_000;
 
 const SCHEMA: &str = "PRAGMA journal_mode = WAL;
     PRAGMA foreign_keys = ON;
@@ -49,7 +52,8 @@ const SCHEMA: &str = "PRAGMA journal_mode = WAL;
         created_ms INTEGER NOT NULL,
         settled_ms INTEGER,
         target TEXT,
-        actions TEXT
+        actions TEXT,
+        plain INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS notifications_by_dedupe ON notifications (person, dedupe);
     CREATE INDEX IF NOT EXISTS notifications_by_settles ON notifications (settles);
@@ -111,6 +115,12 @@ const SCHEMA: &str = "PRAGMA journal_mode = WAL;
         label TEXT NOT NULL,
         until_ms INTEGER NOT NULL,
         PRIMARY KEY (person, vault, kind, value)
+    );
+    CREATE TABLE IF NOT EXISTS forward_settled (
+        device TEXT NOT NULL,
+        problem TEXT NOT NULL,
+        settled_ms INTEGER NOT NULL,
+        PRIMARY KEY (device, problem)
     );";
 
 /// Version 1 lacked actions, fallbacks, withheld buttons, tokens and the
@@ -120,6 +130,31 @@ const MIGRATE_FROM_1: &str = "ALTER TABLE notifications ADD COLUMN target TEXT;
     ALTER TABLE notifications ADD COLUMN actions TEXT;
     ALTER TABLE deliveries ADD COLUMN fallback INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE deliveries ADD COLUMN withheld INTEGER NOT NULL DEFAULT 0;";
+
+/// Adds `notifications.plain` to an outbox made before it. The column is
+/// added without a version bump: an older binary names its columns and
+/// ignores it, so downgrading keeps the outbox readable (plain-text records
+/// then render as Markdown, which escapes raw HTML anyway).
+fn add_plain_column(connection: &Connection) -> Result<(), AppError> {
+    let exists = connection
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1")
+        .and_then(|mut statement| statement.exists(["notifications"]))
+        .map_err(AppError::operation)?;
+    if !exists {
+        // A new outbox: SCHEMA makes the table with the column.
+        return Ok(());
+    }
+    let has_plain = connection
+        .prepare("SELECT 1 FROM pragma_table_info('notifications') WHERE name = 'plain'")
+        .and_then(|mut statement| statement.exists([]))
+        .map_err(AppError::operation)?;
+    if !has_plain {
+        connection
+            .execute_batch("ALTER TABLE notifications ADD COLUMN plain INTEGER NOT NULL DEFAULT 0;")
+            .map_err(AppError::operation)?;
+    }
+    Ok(())
+}
 
 /// A delivery's state.
 pub const PENDING: &str = "pending";
@@ -249,6 +284,7 @@ impl Outbox {
                 .execute_batch(MIGRATE_FROM_1)
                 .map_err(AppError::operation)?;
         }
+        add_plain_column(&connection)?;
         connection
             .execute_batch(SCHEMA)
             .map_err(AppError::operation)?;
@@ -294,8 +330,9 @@ impl Outbox {
         transaction
             .execute(
                 "INSERT INTO notifications (id, dedupe, settles, person, vault, kind, level,
-                     subject, summary, body, link, thread, created_ms, target, actions)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                     subject, summary, body, link, thread, created_ms, target, actions, plain)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
+                     ?16)",
                 params![
                     notification.id,
                     notification.dedupe,
@@ -317,6 +354,7 @@ impl Outbox {
                     (!notification.actions.is_empty())
                         .then(|| serde_json::to_string(&notification.actions).ok())
                         .flatten(),
+                    notification.plain_text,
                 ],
             )
             .map_err(AppError::operation)?;
@@ -345,10 +383,8 @@ impl Outbox {
     pub fn due(&self, now_ms: i64, limit: usize) -> Result<Vec<DueDelivery>, AppError> {
         let mut statement = self
             .connection
-            .prepare(
-                "SELECT n.id, n.dedupe, n.settles, n.person, n.vault, n.kind, n.level,
-                        n.subject, n.summary, n.body, n.link, n.thread, n.created_ms,
-                        n.target, n.actions,
+            .prepare(&format!(
+                "SELECT {NOTIFICATION_COLUMNS},
                         d.channel, d.detail, d.quiet, d.attempts, d.fallback,
                         EXISTS (
                             SELECT 1 FROM deliveries d2
@@ -361,8 +397,8 @@ impl Outbox {
                  FROM deliveries d JOIN notifications n ON n.id = d.notification
                  WHERE d.state = 'pending' AND d.next_attempt_ms <= ?1
                  ORDER BY n.created_ms, n.id
-                 LIMIT ?2",
-            )
+                 LIMIT ?2"
+            ))
             .map_err(AppError::operation)?;
         let rows = statement
             .query_map(
@@ -370,12 +406,12 @@ impl Outbox {
                 |row| {
                     Ok((
                         RawNotification::from_row(row)?,
-                        row.get::<_, String>(15)?,
-                        row.get::<_, String>(16)?,
-                        row.get::<_, bool>(17)?,
-                        row.get::<_, u32>(18)?,
-                        row.get::<_, bool>(19)?,
-                        row.get::<_, bool>(20)?,
+                        row.get::<_, String>(NOTIFICATION_COLUMN_COUNT)?,
+                        row.get::<_, String>(NOTIFICATION_COLUMN_COUNT + 1)?,
+                        row.get::<_, bool>(NOTIFICATION_COLUMN_COUNT + 2)?,
+                        row.get::<_, u32>(NOTIFICATION_COLUMN_COUNT + 3)?,
+                        row.get::<_, bool>(NOTIFICATION_COLUMN_COUNT + 4)?,
+                        row.get::<_, bool>(NOTIFICATION_COLUMN_COUNT + 5)?,
                     ))
                 },
             )
@@ -769,10 +805,10 @@ impl Outbox {
                 |row| {
                     Ok((
                         RawNotification::from_row(row)?,
-                        row.get::<_, Option<i64>>(15)?,
-                        row.get::<_, String>(16)?,
-                        row.get::<_, String>(17)?,
-                        row.get::<_, String>(18)?,
+                        row.get::<_, Option<i64>>(NOTIFICATION_COLUMN_COUNT)?,
+                        row.get::<_, String>(NOTIFICATION_COLUMN_COUNT + 1)?,
+                        row.get::<_, String>(NOTIFICATION_COLUMN_COUNT + 2)?,
+                        row.get::<_, String>(NOTIFICATION_COLUMN_COUNT + 3)?,
                     ))
                 },
             )
@@ -898,6 +934,12 @@ impl Outbox {
             .map_err(AppError::operation)?;
         self.connection
             .execute("DELETE FROM mutes WHERE until_ms <= ?1", params![now_ms])
+            .map_err(AppError::operation)?;
+        self.connection
+            .execute(
+                "DELETE FROM forward_settled WHERE settled_ms < ?1",
+                params![now_ms - FORWARD_SETTLED_RETENTION_MS],
+            )
             .map_err(AppError::operation)?;
         self.connection
             .execute(
@@ -1109,6 +1151,32 @@ impl Outbox {
 
     /// How many records whose dedupe key starts with `prefix` were made
     /// after `since_ms`: an ingress source's records for its rate limit.
+    /// Whether a device's forwarded problem was settled by its fixed notice
+    /// in the last [`FORWARD_SETTLED_RETENTION_MS`].
+    pub fn forward_settled(&self, device: &str, problem: &str) -> Result<bool, AppError> {
+        self.connection
+            .prepare("SELECT 1 FROM forward_settled WHERE device = ?1 AND problem = ?2")
+            .and_then(|mut statement| statement.exists(params![device, problem]))
+            .map_err(AppError::operation)
+    }
+
+    /// Remembers that a device's fixed notice settled `problem`.
+    pub fn put_forward_settled(
+        &self,
+        device: &str,
+        problem: &str,
+        now_ms: i64,
+    ) -> Result<(), AppError> {
+        self.connection
+            .execute(
+                "INSERT INTO forward_settled (device, problem, settled_ms) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (device, problem) DO UPDATE SET settled_ms = excluded.settled_ms",
+                params![device, problem, now_ms],
+            )
+            .map(|_| ())
+            .map_err(AppError::operation)
+    }
+
     pub fn count_since(&self, prefix: &str, since_ms: i64) -> Result<usize, AppError> {
         self.connection
             .query_row(
@@ -1147,7 +1215,10 @@ impl Outbox {
 
 /// The columns [`RawNotification::from_row`] reads, in order.
 const NOTIFICATION_COLUMNS: &str = "n.id, n.dedupe, n.settles, n.person, n.vault, n.kind, \
-    n.level, n.subject, n.summary, n.body, n.link, n.thread, n.created_ms, n.target, n.actions";
+    n.level, n.subject, n.summary, n.body, n.link, n.thread, n.created_ms, n.target, n.actions, \
+    n.plain";
+/// How many columns [`NOTIFICATION_COLUMNS`] names.
+const NOTIFICATION_COLUMN_COUNT: usize = 16;
 
 struct RawNotification {
     id: String,
@@ -1165,10 +1236,12 @@ struct RawNotification {
     created_ms: i64,
     target: Option<String>,
     actions: Option<String>,
+    plain: bool,
 }
 
 impl RawNotification {
-    /// Reads [`NOTIFICATION_COLUMNS`], the row's first 15 columns.
+    /// Reads [`NOTIFICATION_COLUMNS`], the row's first
+    /// [`NOTIFICATION_COLUMN_COUNT`] columns.
     fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
         Ok(Self {
             id: row.get(0)?,
@@ -1186,6 +1259,7 @@ impl RawNotification {
             created_ms: row.get(12)?,
             target: row.get(13)?,
             actions: row.get(14)?,
+            plain: row.get(15)?,
         })
     }
 
@@ -1210,6 +1284,7 @@ impl RawNotification {
                 .actions
                 .and_then(|actions| serde_json::from_str(&actions).ok())
                 .unwrap_or_default(),
+            plain_text: self.plain,
             created_ms: self.created_ms,
         })
     }
@@ -1564,7 +1639,10 @@ mod tests {
         std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
         let connection = Connection::open(&path).expect("open");
         let version_1 = SCHEMA
-            .replace(",\n        target TEXT,\n        actions TEXT", "")
+            .replace(
+                ",\n        target TEXT,\n        actions TEXT,\n        plain INTEGER NOT NULL DEFAULT 0",
+                "",
+            )
             .replace(
                 ",\n        fallback INTEGER NOT NULL DEFAULT 0,\n        withheld INTEGER NOT NULL DEFAULT 0",
                 "",
@@ -1578,12 +1656,21 @@ mod tests {
             .expect("version");
         drop(connection);
         let mut outbox = Outbox::open(temp.path()).expect("migrated");
-        let record =
-            record("a", None).acting(ActionTarget::Test, vec![NotificationAction::Acknowledge]);
+        let record = record("a", None)
+            .acting(ActionTarget::Test, vec![NotificationAction::Acknowledge])
+            .plain();
         outbox
             .enqueue(&record, &home_assistant(), 1_000)
             .expect("enqueue");
         assert_eq!(outbox.due(1_000, 1).expect("due")[0].notification, record);
+        let version: i64 = outbox
+            .connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .expect("version");
+        assert_eq!(
+            version, OUTBOX_VERSION,
+            "the plain column needs no new version"
+        );
     }
 
     #[test]

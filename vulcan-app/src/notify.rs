@@ -6,6 +6,7 @@
 //! Everything here is synchronous; the daemon calls it from a worker thread.
 
 pub mod email;
+pub mod forward;
 pub mod health;
 pub mod home_assistant;
 pub mod hub;
@@ -84,7 +85,7 @@ pub struct Notification {
     pub subject: String,
     /// The first paragraph of the body, at most [`SUMMARY_MAX`] characters.
     pub summary: String,
-    /// Markdown.
+    /// Markdown, or plain text when [`Self::plain_text`] is set.
     pub body: String,
     /// A deep link into the web app (`https` only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -100,6 +101,11 @@ pub struct Notification {
     /// capabilities allow (design §5.1, §5.4).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<NotificationAction>,
+    /// The body is plain text from outside (a forwarded sync notice):
+    /// renderers escape it instead of reading Markdown, so it cannot place
+    /// a link.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plain_text: bool,
     pub created_ms: i64,
 }
 
@@ -131,8 +137,16 @@ impl Notification {
             thread: None,
             target: None,
             actions: Vec::new(),
+            plain_text: false,
             created_ms: vulcan_core::current_utc_timestamp_ms(),
         }
+    }
+
+    /// Marks the body as plain text (see [`Self::plain_text`]).
+    #[must_use]
+    pub fn plain(mut self) -> Self {
+        self.plain_text = true;
+        self
     }
 
     /// Settled with `key`, and threaded with it unless a thread is set.

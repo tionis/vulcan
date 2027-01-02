@@ -1,16 +1,24 @@
 //! `POST <endpoint>/notify/<vault>` on the MCP listener: the notification
 //! ingress for other services (`docs/design/notifications.md` §3.5).
 //!
-//! Only a vault API token with the `notify` scope, sent as
-//! `Authorization: Bearer`, is taken; it names the person, whether its
-//! notifications may alert, and its hourly limit. The body is bounded and
-//! is Vulcan's own JSON or Alertmanager's webhook JSON
-//! ([`vulcan_app::notify::ingress`]). Records go to this device's outbox,
-//! which its daemon sends from.
+//! Only a vault API token with the `notify` or `forward` scope, sent as
+//! `Authorization: Bearer`, is taken. A `notify` token names the person,
+//! whether its notifications may alert, and its hourly limit; its body is
+//! Vulcan's own JSON or Alertmanager's webhook JSON
+//! ([`vulcan_app::notify::ingress`]). A `forward` token is a device's
+//! (`docs/design/central-sync-notifications.md`): its body is the sync
+//! notice event of the device's Webhook sink
+//! ([`vulcan_app::notify::forward`]), and no other format. Bodies are
+//! bounded. Records go to this device's outbox, which its daemon sends
+//! from.
 
 use serde_json::json;
+use vulcan_app::notify::forward::{
+    parse_forward_notice, record_forwarded, ForwardSource, MAX_FORWARD_BODY_BYTES,
+};
 use vulcan_app::notify::ingress::{
-    parse_ingress, record_ingress, IngressError, IngressSource, MAX_INGRESS_BODY_BYTES,
+    parse_ingress, record_ingress, IngressError, IngressOutcome, IngressSource,
+    MAX_INGRESS_BODY_BYTES,
 };
 use vulcan_app::notify::outbox::Outbox;
 use vulcan_core::{load_vault_config, VaultPaths};
@@ -40,7 +48,38 @@ struct Sender {
     config: crate::registry::DaemonConfig,
     paths: VaultPaths,
     record: crate::api_tokens::ApiTokenRecord,
-    settings: crate::api_tokens::NotifyTokenSettings,
+    settings: Settings,
+}
+
+/// What the sender's token is.
+enum Settings {
+    Notify(crate::api_tokens::NotifyTokenSettings),
+    Forward(crate::api_tokens::ForwardTokenSettings),
+}
+
+impl Settings {
+    /// The settings of a `notify` or `forward` token; `None` for any other.
+    fn of(record: &crate::api_tokens::ApiTokenRecord) -> Option<Self> {
+        match (record.scope, &record.notify, &record.forward) {
+            (ApiTokenScope::Notify, Some(settings), _) => Some(Self::Notify(settings.clone())),
+            (ApiTokenScope::Forward, _, Some(settings)) => Some(Self::Forward(settings.clone())),
+            _ => None,
+        }
+    }
+
+    fn person(&self) -> &str {
+        match self {
+            Self::Notify(settings) => &settings.person,
+            Self::Forward(settings) => &settings.person,
+        }
+    }
+
+    fn max_body_bytes(&self) -> usize {
+        match self {
+            Self::Notify(_) => MAX_INGRESS_BODY_BYTES,
+            Self::Forward(_) => MAX_FORWARD_BODY_BYTES,
+        }
+    }
 }
 
 /// Checks the method, the token and its vault, and the body's bounds.
@@ -85,11 +124,11 @@ fn authorize<C: McpRequestCore>(
             ))
         }
     };
-    let (ApiTokenScope::Notify, Some(settings)) = (record.scope, record.notify.clone()) else {
+    let Some(settings) = Settings::of(&record) else {
         return Err(json_error(
             403,
             "forbidden",
-            "only a token with the `notify` scope may send notifications",
+            "only a token with the `notify` or `forward` scope may send notifications",
         ));
     };
     let config = match process.registry.load() {
@@ -126,11 +165,12 @@ fn authorize<C: McpRequestCore>(
             "this listener does not serve the vault",
         ));
     }
-    if request.body.len() > MAX_INGRESS_BODY_BYTES {
+    let max_body = settings.max_body_bytes();
+    if request.body.len() > max_body {
         return Err(json_error(
             413,
             "payload_too_large",
-            &format!("the request body exceeds {MAX_INGRESS_BODY_BYTES} bytes"),
+            &format!("the request body exceeds {max_body} bytes"),
         ));
     }
     if let Some(content_type) = request.headers.get("content-type") {
@@ -161,40 +201,50 @@ fn record(request: &McpHttpRequest, vault: &str, sender: &Sender) -> McpHttpResp
         record,
         settings,
     } = sender;
-    let items = match parse_ingress(&request.body) {
-        Ok(items) => items,
-        Err(error) => return ingress_error(&error),
-    };
     let person = load_vault_config(paths)
         .config
         .notifications
         .people
-        .get(&settings.person)
+        .get(settings.person())
         .cloned();
-    let source = IngressSource {
-        token: record.id.to_string(),
-        name: record
-            .label
-            .clone()
-            .unwrap_or_else(|| record.id.to_string()),
-        person: settings.person.clone(),
-        may_alert: settings.may_alert,
-        per_hour: settings.per_hour,
+    let now = vulcan_core::current_utc_timestamp_ms();
+    let (outcome, per_hour) = match settings {
+        Settings::Notify(settings) => {
+            let items = match parse_ingress(&request.body) {
+                Ok(items) => items,
+                Err(error) => return ingress_error(&error),
+            };
+            let source = IngressSource {
+                token: record.id.to_string(),
+                name: record
+                    .label
+                    .clone()
+                    .unwrap_or_else(|| record.id.to_string()),
+                person: settings.person.clone(),
+                may_alert: settings.may_alert,
+                per_hour: settings.per_hour,
+            };
+            let link = crate::notify_worker::vault_link(config, vault);
+            let outcome = Outbox::open(state_root)
+                .map_err(IngressError::from)
+                .and_then(|mut outbox| {
+                    record_ingress(
+                        &mut outbox,
+                        person.as_ref(),
+                        vault,
+                        &source,
+                        &items,
+                        link.as_deref(),
+                        now,
+                    )
+                });
+            (outcome, settings.per_hour as usize)
+        }
+        Settings::Forward(settings) => (
+            record_forward(request, state_root, vault, settings, person.as_ref(), now),
+            vulcan_app::notify::forward::FORWARD_PER_HOUR,
+        ),
     };
-    let link = crate::notify_worker::vault_link(config, vault);
-    let outcome = Outbox::open(state_root)
-        .map_err(IngressError::from)
-        .and_then(|mut outbox| {
-            record_ingress(
-                &mut outbox,
-                person.as_ref(),
-                vault,
-                &source,
-                &items,
-                link.as_deref(),
-                vulcan_core::current_utc_timestamp_ms(),
-            )
-        });
     match outcome {
         Ok(outcome)
             if outcome.rate_limited > 0 && outcome.recorded.is_empty() && outcome.settled == 0 =>
@@ -204,10 +254,7 @@ fn record(request: &McpHttpRequest, vault: &str, sender: &Sender) -> McpHttpResp
                 &json!({
                     "error": {
                         "code": "rate_limited",
-                        "message": format!(
-                            "this token takes {} notifications an hour",
-                            settings.per_hour
-                        ),
+                        "message": format!("this token takes {per_hour} notifications an hour"),
                     },
                     "outcome": outcome,
                 }),
@@ -220,6 +267,25 @@ fn record(request: &McpHttpRequest, vault: &str, sender: &Sender) -> McpHttpResp
         Ok(outcome) => json_response(200, &json!(outcome)),
         Err(error) => ingress_error(&error),
     }
+}
+
+/// Records a device's forwarded sync notice.
+fn record_forward(
+    request: &McpHttpRequest,
+    state_root: &std::path::Path,
+    vault: &str,
+    settings: &crate::api_tokens::ForwardTokenSettings,
+    person: Option<&vulcan_app::notify::NotificationPersonConfig>,
+    now: i64,
+) -> Result<IngressOutcome, IngressError> {
+    let notice = parse_forward_notice(&request.body)?;
+    let source = ForwardSource {
+        device: settings.device.clone(),
+        person: settings.person.clone(),
+        may_alert: settings.may_alert,
+    };
+    let mut outbox = Outbox::open(state_root)?;
+    record_forwarded(&mut outbox, person, vault, &source, &notice, now)
 }
 
 fn unauthorized() -> McpHttpResponse {
@@ -276,7 +342,8 @@ mod tests {
     const CONFIG: &str = "[notifications.people.eric]\n\
         email = \"eric@example.org\"\n\
         [notifications.people.eric.routes]\n\
-        external = [\"email\"]\n";
+        external = [\"email\"]\n\
+        sync = [\"email\"]\n";
 
     fn fixture() -> Fixture {
         let temporary = tempfile::tempdir().unwrap();
@@ -424,6 +491,26 @@ mod tests {
             (response.status, body)
         }
 
+        fn forward_token(&self, device: &str, may_alert: bool) -> String {
+            self.store
+                .create_forward(
+                    self.registration,
+                    "notes",
+                    None,
+                    crate::api_tokens::ForwardTokenSettings {
+                        device: device.to_string(),
+                        person: "eric".to_string(),
+                        may_alert,
+                    },
+                    true,
+                    false,
+                )
+                .unwrap()
+                .created
+                .token
+                .unwrap()
+        }
+
         fn outbox(&self) -> Outbox {
             Outbox::open(&self.state_root).unwrap()
         }
@@ -520,5 +607,138 @@ mod tests {
         let (status, body) = fixture.post("/mcp/notify/notes", Some(&token), body);
         assert_eq!(status, 429, "{body}");
         assert_eq!(body["outcome"]["rate_limited"], 1);
+    }
+
+    fn notice(event: &str, notice_id: &str) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({
+            "version": 1,
+            "event": event,
+            "severity": "warning",
+            "job_id": "job-1",
+            "wiki_id": "grimoire",
+            "state": "failed",
+            "retryable": false,
+            "notice_id": notice_id,
+            "class": "needs-you",
+            "cause": "branch-paused",
+            "machine": "impostor",
+            "title": "grimoire on impostor: the branch needs you",
+            "body": "Run `git pull --rebase`.",
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_forward_token_records_its_devices_sync_notices() {
+        let fixture = fixture();
+        let token = fixture.forward_token("mako", true);
+        let (status, body) = fixture.post(
+            "/mcp/notify/notes",
+            Some(&token),
+            &notice("sync_branch_paused", "01PROB:opened"),
+        );
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["recorded"].as_array().unwrap().len(), 1);
+        let (status, body) = fixture.post(
+            "/mcp/notify/notes",
+            Some(&token),
+            &notice("sync_branch_paused", "01PROB:opened"),
+        );
+        assert_eq!((status, body["duplicates"].as_u64()), (200, Some(1)));
+        let due = fixture.outbox().due(i64::MAX, 10).unwrap();
+        assert_eq!(due.len(), 1);
+        let record = &due[0].notification;
+        assert_eq!(record.kind.as_str(), "sync");
+        assert_eq!(record.level.as_str(), "alert");
+        assert_eq!(record.subject, "grimoire on mako: the branch needs you");
+        assert!(record.plain_text);
+
+        // Rotating the token keeps the device's identity: the fix sent with
+        // the new token settles the record made with the old one.
+        let rotated = fixture.forward_token("mako", true);
+        assert_eq!(
+            fixture.post("/mcp/notify/notes", Some(&token), b"{}").0,
+            401
+        );
+        let (status, body) = fixture.post(
+            "/mcp/notify/notes",
+            Some(&rotated),
+            &notice("sync_recovered", "01PROB:fixed"),
+        );
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["settled"], 1);
+        let due = fixture.outbox().due(i64::MAX, 10).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].notification.level.as_str(), "silent");
+    }
+
+    #[test]
+    fn forward_and_notify_tokens_keep_to_their_own_formats() {
+        let fixture = fixture();
+        let forward = fixture.forward_token("mako", true);
+        let notify = fixture.notify_token(30);
+        assert_eq!(
+            fixture
+                .post("/mcp/notify/notes", Some(&forward), br#"{"subject": "x"}"#)
+                .0,
+            400
+        );
+        assert_eq!(
+            fixture
+                .post(
+                    "/mcp/notify/notes",
+                    Some(&notify),
+                    &notice("sync_failed", "01P:opened")
+                )
+                .0,
+            400
+        );
+        assert_eq!(
+            fixture
+                .post(
+                    "/mcp/notify/notes",
+                    Some(&forward),
+                    &vec![b' '; MAX_FORWARD_BODY_BYTES + 1]
+                )
+                .0,
+            413
+        );
+        assert_eq!(
+            fixture
+                .post(
+                    "/mcp/notify/other",
+                    Some(&forward),
+                    &notice("sync_failed", "01P:opened")
+                )
+                .0,
+            403
+        );
+        assert!(fixture.outbox().due(i64::MAX, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_forward_token_is_no_mcp_credential() {
+        let fixture = fixture();
+        let token = fixture.forward_token("mako", true);
+        let headers = BTreeMap::from([("authorization".to_string(), format!("Bearer {token}"))]);
+        assert!(fixture.host.authenticate(&headers).is_err());
+        let listener = BTreeMap::from([(
+            "authorization".to_string(),
+            "Bearer listener-secret".to_string(),
+        )]);
+        assert!(fixture.host.authenticate(&listener).is_ok());
+    }
+
+    #[test]
+    fn a_forward_token_without_may_alert_never_alerts() {
+        let fixture = fixture();
+        let token = fixture.forward_token("mako", false);
+        fixture.post(
+            "/mcp/notify/notes",
+            Some(&token),
+            &notice("sync_branch_paused", "01P:opened"),
+        );
+        let due = fixture.outbox().due(i64::MAX, 10).unwrap();
+        assert_eq!(due[0].notification.level.as_str(), "notify");
     }
 }
