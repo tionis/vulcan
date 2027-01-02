@@ -9,7 +9,7 @@ use vulcan_app::hub::{
 };
 use vulcan_core::{resolve_permission_profile, HubGrant, VaultPaths};
 
-use crate::cli::{Cli, HubActorArgs, HubCommand, HubRemoteArgs};
+use crate::cli::{Cli, HubActorArgs, HubCommand, HubPairArgs, HubRemoteArgs};
 use crate::output::print_json;
 use crate::{CliError, OutputFormat};
 
@@ -249,7 +249,122 @@ pub(crate) fn handle_hub_command(
             Ok(())
         }
         HubCommand::Channel { .. } => unreachable!("served above"),
+        HubCommand::Pair(args) => run_pair(cli, args),
     }
+}
+
+/// `vulcan hub pair`: ask a named remote for a service token, show the code
+/// an operator enters on the Pair page, wait, and write the token file.
+pub(crate) fn run_pair(cli: &Cli, args: &HubPairArgs) -> Result<(), CliError> {
+    use vulcan_app::hub::pairing::{
+        check_token_file, expand_token_file, write_token_file, PairingClient, PairingRequest,
+    };
+    // `[hub.remote]` of the vault, when there is one, fills what is not given.
+    let configured = cli
+        .vault_root()
+        .ok()
+        .and_then(|root| {
+            vulcan_core::load_vault_config(&VaultPaths::new(root))
+                .config
+                .hub
+                .remote
+        })
+        .unwrap_or_default();
+    let remote = args
+        .remote
+        .clone()
+        .or_else(|| Some(configured.url.clone()).filter(|url| !url.is_empty()))
+        .ok_or_else(|| {
+            CliError::operation("name the remote with --remote, or set [hub.remote] url")
+        })?;
+    let token_file = args
+        .token_file
+        .clone()
+        .or_else(|| configured.token_file.as_deref().map(expand_token_file))
+        .ok_or_else(|| {
+            CliError::operation(
+                "name the token file with --token-file, or set [hub.remote] token_file",
+            )
+        })?;
+    check_token_file(&token_file).map_err(hub_error)?;
+    let request = PairingRequest {
+        name: args.name.trim().to_string(),
+        profile: args.profile.trim().to_string(),
+        vault: args.remote_vault.clone().or(configured.vault),
+        expiry: args.expires.clone(),
+        host_label: args.host.clone().or_else(host_label),
+    };
+    if args.dry_run {
+        let plan = serde_json::json!({
+            "dry_run": true,
+            "remote": remote,
+            "request": request,
+            "token_file": token_file,
+        });
+        if cli.output == OutputFormat::Json {
+            return print_json(&plan);
+        }
+        println!(
+            "Would ask {remote} for `{}` with profile `{}`, writing the token to {}",
+            request.name,
+            request.profile,
+            token_file.display()
+        );
+        return Ok(());
+    }
+    let client = PairingClient::new(&remote).map_err(hub_error)?;
+    let code = client.request(&request).map_err(hub_error)?;
+    let page = code
+        .verification_uri
+        .clone()
+        .unwrap_or_else(|| format!("{}/app/pair", remote.trim_end_matches('/')));
+    if cli.output == OutputFormat::Json {
+        // Line-delimited: the code first, the outcome when decided.
+        println!(
+            "{}",
+            serde_json::json!({
+                "event": "code",
+                "user_code": code.user_code,
+                "verification_uri": page,
+                "expires_in": code.expires_in,
+            })
+        );
+    } else {
+        println!("Enter this code on the Pair page: {}", code.user_code);
+        println!("  {page}");
+        println!(
+            "An operator of the vault approves it there; it expires in {} minutes. Waiting…",
+            code.expires_in / 60
+        );
+    }
+    std::io::Write::flush(&mut std::io::stdout()).map_err(|error| CliError::io(&error))?;
+    let token = client.wait(&code, std::thread::sleep).map_err(hub_error)?;
+    write_token_file(&token_file, &token).map_err(hub_error)?;
+    if cli.output == OutputFormat::Json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "event": "paired",
+                "name": request.name,
+                "token_file": token_file,
+            })
+        );
+    } else {
+        println!(
+            "Paired `{}`: the token is in {} (owner-only).",
+            request.name,
+            token_file.display()
+        );
+    }
+    Ok(())
+}
+
+/// This host's name as a host label, when it is one.
+fn host_label() -> Option<String> {
+    std::env::var("HOSTNAME")
+        .ok()
+        .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
+        .and_then(|name| vulcan_daemon::mcp_state::suggested_grant_name(name.trim()))
 }
 
 /// `vulcan hub thread`: read one, change one (`--set`) or list threads.

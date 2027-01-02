@@ -286,11 +286,45 @@ impl HubWebhooksConfig {
 pub struct HubRemoteConfig {
     /// The MCP endpoint URL, such as `https://vault.example/mcp`.
     pub url: String,
-    /// Environment variable holding the bearer token.
+    /// Environment variable holding the bearer token; empty when
+    /// `token_file` holds it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub token_env: String,
+    /// A file holding the bearer token, as `vulcan hub pair` writes it:
+    /// an absolute path or one under `~/`. Vulcan versions before it refuse
+    /// a `[hub.remote]` that sets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_file: Option<String>,
     /// The vault on a named remote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vault: Option<String>,
+}
+
+impl HubRemoteConfig {
+    /// What is wrong with the remote's settings: a URL, and exactly one of
+    /// `token_env` and `token_file`, the file absolute or under `~/`.
+    fn problems(&self) -> Vec<String> {
+        let mut problems = Vec::new();
+        if self.url.is_empty() {
+            problems.push("hub.remote.url must not be empty".to_string());
+        }
+        match (&self.token_file, self.token_env.is_empty()) {
+            (None, true) => problems
+                .push("hub.remote needs token_env or token_file for its bearer token".to_string()),
+            (Some(_), false) => {
+                problems.push("hub.remote takes token_env or token_file, not both".to_string());
+            }
+            (Some(path), true)
+                if !(std::path::Path::new(path).is_absolute() || path.starts_with("~/")) =>
+            {
+                problems.push(format!(
+                    "hub.remote.token_file `{path}` must be an absolute path or start with `~/`"
+                ));
+            }
+            _ => {}
+        }
+        problems
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -668,11 +702,7 @@ impl HubConfig {
             }
         }
         if let Some(remote) = &self.remote {
-            for (key, value) in [("url", &remote.url), ("token_env", &remote.token_env)] {
-                if value.is_empty() {
-                    problems.push(format!("hub.remote.{key} must not be empty"));
-                }
-            }
+            problems.extend(remote.problems());
         }
         if self.store.backend == HubStoreBackend::Picomq {
             for (key, value) in [

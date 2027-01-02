@@ -7348,6 +7348,12 @@ pub enum HubCommand {
         remove_webhook: Option<String>,
     },
     #[command(
+        about = "Ask a hub for a service token an operator approves (hub pairing)",
+        long_about = "Ask a named remote for a service token without OAuth (docs/design/hub-pairing.md): prints a code, which an operator of the vault enters on the web app's Pair page (`<endpoint>/app/pair`) to see what is asked and approve it, possibly narrower, or reject it. The command waits for the decision (at most ten minutes) and writes the token to the token file, atomically and owner-only (mode 0600), never over an existing file, and never prints it. The remote must have pairing enabled in its daemon.toml. `--remote` and `--token-file` default to `[hub.remote]` url and token_file in config.local.toml; point `[hub.remote] token_file` at the same file to use the token.",
+        after_help = "Examples:\n  vulcan hub pair --remote https://vault.example/mcp --name sprite-a --profile agent --token-file ~/.config/vulcan/hub.token\n  vulcan hub pair --name sprite-a --profile agent --expires 30d --host sprite-7"
+    )]
+    Pair(HubPairArgs),
+    #[command(
         about = "Serve the hub to Claude Code as a channel (stdio MCP server)",
         long_about = "Run as a Claude Code channel: a stdio MCP server that pushes what reaches you in the hub (posts in your threads, posts addressed to you, subscribed topics and paths) into the session as channel events, and posts replies with its `reply` tool. Register it as an MCP server and start Claude Code with `--dangerously-load-development-channels server:<name>`. It acts as `cli@<device>` (or `--session`) under `--permissions`, or, with `--remote`, as the connection a bearer token belongs to on a Vulcan MCP listener. It keeps its place in the feed in the user state directory, so posts sent while it was down arrive when it starts again; run concurrent agents under one grant with distinct `--session` labels, since the newest channel of an identity takes over delivery.",
         after_help = "Examples:\n  claude mcp add hub -- vulcan --root ~/notes hub channel --session gandalf\n  claude mcp add hub -- vulcan --root ~/notes hub channel --relay-permissions eric\n  vulcan hub channel --remote https://vault.example/mcp --token-env HUB_TOKEN"
@@ -7414,6 +7420,54 @@ pub enum HubAskAction {
         #[arg(long, help = "Why")]
         reason: Option<String>,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+pub struct HubPairArgs {
+    #[arg(
+        long,
+        value_name = "URL",
+        help = "The remote's MCP endpoint URL (HTTPS, or HTTP to loopback). Default: [hub.remote] url"
+    )]
+    pub remote: Option<String>,
+    #[arg(
+        long,
+        value_name = "NAME",
+        help = "The connection's name in the hub: letters, digits or `._-@+`, never used on that hub before"
+    )]
+    pub name: String,
+    #[arg(
+        long,
+        value_name = "PROFILE",
+        help = "The permission profile to ask for: one the remote's pairing hands out"
+    )]
+    pub profile: String,
+    #[arg(
+        long,
+        value_name = "NAME",
+        help = "The vault, on a remote that exposes several. Default: [hub.remote] vault"
+    )]
+    pub remote_vault: Option<String>,
+    #[arg(
+        long,
+        value_name = "PRESET",
+        help = "How long the token lasts: 1d, 7d, 30d, 90d or 1y, within the remote's max_expiry. Default: 90d, or the remote's maximum if shorter"
+    )]
+    pub expires: Option<String>,
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Where to write the token (must not exist). Default: [hub.remote] token_file"
+    )]
+    pub token_file: Option<PathBuf>,
+    #[arg(
+        long,
+        value_name = "LABEL",
+        help = "What the Pair page shows this requester as, marked self-declared. Default: this host's name"
+    )]
+    pub host: Option<String>,
+    #[arg(long, help = "Show the request without sending it")]
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Args)]

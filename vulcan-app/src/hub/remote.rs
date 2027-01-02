@@ -18,6 +18,26 @@ use super::{
     ThreadPage, ThreadStateFilter, ThreadTail, TopicView,
 };
 
+/// A remote hub's endpoint URL, refused unless it is HTTPS or HTTP to a
+/// loopback address.
+pub(crate) fn check_endpoint(endpoint: &str) -> Result<url::Url, HubError> {
+    let url = url::Url::parse(endpoint)
+        .map_err(|error| HubError::Config(format!("remote hub URL `{endpoint}`: {error}")))?;
+    let loopback = url.host_str().is_some_and(|host| {
+        host == "localhost"
+            || host
+                .trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|address| address.is_loopback())
+    });
+    if url.scheme() != "https" && !(url.scheme() == "http" && loopback) {
+        return Err(HubError::Config(
+            "a remote hub must use HTTPS (or HTTP to a loopback address)".to_string(),
+        ));
+    }
+    Ok(url)
+}
+
 /// How long one request may take by default.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -55,20 +75,7 @@ impl RemoteHub {
         vault: Option<String>,
         timeout: Duration,
     ) -> Result<Self, HubError> {
-        let url = url::Url::parse(endpoint)
-            .map_err(|error| HubError::Config(format!("remote hub URL `{endpoint}`: {error}")))?;
-        let loopback = url.host_str().is_some_and(|host| {
-            host == "localhost"
-                || host
-                    .trim_matches(['[', ']'])
-                    .parse::<std::net::IpAddr>()
-                    .is_ok_and(|address| address.is_loopback())
-        });
-        if url.scheme() != "https" && !(url.scheme() == "http" && loopback) {
-            return Err(HubError::Config(
-                "a remote hub must use HTTPS (or HTTP to a loopback address)".to_string(),
-            ));
-        }
+        let url = check_endpoint(endpoint)?;
         if token.trim().is_empty() {
             return Err(HubError::Config(
                 "the remote hub's bearer token is empty".to_string(),
@@ -104,9 +111,15 @@ impl RemoteHub {
     }
 
     /// The remote hub `[hub.remote]` names, with the token read from its
-    /// environment variable.
+    /// file (`token_file`) or environment variable (`token_env`).
     pub fn from_config(remote: &vulcan_core::HubRemoteConfig) -> Result<Self, HubError> {
-        Self::from_parts(&remote.url, &remote.token_env, remote.vault.clone())
+        let token = match &remote.token_file {
+            Some(path) => {
+                super::pairing::token_from_file(&super::pairing::expand_token_file(path))?
+            }
+            None => token_from_env(&remote.token_env)?,
+        };
+        Self::new(&remote.url, token, remote.vault.clone())
     }
 
     /// The remote hub at `url`, with the token read from `token_env`.

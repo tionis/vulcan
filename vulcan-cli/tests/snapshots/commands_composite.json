@@ -19928,6 +19928,105 @@
             "subcommands": []
           },
           {
+            "about": "Ask a hub for a service token an operator approves (hub pairing)",
+            "after_help": "Examples:\n  vulcan hub pair --remote https://vault.example/mcp --name sprite-a --profile agent --token-file ~/.config/vulcan/hub.token\n  vulcan hub pair --name sprite-a --profile agent --expires 30d --host sprite-7",
+            "name": "pair",
+            "options": [
+              {
+                "help": "The remote's MCP endpoint URL (HTTPS, or HTTP to loopback). Default: [hub.remote] url",
+                "id": "remote",
+                "long": "remote",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "URL"
+                ]
+              },
+              {
+                "help": "The connection's name in the hub: letters, digits or `._-@+`, never used on that hub before",
+                "id": "name",
+                "long": "name",
+                "possible_values": [],
+                "required": true,
+                "short": null,
+                "value_names": [
+                  "NAME"
+                ]
+              },
+              {
+                "help": "The permission profile to ask for: one the remote's pairing hands out",
+                "id": "profile",
+                "long": "profile",
+                "possible_values": [],
+                "required": true,
+                "short": null,
+                "value_names": [
+                  "PROFILE"
+                ]
+              },
+              {
+                "help": "The vault, on a remote that exposes several. Default: [hub.remote] vault",
+                "id": "remote_vault",
+                "long": "remote-vault",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NAME"
+                ]
+              },
+              {
+                "help": "How long the token lasts: 1d, 7d, 30d, 90d or 1y, within the remote's max_expiry. Default: 90d, or the remote's maximum if shorter",
+                "id": "expires",
+                "long": "expires",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "PRESET"
+                ]
+              },
+              {
+                "help": "Where to write the token (must not exist). Default: [hub.remote] token_file",
+                "id": "token_file",
+                "long": "token-file",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "PATH"
+                ]
+              },
+              {
+                "help": "What the Pair page shows this requester as, marked self-declared. Default: this host's name",
+                "id": "host",
+                "long": "host",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "LABEL"
+                ]
+              },
+              {
+                "help": "Show the request without sending it",
+                "id": "dry_run",
+                "long": "dry-run",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "DRY_RUN"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
             "about": "Serve the hub to Claude Code as a channel (stdio MCP server)",
             "after_help": "Examples:\n  claude mcp add hub -- vulcan --root ~/notes hub channel --session gandalf\n  claude mcp add hub -- vulcan --root ~/notes hub channel --relay-permissions eric\n  vulcan hub channel --remote https://vault.example/mcp --token-env HUB_TOKEN",
             "name": "channel",

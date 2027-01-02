@@ -3720,10 +3720,44 @@ description = "Only here."
         Some(HubRemoteConfig {
             url: "https://citadel.example.invalid/mcp".to_string(),
             token_env: "CITADEL_HUB_TOKEN".to_string(),
+            token_file: None,
             vault: Some("grimoire".to_string()),
         })
     );
     assert_eq!(hub.topics.len(), 3);
+}
+
+#[test]
+fn hub_remote_takes_its_token_from_a_file_or_a_variable() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path();
+    fs::create_dir_all(vault_root.join(".vulcan")).expect("vulcan dir should exist");
+    let problems = |remote: &str| {
+        fs::write(vault_root.join(".vulcan/config.local.toml"), remote)
+            .expect("local config should be written");
+        load_vault_config(&VaultPaths::new(vault_root))
+            .config
+            .hub
+            .problems()
+    };
+    let url = "[hub.remote]\nurl = \"https://citadel.example.invalid/mcp\"\n";
+    assert!(problems(&format!(
+        "{url}token_file = \"~/.config/vulcan/hub.token\"\n"
+    ))
+    .is_empty());
+    let loaded = load_vault_config(&VaultPaths::new(vault_root));
+    let remote = loaded.config.hub.remote.expect("remote");
+    assert_eq!(
+        remote.token_file.as_deref(),
+        Some("~/.config/vulcan/hub.token")
+    );
+    assert!(remote.token_env.is_empty());
+    assert!(problems(&format!("{url}token_env = \"T\"\n")).is_empty());
+    assert!(problems(url)[0].contains("token_env or token_file"));
+    assert!(
+        problems(&format!("{url}token_env = \"T\"\ntoken_file = \"/t\"\n"))[0].contains("not both")
+    );
+    assert!(problems(&format!("{url}token_file = \"hub.token\"\n"))[0].contains("absolute"));
 }
 
 #[test]

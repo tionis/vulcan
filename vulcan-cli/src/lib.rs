@@ -5243,6 +5243,13 @@ fn recover_interrupted_mdbase_write_before_command(cli: &Cli, paths: &VaultPaths
 
 #[allow(clippy::too_many_lines)]
 fn dispatch(cli: &Cli) -> Result<(), CliError> {
+    // Pairing needs no vault: an agent asks for its first token with flags.
+    if let Command::Hub {
+        command: cli::HubCommand::Pair(ref args),
+    } = cli.command
+    {
+        return commands::hub::run_pair(cli, args);
+    }
     let vault_discovery = match cli.vault_discovery() {
         Ok(discovery) => discovery,
         // Shell completion forwards global flags, including a half-typed
