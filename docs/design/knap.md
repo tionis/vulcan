@@ -240,7 +240,9 @@ look-around or backreferences runs on at most 32 KiB of text". This is a diverge
 whose JavaScript engine searches any length. Within the limit each search is charged for the
 quadratic work it may have done (positions tried times bytes remaining, at 1/64 of the rate of
 linear work, at most n²/16384 operations over a whole `replace`), so a loop cannot repeat a
-search for longer than the operation budget allows. Patterns the `regex` crate runs, `\b`
+search for longer than the operation budget allows; when that charge exhausts the budget, the
+`LIMIT_EXCEEDED` error names the pattern kind and the text's size and says to raise
+`[data_templates] max_operations` or shorten the text. Patterns the `regex` crate runs, `\b`
 included, have neither limit. The built-in patterns are all written for the linear engine except
 `number_format`'s thousands separator, which only sees the digits of one number. Replacement
 patterns (`$1`, `$&`, `$<name>`, `` $` ``, `$'`) expand as JavaScript's `GetSubstitution`.

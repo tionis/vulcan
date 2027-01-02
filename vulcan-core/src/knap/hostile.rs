@@ -536,8 +536,12 @@ fn backtracking_patterns_run_on_small_texts() {
 }
 
 /// A billion character visits each: about 0.7 s in a release build, but
-/// 11–16 s unoptimized, past the hang bound, so this runs in release only
-/// (`cargo test --release`).
+/// 11–16 s unoptimized, past the hang bound, so this runs in release only:
+///
+/// `cargo test -p vulcan-core --release --lib knap::hostile`
+///
+/// (A release build does not ignore it, so no `--ignored` is needed; that
+/// flag would select nothing there.)
 #[test]
 #[cfg_attr(debug_assertions, ignore = "quadratic by design; run with --release")]
 fn backtracking_patterns_finish_on_32_kib() {
@@ -570,14 +574,16 @@ fn backtracking_patterns_refuse_more_than_32_kib() {
 }
 
 /// Each search is charged for the quadratic work it may do, so a loop of
-/// them stops at the operation budget (a small one here, to keep the
-/// unoptimized regex engine's scanning short).
+/// them stops at the operation budget, and the error says why. An 8 KiB
+/// search costs about 4,000 operations, most of a 5,000 budget, so the
+/// second search is the one that exhausts it.
 #[test]
 fn backtracking_searches_in_a_loop_run_out_of_operations() {
-    let vars = vars(vec![
-        ("x", Value::from("x".repeat(4 * 1024))),
-        ("pair", Value::from("\"/(?=x).*zebra/g\":\"y\"")),
-    ]);
+    // Fifty iterations, not the shared helper's 12,000, whose entries
+    // alone would use a small budget before the loop starts.
+    let mut vars = with_items(Map::new(), 50);
+    vars.insert("x".to_owned(), Value::from("x".repeat(8 * 1024)));
+    vars.insert("pair".to_owned(), Value::from("\"/(?=x).*zebra/g\":\"y\""));
     let engine = Engine::default().with_limits(Limits {
         max_operations: 5_000,
         ..Limits::default()
@@ -585,7 +591,11 @@ fn backtracking_searches_in_a_loop_run_out_of_operations() {
     let template = "{% for i in items %}{{ x | replace:pair | length }}{% endfor %}";
     let result = timed("loop", || engine.render(template, &vars));
     assert_eq!(codes(&result), [ErrorCode::LimitExceeded]);
-    assert_eq!(result.errors[0].message, MAX_OPERATIONS);
+    assert_eq!(
+        result.errors[0].message,
+        "a pattern with look-around or backreferences on 8 KiB of text used the operation \
+         budget; raise [data_templates] max_operations or shorten the text"
+    );
 }
 
 /// Look-ahead on ordinary notes works within the limit.

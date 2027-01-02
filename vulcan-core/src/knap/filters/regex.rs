@@ -224,7 +224,8 @@ impl JsRegex {
     /// text, so it is charged the positions tried times the bytes remaining,
     /// at 1/64 of the rate of linear work: over a whole `replace` at most
     /// n²/16384 operations, about 58,000 for 30 KB. A search on the linear
-    /// engine costs nothing here.
+    /// engine costs nothing here. When the charge exhausts the budget, the
+    /// `LIMIT_EXCEEDED` error says it was this search and what to change.
     pub(crate) fn charge_search(
         &self,
         text: &str,
@@ -237,7 +238,22 @@ impl JsRegex {
         }
         let remaining = text.len().saturating_sub(position);
         let tried = stop.saturating_sub(position) + 1;
-        context.charge(tried.saturating_mul(remaining) / 64)
+        context
+            .charge(tried.saturating_mul(remaining) / 64)
+            .map_err(|failure| {
+                if failure.code != crate::knap::ErrorCode::LimitExceeded {
+                    return failure;
+                }
+                FilterFailure::new(
+                    crate::knap::ErrorCode::LimitExceeded,
+                    format!(
+                        "a pattern with look-around or backreferences on {} KiB of text used \
+                         the operation budget; raise [data_templates] max_operations or \
+                         shorten the text",
+                        text.len().div_ceil(1024)
+                    ),
+                )
+            })
     }
 
     pub(crate) fn capture_names(&self) -> Vec<Option<String>> {
